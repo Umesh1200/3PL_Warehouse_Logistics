@@ -128,6 +128,50 @@ internal static class ConfigurationScopeMapper
                     Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(UomConversion), $"{uomConv.FromUomCode}->{uomConv.ToUomCode}");
                     break;
 
+                case Domain.Entities.Catalog.Item item:
+                    RegisterGuidBothStates(entry, ConfigurationScopeType.Client, nameof(Domain.Entities.Catalog.Item.ClientId), item.ClientId, nameof(Domain.Entities.Catalog.Item), item.Id.ToString("D"));
+                    break;
+
+                case Domain.Entities.Catalog.ItemBarcode itemBarcode:
+                    RegisterGuidBothStates(entry, ConfigurationScopeType.Client, nameof(Domain.Entities.Catalog.ItemBarcode.ClientId), itemBarcode.ClientId, nameof(Domain.Entities.Catalog.ItemBarcode), itemBarcode.Id.ToString("D"));
+                    break;
+
+                case Domain.Entities.Catalog.PackagingUnit pkgUnit:
+                    if (pkgUnit.Item != null)
+                    {
+                        Register(ConfigurationScopeType.Client, pkgUnit.Item.ClientId.ToString("D"), nameof(Domain.Entities.Catalog.PackagingUnit), pkgUnit.Id.ToString("D"));
+                    }
+                    else
+                    {
+                        var itemClientId = entry.Context.Set<Domain.Entities.Catalog.Item>().IgnoreQueryFilters().AsNoTracking()
+                            .Where(i => i.Id == pkgUnit.ItemId).Select(i => (Guid?)i.ClientId).FirstOrDefault();
+                        if (itemClientId.HasValue)
+                        {
+                            Register(ConfigurationScopeType.Client, itemClientId.Value.ToString("D"), nameof(Domain.Entities.Catalog.PackagingUnit), pkgUnit.Id.ToString("D"));
+                        }
+                    }
+                    break;
+
+                case Domain.Entities.Catalog.ItemCategoryMapping catMap:
+                    if (catMap.Item != null)
+                    {
+                        Register(ConfigurationScopeType.Client, catMap.Item.ClientId.ToString("D"), nameof(Domain.Entities.Catalog.ItemCategoryMapping), catMap.Id.ToString());
+                    }
+                    else
+                    {
+                        var mapClientId = entry.Context.Set<Domain.Entities.Catalog.Item>().IgnoreQueryFilters().AsNoTracking()
+                            .Where(i => i.Id == catMap.ItemId).Select(i => (Guid?)i.ClientId).FirstOrDefault();
+                        if (mapClientId.HasValue)
+                        {
+                            Register(ConfigurationScopeType.Client, mapClientId.Value.ToString("D"), nameof(Domain.Entities.Catalog.ItemCategoryMapping), catMap.Id.ToString());
+                        }
+                    }
+                    break;
+
+                case Domain.Entities.Catalog.ItemCategory itemCat:
+                    Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(Domain.Entities.Catalog.ItemCategory), itemCat.Id.ToString());
+                    break;
+
                 case CountryProfile countryProfile:
                     RegisterCountryBothStates(entry, nameof(CountryProfile.CountryCode), countryProfile.CountryCode, nameof(CountryProfile), countryProfile.CountryCode);
                     Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(CountryProfile), countryProfile.CountryCode);

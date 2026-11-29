@@ -102,6 +102,14 @@ public class InventoryLedgerAndBalanceTests
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
+            seedContext.Items.Add(new Domain.Entities.Catalog.Item
+            {
+                Id = itemId,
+                ClientId = clientId,
+                Sku = "SKU-RES-01",
+                Description = "Reserve Test Item",
+                Status = ItemStatus.Active
+            });
             seedContext.StockOnHand.Add(new StockOnHand
             {
                 ClientId = clientId,
@@ -151,6 +159,14 @@ public class InventoryLedgerAndBalanceTests
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
+            seedContext.Items.Add(new Domain.Entities.Catalog.Item
+            {
+                Id = itemId,
+                ClientId = clientId,
+                Sku = "SKU-RES-01",
+                Description = "Reserve Test Item",
+                Status = ItemStatus.Active
+            });
             seedContext.StockOnHand.Add(new StockOnHand
             {
                 ClientId = clientId,

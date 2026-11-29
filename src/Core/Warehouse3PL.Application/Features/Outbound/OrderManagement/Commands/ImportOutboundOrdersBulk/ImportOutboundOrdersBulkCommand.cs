@@ -131,10 +131,15 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
             .Select(o => o.ExternalOrderReference!)
             .ToHashSetAsync(cancellationToken);
 
-        // Preload client items and customers for fast ownership + active status validation
+        // Preload client items, active packaging units, and customers for fast ownership + active status validation
         var allClientItems = await _context.Items
             .Where(i => i.ClientId == clientId)
             .ToDictionaryAsync(i => i.Id, cancellationToken);
+
+        var allClientPackagingUnits = await _context.PackagingUnits
+            .AsNoTracking()
+            .Where(p => p.IsActive && p.Item.ClientId == clientId)
+            .ToDictionaryAsync(p => p.Id, p => p.ItemId, cancellationToken);
 
         var allClientCustomers = await _context.Customers
             .IgnoreQueryFilters()
@@ -169,10 +174,31 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
             bool hasSkuError = false;
             foreach (var line in orderCmd.Lines)
             {
-                if (!allClientItems.ContainsKey(line.ItemId))
+                if (!allClientItems.TryGetValue(line.ItemId, out var lineItem))
                 {
                     rowLog.IsSuccess = false;
                     rowLog.ErrorMessage = $"Item '{line.ItemId}' does not exist or does not belong to client '{clientId}'.";
+                    failedCount++;
+                    errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
+                    hasSkuError = true;
+                    break;
+                }
+
+                if (lineItem.IsDeleted || lineItem.Status != ItemStatus.Active)
+                {
+                    rowLog.IsSuccess = false;
+                    rowLog.ErrorMessage = $"Item '{lineItem.Sku}' is '{lineItem.Status}' and cannot be used on a new Outbound Order.";
+                    failedCount++;
+                    errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
+                    hasSkuError = true;
+                    break;
+                }
+
+                if (line.PackagingUnitId.HasValue &&
+                    (!allClientPackagingUnits.TryGetValue(line.PackagingUnitId.Value, out var pkgItemId) || pkgItemId != line.ItemId))
+                {
+                    rowLog.IsSuccess = false;
+                    rowLog.ErrorMessage = $"PackagingUnit '{line.PackagingUnitId.Value}' is inactive or does not belong to item '{lineItem.Sku}'.";
                     failedCount++;
                     errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
                     hasSkuError = true;

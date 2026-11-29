@@ -145,6 +145,10 @@ public class CreatePurchaseOrderCommandHandler : IRequestHandler<CreatePurchaseO
             {
                 throw new ForbiddenException($"Item '{item.Sku}' does not belong to client '{targetClientId}'. Cross-tenant item injection is strictly prohibited.");
             }
+            if (item.IsDeleted || item.Status != ItemStatus.Active)
+            {
+                throw new DomainException($"Item '{item.Sku}' is '{(item.IsDeleted ? "Deleted" : item.Status.ToString())}' and cannot be ordered on a new Purchase Order.", "ITEM_INACTIVE");
+            }
         }
 
         // 6. Build Purchase Order Entity

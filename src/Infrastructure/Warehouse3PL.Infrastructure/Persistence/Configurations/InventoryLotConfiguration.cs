@@ -8,7 +8,11 @@ public class InventoryLotConfiguration : IEntityTypeConfiguration<InventoryLot>
 {
     public void Configure(EntityTypeBuilder<InventoryLot> builder)
     {
-        builder.ToTable("inventory_lots");
+        builder.ToTable("inventory_lots", t =>
+        {
+            t.HasCheckConstraint("ck_inventory_lots_dates",
+                "expiry_date IS NULL OR mfg_date IS NULL OR expiry_date >= mfg_date");
+        });
 
         builder.HasKey(l => l.Id);
         builder.Property(l => l.Id)
@@ -28,6 +32,11 @@ public class InventoryLotConfiguration : IEntityTypeConfiguration<InventoryLot>
             .HasMaxLength(100)
             .IsRequired();
 
+        builder.Property(l => l.NormalizedLotNumber)
+            .HasColumnName("normalized_lot_number")
+            .HasMaxLength(100)
+            .IsRequired();
+
         builder.Property(l => l.ManufactureDate)
             .HasColumnName("mfg_date");
 
@@ -44,6 +53,10 @@ public class InventoryLotConfiguration : IEntityTypeConfiguration<InventoryLot>
             .HasColumnName("qa_notes")
             .HasMaxLength(500);
 
+        builder.Property(l => l.QaUpdatedAt).HasColumnName("qa_updated_at");
+        builder.Property(l => l.QaUpdatedBy).HasColumnName("qa_updated_by");
+        builder.Property(l => l.ConfigRevision).HasColumnName("config_revision").HasDefaultValue(1);
+
         // Auditing
         builder.Property(l => l.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(l => l.CreatedBy).HasColumnName("created_by");
@@ -54,6 +67,7 @@ public class InventoryLotConfiguration : IEntityTypeConfiguration<InventoryLot>
         builder.HasIndex(l => l.ClientId);
         builder.HasIndex(l => l.ItemId);
         builder.HasIndex(l => new { l.ItemId, l.LotNumber }).IsUnique();
+        builder.HasIndex(l => new { l.ItemId, l.NormalizedLotNumber }).IsUnique();
         builder.HasIndex(l => l.ExpirationDate);
 
         // Relationships

@@ -42,6 +42,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryZoneLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryLocationLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryClientLifecycleLocks = new();
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryItemLifecycleLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryClientFacilityAccessLocks = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryScopeEpochLocks = new(StringComparer.Ordinal);
     private bool _isInsideConfigurationOutboxSave;
@@ -88,6 +89,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     {
         EnforceJournalImmutability();
         NormalizeWarehouseMasterEntities();
+        NormalizeCatalogAndInventoryEntities();
         if (_isInsideConfigurationOutboxSave || _isInsideCountryLifecycleReconciliation)
         {
             return base.SaveChanges(acceptAllChangesOnSuccess);
@@ -117,10 +119,60 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         return SaveWithRelationalScopeEpochsSync(pendingScopes, acceptAllChangesOnSuccess);
     }
 
+    private void NormalizeCatalogAndInventoryEntities()
+    {
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.State != EntityState.Added && entry.State != EntityState.Modified)
+            {
+                continue;
+            }
+
+            switch (entry.Entity)
+            {
+                case Domain.Entities.Catalog.Item item:
+                    if (!string.IsNullOrWhiteSpace(item.Sku))
+                        item.NormalizedSku = Domain.Entities.Catalog.Item.NormalizeCode(item.Sku);
+                    break;
+                case Domain.Entities.Catalog.ItemBarcode barcode:
+                    if (!string.IsNullOrWhiteSpace(barcode.BarcodeValue))
+                        barcode.NormalizedBarcodeValue = Domain.Entities.Catalog.ItemBarcode.NormalizeValue(barcode.BarcodeValue);
+                    if (barcode.ClientId == Guid.Empty)
+                    {
+                        var clientId = barcode.Item?.ClientId
+                            ?? Items.Local.FirstOrDefault(i => i.Id == barcode.ItemId)?.ClientId
+                            ?? Items.IgnoreQueryFilters().AsNoTracking().Where(i => i.Id == barcode.ItemId).Select(i => i.ClientId).FirstOrDefault();
+                        if (clientId != Guid.Empty)
+                            barcode.ClientId = clientId;
+                    }
+                    break;
+                case Domain.Entities.Catalog.PackagingUnit pkg:
+                    pkg.NormalizedBarcode = Domain.Entities.Catalog.PackagingUnit.NormalizeBarcodeValue(pkg.Barcode);
+                    break;
+                case Domain.Entities.Catalog.ItemCategory cat:
+                    if (string.IsNullOrWhiteSpace(cat.CategoryCode))
+                        cat.CategoryCode = $"CAT-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+                    cat.NormalizedCategoryCode = Domain.Entities.Catalog.ItemCategory.NormalizeCode(cat.CategoryCode);
+                    if (!string.IsNullOrWhiteSpace(cat.CategoryName))
+                        cat.NormalizedCategoryName = Domain.Entities.Catalog.ItemCategory.NormalizeCode(cat.CategoryName);
+                    break;
+                case Domain.Entities.Inventory.InventoryLot lot:
+                    if (!string.IsNullOrWhiteSpace(lot.LotNumber))
+                        lot.NormalizedLotNumber = Domain.Entities.Inventory.InventoryLot.NormalizeCode(lot.LotNumber);
+                    break;
+                case Domain.Entities.Inventory.InventorySerial serial:
+                    if (!string.IsNullOrWhiteSpace(serial.SerialNumber))
+                        serial.NormalizedSerialNumber = Domain.Entities.Inventory.InventorySerial.NormalizeCode(serial.SerialNumber);
+                    break;
+            }
+        }
+    }
+
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         EnforceJournalImmutability();
         NormalizeWarehouseMasterEntities();
+        NormalizeCatalogAndInventoryEntities();
         if (_isInsideConfigurationOutboxSave || _isInsideCountryLifecycleReconciliation)
         {
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -2911,6 +2963,81 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
             try
             {
                 await AcquireSharedLocksAsync();
+                var result = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return result;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(
+        Guid clientId,
+        Guid itemId,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var clientGate = InMemoryClientLifecycleLocks.GetOrAdd(clientId, _ => new SemaphoreSlim(1, 1));
+            var itemGate = InMemoryItemLifecycleLocks.GetOrAdd(itemId, _ => new SemaphoreSlim(1, 1));
+            await clientGate.WaitAsync(cancellationToken);
+            try
+            {
+                await itemGate.WaitAsync(cancellationToken);
+                try
+                {
+                    return await action();
+                }
+                finally
+                {
+                    itemGate.Release();
+                }
+            }
+            finally
+            {
+                clientGate.Release();
+            }
+        }
+
+        async Task AcquireItemLocksAsync()
+        {
+            if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var clientLockKey = $"CLIENT_LIFECYCLE:{clientId:N}";
+                var itemLockKey = $"ITEM_LIFECYCLE:{itemId:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock_shared(hashtextextended({clientLockKey}, 0::bigint))",
+                    cancellationToken);
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({itemLockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+        }
+
+        if (HasActiveTransaction)
+        {
+            await AcquireItemLocksAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt)
+            {
+                ClearChangeTracker();
+            }
+            firstAttempt = false;
+
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireItemLocksAsync();
                 var result = await action();
                 await CommitTransactionAsync(cancellationToken);
                 return result;

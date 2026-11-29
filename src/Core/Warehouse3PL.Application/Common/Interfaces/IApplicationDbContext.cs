@@ -282,6 +282,11 @@ public interface IApplicationDbContext
         IReadOnlyCollection<Guid> facilityIds,
         Func<Task<TResult>> action,
         CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(
+        Guid clientId,
+        Guid itemId,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
     bool IsRelationalDatabase { get; }
     bool HasActiveTransaction { get; }
     void ClearChangeTracker();

@@ -392,6 +392,7 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
                                 ClientId = clientId,
                                 ItemId = line.ItemId,
                                 LotNumber = normalizedLot,
+                                NormalizedLotNumber = normalizedLot,
                                 ManufactureDate = line.ManufactureDate,
                                 ExpirationDate = line.ExpirationDate,
                                 QaStatus = qaStatus,

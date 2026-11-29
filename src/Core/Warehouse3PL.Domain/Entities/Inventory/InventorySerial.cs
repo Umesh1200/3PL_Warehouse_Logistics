@@ -16,7 +16,11 @@ public class InventorySerial : AuditableEntity<Guid>, ITenantEntity
     public Guid LocationId { get; set; }
     public Guid? LotId { get; set; }
     public string SerialNumber { get; set; } = string.Empty;
+    public string NormalizedSerialNumber { get; set; } = string.Empty;
     public SerialStatus Status { get; set; } = SerialStatus.InStock;
+    public int ConfigRevision { get; set; } = 1;
+
+    public static string NormalizeCode(string code) => code.Trim().ToUpperInvariant();
 
     // Navigations
     public Client Client { get; set; } = null!;

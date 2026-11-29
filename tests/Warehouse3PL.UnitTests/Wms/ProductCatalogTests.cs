@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Features.Items.Commands.CreateItem;
 using Warehouse3PL.Application.Features.Items.Queries.GetItems;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.UnitTests.Common;
 using Xunit;
 using ValidationException = Warehouse3PL.Domain.Exceptions.ValidationException;
@@ -12,6 +14,26 @@ namespace Warehouse3PL.UnitTests.Wms;
 
 public class ProductCatalogTests
 {
+    private static async Task SeedSuperAdminAsync(ApplicationDbContext db, TestCurrentUserContext user)
+    {
+        var role = new Role { RoleName = SystemRoles.SuperAdmin };
+        db.Roles.Add(role);
+        await db.SaveChangesAsync();
+        var u = new User
+        {
+            Id = user.UserId!.Value,
+            Email = $"admin-{user.UserId:N}@catalog.test",
+            PasswordHash = "hash",
+            FirstName = "Super",
+            LastName = "Admin",
+            UserType = UserType.Staff,
+            Status = UserStatus.Active
+        };
+        db.Users.Add(u);
+        db.UserRoles.Add(new UserRole { User = u, Role = role });
+        await db.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task CreateItem_SameSkuAcrossDifferentTenants_ShouldSucceed()
     {
@@ -21,13 +43,14 @@ public class ProductCatalogTests
         var clientB = Guid.NewGuid();
 
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin], PermissionsList = Permissions.GetAllPermissions().ToList() };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, currentUser);
             seedContext.Clients.AddRange(
-                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CL-A" },
-                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CL-B" }
+                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CL-A", Status = ClientStatus.Active },
+                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CL-B", Status = ClientStatus.Active }
             );
             await seedContext.SaveChangesAsync();
         }
@@ -77,11 +100,12 @@ public class ProductCatalogTests
         var clientA = Guid.NewGuid();
 
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin], PermissionsList = Permissions.GetAllPermissions().ToList() };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
-            seedContext.Clients.Add(new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CL-A" });
+            await SeedSuperAdminAsync(seedContext, currentUser);
+            seedContext.Clients.Add(new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CL-A", Status = ClientStatus.Active });
             await seedContext.SaveChangesAsync();
         }
 
@@ -123,11 +147,12 @@ public class ProductCatalogTests
         var clientId = Guid.NewGuid();
 
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin], PermissionsList = Permissions.GetAllPermissions().ToList() };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
-            seedContext.Clients.Add(new Client { Id = clientId, CompanyName = "Client A", AccountCode = "CL-A" });
+            await SeedSuperAdminAsync(seedContext, currentUser);
+            seedContext.Clients.Add(new Client { Id = clientId, CompanyName = "Client A", AccountCode = "CL-A", Status = ClientStatus.Active });
             await seedContext.SaveChangesAsync();
         }
 

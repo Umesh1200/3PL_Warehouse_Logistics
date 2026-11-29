@@ -62,6 +62,7 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
             // 1. Fetch Source Stock Balance
             var sourceStock = await _context.StockOnHand
                 .Include(s => s.Item)
+                .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s =>
                     s.ClientId == request.ClientId &&
                     s.FacilityId == request.FacilityId &&
@@ -74,6 +75,13 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
                 var available = sourceStock?.QtyAvailable ?? 0m;
                 throw new ValidationException(nameof(request.Quantity),
                     $"Insufficient available stock at source location. Requested: {request.Quantity}, Available: {available}.");
+            }
+
+            if (sourceStock.Lot != null && sourceStock.Lot.QaStatus != LotQaStatus.Released)
+            {
+                throw new DomainException(
+                    $"Lot '{sourceStock.Lot.LotNumber}' is in QA status '{sourceStock.Lot.QaStatus}' and cannot be transferred as available stock.",
+                    "LOT_QA_NOT_RELEASED");
             }
 
             // 2. Acquire canonical FacilityLifecycle(SH) -> ZoneLifecycle(SH) -> LocationLifecycle(EX) -> StockOnHand locks (MDM21-R04 & F03-A/C)

@@ -293,6 +293,10 @@ public class PackingExecutionService : IPackingExecutionService
                     .ThenInclude(o => o.Lines)
                         .ThenInclude(l => l.Item)
                             .ThenInclude(i => i.Barcodes)
+                .Include(s => s.OutboundOrder)
+                    .ThenInclude(o => o.Lines)
+                        .ThenInclude(l => l.Item)
+                            .ThenInclude(i => i.PackagingUnits)
                 .FirstOrDefaultAsync(s => s.Id == request.PackingSessionId && !s.IsDeleted, cancellationToken);
 
             if (session == null)
@@ -458,7 +462,8 @@ public class PackingExecutionService : IPackingExecutionService
             var matchingLine = order.Lines.FirstOrDefault(l =>
                 !l.IsDeleted &&
                 (string.Equals(l.Item.Sku, scannedBarcode, StringComparison.OrdinalIgnoreCase) ||
-                 l.Item.Barcodes.Any(b => string.Equals(b.BarcodeValue, scannedBarcode, StringComparison.OrdinalIgnoreCase))));
+                 l.Item.Barcodes.Any(b => b.IsActive && string.Equals(b.BarcodeValue, scannedBarcode, StringComparison.OrdinalIgnoreCase)) ||
+                 l.Item.PackagingUnits.Any(p => p.IsActive && !string.IsNullOrWhiteSpace(p.Barcode) && string.Equals(p.Barcode, scannedBarcode, StringComparison.OrdinalIgnoreCase))));
 
             if (matchingLine == null)
             {

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Warehouse3PL.Domain.Entities.Catalog;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Infrastructure.Persistence.Configurations;
 
@@ -8,7 +9,14 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
 {
     public void Configure(EntityTypeBuilder<Item> builder)
     {
-        builder.ToTable("items");
+        builder.ToTable("items", t =>
+        {
+            t.HasCheckConstraint("ck_items_nonneg_metrics",
+                "unit_price >= 0 AND weight_kg >= 0 AND length_cm >= 0 AND width_cm >= 0 AND height_cm >= 0 AND volume_cm3 >= 0");
+            t.HasCheckConstraint("ck_items_stackability", "stackability_factor >= 1");
+            t.HasCheckConstraint("ck_items_shelf_life",
+                "shelf_life_days >= 0 AND min_receiving_shelf_life_days >= 0 AND min_shipping_shelf_life_days >= 0");
+        });
 
         builder.HasKey(i => i.Id);
         builder.Property(i => i.Id)
@@ -19,12 +27,21 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
             .HasColumnName("client_id")
             .IsRequired();
 
-        // Enforce tenant-aware SKU uniqueness
+        // Enforce tenant-aware SKU uniqueness (case-insensitive via normalized_sku) & composite tenant key
         builder.HasIndex(i => new { i.ClientId, i.Sku })
+            .IsUnique();
+        builder.HasIndex(i => new { i.ClientId, i.NormalizedSku })
+            .IsUnique();
+        builder.HasIndex(i => new { i.ClientId, i.Id })
             .IsUnique();
 
         builder.Property(i => i.Sku)
             .HasColumnName("sku")
+            .HasMaxLength(100)
+            .IsRequired();
+
+        builder.Property(i => i.NormalizedSku)
+            .HasColumnName("normalized_sku")
             .HasMaxLength(100)
             .IsRequired();
 
@@ -40,6 +57,26 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
         builder.Property(i => i.UnitPrice)
             .HasColumnName("unit_price")
             .HasPrecision(14, 4);
+
+        builder.Property(i => i.UnitPriceCurrencyCode)
+            .HasColumnName("unit_price_currency_code")
+            .HasMaxLength(3)
+            .HasDefaultValue("USD")
+            .IsRequired();
+
+        builder.Property(i => i.BaseUomCode)
+            .HasColumnName("base_uom_code")
+            .HasMaxLength(16)
+            .HasDefaultValue("EA")
+            .IsRequired();
+
+        builder.Property(i => i.CountryOfOrigin)
+            .HasColumnName("country_of_origin")
+            .HasMaxLength(2);
+
+        builder.Property(i => i.HsTariffCode)
+            .HasColumnName("hs_tariff_code")
+            .HasMaxLength(20);
 
         builder.Property(i => i.WeightKg)
             .HasColumnName("weight_kg")
@@ -77,9 +114,20 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
             .HasColumnName("hazard_class")
             .HasMaxLength(50);
 
+        builder.Property(i => i.HazardClassification)
+            .HasColumnName("hazard_classification")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(HazardClassification.None)
+            .IsRequired();
+
         builder.Property(i => i.StackabilityFactor)
             .HasColumnName("stackability_factor")
             .HasDefaultValue(3);
+
+        builder.Property(i => i.AllowPlanarRotation)
+            .HasColumnName("allow_planar_rotation")
+            .HasDefaultValue(true);
 
         builder.Property(i => i.IsLotTracked)
             .HasColumnName("is_lot_tracked")
@@ -97,11 +145,23 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
             .HasColumnName("shelf_life_days")
             .HasDefaultValue(0);
 
+        builder.Property(i => i.MinReceivingShelfLifeDays)
+            .HasColumnName("min_receiving_shelf_life_days")
+            .HasDefaultValue(0);
+
+        builder.Property(i => i.MinShippingShelfLifeDays)
+            .HasColumnName("min_shipping_shelf_life_days")
+            .HasDefaultValue(0);
+
         builder.Property(i => i.Status)
             .HasColumnName("status")
             .HasConversion<string>()
             .HasMaxLength(30)
             .IsRequired();
+
+        builder.Property(i => i.ConfigRevision)
+            .HasColumnName("config_revision")
+            .HasDefaultValue(1);
 
         // Soft delete & auditing
         builder.Property(i => i.IsDeleted).HasColumnName("is_deleted").HasDefaultValue(false);
@@ -122,6 +182,10 @@ public class ItemConfiguration : IEntityTypeConfiguration<Item>
             .WithMany()
             .HasForeignKey(i => i.ClientId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.Ignore(i => i.BaseUomDefinition);
+        builder.Ignore(i => i.UnitPriceCurrency);
+        builder.Ignore(i => i.OriginCountryProfile);
     }
 }
 

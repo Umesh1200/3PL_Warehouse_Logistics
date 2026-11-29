@@ -41,6 +41,8 @@ public class PickExecutionService : IPickExecutionService
                 .Include(t => t.SourceLocation)
                 .Include(t => t.Item)
                     .ThenInclude(i => i.Barcodes)
+                .Include(t => t.Item)
+                    .ThenInclude(i => i.PackagingUnits)
                 .Include(t => t.Lot)
                 .Include(t => t.InventoryAllocation)
                 .Include(t => t.PickWave)
@@ -122,6 +124,8 @@ public class PickExecutionService : IPickExecutionService
                 .Include(t => t.SourceLocation)
                 .Include(t => t.Item)
                     .ThenInclude(i => i.Barcodes)
+                .Include(t => t.Item)
+                    .ThenInclude(i => i.PackagingUnits)
                 .Include(t => t.Lot)
                 .Include(t => t.InventoryAllocation)
                 .Include(t => t.PickWave)
@@ -388,12 +392,26 @@ public class PickExecutionService : IPickExecutionService
 
         var itemBarcode = request.ScannedItemBarcode.Trim();
         var itemMatch = string.Equals(itemBarcode, task.Item.Sku, StringComparison.OrdinalIgnoreCase) ||
-                        task.Item.Barcodes.Any(b => string.Equals(b.BarcodeValue, itemBarcode, StringComparison.OrdinalIgnoreCase));
+                        task.Item.Barcodes.Any(b => b.IsActive && string.Equals(b.BarcodeValue, itemBarcode, StringComparison.OrdinalIgnoreCase)) ||
+                        task.Item.PackagingUnits.Any(p => p.IsActive && !string.IsNullOrWhiteSpace(p.Barcode) && string.Equals(p.Barcode, itemBarcode, StringComparison.OrdinalIgnoreCase));
 
         if (!itemMatch)
         {
             throw new ValidationException(nameof(request.ScannedItemBarcode),
                 $"Scanned item barcode '{itemBarcode}' does not match expected SKU '{task.Item.Sku}'.");
+        }
+
+        // Re-verify Lot QA status & expiry at pick execution time
+        if (task.Lot != null)
+        {
+            if (task.Lot.QaStatus != LotQaStatus.Released)
+            {
+                throw new DomainException($"Lot '{task.Lot.LotNumber}' is in QA status '{task.Lot.QaStatus}' and cannot be picked.", "LOT_QA_HOLD");
+            }
+            if (task.Lot.IsExpired)
+            {
+                throw new DomainException($"Lot '{task.Lot.LotNumber}' is expired and cannot be picked.", "LOT_EXPIRED");
+            }
         }
 
         // Scan Validation — Lot

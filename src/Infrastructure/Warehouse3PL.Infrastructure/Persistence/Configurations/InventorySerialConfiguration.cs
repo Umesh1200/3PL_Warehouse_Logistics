@@ -35,11 +35,18 @@ public class InventorySerialConfiguration : IEntityTypeConfiguration<InventorySe
             .HasMaxLength(100)
             .IsRequired();
 
+        builder.Property(s => s.NormalizedSerialNumber)
+            .HasColumnName("normalized_serial_number")
+            .HasMaxLength(100)
+            .IsRequired();
+
         builder.Property(s => s.Status)
             .HasColumnName("status")
             .HasConversion<string>()
             .HasMaxLength(30)
             .IsRequired();
+
+        builder.Property(s => s.ConfigRevision).HasColumnName("config_revision").HasDefaultValue(1);
 
         // Auditing
         builder.Property(s => s.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -52,6 +59,7 @@ public class InventorySerialConfiguration : IEntityTypeConfiguration<InventorySe
         builder.HasIndex(s => s.ItemId);
         builder.HasIndex(s => s.LocationId);
         builder.HasIndex(s => new { s.ItemId, s.SerialNumber }).IsUnique();
+        builder.HasIndex(s => new { s.ItemId, s.NormalizedSerialNumber }).IsUnique();
 
         // Relationships
         builder.HasOne(s => s.Client)

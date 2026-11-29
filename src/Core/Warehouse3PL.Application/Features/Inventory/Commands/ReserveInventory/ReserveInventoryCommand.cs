@@ -55,9 +55,20 @@ public class ReserveInventoryCommandHandler : IRequestHandler<ReserveInventoryCo
         await _operationalAuth.ValidateClientFacilityAccessAsync(
             request.ClientId, request.FacilityId, cancellationToken);
 
-        return await _context.ExecuteInTransactionAsync(async () =>
+        return await _context.ExecuteWithItemLifecycleLockAsync(request.ClientId, request.ItemId, async () =>
         {
+            var item = await _context.Items
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(i => i.Id == request.ItemId && i.ClientId == request.ClientId && !i.IsDeleted, cancellationToken);
+
+            if (item == null || item.Status != ItemStatus.Active)
+            {
+                throw new DomainException($"Item '{request.ItemId}' is inactive or deleted and cannot be reserved.", "ITEM_INACTIVE");
+            }
+
             var stock = await _context.StockOnHand
+                .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s =>
                     s.ClientId == request.ClientId &&
                     s.FacilityId == request.FacilityId &&
@@ -70,6 +81,18 @@ public class ReserveInventoryCommandHandler : IRequestHandler<ReserveInventoryCo
                 var available = stock?.QtyAvailable ?? 0m;
                 throw new ValidationException(nameof(request.Quantity),
                     $"Cannot reserve inventory. Available: {available}, Requested: {request.Quantity}.");
+            }
+
+            if (stock.Lot != null)
+            {
+                if (stock.Lot.QaStatus != LotQaStatus.Released)
+                {
+                    throw new DomainException($"Lot '{stock.Lot.LotNumber}' is in QA status '{stock.Lot.QaStatus}' and cannot be reserved.", "LOT_QA_HOLD");
+                }
+                if (stock.Lot.IsExpired)
+                {
+                    throw new DomainException($"Lot '{stock.Lot.LotNumber}' is expired and cannot be reserved.", "LOT_EXPIRED");
+                }
             }
 
             // State transition

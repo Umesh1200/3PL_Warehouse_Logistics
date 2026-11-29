@@ -174,9 +174,30 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
 
         foreach (var requestedId in requestedItemIds)
         {
-            if (!clientItems.ContainsKey(requestedId))
+            if (!clientItems.TryGetValue(requestedId, out var item))
             {
                 throw new ValidationException(nameof(request.Lines), $"Item with ID '{requestedId}' does not belong to client '{clientId}'. Cross-tenant item injection rejected.");
+            }
+            if (item.IsDeleted || item.Status != ItemStatus.Active)
+            {
+                throw new DomainException($"Item '{item.Sku}' is '{item.Status}' and cannot be used on a new Outbound Order.", "ITEM_INACTIVE");
+            }
+        }
+
+        var requestedPkgIds = request.Lines.Where(l => l.PackagingUnitId.HasValue).Select(l => l.PackagingUnitId!.Value).Distinct().ToList();
+        if (requestedPkgIds.Count > 0)
+        {
+            var pkgMap = await _context.PackagingUnits
+                .AsNoTracking()
+                .Where(p => requestedPkgIds.Contains(p.Id) && p.IsActive)
+                .ToDictionaryAsync(p => p.Id, cancellationToken);
+
+            foreach (var lineReq in request.Lines.Where(l => l.PackagingUnitId.HasValue))
+            {
+                if (!pkgMap.TryGetValue(lineReq.PackagingUnitId!.Value, out var pkg) || pkg.ItemId != lineReq.ItemId)
+                {
+                    throw new ValidationException(nameof(request.Lines), $"PackagingUnit '{lineReq.PackagingUnitId.Value}' is inactive or does not belong to item '{lineReq.ItemId}'.");
+                }
             }
         }
 

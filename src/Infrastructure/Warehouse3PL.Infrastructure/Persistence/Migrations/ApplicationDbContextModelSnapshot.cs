@@ -7427,12 +7427,33 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("abc_velocity");
 
                     b.Property<bool>("AllowPlanarRotation")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
+                        .HasDefaultValue(true)
                         .HasColumnName("allow_planar_rotation");
+
+                    b.Property<string>("BaseUomCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("EA")
+                        .HasColumnName("base_uom_code");
 
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
+
+                    b.Property<string>("CountryOfOrigin")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_of_origin");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -7461,10 +7482,23 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("hazard_class");
 
+                    b.Property<string>("HazardClassification")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("None")
+                        .HasColumnName("hazard_classification");
+
                     b.Property<decimal>("HeightCm")
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("height_cm");
+
+                    b.Property<string>("HsTariffCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("hs_tariff_code");
 
                     b.Property<bool>("IsDeleted")
                         .ValueGeneratedOnAdd()
@@ -7488,6 +7522,24 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("length_cm");
+
+                    b.Property<int>("MinReceivingShelfLifeDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("min_receiving_shelf_life_days");
+
+                    b.Property<int>("MinShippingShelfLifeDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("min_shipping_shelf_life_days");
+
+                    b.Property<string>("NormalizedSku")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("normalized_sku");
 
                     b.Property<bool>("RequiresExpiryDate")
                         .ValueGeneratedOnAdd()
@@ -7535,6 +7587,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(14,4)")
                         .HasColumnName("unit_price");
 
+                    b.Property<string>("UnitPriceCurrencyCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasDefaultValue("USD")
+                        .HasColumnName("unit_price_currency_code");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -7561,6 +7621,9 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_items");
 
+                    b.HasAlternateKey("ClientId", "Id")
+                        .HasName("ak_items_client_id_id");
+
                     b.HasIndex("AbcVelocity")
                         .HasDatabaseName("ix_items_abc_velocity");
 
@@ -7570,11 +7633,26 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_items_status");
 
+                    b.HasIndex("ClientId", "Id")
+                        .IsUnique()
+                        .HasDatabaseName("ix_items_client_id_item_id");
+
+                    b.HasIndex("ClientId", "NormalizedSku")
+                        .IsUnique()
+                        .HasDatabaseName("ix_items_client_id_normalized_sku");
+
                     b.HasIndex("ClientId", "Sku")
                         .IsUnique()
                         .HasDatabaseName("ix_items_client_id_sku");
 
-                    b.ToTable("items", (string)null);
+                    b.ToTable("items", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_items_nonneg_metrics", "unit_price >= 0 AND weight_kg >= 0 AND length_cm >= 0 AND width_cm >= 0 AND height_cm >= 0 AND volume_cm3 >= 0");
+
+                            t.HasCheckConstraint("ck_items_shelf_life", "shelf_life_days >= 0 AND min_receiving_shelf_life_days >= 0 AND min_shipping_shelf_life_days >= 0");
+
+                            t.HasCheckConstraint("ck_items_stackability", "stackability_factor >= 1");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.ItemBarcode", b =>
@@ -7589,6 +7667,24 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("barcode_value");
 
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
                     b.Property<bool>("IsPrimary")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -7599,11 +7695,29 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("item_id");
 
+                    b.Property<string>("NormalizedBarcodeValue")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("normalized_barcode_value");
+
+                    b.Property<Guid?>("PackagingUnitId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("packaging_unit_id");
+
                     b.Property<string>("Symbology")
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("barcode_symbology");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
 
                     b.HasKey("Id")
                         .HasName("pk_item_barcodes");
@@ -7612,7 +7726,20 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_item_barcodes_barcode_value");
 
                     b.HasIndex("ItemId")
-                        .HasDatabaseName("ix_item_barcodes_item_id");
+                        .IsUnique()
+                        .HasDatabaseName("ix_item_barcodes_item_id_primary")
+                        .HasFilter("is_primary = TRUE AND is_active = TRUE");
+
+                    b.HasIndex("PackagingUnitId")
+                        .HasDatabaseName("ix_item_barcodes_packaging_unit_id");
+
+                    b.HasIndex("ClientId", "ItemId")
+                        .HasDatabaseName("ix_item_barcodes_client_id_item_id");
+
+                    b.HasIndex("ClientId", "NormalizedBarcodeValue")
+                        .IsUnique()
+                        .HasDatabaseName("ix_item_barcodes_client_id_normalized_barcode_value")
+                        .HasFilter("is_active = TRUE");
 
                     b.ToTable("item_barcodes", (string)null);
                 });
@@ -7626,11 +7753,54 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("CategoryCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("category_code");
+
                     b.Property<string>("CategoryName")
                         .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)")
                         .HasColumnName("category_name");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("NormalizedCategoryCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("normalized_category_code");
+
+                    b.Property<string>("NormalizedCategoryName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("normalized_category_name");
 
                     b.Property<int?>("ParentCategoryId")
                         .HasColumnType("integer")
@@ -7647,11 +7817,26 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("tax_code");
 
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
                     b.HasKey("Id")
                         .HasName("pk_item_categories");
 
-                    b.HasIndex("ParentCategoryId")
-                        .HasDatabaseName("ix_item_categories_parent_category_id");
+                    b.HasIndex("NormalizedCategoryCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_item_categories_normalized_category_code");
+
+                    b.HasIndex("ParentCategoryId", "NormalizedCategoryName")
+                        .IsUnique()
+                        .HasDatabaseName("ix_item_categories_parent_category_id_normalized_category_name");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ParentCategoryId", "NormalizedCategoryName"), false);
 
                     b.ToTable("item_categories", (string)null);
                 });
@@ -7701,15 +7886,35 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("barcode");
 
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
+
                     b.Property<decimal>("ConversionQty")
                         .HasPrecision(12, 4)
                         .HasColumnType("numeric(12,4)")
                         .HasColumnName("conversion_qty");
 
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
                     b.Property<decimal>("HeightCm")
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("height_cm");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
 
                     b.Property<Guid>("ItemId")
                         .HasColumnType("uuid")
@@ -7719,6 +7924,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("length_cm");
+
+                    b.Property<string>("NormalizedBarcode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("normalized_barcode");
 
                     b.Property<string>("UnitLevel")
                         .IsRequired()
@@ -7731,6 +7941,22 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("unit_name");
+
+                    b.Property<string>("UomCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("EA")
+                        .HasColumnName("uom_code");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
 
                     b.Property<decimal>("VolumeCm3")
                         .HasPrecision(14, 2)
@@ -7756,7 +7982,22 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("ItemId")
                         .HasDatabaseName("ix_packaging_units_item_id");
 
-                    b.ToTable("packaging_units", (string)null);
+                    b.HasIndex("ItemId", "NormalizedBarcode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_packaging_units_item_id_normalized_barcode")
+                        .HasFilter("normalized_barcode IS NOT NULL AND is_active = TRUE");
+
+                    b.HasIndex("ItemId", "UnitLevel")
+                        .IsUnique()
+                        .HasDatabaseName("ix_packaging_units_item_id_unit_level")
+                        .HasFilter("is_active = TRUE");
+
+                    b.ToTable("packaging_units", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_packaging_units_conversion_qty", "conversion_qty > 0");
+
+                            t.HasCheckConstraint("ck_packaging_units_nonneg_dims", "weight_kg >= 0 AND length_cm >= 0 AND width_cm >= 0 AND height_cm >= 0 AND volume_cm3 >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.CrossDock.CrossDockAllocation", b =>
@@ -11211,6 +11452,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
 
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -11237,6 +11484,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("mfg_date");
 
+                    b.Property<string>("NormalizedLotNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("normalized_lot_number");
+
                     b.Property<string>("QaNotes")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)")
@@ -11247,6 +11500,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("qa_status");
+
+                    b.Property<DateTime?>("QaUpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("qa_updated_at");
+
+                    b.Property<Guid?>("QaUpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("qa_updated_by");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -11272,7 +11533,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_inventory_lots_item_id_lot_number");
 
-                    b.ToTable("inventory_lots", (string)null);
+                    b.HasIndex("ItemId", "NormalizedLotNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_inventory_lots_item_id_normalized_lot_number");
+
+                    b.ToTable("inventory_lots", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_inventory_lots_dates", "expiry_date IS NULL OR mfg_date IS NULL OR expiry_date >= mfg_date");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Inventory.InventorySerial", b =>
@@ -11284,6 +11552,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -11304,6 +11578,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("LotId")
                         .HasColumnType("uuid")
                         .HasColumnName("lot_id");
+
+                    b.Property<string>("NormalizedSerialNumber")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("normalized_serial_number");
 
                     b.Property<string>("SerialNumber")
                         .IsRequired()
@@ -11339,6 +11619,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("LotId")
                         .HasDatabaseName("ix_inventory_serials_lot_id");
+
+                    b.HasIndex("ItemId", "NormalizedSerialNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_inventory_serials_item_id_normalized_serial_number");
 
                     b.HasIndex("ItemId", "SerialNumber")
                         .IsUnique()
@@ -19541,14 +19825,23 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.ItemBarcode", b =>
                 {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Catalog.PackagingUnit", "PackagingUnit")
+                        .WithMany()
+                        .HasForeignKey("PackagingUnitId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_item_barcodes_packaging_units_packaging_unit_id");
+
                     b.HasOne("Warehouse3PL.Domain.Entities.Catalog.Item", "Item")
                         .WithMany("Barcodes")
-                        .HasForeignKey("ItemId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasForeignKey("ClientId", "ItemId")
+                        .HasPrincipalKey("ClientId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_item_barcodes_items_item_id");
+                        .HasConstraintName("fk_item_barcodes_items_client_id_item_id");
 
                     b.Navigation("Item");
+
+                    b.Navigation("PackagingUnit");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.ItemCategory", b =>

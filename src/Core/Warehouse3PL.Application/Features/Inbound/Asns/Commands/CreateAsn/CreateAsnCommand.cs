@@ -160,6 +160,21 @@ public class CreateAsnCommandHandler : IRequestHandler<CreateAsnCommand, Advance
             {
                 throw new ForbiddenException($"Item '{item.Sku}' does not belong to client '{targetClientId}'. Cross-tenant item injection is strictly prohibited.");
             }
+            if (item.IsDeleted || item.Status != ItemStatus.Active)
+            {
+                throw new DomainException($"Item '{item.Sku}' is '{(item.IsDeleted ? "Deleted" : item.Status.ToString())}' and cannot be used on a new ASN.", "ITEM_INACTIVE");
+            }
+
+            if (lineReq.PackagingUnitId.HasValue)
+            {
+                var pkgValid = await _context.PackagingUnits
+                    .AsNoTracking()
+                    .AnyAsync(p => p.Id == lineReq.PackagingUnitId.Value && p.ItemId == lineReq.ItemId && p.IsActive, cancellationToken);
+                if (!pkgValid)
+                {
+                    throw new ValidationException(nameof(lineReq.PackagingUnitId), $"PackagingUnitId '{lineReq.PackagingUnitId.Value}' does not belong to item '{item.Sku}' or is inactive.");
+                }
+            }
 
             // Line integrity against PO line if linked
             if (lineReq.PurchaseOrderLineId.HasValue)

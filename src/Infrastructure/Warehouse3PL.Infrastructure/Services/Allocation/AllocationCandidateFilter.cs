@@ -77,7 +77,21 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                 $"Location '{stock.Location.LocationCode}' type '{stock.Location.LocationType}' is excluded from standard outbound allocation.");
         }
 
-        // 6. Valid Inventory Quality Status (QA inspection clearance)
+        // 6. Valid Item Status & Inventory Quality Status (QA inspection clearance)
+        if (stock.Item != null && (stock.Item.IsDeleted || stock.Item.Status != ItemStatus.Active))
+        {
+            return CandidateEligibilityResult.Ineligible(
+                ShortageReason.InsufficientStock,
+                $"Item '{stock.Item.Sku}' is '{stock.Item.Status}' and ineligible for new allocations.");
+        }
+
+        if (stock.Item != null && stock.Item.IsLotTracked && stock.Lot == null)
+        {
+            return CandidateEligibilityResult.Ineligible(
+                ShortageReason.NoValidLotsAvailable,
+                $"Item '{stock.Item.Sku}' is lot-tracked; unlotted stock is ineligible.");
+        }
+
         if (stock.Lot != null && stock.Lot.QaStatus != LotQaStatus.Released)
         {
             return CandidateEligibilityResult.Ineligible(
@@ -124,6 +138,17 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                     return CandidateEligibilityResult.Ineligible(
                         ShortageReason.ExpiredLotsOnly,
                         $"Lot '{stock.Lot.LotNumber}' expires on {expDate:yyyy-MM-dd}, violating minimum policy horizon of {request.Policy.MinDaysBeforeExpiry} days.");
+                }
+            }
+
+            if (stock.Item != null && stock.Item.MinShippingShelfLifeDays > 0)
+            {
+                var itemMinDate = now.AddDays(stock.Item.MinShippingShelfLifeDays);
+                if (expDate < itemMinDate)
+                {
+                    return CandidateEligibilityResult.Ineligible(
+                        ShortageReason.ExpiredLotsOnly,
+                        $"Lot '{stock.Lot.LotNumber}' expires on {expDate:yyyy-MM-dd}, violating item MinShippingShelfLifeDays of {stock.Item.MinShippingShelfLifeDays} days.");
                 }
             }
         }

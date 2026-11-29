@@ -101,6 +101,30 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
                 $"Item '{item.Sku}' does not belong to the client associated with this receiving session.");
         }
 
+        if (item.IsDeleted || item.Status != ItemStatus.Active)
+        {
+            throw new DomainException($"Item '{item.Sku}' is '{(item.IsDeleted ? "Deleted" : item.Status.ToString())}' and cannot be received.", "ITEM_INACTIVE");
+        }
+
+        if (item.IsLotTracked && string.IsNullOrWhiteSpace(request.LotNumber))
+        {
+            throw new ValidationException(nameof(request.LotNumber), $"Item '{item.Sku}' is lot-tracked and requires a LotNumber.");
+        }
+
+        if (item.RequiresExpiryDate && !request.ExpirationDate.HasValue)
+        {
+            throw new ValidationException(nameof(request.ExpirationDate), $"Item '{item.Sku}' requires an ExpirationDate.");
+        }
+
+        if (item.MinReceivingShelfLifeDays > 0 &&
+            request.ExpirationDate.HasValue &&
+            request.ExpirationDate.Value < DateTime.UtcNow.AddDays(item.MinReceivingShelfLifeDays))
+        {
+            throw new ValidationException(
+                nameof(request.ExpirationDate),
+                $"Item '{item.Sku}' requires at least {item.MinReceivingShelfLifeDays} days of remaining shelf life at receiving.");
+        }
+
         decimal expectedQty = 0m;
         PurchaseOrderLine? poLine = null;
         AsnLineItem? asnLine = null;
