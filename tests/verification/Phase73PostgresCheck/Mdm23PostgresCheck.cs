@@ -184,8 +184,8 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
             // PG-57: Concurrent CreateItemCommandHandler duplicate SKU barrier (only 1 succeeds)
             using (var barrier = new Barrier(2))
             {
-                var t1 = RunCreateItemRaceAsync(targetConn, adminUser, clientId, "RACE-SKU-57", barrier);
-                var t2 = RunCreateItemRaceAsync(targetConn, adminUser, clientId, "race-sku-57", barrier);
+                var t1 = Task.Run(() => RunCreateItemRaceAsync(targetConn, adminUser, clientId, "RACE-SKU-57", barrier));
+                var t2 = Task.Run(() => RunCreateItemRaceAsync(targetConn, adminUser, clientId, "race-sku-57", barrier));
                 var results = await Task.WhenAll(t1, t2);
                 if (results.Count(r => r) != 1)
                     throw new Exception($"PG-57 failed: expected exactly 1 CreateItem success under race, got {results.Count(r => r)}.");
