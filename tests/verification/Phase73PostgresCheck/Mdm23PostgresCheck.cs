@@ -75,8 +75,8 @@ VALUES (@fid, 'FAC-M23', 'MDM23 PG Hub', 'UTC', 'US', 2, TRUE, FALSE, NOW());
 INSERT INTO clients (client_id, company_name, account_code, normalized_account_code, status, sla_tier, currency, is_deleted, config_revision, created_at)
 VALUES (@cid, 'MDM23 PG Client', 'M23-PG-1', 'M23-PG-1', 'Active', 'Standard', 'USD', FALSE, 1, NOW());
 
-INSERT INTO client_facility_access (access_id, client_id, facility_id, status, primary_operating_facility, effective_date, config_revision, created_at)
-VALUES (gen_random_uuid(), @cid, @fid, 'Active', TRUE, NOW(), 1, NOW());
+INSERT INTO client_facility_access (client_id, facility_id, status, primary_operating_facility, effective_date, config_revision, created_at)
+VALUES (@cid, @fid, 'Active', TRUE, NOW(), 1, NOW());
 
 INSERT INTO items (item_id, client_id, sku, description, unit_price, weight_kg, length_cm, width_cm, height_cm, volume_cm3, abc_velocity, storage_temp_class, stackability_factor, allow_planar_rotation, is_lot_tracked, is_serialized, requires_expiry_date, shelf_life_days, status, is_deleted, created_at)
 VALUES
