@@ -534,6 +534,19 @@ public static class WarehouseInventoryDependencyGuard
                 $"Cannot deactivate zone '{zoneCode}' while active inventory allocations reference its locations.",
                 "ZONE_DEACTIVATION_BLOCKED_ALLOCATION");
         }
+
+        var hasActivePreferences = await db.ClientOperationalPreferences
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(p => p.IsActive &&
+                           (p.DefaultReceivingZoneId == zoneId || p.DefaultShippingZoneId == zoneId),
+                ct);
+        if (hasActivePreferences)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while active client operational preferences reference it as a default receiving or shipping zone.",
+                "ZONE_DEACTIVATION_BLOCKED_PREFERENCES");
+        }
     }
 
     public static async Task EnsureFacilityCanBeDeactivatedAsync(

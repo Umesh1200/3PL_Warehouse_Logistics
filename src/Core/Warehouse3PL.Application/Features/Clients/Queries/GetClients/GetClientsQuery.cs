@@ -22,11 +22,11 @@ public class GetClientsQueryHandler : IRequestHandler<GetClientsQuery, PagedResu
 
     public GetClientsQueryHandler(
         IApplicationDbContext context,
-        ICurrentUserContext currentUser,
+        ICurrentUserContext? currentUser = null,
         PartnerMasterAuthorization? auth = null)
     {
         _context = context;
-        _auth = auth ?? new PartnerMasterAuthorization(context, currentUser);
+        _auth = auth ?? new PartnerMasterAuthorization(context, currentUser!);
     }
 
     public async Task<PagedResult<ClientDto>> Handle(GetClientsQuery request, CancellationToken cancellationToken)

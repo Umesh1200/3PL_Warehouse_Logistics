@@ -127,8 +127,13 @@ public class Phase4MilestoneAuditTests
             IsActive = true
         };
 
+        client.Status = ClientStatus.Active;
+        foreignClient.Status = ClientStatus.Active;
         context.Clients.AddRange(client, foreignClient);
         context.Facilities.AddRange(originFacility, destFacility);
+        context.ClientFacilityAccesses.AddRange(
+            new ClientFacilityAccess { ClientId = fix.ClientId, FacilityId = fix.OriginFacilityId, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = fix.ClientId, FacilityId = fix.DestinationFacilityId, Status = FacilityAccessStatus.Active });
         context.Users.Add(staff);
         context.Items.Add(item);
         context.Locations.AddRange(originLoc, destLoc);

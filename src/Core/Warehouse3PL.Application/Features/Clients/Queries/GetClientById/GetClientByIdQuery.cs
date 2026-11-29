@@ -19,11 +19,11 @@ public class GetClientByIdQueryHandler : IRequestHandler<GetClientByIdQuery, Cli
 
     public GetClientByIdQueryHandler(
         IApplicationDbContext context,
-        ICurrentUserContext currentUser,
+        ICurrentUserContext? currentUser = null,
         PartnerMasterAuthorization? auth = null)
     {
         _context = context;
-        _auth = auth ?? new PartnerMasterAuthorization(context, currentUser);
+        _auth = auth ?? new PartnerMasterAuthorization(context, currentUser!);
     }
 
     public async Task<ClientDto> Handle(GetClientByIdQuery request, CancellationToken cancellationToken)

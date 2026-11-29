@@ -95,3 +95,55 @@
   - `PG-43`–`PG-47`: Deterministic live PostgreSQL barrier concurrency tests (`ClientFacilityAccess` revocation vs PO/ASN/OutboundOrder, Client restriction, Customer/Supplier deactivation across individual + bulk import).
   - `PG-48`: `--migrate-db` upgrade path (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`) from pre-MDM-2.2 through `20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints`.
   - Executed via GitHub Actions `phase73-postgres-verification.yml` (`rollback-retry` & `.NET Unit & Security Regression Tests`).
+
+---
+
+## 6. Targeted Final Closure Addendum (F01–F02)
+
+**Closure Baseline:** `3520fd16aad80c041d39a7138aa502401a031086`
+
+### F01 — Operational Lifecycle Serialization & Protected Fields
+- **Partner Status Serialization:** `SetCustomerStatusCommandHandler` (`CustomerHandlers.cs`) and `SetSupplierStatusCommandHandler` (`SupplierLifecycleAndContactHandlers.cs`) now execute inside `ExecuteWithClientLifecycleLockAsync(clientId, ...)` and revalidate mutation authorization and state inside the lock, serializing cleanly against `ExecuteWithOperationalCommitmentLockAsync` (`CreateOutboundOrderCommand`, `ImportOutboundOrdersBulkCommand`, `CreatePurchaseOrderCommand`, `CreateAsnCommand`).
+- **Additional Operational Writers Protected:**
+  - `ReturnAuthorizationService.AuthorizeReturnToSenderAsync`: Wrapped new `ReturnAuthorization` creation inside `ExecuteWithOperationalCommitmentLockAsync` + `OperationalCommitmentGuard.ValidateActiveCommitmentAsync`, while leaving `CancelAuthorizationAsync` and `ExpireAuthorizationAsync` unblocked for previously authorized commitments.
+  - `ReturnShipmentService.CreateReturnShipmentAsync`: Added pre-carrier fast-fail validation and wrapped post-carrier `ReturnShipment` creation inside `ExecuteWithOperationalCommitmentLockAsync` + `OperationalCommitmentGuard.ValidateActiveCommitmentAsync` (voiding the carrier label on eligibility loss), while preserving idempotent return of existing `ReturnShipmentStatus.Authorized` shipments.
+  - `CreateCycleCountCommandHandler`: Added active `Facility` and active `WarehouseZone` enforcement serialized under `ExecuteWithZoneLifecycleLockAsync` (when `ZoneId` is specified) or `ExecuteWithFacilityHierarchyLockAsync` (when facility-wide), without blocking cycle counts of existing physical stock for suspended clients.
+- **Self-Service Commercial Field & `Terminated` Preservation:**
+  - `UpdateClientCommandHandler`: Preserves existing `BusinessClassification` and `TaxRegistrationNumber` when omitted or `null` by `UserType.Client` callers.
+  - `DeactivateClientCommandHandler`: Preserves `ClientStatus.Terminated` on soft-deletion instead of overwriting it with `ClientStatus.Suspended`.
+
+### F02 — Preference & Zone Lifecycle Consistency
+- **Deterministic Lock Ordering:** `UpsertClientOperationalPreferenceCommandHandler` acquires `ExecuteWithClientFacilityAccessLockAsync(clientId, facilityId)` followed by `ExecuteWithZoneLifecycleLockAsync(facilityId, zoneId)` in sorted, deduplicated `ZoneId` order. Global lock DAG: `CLIENT_LIFECYCLE` -> `FACILITY_LIFECYCLE` -> `CLIENT_FACILITY_ACCESS` -> `ZONE_LIFECYCLE`.
+- **Zone Dependency Rejection Policy:**
+  - `WarehouseInventoryDependencyGuard.EnsureZoneCanBeDeactivatedAsync` rejects zone deactivation (`ZONE_DEACTIVATION_BLOCKED_PREFERENCES`) when active `ClientOperationalPreference` rows reference `DefaultReceivingZoneId` or `DefaultShippingZoneId`.
+  - `UpdateWarehouseZoneCommandHandler` rejects incompatible `ZoneType` changes (`ZONE_TYPE_INCOMPATIBLE_WITH_PREFERENCES`) or foreign `DedicatedClientId` assignments (`ZONE_DEDICATION_PREFERENCE_CONFLICT`) when active `ClientOperationalPreference` rows reference the zone.
+- **Stale Reference Filtering & Preference Deletion Boundary:**
+  - `GetEffectiveClientOperationalPreferenceQueryHandler` validates referenced zones against active, same-facility, type-compatible, and client-compatible `WarehouseZones`, nulling out any stale/inactive/incompatible zone ID in the resolved DTO.
+  - `DeleteClientOperationalPreferenceCommandHandler` executes inside `ExecuteWithClientFacilityAccessLockAsync` (facility overrides, revalidating `Active` `ClientFacilityAccess`) or `ExecuteWithClientLifecycleLockAsync` (client defaults, `SuperAdmin`-only).
+
+### Corrected Preference Consumer Matrix (`ClientOperationalPreference`)
+
+| Entity Property | Enforcement Status | Scope & Notes |
+| :--- | :--- | :--- |
+| `DefaultReceivingZoneId` | **Enforced (MDM-2.2)** | Validated against `WarehouseZoneType.Receiving` / `Staging` and client dedication under `ZONE_LIFECYCLE` lock; filtered on effective resolution |
+| `DefaultShippingZoneId` | **Enforced (MDM-2.2)** | Validated against `WarehouseZoneType.ShippingDock` / `Staging` and client dedication under `ZONE_LIFECYCLE` lock; filtered on effective resolution |
+| `RequireAsnBeforeReceiving` | **Deferred to MDM-2.4** | Persisted and returned in effective preference DTO; operational enforcement deferred to MDM-2.4 policy engine |
+| `AllowPartialShipments` | **Deferred to MDM-2.4** | Persisted and returned in effective preference DTO; operational enforcement deferred to MDM-2.4 policy engine |
+| `RequireQcInspectionOnReturns` | **Deferred to MDM-2.4** | Persisted and returned in effective preference DTO; operational enforcement deferred to MDM-2.4 policy engine |
+| `AllowLotMixingInLocation` | **Deferred to MDM-2.4** | Persisted and returned in effective preference DTO; operational enforcement deferred to MDM-2.4 policy engine |
+| `DefaultOrderPriority` | **Deferred to MDM-2.4** | Persisted and returned in effective preference DTO; operational enforcement deferred to MDM-2.4 policy engine |
+
+### Migration & CLI Upgrade Limitations
+- Downgrading the original MDM-2.2 migration (`20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences`) removes all newly introduced MDM-2.2 fields and tables (`client_operational_preferences`, `customer_addresses`, `supplier_contacts`, and added columns on `clients`, `client_contacts`, `client_facility_access`, `customers`, `suppliers`). Take a full database backup before executing `Down()` in any environment.
+- `PG-48` verifies the `--migrate-db` upgrade workflow at the **service level** (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`) against live PostgreSQL 16 rather than spawning a separate `WebApi --migrate-db` OS process.
+
+### F01–F02 Verification Evidence
+- **Live PostgreSQL 16 Concurrency Barrier Tests (`PG-49`–`PG-53` in `Mdm22PostgresCheck`):**
+  - `PG-49`: `SetCustomerStatusCommandHandler(false)` vs `CreateOutboundOrderCommandHandler` (`Barrier(2)`, independent `DbContext`s, persisted `IsActive == false` & order existence invariant).
+  - `PG-50`: `SetCustomerStatusCommandHandler(false)` vs `ImportOutboundOrdersBulkCommandHandler` (`Barrier(2)`, independent `DbContext`s, persisted invariant).
+  - `PG-51`: `SetSupplierStatusCommandHandler(false)` vs `CreatePurchaseOrderCommandHandler` and `CreateAsnCommandHandler` (`Barrier(2)`, independent `DbContext`s, persisted invariant).
+  - `PG-52`: `TransitionClientStatusCommandHandler(Suspended)` vs `CreatePurchaseOrderCommandHandler` (`Barrier(2)`, mutually exclusive serialization).
+  - `PG-53`: `UpsertClientOperationalPreferenceCommandHandler` vs `UpdateWarehouseZoneStatusCommandHandler(false)` and `UpdateWarehouseZoneCommandHandler` (`DedicatedClientId` conflict) (`Barrier(2)`, mutually exclusive serialization).
+- **.NET Unit & Security Suite:** `1,490 / 1,490` passed (`0` failed, `0` skipped, `2m 43s`), including `F01_F02_Closure_SelfServiceNullFields_TerminatedDelete_CycleCountGuards_AndStalePreferenceFiltering`.
+- **`Phase73PostgresCheck` Build:** `0` warnings, `0` errors.
+- **Frontend Verification:** `tsc --noEmit` (`0` errors), `Vitest` (`111 / 111`, `27.84s`), `Vite build` (`11.55s`), `Playwright Chromium` (`34 / 34`, `2.5m`).

@@ -253,23 +253,34 @@ public class SetSupplierStatusCommandHandler : IRequestHandler<SetSupplierStatus
             allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
             accessMode: PartnerAccessMode.Mutate);
 
-        var supplier = await _context.Suppliers
-            .IgnoreQueryFilters()
-            .Include(s => s.Contacts)
-            .FirstOrDefaultAsync(s => s.Id == request.Id && s.ClientId == clientId && !s.IsDeleted, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Supplier), request.Id);
-
-        if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != supplier.ConfigRevision)
+        return await _context.ExecuteWithClientLifecycleLockAsync(clientId, async () =>
         {
-            throw new ConcurrencyException("SUPPLIER_CONCURRENCY_CONFLICT", $"Supplier '{supplier.SupplierCode}' was modified concurrently.");
-        }
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                clientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+                allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+                accessMode: PartnerAccessMode.Mutate);
 
-        // Deactivating a supplier preserves historical PurchaseOrders & ASNs while blocking new inbound creation.
-        supplier.IsActive = request.IsActive;
-        supplier.ConfigRevision++;
+            var supplier = await _context.Suppliers
+                .IgnoreQueryFilters()
+                .Include(s => s.Contacts)
+                .FirstOrDefaultAsync(s => s.Id == request.Id && s.ClientId == clientId && !s.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Supplier), request.Id);
 
-        await _context.SaveChangesAsync(cancellationToken);
-        return SupplierLifecycleAndContactHandlersMapping.ToDto(supplier);
+            if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != supplier.ConfigRevision)
+            {
+                throw new ConcurrencyException("SUPPLIER_CONCURRENCY_CONFLICT", $"Supplier '{supplier.SupplierCode}' was modified concurrently.");
+            }
+
+            // Deactivating a supplier preserves historical PurchaseOrders & ASNs while blocking new inbound creation.
+            supplier.IsActive = request.IsActive;
+            supplier.ConfigRevision++;
+
+            await _context.SaveChangesAsync(cancellationToken);
+            return SupplierLifecycleAndContactHandlersMapping.ToDto(supplier);
+        }, cancellationToken);
     }
 }
 

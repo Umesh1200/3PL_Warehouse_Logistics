@@ -22,6 +22,7 @@ using Warehouse3PL.Application.Features.Clients.Commands.DeactivateClient;
 using Warehouse3PL.Application.Features.Clients.Commands.UpdateClient;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClientById;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClients;
+using Warehouse3PL.Application.Features.CycleCounts.Commands.CreateCycleCount;
 using Warehouse3PL.Application.Features.Customers;
 using Warehouse3PL.Application.Features.Inbound.Asns.Commands.CreateAsn;
 using Warehouse3PL.Application.Features.Inbound.PurchaseOrders.Commands.CreatePurchaseOrder;
@@ -850,6 +851,131 @@ public sealed class Mdm22ClientCustomerSupplierTests
         var histPref = new GetClientOperationalPreferencesQueryHandler(db, new PartnerMasterAuthorization(db, staffCtx));
         var histPrefs = await histPref.Handle(new GetClientOperationalPreferencesQuery(clientA), default);
         Assert.Single(histPrefs);
+    }
+
+    [Fact]
+    public async Task F01_F02_Closure_SelfServiceNullFields_TerminatedDelete_CycleCountGuards_AndStalePreferenceFiltering()
+    {
+        var (db, adminCtx, facilityId, _, _, _) = await CreateSeededContextAsync();
+        await using var _ = db;
+
+        var clientUserId = Guid.NewGuid();
+        var rcvZoneId = Guid.NewGuid();
+        var client = await new CreateClientCommandHandler(db, new PartnerMasterAuthorization(db, adminCtx)).Handle(
+            new CreateClientCommand
+            {
+                CompanyName = "Commercial Co",
+                AccountCode = "COMM-01",
+                Status = ClientStatus.Active,
+                SlaTier = SlaTier.Gold,
+                Currency = "USD",
+                BusinessClassification = "3PL-Medical",
+                TaxRegistrationNumber = "TAX-998877"
+            }, CancellationToken.None);
+        var clientId = client.Id;
+
+        var cRole = new Role { RoleName = "ClientSelfEdit" };
+        cRole.RolePermissions.Add(new RolePermission { Role = cRole, PermissionKey = Permissions.Clients.View });
+        cRole.RolePermissions.Add(new RolePermission { Role = cRole, PermissionKey = Permissions.Clients.Edit });
+        db.Roles.Add(cRole);
+        var cUser = new User
+        {
+            Id = clientUserId,
+            Email = "self@comm.test",
+            PasswordHash = "hash",
+            FirstName = "Self",
+            LastName = "User",
+            UserType = UserType.Client,
+            ClientId = clientId,
+            Status = UserStatus.Active
+        };
+        db.Users.Add(cUser);
+        db.UserRoles.Add(new UserRole { User = cUser, Role = cRole });
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess
+        {
+            ClientId = clientId,
+            FacilityId = facilityId,
+            Status = FacilityAccessStatus.Active
+        });
+        db.WarehouseZones.Add(new WarehouseZone
+        {
+            Id = rcvZoneId,
+            FacilityId = facilityId,
+            ZoneCode = "ZN-RCV-1",
+            Name = "Receiving Zone",
+            ZoneType = WarehouseZoneType.Receiving,
+            IsActive = true
+        });
+        await db.SaveChangesAsync();
+
+        var clientCtx = new TestCurrentUserContext
+        {
+            UserId = clientUserId,
+            TenantId = clientId,
+            UserType = UserType.Client,
+            PermissionsList = [Permissions.Clients.View, Permissions.Clients.Edit]
+        };
+
+        // 1. Self-service UpdateClient with null/omitted BusinessClassification & TaxRegistrationNumber must NOT clear them
+        var updated = await new UpdateClientCommandHandler(db, clientCtx).Handle(new UpdateClientCommand
+        {
+            Id = clientId,
+            CompanyName = "Commercial Co Renamed",
+            Status = ClientStatus.Active,
+            SlaTier = SlaTier.Gold,
+            Currency = "USD",
+            BusinessClassification = null,
+            TaxRegistrationNumber = null
+        }, CancellationToken.None);
+
+        Assert.Equal("3PL-Medical", updated.BusinessClassification);
+        Assert.Equal("TAX-998877", updated.TaxRegistrationNumber);
+
+        // 2. Upsert preference with receiving zone, then deactivate zone directly to verify GetEffective filters stale zone
+        var pref = await new UpsertClientOperationalPreferenceCommandHandler(db, new PartnerMasterAuthorization(db, adminCtx)).Handle(
+            new UpsertClientOperationalPreferenceCommand
+            {
+                ClientId = clientId,
+                FacilityId = facilityId,
+                DefaultReceivingZoneId = rcvZoneId
+            }, CancellationToken.None);
+        var prefId = pref.Id;
+
+        var zone = await db.WarehouseZones.FirstAsync(z => z.Id == rcvZoneId);
+        zone.IsActive = false;
+        await db.SaveChangesAsync();
+
+        var effective = await new GetEffectiveClientOperationalPreferenceQueryHandler(db, new PartnerMasterAuthorization(db, adminCtx)).Handle(
+            new GetEffectiveClientOperationalPreferenceQuery(clientId, facilityId), CancellationToken.None);
+        Assert.NotNull(effective);
+        Assert.Null(effective!.DefaultReceivingZoneId);
+
+        // Cycle count against inactive zone is rejected
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            new CreateCycleCountCommandHandler(db).Handle(new CreateCycleCountCommand
+            {
+                FacilityId = facilityId,
+                ZoneId = rcvZoneId
+            }, CancellationToken.None));
+
+        // Delete preference succeeds under lock for SuperAdmin
+        await new DeleteClientOperationalPreferenceCommandHandler(db, new PartnerMasterAuthorization(db, adminCtx)).Handle(
+            new DeleteClientOperationalPreferenceCommand(clientId, prefId), CancellationToken.None);
+
+        // 3. Revoke facility access, transition client to Terminated, then DeactivateClientCommand preserves Terminated status
+        var accessRow = await db.ClientFacilityAccesses.FirstAsync(a => a.ClientId == clientId && a.FacilityId == facilityId);
+        accessRow.Status = FacilityAccessStatus.Revoked;
+        await db.SaveChangesAsync();
+
+        await new TransitionClientStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminCtx)).Handle(
+            new TransitionClientStatusCommand(clientId, ClientStatus.Terminated), CancellationToken.None);
+
+        await new DeactivateClientCommandHandler(db, adminCtx).Handle(
+            new DeactivateClientCommand(clientId), CancellationToken.None);
+
+        var deletedClient = await db.Clients.IgnoreQueryFilters().FirstAsync(c => c.Id == clientId);
+        Assert.True(deletedClient.IsDeleted);
+        Assert.Equal(ClientStatus.Terminated, deletedClient.Status);
     }
 
     private static string IssueJwt(

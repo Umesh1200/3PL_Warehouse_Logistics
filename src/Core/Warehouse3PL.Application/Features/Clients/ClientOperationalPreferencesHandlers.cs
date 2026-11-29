@@ -184,7 +184,52 @@ public class GetEffectiveClientOperationalPreferenceQueryHandler
         var effective = candidates.FirstOrDefault(p => p.FacilityId == request.FacilityId)
             ?? candidates.FirstOrDefault(p => p.FacilityId == null);
 
-        return effective == null ? null : GetClientOperationalPreferencesQueryHandler.MapDto(effective);
+        if (effective == null)
+        {
+            return null;
+        }
+
+        var dto = GetClientOperationalPreferencesQueryHandler.MapDto(effective);
+        if (dto.DefaultReceivingZoneId.HasValue || dto.DefaultShippingZoneId.HasValue)
+        {
+            var zoneIds = new[] { dto.DefaultReceivingZoneId, dto.DefaultShippingZoneId }
+                .Where(id => id.HasValue)
+                .Select(id => id!.Value)
+                .Distinct()
+                .ToList();
+
+            var zones = await _context.WarehouseZones
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(z => zoneIds.Contains(z.Id) && !z.IsDeleted && z.IsActive && z.FacilityId == request.FacilityId)
+                .ToDictionaryAsync(z => z.Id, cancellationToken);
+
+            Guid? validReceivingZoneId = dto.DefaultReceivingZoneId;
+            if (validReceivingZoneId.HasValue &&
+                (!zones.TryGetValue(validReceivingZoneId.Value, out var rcvZone) ||
+                 (rcvZone.ZoneType != WarehouseZoneType.Receiving && rcvZone.ZoneType != WarehouseZoneType.Staging) ||
+                 (rcvZone.DedicatedClientId.HasValue && rcvZone.DedicatedClientId.Value != clientId)))
+            {
+                validReceivingZoneId = null;
+            }
+
+            Guid? validShippingZoneId = dto.DefaultShippingZoneId;
+            if (validShippingZoneId.HasValue &&
+                (!zones.TryGetValue(validShippingZoneId.Value, out var shpZone) ||
+                 (shpZone.ZoneType != WarehouseZoneType.ShippingDock && shpZone.ZoneType != WarehouseZoneType.Staging) ||
+                 (shpZone.DedicatedClientId.HasValue && shpZone.DedicatedClientId.Value != clientId)))
+            {
+                validShippingZoneId = null;
+            }
+
+            dto = dto with
+            {
+                DefaultReceivingZoneId = validReceivingZoneId,
+                DefaultShippingZoneId = validShippingZoneId
+            };
+        }
+
+        return dto;
     }
 }
 
@@ -239,11 +284,32 @@ public class UpsertClientOperationalPreferenceCommandHandler
             throw new ForbiddenException($"Staff user is not authorized to configure preferences for facility '{targetFacilityId}'.");
         }
 
+        var orderedZoneIds = new[] { request.DefaultReceivingZoneId, request.DefaultShippingZoneId }
+            .Where(id => id.HasValue && id.Value != Guid.Empty)
+            .Select(id => id!.Value)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
         return await _context.ExecuteWithClientFacilityAccessLockAsync(
             clientId,
             targetFacilityId,
-            () => UpsertInsideLockAsync(clientId, targetFacilityId, cancellationToken),
+            () => ExecuteWithOrderedZoneLocksAsync(0),
             cancellationToken);
+
+        Task<ClientOperationalPreferenceDto> ExecuteWithOrderedZoneLocksAsync(int index)
+        {
+            if (index >= orderedZoneIds.Count)
+            {
+                return UpsertInsideLockAsync(clientId, targetFacilityId, cancellationToken);
+            }
+
+            return _context.ExecuteWithZoneLifecycleLockAsync(
+                targetFacilityId,
+                orderedZoneIds[index],
+                () => ExecuteWithOrderedZoneLocksAsync(index + 1),
+                cancellationToken);
+        }
 
         async Task<ClientOperationalPreferenceDto> UpsertInsideLockAsync(Guid cid, Guid? fid, CancellationToken ct)
         {
@@ -409,23 +475,73 @@ public class DeleteClientOperationalPreferenceCommandHandler : IRequestHandler<D
             allowedStaffPermissions: [Permissions.Clients.ManagePreferences, Permissions.Clients.Edit],
             accessMode: PartnerAccessMode.Mutate);
 
-        var pref = await _context.ClientOperationalPreferences
+        var prefMeta = await _context.ClientOperationalPreferences
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(p => p.Id == request.PreferenceId && p.ClientId == clientId, cancellationToken)
+            .AsNoTracking()
+            .Where(p => p.Id == request.PreferenceId && p.ClientId == clientId)
+            .Select(p => new { p.Id, p.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(ClientOperationalPreference), request.PreferenceId);
 
-        if (!pref.FacilityId.HasValue && !caller.IsSuperAdmin)
+        if (!prefMeta.FacilityId.HasValue && !caller.IsSuperAdmin)
         {
             throw new ForbiddenException("Deleting client-wide default operational preferences requires verified platform SuperAdmin authority.");
         }
 
-        if (pref.FacilityId.HasValue && !caller.IsSuperAdmin && caller.AssignedFacilityId != pref.FacilityId.Value)
+        if (prefMeta.FacilityId.HasValue && !caller.IsSuperAdmin && caller.AssignedFacilityId != prefMeta.FacilityId.Value)
         {
             throw new ForbiddenException("Staff user cannot delete preferences for another facility.");
         }
 
-        _context.ClientOperationalPreferences.Remove(pref);
-        await _context.SaveChangesAsync(cancellationToken);
-        return Unit.Value;
+        async Task<Unit> DeleteInsideLockAsync()
+        {
+            var pref = await _context.ClientOperationalPreferences
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(p => p.Id == request.PreferenceId && p.ClientId == clientId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(ClientOperationalPreference), request.PreferenceId);
+
+            if (!pref.FacilityId.HasValue && !caller.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Deleting client-wide default operational preferences requires verified platform SuperAdmin authority.");
+            }
+
+            if (pref.FacilityId.HasValue && !caller.IsSuperAdmin)
+            {
+                if (caller.AssignedFacilityId != pref.FacilityId.Value)
+                {
+                    throw new ForbiddenException("Staff user cannot delete preferences for another facility.");
+                }
+
+                var hasActiveAccess = await _context.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.ClientId == clientId &&
+                                   a.FacilityId == pref.FacilityId.Value &&
+                                   a.Status == FacilityAccessStatus.Active,
+                        cancellationToken);
+                if (!hasActiveAccess)
+                {
+                    throw new ForbiddenException("Client does not have active facility access to delete facility preference overrides.");
+                }
+            }
+
+            _context.ClientOperationalPreferences.Remove(pref);
+            await _context.SaveChangesAsync(cancellationToken);
+            return Unit.Value;
+        }
+
+        if (prefMeta.FacilityId.HasValue)
+        {
+            return await _context.ExecuteWithClientFacilityAccessLockAsync(
+                clientId,
+                prefMeta.FacilityId.Value,
+                DeleteInsideLockAsync,
+                cancellationToken);
+        }
+
+        return await _context.ExecuteWithClientLifecycleLockAsync(
+            clientId,
+            DeleteInsideLockAsync,
+            cancellationToken);
     }
 }

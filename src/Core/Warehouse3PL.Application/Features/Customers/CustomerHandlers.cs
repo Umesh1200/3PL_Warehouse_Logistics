@@ -542,25 +542,36 @@ public class SetCustomerStatusCommandHandler : IRequestHandler<SetCustomerStatus
             allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
             accessMode: PartnerAccessMode.Mutate);
 
-        var customer = await _context.Customers
-            .IgnoreQueryFilters()
-            .Include(c => c.Addresses)
-            .FirstOrDefaultAsync(c => c.Id == request.Id && c.ClientId == clientId && !c.IsDeleted, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Customer), request.Id);
-
-        if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != customer.ConfigRevision)
+        return await _context.ExecuteWithClientLifecycleLockAsync(clientId, async () =>
         {
-            throw new ConcurrencyException("CUSTOMER_CONCURRENCY_CONFLICT", $"Customer '{customer.CustomerCode}' was modified concurrently.");
-        }
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                clientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+                allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+                accessMode: PartnerAccessMode.Mutate);
 
-        // Deactivating a customer preserves all historical OutboundOrders and ShippingAddress snapshots
-        // while blocking new outbound orders referencing the inactive customer.
-        customer.IsActive = request.IsActive;
-        customer.Version++;
-        customer.ConfigRevision++;
+            var customer = await _context.Customers
+                .IgnoreQueryFilters()
+                .Include(c => c.Addresses)
+                .FirstOrDefaultAsync(c => c.Id == request.Id && c.ClientId == clientId && !c.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Customer), request.Id);
 
-        await _context.SaveChangesAsync(cancellationToken);
-        return CustomerMapping.ToDto(customer);
+            if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != customer.ConfigRevision)
+            {
+                throw new ConcurrencyException("CUSTOMER_CONCURRENCY_CONFLICT", $"Customer '{customer.CustomerCode}' was modified concurrently.");
+            }
+
+            // Deactivating a customer preserves all historical OutboundOrders and ShippingAddress snapshots
+            // while blocking new outbound orders referencing the inactive customer.
+            customer.IsActive = request.IsActive;
+            customer.Version++;
+            customer.ConfigRevision++;
+
+            await _context.SaveChangesAsync(cancellationToken);
+            return CustomerMapping.ToDto(customer);
+        }, cancellationToken);
     }
 }
 

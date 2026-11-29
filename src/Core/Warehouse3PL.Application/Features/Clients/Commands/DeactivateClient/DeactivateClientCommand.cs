@@ -49,10 +49,14 @@ public class DeactivateClientCommandHandler : IRequestHandler<DeactivateClientCo
                 .FirstOrDefaultAsync(c => c.Id == request.Id && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(Client), request.Id);
 
-            await PartnerMasterDependencyGuard.EnsureClientCanBeDeactivatedAsync(
-                _context, client.Id, client.AccountCode, ClientStatus.Suspended, cancellationToken);
+            var targetStatus = client.Status == ClientStatus.Terminated
+                ? ClientStatus.Terminated
+                : ClientStatus.Suspended;
 
-            client.Status = ClientStatus.Suspended;
+            await PartnerMasterDependencyGuard.EnsureClientCanBeDeactivatedAsync(
+                _context, client.Id, client.AccountCode, targetStatus, cancellationToken);
+
+            client.Status = targetStatus;
             client.IsDeleted = true;
             client.DeletedAt = DateTime.UtcNow;
             client.ConfigRevision++;

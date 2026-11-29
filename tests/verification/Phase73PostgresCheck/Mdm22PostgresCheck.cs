@@ -8,8 +8,13 @@ using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Application.Features.Clients.Commands.CreateClient;
 using Warehouse3PL.Application.Features.Clients.Commands.DeactivateClient;
 using Warehouse3PL.Application.Features.Customers;
+using Warehouse3PL.Application.Features.Inbound.Asns.Commands.CreateAsn;
+using Warehouse3PL.Application.Features.Inbound.PurchaseOrders.Commands.CreatePurchaseOrder;
 using Warehouse3PL.Application.Features.Inbound.Suppliers;
 using Warehouse3PL.Application.Features.Inbound.Suppliers.Commands.CreateSupplier;
+using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.CreateOutboundOrder;
+using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.ImportOutboundOrdersBulk;
+using Warehouse3PL.Application.Features.WarehouseMaster;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
@@ -294,7 +299,11 @@ internal static class Mdm22PostgresCheck
                     throw new Exception("PG-48 failed: Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync did not apply MDM-2.2 and remediation migrations.");
                 }
             }
-            Console.WriteLine("  [PASS] PG-48: --migrate-db upgrade path (Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync) verified through MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints.");
+            Console.WriteLine("  [PASS] PG-48: --migrate-db upgrade path (service-level Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync) verified through MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints.");
+
+            // PG-49 to PG-53: Production-handler live PostgreSQL 16 concurrency barrier tests
+            await VerifyProductionHandlerConcurrencyBarriersAsync(targetConn, adminId, facA, facB);
+            Console.WriteLine("  [PASS] PG-49 to PG-53: Production-handler live PostgreSQL concurrency barriers (Customer/Supplier deactivation, Client restriction, Facility preference vs Zone lifecycle) verified.");
         }
         finally
         {
@@ -711,6 +720,405 @@ VALUES (@s1, @cid, 'dup-sup', 'Supplier Lower', 'PendingNormalization', TRUE, FA
         await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand($@"CREATE DATABASE ""{dbName}""", conn);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task VerifyProductionHandlerConcurrencyBarriersAsync(
+        string targetConn,
+        Guid adminId,
+        Guid facA,
+        Guid facB)
+    {
+        var adminUser = new PgSuperAdminUser(adminId, facA);
+        var concClientId = Guid.NewGuid();
+        var otherClientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+        var custIndId = Guid.NewGuid();
+        var custBulkId = Guid.NewGuid();
+        var supPoId = Guid.NewGuid();
+        var supAsnId = Guid.NewGuid();
+        var zoneDeactId = Guid.NewGuid();
+        var zoneDedId = Guid.NewGuid();
+
+        await using (var db = CreatePgDb(targetConn, adminUser))
+        {
+            var auth = new PartnerMasterAuthorization(db, adminUser);
+            var createdClient = await new CreateClientCommandHandler(db, auth).Handle(new CreateClientCommand
+            {
+                CompanyName = "Barrier Concurrency Client",
+                AccountCode = "BARR-CL-1",
+                Currency = "USD",
+                Status = ClientStatus.Active
+            }, default);
+            concClientId = createdClient.Id;
+
+            var otherClient = await new CreateClientCommandHandler(db, auth).Handle(new CreateClientCommand
+            {
+                CompanyName = "Barrier Other Client",
+                AccountCode = "BARR-CL-2",
+                Currency = "USD",
+                Status = ClientStatus.Active
+            }, default);
+            otherClientId = otherClient.Id;
+
+            await new GrantClientFacilityAccessCommandHandler(db, auth).Handle(
+                new GrantClientFacilityAccessCommand { ClientId = concClientId, FacilityId = facA, PrimaryOperatingFacility = true }, default);
+            await new GrantClientFacilityAccessCommandHandler(db, auth).Handle(
+                new GrantClientFacilityAccessCommand { ClientId = otherClientId, FacilityId = facA, PrimaryOperatingFacility = true }, default);
+
+            var item = new Warehouse3PL.Domain.Entities.Catalog.Item { Id = Guid.NewGuid(), ClientId = concClientId, Sku = "SKU-BARR-01", Description = "Barrier Item" };
+            db.Items.Add(item);
+            db.WarehouseZones.AddRange(
+                new WarehouseZone { Id = zoneDeactId, FacilityId = facA, ZoneCode = "ZN-BARR-D", Name = "Barrier Deact Zone", ZoneType = WarehouseZoneType.Receiving, IsActive = true },
+                new WarehouseZone { Id = zoneDedId, FacilityId = facA, ZoneCode = "ZN-BARR-C", Name = "Barrier Ded Zone", ZoneType = WarehouseZoneType.Receiving, IsActive = true });
+            await db.SaveChangesAsync();
+            itemId = item.Id;
+
+            custIndId = (await new CreateCustomerCommandHandler(db, auth).Handle(new CreateCustomerCommand
+            {
+                ClientId = concClientId, CustomerCode = "CUST-BARR-IND", CustomerName = "Cust Ind"
+            }, default)).Id;
+            custBulkId = (await new CreateCustomerCommandHandler(db, auth).Handle(new CreateCustomerCommand
+            {
+                ClientId = concClientId, CustomerCode = "CUST-BARR-BLK", CustomerName = "Cust Bulk"
+            }, default)).Id;
+            supPoId = (await new CreateSupplierCommandHandler(db, adminUser, auth).Handle(new CreateSupplierCommand
+            {
+                ClientId = concClientId, SupplierCode = "SUP-BARR-PO", SupplierName = "Sup PO"
+            }, default)).Id;
+            supAsnId = (await new CreateSupplierCommandHandler(db, adminUser, auth).Handle(new CreateSupplierCommand
+            {
+                ClientId = concClientId, SupplierCode = "SUP-BARR-ASN", SupplierName = "Sup ASN"
+            }, default)).Id;
+        }
+
+        // PG-49: Customer deactivation vs CreateOutboundOrderCommandHandler under Barrier(2)
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                await new SetCustomerStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                    .Handle(new SetCustomerStatusCommand(custIndId, false, concClientId), default);
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                var tp = new PgTenantProvider { TenantIdOverride = concClientId };
+                barrier.SignalAndWait();
+                try
+                {
+                    await new CreateOutboundOrderCommandHandler(db2, tp, adminUser)
+                        .Handle(new CreateOutboundOrderCommand
+                        {
+                            FacilityId = facA,
+                            CustomerId = custIndId,
+                            OrderNumber = "ORD-BARR-IND",
+                            ShippingAddress = new CreateShippingAddressDto
+                            {
+                                RecipientName = "R", AddressLine1 = "1 St", City = "Chicago", StateOrProvince = "IL", PostalCode = "60601", CountryCode = "US"
+                            },
+                            Lines = [new CreateOutboundOrderLineDto { ItemId = itemId, QuantityOrdered = 1m }]
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or ForbiddenException)
+                {
+                    return false;
+                }
+            });
+            await t1;
+            var orderCreated = await t2;
+            await using var verifyDb = CreatePgDb(targetConn, adminUser);
+            var cust = await verifyDb.Customers.IgnoreQueryFilters().AsNoTracking().FirstAsync(c => c.Id == custIndId);
+            var orderExists = await verifyDb.OutboundOrders.IgnoreQueryFilters().AsNoTracking().AnyAsync(o => o.OrderNumber == "ORD-BARR-IND");
+            if (cust.IsActive || orderExists != orderCreated)
+                throw new Exception($"PG-49 invariant failed: cust.IsActive={cust.IsActive}, orderCreated={orderCreated}, orderExists={orderExists}.");
+        }
+
+        // PG-50: Customer deactivation vs ImportOutboundOrdersBulkCommandHandler under Barrier(2)
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                await new SetCustomerStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                    .Handle(new SetCustomerStatusCommand(custBulkId, false, concClientId), default);
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                var tp = new PgTenantProvider { TenantIdOverride = concClientId };
+                barrier.SignalAndWait();
+                var res = await new ImportOutboundOrdersBulkCommandHandler(db2, tp, adminUser)
+                    .Handle(new ImportOutboundOrdersBulkCommand
+                    {
+                        FacilityId = facA,
+                        Orders =
+                        [
+                            new CreateOutboundOrderCommand
+                            {
+                                FacilityId = facA,
+                                CustomerId = custBulkId,
+                                OrderNumber = "ORD-BARR-BLK",
+                                ShippingAddress = new CreateShippingAddressDto
+                                {
+                                    RecipientName = "R", AddressLine1 = "1 St", City = "Chicago", StateOrProvince = "IL", PostalCode = "60601", CountryCode = "US"
+                                },
+                                Lines = [new CreateOutboundOrderLineDto { ItemId = itemId, QuantityOrdered = 1m }]
+                            }
+                        ]
+                    }, default);
+                return res.SuccessfulRows == 1;
+            });
+            await t1;
+            var bulkCreated = await t2;
+            await using var verifyDb = CreatePgDb(targetConn, adminUser);
+            var cust = await verifyDb.Customers.IgnoreQueryFilters().AsNoTracking().FirstAsync(c => c.Id == custBulkId);
+            var orderExists = await verifyDb.OutboundOrders.IgnoreQueryFilters().AsNoTracking().AnyAsync(o => o.OrderNumber == "ORD-BARR-BLK");
+            if (cust.IsActive || orderExists != bulkCreated)
+                throw new Exception($"PG-50 invariant failed: cust.IsActive={cust.IsActive}, bulkCreated={bulkCreated}, orderExists={orderExists}.");
+        }
+
+        // PG-51: Supplier deactivation vs CreatePurchaseOrderCommandHandler and CreateAsnCommandHandler under Barrier(2)
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                await new SetSupplierStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                    .Handle(new SetSupplierStatusCommand(supPoId, false, concClientId), default);
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new CreatePurchaseOrderCommandHandler(db2, adminUser)
+                        .Handle(new CreatePurchaseOrderCommand
+                        {
+                            ClientId = concClientId,
+                            FacilityId = facA,
+                            SupplierId = supPoId,
+                            PoNumber = "PO-BARR-01",
+                            Lines = [new CreatePoLineItemDto { LineNumber = 1, ItemId = itemId, ExpectedQty = 5m, UnitPrice = 2m }]
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or ForbiddenException)
+                {
+                    return false;
+                }
+            });
+            await t1;
+            var poCreated = await t2;
+            await using var verifyDb = CreatePgDb(targetConn, adminUser);
+            var sup = await verifyDb.Suppliers.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == supPoId);
+            var poExists = await verifyDb.PurchaseOrders.IgnoreQueryFilters().AsNoTracking().AnyAsync(p => p.PoNumber == "PO-BARR-01");
+            if (sup.IsActive || poExists != poCreated)
+                throw new Exception($"PG-51 PO invariant failed: sup.IsActive={sup.IsActive}, poCreated={poCreated}, poExists={poExists}.");
+        }
+
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                await new SetSupplierStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                    .Handle(new SetSupplierStatusCommand(supAsnId, false, concClientId), default);
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new CreateAsnCommandHandler(db2, adminUser)
+                        .Handle(new CreateAsnCommand
+                        {
+                            ClientId = concClientId,
+                            FacilityId = facA,
+                            SupplierId = supAsnId,
+                            AsnNumber = "ASN-BARR-01",
+                            Lines = [new CreateAsnLineItemDto { ItemId = itemId, ExpectedQty = 5m }]
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or ForbiddenException)
+                {
+                    return false;
+                }
+            });
+            await t1;
+            var asnCreated = await t2;
+            await using var verifyDb = CreatePgDb(targetConn, adminUser);
+            var sup = await verifyDb.Suppliers.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == supAsnId);
+            var asnExists = await verifyDb.AdvanceShippingNotices.IgnoreQueryFilters().AsNoTracking().AnyAsync(a => a.AsnNumber == "ASN-BARR-01");
+            if (sup.IsActive || asnExists != asnCreated)
+                throw new Exception($"PG-51 ASN invariant failed: sup.IsActive={sup.IsActive}, asnCreated={asnCreated}, asnExists={asnExists}.");
+        }
+
+        // PG-52: Client restriction vs CreatePurchaseOrderCommandHandler under Barrier(2)
+        Guid cleanClientId;
+        Guid cleanItemId;
+        await using (var db = CreatePgDb(targetConn, adminUser))
+        {
+            var auth = new PartnerMasterAuthorization(db, adminUser);
+            cleanClientId = (await new CreateClientCommandHandler(db, auth).Handle(new CreateClientCommand
+            {
+                CompanyName = "Barrier Clean Client",
+                AccountCode = "BARR-CL-3",
+                Currency = "USD",
+                Status = ClientStatus.Active
+            }, default)).Id;
+            await new GrantClientFacilityAccessCommandHandler(db, auth).Handle(
+                new GrantClientFacilityAccessCommand { ClientId = cleanClientId, FacilityId = facA, PrimaryOperatingFacility = true }, default);
+            var it = new Warehouse3PL.Domain.Entities.Catalog.Item { Id = Guid.NewGuid(), ClientId = cleanClientId, Sku = "SKU-BARR-03", Description = "Clean Item" };
+            db.Items.Add(it);
+            await db.SaveChangesAsync();
+            cleanItemId = it.Id;
+        }
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new TransitionClientStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                        .Handle(new TransitionClientStatusCommand(cleanClientId, ClientStatus.Suspended), default);
+                    return true;
+                }
+                catch (DomainException)
+                {
+                    return false;
+                }
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new CreatePurchaseOrderCommandHandler(db2, adminUser)
+                        .Handle(new CreatePurchaseOrderCommand
+                        {
+                            ClientId = cleanClientId,
+                            FacilityId = facA,
+                            PoNumber = "PO-BARR-CL",
+                            Lines = [new CreatePoLineItemDto { LineNumber = 1, ItemId = cleanItemId, ExpectedQty = 1m, UnitPrice = 1m }]
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or ForbiddenException)
+                {
+                    return false;
+                }
+            });
+            var suspended = await t1;
+            var poCreated = await t2;
+            if (suspended == poCreated)
+                throw new Exception($"PG-52 invariant failed: suspended={suspended} and poCreated={poCreated} must be mutually exclusive.");
+        }
+
+        // PG-53: Facility preference creation vs zone deactivation & vs incompatible dedication under Barrier(2)
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new UpdateWarehouseZoneStatusCommandHandler(db1, new WarehouseMasterAuthorization(db1, adminUser))
+                        .Handle(new UpdateWarehouseZoneStatusCommand(zoneDeactId, false, "Barrier Deactivate"), default);
+                    return true;
+                }
+                catch (DomainException)
+                {
+                    return false;
+                }
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new UpsertClientOperationalPreferenceCommandHandler(db2, new PartnerMasterAuthorization(db2, adminUser))
+                        .Handle(new UpsertClientOperationalPreferenceCommand
+                        {
+                            ClientId = concClientId,
+                            FacilityId = facA,
+                            DefaultReceivingZoneId = zoneDeactId
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or Warehouse3PL.Domain.Exceptions.ValidationException)
+                {
+                    return false;
+                }
+            });
+            var zoneDeactivated = await t1;
+            var prefCreated = await t2;
+            if (zoneDeactivated == prefCreated)
+                throw new Exception($"PG-53 deactivation invariant failed: zoneDeactivated={zoneDeactivated}, prefCreated={prefCreated}.");
+        }
+
+        using (var barrier = new Barrier(2))
+        {
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new UpdateWarehouseZoneCommandHandler(db1, new WarehouseMasterAuthorization(db1, adminUser))
+                        .Handle(new UpdateWarehouseZoneCommand
+                        {
+                            Id = zoneDedId,
+                            ZoneCode = "ZN-BARR-C",
+                            Name = "Barrier Ded Zone",
+                            ZoneType = WarehouseZoneType.Receiving,
+                            DedicatedClientId = otherClientId
+                        }, default);
+                    return true;
+                }
+                catch (DomainException)
+                {
+                    return false;
+                }
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreatePgDb(targetConn, adminUser);
+                barrier.SignalAndWait();
+                try
+                {
+                    await new UpsertClientOperationalPreferenceCommandHandler(db2, new PartnerMasterAuthorization(db2, adminUser))
+                        .Handle(new UpsertClientOperationalPreferenceCommand
+                        {
+                            ClientId = concClientId,
+                            FacilityId = facA,
+                            DefaultReceivingZoneId = zoneDedId
+                        }, default);
+                    return true;
+                }
+                catch (Exception ex) when (ex is DomainException or Warehouse3PL.Domain.Exceptions.ValidationException)
+                {
+                    return false;
+                }
+            });
+            var dedicatedToOther = await t1;
+            var prefCreated = await t2;
+            if (dedicatedToOther == prefCreated)
+                throw new Exception($"PG-53 dedication invariant failed: dedicatedToOther={dedicatedToOther}, prefCreated={prefCreated}.");
+        }
     }
 
     private static async Task DropDbAsync(string adminConn, string dbName)

@@ -309,6 +309,48 @@ public sealed class UpdateWarehouseZoneCommandHandler : IRequestHandler<UpdateWa
                             $"Cannot dedicate zone '{zone.ZoneCode}' to client '{request.DedicatedClientId.Value}' while a location storage profile in the zone is dedicated to another client.",
                             "ZONE_LOCATION_DEDICATION_CONFLICT");
                     }
+
+                    var hasConflictingPreference = await _db.ClientOperationalPreferences
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(p => p.IsActive &&
+                                       p.ClientId != request.DedicatedClientId.Value &&
+                                       (p.DefaultReceivingZoneId == zone.Id || p.DefaultShippingZoneId == zone.Id),
+                            cancellationToken);
+                    if (hasConflictingPreference)
+                    {
+                        throw new DomainException(
+                            $"Cannot dedicate zone '{zone.ZoneCode}' to client '{request.DedicatedClientId.Value}' while active operational preferences for another client reference it.",
+                            "ZONE_DEDICATION_PREFERENCE_CONFLICT");
+                    }
+                }
+
+                if (request.ZoneType != WarehouseZoneType.Receiving && request.ZoneType != WarehouseZoneType.Staging)
+                {
+                    var usedAsReceivingDefault = await _db.ClientOperationalPreferences
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(p => p.IsActive && p.DefaultReceivingZoneId == zone.Id, cancellationToken);
+                    if (usedAsReceivingDefault)
+                    {
+                        throw new DomainException(
+                            $"Cannot change zone '{zone.ZoneCode}' to '{request.ZoneType}' while active client operational preferences reference it as DefaultReceivingZoneId.",
+                            "ZONE_TYPE_INCOMPATIBLE_WITH_PREFERENCES");
+                    }
+                }
+
+                if (request.ZoneType != WarehouseZoneType.ShippingDock && request.ZoneType != WarehouseZoneType.Staging)
+                {
+                    var usedAsShippingDefault = await _db.ClientOperationalPreferences
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(p => p.IsActive && p.DefaultShippingZoneId == zone.Id, cancellationToken);
+                    if (usedAsShippingDefault)
+                    {
+                        throw new DomainException(
+                            $"Cannot change zone '{zone.ZoneCode}' to '{request.ZoneType}' while active client operational preferences reference it as DefaultShippingZoneId.",
+                            "ZONE_TYPE_INCOMPATIBLE_WITH_PREFERENCES");
+                    }
                 }
 
                 zone.Name = request.Name.Trim();

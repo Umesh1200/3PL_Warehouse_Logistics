@@ -176,8 +176,11 @@ public class UpdateClientCommandHandler : IRequestHandler<UpdateClientCommand, C
             client.Status = request.Status;
             client.SlaTier = request.SlaTier;
             client.Currency = currency;
-            client.BusinessClassification = request.BusinessClassification?.Trim();
-            client.TaxRegistrationNumber = request.TaxRegistrationNumber?.Trim();
+            if (caller.UserType != UserType.Client)
+            {
+                client.BusinessClassification = request.BusinessClassification?.Trim();
+                client.TaxRegistrationNumber = request.TaxRegistrationNumber?.Trim();
+            }
             client.BillingAddressLine1 = request.BillingAddressLine1?.Trim();
             client.BillingAddressLine2 = request.BillingAddressLine2?.Trim();
             client.BillingCity = request.BillingCity?.Trim();
