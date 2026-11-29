@@ -66,8 +66,8 @@ INSERT INTO users (user_id, email, password_hash, first_name, last_name, user_ty
 VALUES (@uid, 'mdm23-pg@nexus3pl.test', 'hash', 'Super', 'Admin', 'Staff', 'Active', FALSE, NOW());
 INSERT INTO roles (role_name, description, is_system_role, created_at) VALUES ('SuperAdmin', 'SA', TRUE, NOW())
 ON CONFLICT DO NOTHING;
-INSERT INTO user_roles (user_id, role_id)
-SELECT @uid, role_id FROM roles WHERE role_name = 'SuperAdmin' LIMIT 1;
+INSERT INTO user_roles (user_id, role_id, assigned_at)
+SELECT @uid, role_id, NOW() FROM roles WHERE role_name = 'SuperAdmin' LIMIT 1;
 
 INSERT INTO facilities (facility_id, facility_code, name, country_code, is_active, is_deleted, config_revision, created_at)
 VALUES (@fid, 'FAC-M23', 'MDM23 PG Hub', 'US', TRUE, FALSE, 1, NOW());
