@@ -69,8 +69,8 @@ ON CONFLICT DO NOTHING;
 INSERT INTO user_roles (user_id, role_id, assigned_at)
 SELECT @uid, role_id, NOW() FROM roles WHERE role_name = 'SuperAdmin' LIMIT 1;
 
-INSERT INTO facilities (facility_id, facility_code, name, country_code, is_active, is_deleted, config_revision, created_at)
-VALUES (@fid, 'FAC-M23', 'MDM23 PG Hub', 'US', TRUE, FALSE, 1, NOW());
+INSERT INTO facilities (facility_id, facility_code, name, timezone, country_code, dock_door_count, is_active, is_deleted, created_at)
+VALUES (@fid, 'FAC-M23', 'MDM23 PG Hub', 'UTC', 'US', 2, TRUE, FALSE, NOW());
 
 INSERT INTO clients (client_id, company_name, account_code, normalized_account_code, status, sla_tier, currency, is_deleted, config_revision, created_at)
 VALUES (@cid, 'MDM23 PG Client', 'M23-PG-1', 'M23-PG-1', 'Active', 'Standard', 'USD', FALSE, 1, NOW());
