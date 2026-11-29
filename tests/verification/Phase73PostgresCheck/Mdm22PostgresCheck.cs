@@ -276,6 +276,9 @@ internal static class Mdm22PostgresCheck
                 {
                     throw new Exception($"PG-41 failed: expected >= 2 preserved clients after Down->Up, found {countAfterReUp}.");
                 }
+
+                // Bring temp DB to latest schema (including MDM-2.3) for subsequent ApplicationDbContext checks
+                await migDb.Database.MigrateAsync();
             }
             Console.WriteLine("  [PASS] PG-41: Reversible Down() -> re-Up() migration verified with data preservation.");
 
