@@ -2848,6 +2848,81 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         });
     }
 
+    public async Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
+        Guid clientId,
+        IReadOnlyCollection<Guid> facilityIds,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        var orderedFacilityIds = facilityIds
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
+        if (!Database.IsRelational())
+        {
+            return await action();
+        }
+
+        async Task AcquireSharedLocksAsync()
+        {
+            if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var clientLockKey = $"CLIENT_LIFECYCLE:{clientId:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock_shared(hashtextextended({clientLockKey}, 0::bigint))",
+                    cancellationToken);
+
+                foreach (var facId in orderedFacilityIds)
+                {
+                    var facLockKey = $"FACILITY_LIFECYCLE:{facId:N}";
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT pg_advisory_xact_lock_shared(hashtextextended({facLockKey}, 0::bigint))",
+                        cancellationToken);
+                }
+
+                foreach (var facId in orderedFacilityIds)
+                {
+                    var accessLockKey = $"CLIENT_FACILITY_ACCESS:{clientId:N}:{facId:N}";
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT pg_advisory_xact_lock_shared(hashtextextended({accessLockKey}, 0::bigint))",
+                        cancellationToken);
+                }
+            }
+        }
+
+        if (HasActiveTransaction)
+        {
+            await AcquireSharedLocksAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt)
+            {
+                ClearChangeTracker();
+            }
+            firstAttempt = false;
+
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireSharedLocksAsync();
+                var result = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return result;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         base.OnConfiguring(optionsBuilder);

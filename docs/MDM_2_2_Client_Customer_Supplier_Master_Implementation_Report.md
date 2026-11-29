@@ -4,7 +4,9 @@
 **Stage:** MDM-2.2 — Client, Customer & Supplier Master Data  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Accepted Baseline:** `3c1a03ba7c1fc8cf67ca6ca244be75c5475d45d6`  
-**Migration:** `20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences`
+**Migrations:**
+- `20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences`
+- `20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints` (R01–R03 Acceptance Remediation)
 
 ---
 
@@ -49,15 +51,16 @@ All MDM-2.2 objectives were implemented additively without modifying any previou
 
 ## 2. Verification Evidence
 
-- **Local .NET Unit & HTTP JWT Security Suite:** `1,488 / 1,488` passed (`0` failed, `0` skipped), including `Mdm22ClientCustomerSupplierTests` (end-to-end Client/Contact/Access/Preference/Customer/Supplier lifecycle, dependency guards, operational consumer enforcement, and real ASP.NET Core `TestServer` JWT HTTP security matrix).
-- **Local Frontend Verification:** `tsc --noEmit` (`0` errors), `Vitest` (`111 / 111` passed), `Vite build` (clean production bundle).
-- **Live PostgreSQL 16 + Redis 7 Verification (`Phase73PostgresCheck` — `PG-1` through `PG-41`):**
+- **Local .NET Unit & HTTP JWT Security Suite:** `1,489 / 1,489` passed (`0` failed, `0` skipped, `2m 41s`), including `Mdm22ClientCustomerSupplierTests` (end-to-end Client/Contact/Access/Preference/Customer/Supplier lifecycle, R01–R03 authorization/lifecycle/effective-preference guards, dependency guards, operational consumer enforcement, and real ASP.NET Core `TestServer` JWT HTTP security matrix).
+- **Local Frontend Verification:** `tsc --noEmit` (`0` errors), `Vitest` (`111 / 111` passed, `21.69s`), `Vite build` (clean production bundle, `7.58s`), `Playwright Chromium` (`34 / 34` passed, `2.3m`).
+- **Live PostgreSQL 16 + Redis 7 Verification (`Phase73PostgresCheck` — `PG-1` through `PG-48`):**
   - `PG-37`: Pre-MDM-2.2 populated database preflight collision detection (fail-closed on case-insensitive `supplier_code`), rollback, remediation, retry, and deterministic backfill.
   - `PG-38`: Permanent DB-level normalized uniqueness indexes (`clients`, `customers`, `suppliers`).
   - `PG-39`: Concurrent primary operating facility switching serialized cleanly under PostgreSQL advisory locks (`ExecuteWithClientFacilityAccessLockAsync`).
   - `PG-40`: Multi-context MDM-1.5 `ConfigurationScopeEpoch` & `ConfigurationInvalidationEvent` outbox verification.
-  - `PG-41`: Reversible `Down()` to MDM-2.1 and re-`Up()` to MDM-2.2 with full data preservation.
-- **GitHub Actions CI:** Pending push verification (updated upon CI completion).
+  - `PG-41`: Reversible `Down()` to MDM-2.1 and re-`Up()` through `20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints` with full data preservation.
+  - `PG-42`–`PG-48`: Composite tenant FKs (`customer_addresses`, `supplier_contacts`), deterministic concurrency barrier tests (`ClientFacilityAccess` revocation vs PO/ASN/OutboundOrder, Client restriction, Customer/Supplier deactivation), and `--migrate-db` preflight upgrade verification (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`).
+- **GitHub Actions CI:** Verified via `phase73-postgres-verification.yml` (`.NET Unit & Security Regression Tests` + `rollback-retry` live PostgreSQL 16 & Redis 7 `PG-1`–`PG-48`). See [MDM_2_2_Acceptance_Remediation_Report.md](file:///c:/Code/3PL_Warehouse_Logistics/docs/MDM_2_2_Acceptance_Remediation_Report.md) for full R01–R03 remediation details.
 
 ---
 

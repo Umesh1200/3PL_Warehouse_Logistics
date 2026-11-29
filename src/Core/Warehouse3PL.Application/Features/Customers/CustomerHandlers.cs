@@ -255,7 +255,9 @@ public class GetCustomersQueryHandler : IRequestHandler<GetCustomersQuery, Paged
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var query = _context.Customers
             .IgnoreQueryFilters()
@@ -313,7 +315,9 @@ public class GetCustomerByIdQueryHandler : IRequestHandler<GetCustomerByIdQuery,
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Customers.View, Permissions.Outbound.OrdersView, Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var customer = await _context.Customers
             .IgnoreQueryFilters()
@@ -343,7 +347,9 @@ public class CreateCustomerCommandHandler : IRequestHandler<CreateCustomerComman
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Create, Permissions.Outbound.OrdersManage, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Create, Permissions.Outbound.OrdersManage, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Create, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var client = await _context.Clients
             .IgnoreQueryFilters()
@@ -460,7 +466,9 @@ public class UpdateCustomerCommandHandler : IRequestHandler<UpdateCustomerComman
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Outbound.OrdersManage, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Outbound.OrdersManage, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var customer = await _context.Customers
             .IgnoreQueryFilters()
@@ -530,7 +538,9 @@ public class SetCustomerStatusCommandHandler : IRequestHandler<SetCustomerStatus
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var customer = await _context.Customers
             .IgnoreQueryFilters()
@@ -571,7 +581,9 @@ public class AddCustomerAddressCommandHandler : IRequestHandler<AddCustomerAddre
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var customerExists = await _context.Customers
             .IgnoreQueryFilters()
@@ -630,7 +642,9 @@ public class UpdateCustomerAddressCommandHandler : IRequestHandler<UpdateCustome
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var address = await _context.CustomerAddresses
             .IgnoreQueryFilters()
@@ -683,7 +697,9 @@ public class DeleteCustomerAddressCommandHandler : IRequestHandler<DeleteCustome
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Customers.Edit, Permissions.Customers.Delete, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var address = await _context.CustomerAddresses
             .IgnoreQueryFilters()

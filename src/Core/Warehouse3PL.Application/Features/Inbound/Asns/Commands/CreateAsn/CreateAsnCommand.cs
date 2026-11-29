@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
@@ -88,56 +89,25 @@ public class CreateAsnCommandHandler : IRequestHandler<CreateAsnCommand, Advance
             throw new ValidationException(nameof(request.ClientId), "A valid ClientId is required to register an ASN.");
         }
 
-        // 1. Verify Facility and Active Client-Facility Access
-        var facility = await _context.Facilities
-            .FirstOrDefaultAsync(f => f.Id == request.FacilityId, cancellationToken);
-        if (facility == null)
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], async () =>
         {
-            throw new EntityNotFoundException(nameof(Facility), request.FacilityId);
-        }
+            // 1 & 3. Enforce active Client, active Facility, active ClientFacilityAccess, and active Supplier under shared lock
+            var (_, facility, _, supplier, _) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                _context,
+                targetClientId,
+                request.FacilityId,
+                supplierId: request.SupplierId,
+                ct: cancellationToken);
 
-        if (!_currentUser.IsStaff)
-        {
-            var hasAccess = await _context.ClientFacilityAccesses
-                .AnyAsync(a => a.ClientId == targetClientId &&
-                               a.FacilityId == request.FacilityId &&
-                               a.Status == FacilityAccessStatus.Active, cancellationToken);
+            // 2. Verify ASN Number uniqueness within tenant
+            var asnNumberNormalized = request.AsnNumber.Trim();
+            var asnExists = await _context.AdvanceShippingNotices
+                .AnyAsync(a => a.ClientId == targetClientId && a.AsnNumber == asnNumberNormalized, cancellationToken);
 
-            if (!hasAccess)
+            if (asnExists)
             {
-                throw new ForbiddenException($"Client does not have active authorized access to facility '{facility.FacilityCode}'.");
+                throw new ValidationException(nameof(request.AsnNumber), $"ASN '{asnNumberNormalized}' already exists for this client.");
             }
-        }
-
-        // 2. Verify ASN Number uniqueness within tenant
-        var asnNumberNormalized = request.AsnNumber.Trim();
-        var asnExists = await _context.AdvanceShippingNotices
-            .AnyAsync(a => a.ClientId == targetClientId && a.AsnNumber == asnNumberNormalized, cancellationToken);
-
-        if (asnExists)
-        {
-            throw new ValidationException(nameof(request.AsnNumber), $"ASN '{asnNumberNormalized}' already exists for this client.");
-        }
-
-        // 3. Verify Supplier (if provided) belongs to the client and is active
-        Supplier? supplier = null;
-        if (request.SupplierId.HasValue)
-        {
-            supplier = await _context.Suppliers
-                .FirstOrDefaultAsync(s => s.Id == request.SupplierId.Value && s.ClientId == targetClientId && !s.IsDeleted, cancellationToken);
-
-            if (supplier == null)
-            {
-                throw new ValidationException(nameof(request.SupplierId), $"Supplier '{request.SupplierId}' does not belong to this client or does not exist.");
-            }
-
-            if (!supplier.IsActive)
-            {
-                throw new DomainException(
-                    $"Supplier '{supplier.SupplierCode}' is inactive and cannot be used for new ASNs.",
-                    "SUPPLIER_INACTIVE");
-            }
-        }
 
         // 4. Verify Linked Purchase Order (if specified)
         PurchaseOrder? po = null;
@@ -298,5 +268,6 @@ public class CreateAsnCommandHandler : IRequestHandler<CreateAsnCommand, Advance
                 Notes = l.Notes
             }).ToList()
         };
+        }, cancellationToken);
     }
 }

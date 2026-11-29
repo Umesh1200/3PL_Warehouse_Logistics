@@ -92,7 +92,9 @@ public class CreateSupplierCommandHandler : IRequestHandler<CreateSupplierComman
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersCreate, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersCreate, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersCreate, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var client = await _context.Clients
             .IgnoreQueryFilters()

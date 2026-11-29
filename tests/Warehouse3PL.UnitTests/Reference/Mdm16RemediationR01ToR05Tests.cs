@@ -97,6 +97,11 @@ public sealed class Mdm16RemediationR01ToR05Tests
             db.Clients.Add(new Client { Id = clientId, AccountCode = "CL-R01", CompanyName = "R01 Client", Status = ClientStatus.Active });
             db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facId, Status = FacilityAccessStatus.Active });
             db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-R01", Description = "R01 Item", Status = ItemStatus.Active });
+            var r01Role = new Role { RoleName = SystemRoles.SuperAdmin, Description = "SuperAdmin", IsSystemRole = true };
+            db.Roles.Add(r01Role);
+            var r01User = new User { Id = userId, Email = "r01@mdm16.test", FirstName = "R", LastName = "One", UserType = UserType.Staff, Status = UserStatus.Active, PasswordHash = "x" };
+            db.Users.Add(r01User);
+            db.UserRoles.Add(new UserRole { User = r01User, Role = r01Role });
             await db.SaveChangesAsync();
         });
 

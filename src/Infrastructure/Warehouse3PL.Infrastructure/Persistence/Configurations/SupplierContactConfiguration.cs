@@ -72,7 +72,8 @@ public class SupplierContactConfiguration : IEntityTypeConfiguration<SupplierCon
 
         builder.HasOne(c => c.Supplier)
             .WithMany(s => s.Contacts)
-            .HasForeignKey(c => c.SupplierId)
+            .HasPrincipalKey(s => new { s.ClientId, s.Id })
+            .HasForeignKey(c => new { c.ClientId, c.SupplierId })
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

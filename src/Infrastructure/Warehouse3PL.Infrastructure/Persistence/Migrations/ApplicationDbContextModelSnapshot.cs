@@ -10835,6 +10835,13 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_suppliers");
 
+                    b.HasAlternateKey("ClientId", "Id")
+                        .HasName("ak_suppliers_client_id_supplier_id");
+
+                    b.HasIndex("ClientId", "Id")
+                        .IsUnique()
+                        .HasDatabaseName("ux_suppliers_client_supplier_id");
+
                     b.HasIndex("ClientId", "NormalizedSupplierCode")
                         .IsUnique()
                         .HasDatabaseName("ux_suppliers_client_normalized_code");
@@ -10939,9 +10946,6 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_supplier_contacts");
-
-                    b.HasIndex("SupplierId")
-                        .HasDatabaseName("ix_supplier_contacts_supplier_id");
 
                     b.HasIndex("ClientId", "SupplierId")
                         .HasDatabaseName("ix_supplier_contacts_client_supplier");
@@ -12581,12 +12585,19 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_customers");
 
+                    b.HasAlternateKey("ClientId", "Id")
+                        .HasName("ak_customers_client_id_id");
+
                     b.HasIndex("ClientId", "CustomerCode")
                         .IsUnique()
                         .HasDatabaseName("ix_customers_client_id_customer_code");
 
                     b.HasIndex("ClientId", "CustomerName")
                         .HasDatabaseName("ix_customers_client_id_customer_name");
+
+                    b.HasIndex("ClientId", "Id")
+                        .IsUnique()
+                        .HasDatabaseName("ux_customers_client_customer_id");
 
                     b.HasIndex("ClientId", "NormalizedCustomerCode")
                         .IsUnique()
@@ -12728,9 +12739,6 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_customer_addresses");
-
-                    b.HasIndex("CustomerId")
-                        .HasDatabaseName("ix_customer_addresses_customer_id");
 
                     b.HasIndex("ClientId", "CustomerId")
                         .HasDatabaseName("ix_customer_addresses_client_customer");
@@ -20450,10 +20458,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Inbound.Supplier", "Supplier")
                         .WithMany("Contacts")
-                        .HasForeignKey("SupplierId")
+                        .HasForeignKey("ClientId", "SupplierId")
+                        .HasPrincipalKey("ClientId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_supplier_contacts_suppliers_supplier_id");
+                        .HasConstraintName("fk_supplier_contacts_suppliers_client_id_supplier_id");
 
                     b.Navigation("Supplier");
                 });
@@ -21026,10 +21035,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Outbound.Customer", "Customer")
                         .WithMany("Addresses")
-                        .HasForeignKey("CustomerId")
+                        .HasForeignKey("ClientId", "CustomerId")
+                        .HasPrincipalKey("ClientId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_customer_addresses_customers_customer_id");
+                        .HasConstraintName("fk_customer_addresses_customers_client_id_customer_id");
 
                     b.Navigation("Customer");
                 });

@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Helpers;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -144,56 +145,26 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
                 ?? throw new ValidationException(nameof(request.FacilityId), "Client tenant header (X-Tenant-Id) is required when staff create an outbound order.");
         }
 
-        // 1. Validate Facility Existence & Client Active Facility Access
-        var sourceFacility = await _context.Facilities.FirstOrDefaultAsync(f => f.Id == request.FacilityId, cancellationToken);
-        if (sourceFacility == null)
+        if (request.OrderType == OutboundOrderType.StockTransferOrder &&
+            (!request.DestinationFacilityId.HasValue || request.DestinationFacilityId.Value == request.FacilityId))
         {
-            throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), request.FacilityId);
+            throw new ValidationException(nameof(request.DestinationFacilityId), "Stock transfer source and destination facilities must be different.");
         }
 
-        if (!_currentUser.IsSuperAdmin)
+        var lockFacilities = request.OrderType == OutboundOrderType.StockTransferOrder && request.DestinationFacilityId.HasValue
+            ? new[] { request.FacilityId, request.DestinationFacilityId.Value }
+            : new[] { request.FacilityId };
+
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, async () =>
         {
-            await _outboundAuth.EnsureClientHasActiveFacilityAccessAsync(clientId, request.FacilityId, cancellationToken);
-        }
-
-        // 2. Validate Stock Transfer Destination Facility
-        Domain.Entities.Facilities.Facility? destFacility = null;
-        if (request.OrderType == OutboundOrderType.StockTransferOrder)
-        {
-            if (!request.DestinationFacilityId.HasValue || request.DestinationFacilityId.Value == request.FacilityId)
-            {
-                throw new ValidationException(nameof(request.DestinationFacilityId), "Stock transfer source and destination facilities must be different.");
-            }
-
-            destFacility = await _context.Facilities.FirstOrDefaultAsync(f => f.Id == request.DestinationFacilityId.Value, cancellationToken);
-            if (destFacility == null)
-            {
-                throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), request.DestinationFacilityId.Value);
-            }
-
-            if (!_currentUser.IsSuperAdmin)
-            {
-                await _outboundAuth.EnsureClientHasActiveFacilityAccessAsync(clientId, request.DestinationFacilityId.Value, cancellationToken);
-            }
-        }
-
-        // 3. Validate Customer Ownership and Active Status
-        Customer? customer = null;
-        if (request.CustomerId.HasValue)
-        {
-            customer = await _context.Customers.FirstOrDefaultAsync(c => c.Id == request.CustomerId.Value && c.ClientId == clientId && !c.IsDeleted, cancellationToken);
-            if (customer == null)
-            {
-                throw new ValidationException(nameof(request.CustomerId), $"Customer '{request.CustomerId}' does not exist or belong to the client.");
-            }
-
-            if (!customer.IsActive)
-            {
-                throw new DomainException(
-                    $"Customer '{customer.CustomerCode}' is inactive and cannot be used for new outbound orders.",
-                    "CUSTOMER_INACTIVE");
-            }
-        }
+            // 1-3. Validate active Client, active Facility/DestinationFacility, active ClientFacilityAccess, and active Customer under shared locks
+            var (_, sourceFacility, destFacility, _, customer) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                _context,
+                clientId,
+                request.FacilityId,
+                destinationFacilityId: request.OrderType == OutboundOrderType.StockTransferOrder ? request.DestinationFacilityId : null,
+                customerId: request.CustomerId,
+                ct: cancellationToken);
 
         // 4. Validate All Line SKUs Belong to Client
         var requestedItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
@@ -385,6 +356,7 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
                 ChangedAtUtc = h.ChangedAtUtc
             }).ToList()
         };
+        }, cancellationToken);
     }
 }
 

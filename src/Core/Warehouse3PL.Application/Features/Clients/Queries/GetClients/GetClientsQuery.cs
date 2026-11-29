@@ -45,6 +45,11 @@ public class GetClientsQueryHandler : IRequestHandler<GetClientsQuery, PagedResu
             {
                 throw new ForbiddenException("Client user without a verified tenant context cannot access client records.");
             }
+            if (!caller.Permissions.Contains(Permissions.Clients.View))
+            {
+                throw new ForbiddenException($"Client user lacks required database-verified permission ({Permissions.Clients.View}).");
+            }
+            _auth.EnsureNoConflictingTenantHeader(caller.AssignedClientId.Value);
             query = query.Where(c => c.Id == caller.AssignedClientId.Value);
         }
         else if (!caller.IsSuperAdmin)
@@ -57,6 +62,8 @@ public class GetClientsQueryHandler : IRequestHandler<GetClientsQuery, PagedResu
             {
                 throw new ForbiddenException("Non-SuperAdmin Staff user has no assigned facility scope.");
             }
+
+            _auth.EnsureNoConflictingFacilityHeader(caller.AssignedFacilityId.Value);
 
             var staffFacilityId = caller.AssignedFacilityId.Value;
             var facilityClientIds = _context.ClientFacilityAccesses

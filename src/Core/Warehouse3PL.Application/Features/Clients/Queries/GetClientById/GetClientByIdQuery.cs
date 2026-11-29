@@ -32,7 +32,9 @@ public class GetClientByIdQueryHandler : IRequestHandler<GetClientByIdQuery, Cli
             request.Id,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var client = await _context.Clients
             .Include(c => c.Contacts)

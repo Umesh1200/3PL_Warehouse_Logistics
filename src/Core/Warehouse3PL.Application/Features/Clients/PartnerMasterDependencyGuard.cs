@@ -163,6 +163,65 @@ public static class PartnerMasterDependencyGuard
                 "CLIENT_DEACTIVATION_BLOCKED_ALLOCATION");
         }
 
+        var hasOpenReceiving = await db.ReceivingSessions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(rs => rs.ClientId == clientId &&
+                            !rs.IsDeleted &&
+                            (rs.Status == ReceivingStatus.Started || rs.Status == ReceivingStatus.InProgress),
+                ct);
+        if (hasOpenReceiving)
+        {
+            throw new DomainException(
+                $"Cannot transition client '{accountCode}' to '{targetStatus}' while open receiving sessions exist.",
+                "CLIENT_DEACTIVATION_BLOCKED_RECEIVING");
+        }
+
+        var hasOpenReturns = await db.ReturnAuthorizations
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(r => r.ClientId == clientId &&
+                           r.Status != ReturnAuthorizationStatus.Completed &&
+                           r.Status != ReturnAuthorizationStatus.Cancelled &&
+                           r.Status != ReturnAuthorizationStatus.Expired,
+                ct);
+        if (hasOpenReturns)
+        {
+            throw new DomainException(
+                $"Cannot transition client '{accountCode}' to '{targetStatus}' while open return authorizations exist.",
+                "CLIENT_DEACTIVATION_BLOCKED_RETURNS");
+        }
+
+        var hasOpenReturnShipments = await db.ReturnShipments
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(rs => rs.ClientId == clientId &&
+                            rs.Status != ReturnShipmentStatus.ReceivedAndInspected &&
+                            rs.Status != ReturnShipmentStatus.Cancelled &&
+                            rs.Status != ReturnShipmentStatus.LostInReturn,
+                ct);
+        if (hasOpenReturnShipments)
+        {
+            throw new DomainException(
+                $"Cannot transition client '{accountCode}' to '{targetStatus}' while active return shipments exist.",
+                "CLIENT_DEACTIVATION_BLOCKED_RETURNS");
+        }
+
+        var hasOpenCycleCounts = await db.CycleCountItems
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(ci => ci.Item.ClientId == clientId &&
+                            !ci.IsReconciled &&
+                            ci.CycleCount.Status != CycleCountStatus.Completed &&
+                            ci.CycleCount.Status != CycleCountStatus.Cancelled,
+                ct);
+        if (hasOpenCycleCounts)
+        {
+            throw new DomainException(
+                $"Cannot transition client '{accountCode}' to '{targetStatus}' while open cycle-count items exist.",
+                "CLIENT_DEACTIVATION_BLOCKED_CYCLE_COUNT");
+        }
+
         var hasActiveFacilityAccess = await db.ClientFacilityAccesses
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -209,7 +268,7 @@ public static class PartnerMasterDependencyGuard
             .IgnoreQueryFilters()
             .AsNoTracking()
             .AnyAsync(o => o.ClientId == clientId &&
-                           o.FacilityId == facilityId &&
+                           (o.FacilityId == facilityId || o.DestinationFacilityId == facilityId) &&
                            !o.IsDeleted &&
                            o.Status != OutboundOrderStatus.Completed &&
                            o.Status != OutboundOrderStatus.Cancelled,
@@ -331,6 +390,69 @@ public static class PartnerMasterDependencyGuard
             throw new DomainException(
                 $"Cannot transition client facility access to '{targetStatus}' while active inventory allocations exist in this facility.",
                 "CLIENT_ACCESS_BLOCKED_ALLOCATION");
+        }
+
+        var hasOpenReceiving = await db.ReceivingSessions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(rs => rs.ClientId == clientId &&
+                            rs.FacilityId == facilityId &&
+                            !rs.IsDeleted &&
+                            (rs.Status == ReceivingStatus.Started || rs.Status == ReceivingStatus.InProgress),
+                ct);
+        if (hasOpenReceiving)
+        {
+            throw new DomainException(
+                $"Cannot transition client facility access to '{targetStatus}' while open receiving sessions exist in this facility.",
+                "CLIENT_ACCESS_BLOCKED_RECEIVING");
+        }
+
+        var hasOpenReturns = await db.ReturnAuthorizations
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(r => r.ClientId == clientId &&
+                           (r.OriginFacilityId == facilityId || r.DestinationFacilityId == facilityId) &&
+                           r.Status != ReturnAuthorizationStatus.Completed &&
+                           r.Status != ReturnAuthorizationStatus.Cancelled &&
+                           r.Status != ReturnAuthorizationStatus.Expired,
+                ct);
+        if (hasOpenReturns)
+        {
+            throw new DomainException(
+                $"Cannot transition client facility access to '{targetStatus}' while open return authorizations exist in this facility.",
+                "CLIENT_ACCESS_BLOCKED_RETURNS");
+        }
+
+        var hasOpenReturnShipments = await db.ReturnShipments
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(rs => rs.ClientId == clientId &&
+                            (rs.OriginFacilityId == facilityId || rs.DestinationFacilityId == facilityId) &&
+                            rs.Status != ReturnShipmentStatus.ReceivedAndInspected &&
+                            rs.Status != ReturnShipmentStatus.Cancelled &&
+                            rs.Status != ReturnShipmentStatus.LostInReturn,
+                ct);
+        if (hasOpenReturnShipments)
+        {
+            throw new DomainException(
+                $"Cannot transition client facility access to '{targetStatus}' while active return shipments exist for this facility.",
+                "CLIENT_ACCESS_BLOCKED_RETURNS");
+        }
+
+        var hasOpenCycleCounts = await db.CycleCountItems
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(ci => ci.Item.ClientId == clientId &&
+                            !ci.IsReconciled &&
+                            ci.CycleCount.FacilityId == facilityId &&
+                            ci.CycleCount.Status != CycleCountStatus.Completed &&
+                            ci.CycleCount.Status != CycleCountStatus.Cancelled,
+                ct);
+        if (hasOpenCycleCounts)
+        {
+            throw new DomainException(
+                $"Cannot transition client facility access to '{targetStatus}' while open cycle-count items exist in this facility.",
+                "CLIENT_ACCESS_BLOCKED_CYCLE_COUNT");
         }
     }
 }

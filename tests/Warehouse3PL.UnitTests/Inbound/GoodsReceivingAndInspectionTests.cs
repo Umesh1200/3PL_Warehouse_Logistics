@@ -37,8 +37,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-01", Status = DockDoorStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-SOUND-01", Description = "Test Goods" });
             seed.AdvanceShippingNotices.Add(new AdvanceShippingNotice
@@ -184,7 +185,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Cold Client", AccountCode = "CL-COLD", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-COLD", Status = DockDoorStatus.Active, SupportsRefrigerated = true });
 
             var item = new Item { Id = coldItemId, ClientId = clientId, Sku = "SKU-COLD-VACCINE", Description = "Cold Chain", StorageTempClass = StorageTempClass.Refrigerated };
@@ -236,7 +239,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Cold Client", AccountCode = "CL-COLD", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-COLD", Status = DockDoorStatus.Active, SupportsRefrigerated = true });
 
             var item = new Item { Id = coldItemId, ClientId = clientId, Sku = "SKU-COLD-VACCINE", Description = "Cold Chain", StorageTempClass = StorageTempClass.Refrigerated };
@@ -291,8 +296,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-PO-01", Description = "Olive Oil Bottles" });
 
             var po = new PurchaseOrder
@@ -761,8 +767,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Locations.Add(new Location { Id = stagingLocId, FacilityId = facilityId, LocationCode = "STAGING-INBOUND", LocationType = LocationType.StagingLane, IsActive = true, IsReceiving = true });
 
             seed.Items.Add(new Item { Id = soundItemId, ClientId = clientId, Sku = "SKU-LEDGER-SOUND", Description = "Good Stock" });
@@ -854,8 +861,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Locations.Add(new Location { Id = stagingLocId, FacilityId = facilityId, LocationCode = "STAGING-01", LocationType = LocationType.StagingLane, IsActive = true, IsReceiving = true });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-QC-RELEASE", Description = "Quarantined Goods" });
 
@@ -967,8 +975,9 @@ public class GoodsReceivingAndInspectionTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Locations.Add(new Location { Id = stagingLocId, FacilityId = facilityId, LocationCode = "STAGING-01", LocationType = LocationType.StagingLane, IsActive = true, IsReceiving = true });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-PARTIAL", Description = "Split Shipment Goods" });
 

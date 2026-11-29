@@ -4,9 +4,11 @@ using Warehouse3PL.Application.Features.Clients.Commands.DeactivateClient;
 using Warehouse3PL.Application.Features.Clients.Commands.UpdateClient;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClientById;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClients;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.UnitTests.Common;
 using Xunit;
 
@@ -14,16 +16,43 @@ namespace Warehouse3PL.UnitTests.Clients;
 
 public class ClientsFeatureTests
 {
+    private static TestCurrentUserContext CreateAdminContext() => new()
+    {
+        UserType = UserType.Staff,
+        RolesList = [SystemRoles.SuperAdmin],
+        PermissionsList = Permissions.GetAllPermissions().ToList()
+    };
+
+    private static async Task SeedSuperAdminAsync(ApplicationDbContext db, TestCurrentUserContext adminUser)
+    {
+        var role = new Role { RoleName = SystemRoles.SuperAdmin };
+        db.Roles.Add(role);
+        await db.SaveChangesAsync();
+        var user = new User
+        {
+            Id = adminUser.UserId!.Value,
+            Email = $"admin-{adminUser.UserId:N}@clients.test",
+            PasswordHash = "hash",
+            FirstName = "Super",
+            LastName = "Admin",
+            UserType = UserType.Staff,
+            Status = UserStatus.Active
+        };
+        db.Users.Add(user);
+        db.UserRoles.Add(new UserRole { User = user, Role = role });
+        await db.SaveChangesAsync();
+    }
     [Fact]
     public async Task GetClients_WithPagination_ReturnsRequestedPageAndAccurateTotals()
     {
         // Arrange
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             for (int i = 1; i <= 5; i++)
             {
                 seedContext.Clients.Add(new Client
@@ -65,11 +94,12 @@ public class ClientsFeatureTests
     {
         // Arrange
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             seedContext.Clients.AddRange(
                 new Client { Id = Guid.NewGuid(), CompanyName = "Apex Freight International", AccountCode = "APEX_01", Status = ClientStatus.Active, SlaTier = SlaTier.Gold, Currency = "USD" },
                 new Client { Id = Guid.NewGuid(), CompanyName = "Beacon Medical Solutions", AccountCode = "BEACON_01", Status = ClientStatus.Active, SlaTier = SlaTier.Platinum, Currency = "USD" },
@@ -96,11 +126,12 @@ public class ClientsFeatureTests
     {
         // Arrange
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             seedContext.Clients.AddRange(
                 new Client { Id = Guid.NewGuid(), CompanyName = "Zeta Logistics", AccountCode = "ZETA_CORP", Status = ClientStatus.Active, SlaTier = SlaTier.Standard, Currency = "USD" },
                 new Client { Id = Guid.NewGuid(), CompanyName = "Alpha Freight", AccountCode = "ALPHA_CORP", Status = ClientStatus.Active, SlaTier = SlaTier.Platinum, Currency = "EUR" },
@@ -145,7 +176,13 @@ public class ClientsFeatureTests
         var dbName = Guid.NewGuid().ToString();
 
         var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
-        var clientUser = new TestCurrentUserContext { TenantId = tenantA, UserType = UserType.Client };
+        var clientUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            TenantId = tenantA,
+            UserType = UserType.Client,
+            PermissionsList = [Permissions.Clients.View]
+        };
         var tenantProvider = new TestTenantProvider { TenantId = tenantA };
 
         using (var seedContext = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, adminUser, dbName))
@@ -154,6 +191,22 @@ public class ClientsFeatureTests
                 new Client { Id = tenantA, CompanyName = "Tenant A Corp", AccountCode = "TENANT_A", Status = ClientStatus.Active, SlaTier = SlaTier.Standard, Currency = "USD" },
                 new Client { Id = tenantB, CompanyName = "Tenant B Corp", AccountCode = "TENANT_B", Status = ClientStatus.Active, SlaTier = SlaTier.Standard, Currency = "USD" }
             );
+            var role = new Role { RoleName = $"ClientView-{Guid.NewGuid():N}" };
+            role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Clients.View });
+            seedContext.Roles.Add(role);
+            var user = new User
+            {
+                Id = clientUser.UserId!.Value,
+                Email = $"clienta-{clientUser.UserId:N}@clients.test",
+                PasswordHash = "hash",
+                FirstName = "Tenant",
+                LastName = "User",
+                UserType = UserType.Client,
+                ClientId = tenantA,
+                Status = UserStatus.Active
+            };
+            seedContext.Users.Add(user);
+            seedContext.UserRoles.Add(new UserRole { User = user, Role = role });
             await seedContext.SaveChangesAsync();
         }
 
@@ -245,11 +298,12 @@ public class ClientsFeatureTests
     {
         // Arrange
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             seedContext.Clients.Add(new Client
             {
                 Id = Guid.NewGuid(),
@@ -283,11 +337,12 @@ public class ClientsFeatureTests
         // Arrange
         var clientId = Guid.NewGuid();
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             seedContext.Clients.Add(new Client
             {
                 Id = clientId,
@@ -336,11 +391,12 @@ public class ClientsFeatureTests
         // Arrange
         var clientId = Guid.NewGuid();
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
             seedContext.Clients.Add(new Client
             {
                 Id = clientId,
@@ -380,7 +436,7 @@ public class ClientsFeatureTests
         // Arrange
         var clientId = Guid.NewGuid();
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var nonStaffNoTenant = new TestCurrentUserContext
         {
             UserType = UserType.Client,
@@ -390,6 +446,18 @@ public class ClientsFeatureTests
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
+            seedContext.Users.Add(new User
+            {
+                Id = nonStaffNoTenant.UserId!.Value,
+                Email = "notenant@clients.test",
+                PasswordHash = "hash",
+                FirstName = "No",
+                LastName = "Tenant",
+                UserType = UserType.Client,
+                Status = UserStatus.Active,
+                ClientId = null
+            });
             seedContext.Clients.Add(new Client
             {
                 Id = clientId,
@@ -432,16 +500,36 @@ public class ClientsFeatureTests
         var ownTenantId = Guid.NewGuid();
         var foreignTenantId = Guid.NewGuid();
         var dbName = Guid.NewGuid().ToString();
-        var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
+        var adminUser = CreateAdminContext();
         var clientUser = new TestCurrentUserContext
         {
             UserType = UserType.Client,
-            TenantId = ownTenantId
+            TenantId = ownTenantId,
+            RolesList = ["ClientAdmin"],
+            PermissionsList = [Permissions.Clients.View, Permissions.Clients.Edit]
         };
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, adminUser, dbName))
         {
+            await SeedSuperAdminAsync(seedContext, adminUser);
+            var clientAdminRole = new Role { RoleName = "ClientAdmin" };
+            clientAdminRole.RolePermissions.Add(new RolePermission { Role = clientAdminRole, PermissionKey = Permissions.Clients.View, AccessLevel = AccessLevel.Read });
+            clientAdminRole.RolePermissions.Add(new RolePermission { Role = clientAdminRole, PermissionKey = Permissions.Clients.Edit, AccessLevel = AccessLevel.Write });
+            seedContext.Roles.Add(clientAdminRole);
+            var cUser = new User
+            {
+                Id = clientUser.UserId!.Value,
+                Email = "clientadmin@clients.test",
+                PasswordHash = "hash",
+                FirstName = "Client",
+                LastName = "Admin",
+                UserType = UserType.Client,
+                Status = UserStatus.Active,
+                ClientId = ownTenantId
+            };
+            seedContext.Users.Add(cUser);
+            seedContext.UserRoles.Add(new UserRole { User = cUser, Role = clientAdminRole });
             seedContext.Clients.AddRange(
                 new Client { Id = ownTenantId, CompanyName = "Own Tenant", AccountCode = "OWN_01", Status = ClientStatus.Active, SlaTier = SlaTier.Standard, Currency = "USD" },
                 new Client { Id = foreignTenantId, CompanyName = "Foreign Tenant", AccountCode = "FOR_01", Status = ClientStatus.Active, SlaTier = SlaTier.Standard, Currency = "USD" }
@@ -451,14 +539,14 @@ public class ClientsFeatureTests
 
         using var context = TestDbContextFactory.Create(tenantProvider, clientUser, dbName);
 
-        // Update own tenant should succeed
+        // Update own tenant company profile should succeed (without altering platform-controlled SlaTier/Status)
         var updateHandler = new UpdateClientCommandHandler(context, clientUser);
         var ownUpdateResult = await updateHandler.Handle(new UpdateClientCommand
         {
             Id = ownTenantId,
             CompanyName = "Own Tenant Renovated",
             Currency = "USD",
-            SlaTier = SlaTier.Gold,
+            SlaTier = SlaTier.Standard,
             Status = ClientStatus.Active
         }, CancellationToken.None);
         Assert.Equal("Own Tenant Renovated", ownUpdateResult.CompanyName);

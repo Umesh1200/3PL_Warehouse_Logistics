@@ -6,6 +6,7 @@ using Warehouse3PL.Application.Common.Helpers;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.CreateOutboundOrder;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
@@ -77,18 +78,6 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
                 ?? throw new Domain.Exceptions.ValidationException(nameof(request.FacilityId), "Client tenant header (X-Tenant-Id) is required when staff import outbound orders.");
         }
 
-        // Check facility exists
-        var facility = await _context.Facilities.FirstOrDefaultAsync(f => f.Id == request.FacilityId, cancellationToken);
-        if (facility == null)
-        {
-            throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), request.FacilityId);
-        }
-
-        if (!_currentUser.IsSuperAdmin)
-        {
-            await _outboundAuth.EnsureClientHasActiveFacilityAccessAsync(clientId, request.FacilityId, cancellationToken);
-        }
-
         var distinctDestinationFacilityIds = request.Orders
             .Where(o => o.OrderType == OutboundOrderType.StockTransferOrder &&
                         o.DestinationFacilityId.HasValue &&
@@ -97,27 +86,25 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
             .Distinct()
             .ToList();
 
-        if (distinctDestinationFacilityIds.Count > 0)
+        var lockFacilities = new List<Guid> { request.FacilityId };
+        lockFacilities.AddRange(distinctDestinationFacilityIds);
+
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, async () =>
         {
-            var existingDestinationIds = await _context.Facilities
-                .AsNoTracking()
-                .Where(f => distinctDestinationFacilityIds.Contains(f.Id))
-                .Select(f => f.Id)
-                .ToHashSetAsync(cancellationToken);
+            await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                _context,
+                clientId,
+                request.FacilityId,
+                ct: cancellationToken);
 
             foreach (var destFacilityId in distinctDestinationFacilityIds)
             {
-                if (!existingDestinationIds.Contains(destFacilityId))
-                {
-                    throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), destFacilityId);
-                }
-
-                if (!_currentUser.IsSuperAdmin)
-                {
-                    await _outboundAuth.EnsureClientHasActiveFacilityAccessAsync(clientId, destFacilityId, cancellationToken);
-                }
+                await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                    _context,
+                    clientId,
+                    destFacilityId,
+                    ct: cancellationToken);
             }
-        }
 
         var batchNumber = $"BATCH-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpper()}";
         var batch = new OrderImportBatch
@@ -144,10 +131,16 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
             .Select(o => o.ExternalOrderReference!)
             .ToHashSetAsync(cancellationToken);
 
-        // Preload client items for fast lookup
+        // Preload client items and customers for fast ownership + active status validation
         var allClientItems = await _context.Items
             .Where(i => i.ClientId == clientId)
             .ToDictionaryAsync(i => i.Id, cancellationToken);
+
+        var allClientCustomers = await _context.Customers
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => c.ClientId == clientId && !c.IsDeleted)
+            .ToDictionaryAsync(c => c.Id, cancellationToken);
 
         int rowIndex = 1;
         foreach (var orderCmd in request.Orders)
@@ -221,6 +214,31 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
                 {
                     rowLog.IsSuccess = false;
                     rowLog.ErrorMessage = "Stock transfer source and destination facilities must be different.";
+                    failedCount++;
+                    errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
+                    batch.Rows.Add(rowLog);
+                    rowIndex++;
+                    continue;
+                }
+            }
+
+            if (orderCmd.CustomerId.HasValue)
+            {
+                if (!allClientCustomers.TryGetValue(orderCmd.CustomerId.Value, out var cust))
+                {
+                    rowLog.IsSuccess = false;
+                    rowLog.ErrorMessage = $"Customer '{orderCmd.CustomerId.Value}' does not exist or does not belong to client '{clientId}'.";
+                    failedCount++;
+                    errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
+                    batch.Rows.Add(rowLog);
+                    rowIndex++;
+                    continue;
+                }
+
+                if (!cust.IsActive)
+                {
+                    rowLog.IsSuccess = false;
+                    rowLog.ErrorMessage = $"Customer '{cust.CustomerCode}' is inactive and cannot be used for new outbound orders.";
                     failedCount++;
                     errorSummaries[$"row_{rowIndex}"] = rowLog.ErrorMessage;
                     batch.Rows.Add(rowLog);
@@ -361,6 +379,7 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
                 CreatedOutboundOrderId = r.CreatedOutboundOrderId
             }).ToList()
         };
+        }, cancellationToken);
     }
 }
 

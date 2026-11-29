@@ -54,11 +54,17 @@ public class CreateClientCommandValidator : AbstractValidator<CreateClientComman
         RuleFor(x => x.AccountCode)
             .NotEmpty().WithMessage("Account code is required.")
             .MaximumLength(50).WithMessage("Account code must not exceed 50 characters.")
-            .Matches("^[A-Z0-9_-]+$").WithMessage("Account code must only contain uppercase alphanumeric characters, hyphens, or underscores.");
+            .Matches("^[A-Za-z0-9_-]+$").WithMessage("Account code must only contain alphanumeric characters, hyphens, or underscores.");
 
         RuleFor(x => x.Currency)
             .NotEmpty().WithMessage("Currency is required.")
             .Length(3).WithMessage("Currency must be a 3-letter ISO 4217 code (e.g., USD, EUR).");
+
+        RuleFor(x => x.Status)
+            .IsInEnum().WithMessage("Invalid client status value.");
+
+        RuleFor(x => x.SlaTier)
+            .IsInEnum().WithMessage("Invalid SLA tier value.");
 
         RuleFor(x => x.BusinessClassification).MaximumLength(100);
         RuleFor(x => x.TaxRegistrationNumber).MaximumLength(64);
@@ -95,7 +101,26 @@ public class CreateClientCommandHandler : IRequestHandler<CreateClientCommand, C
     {
         if (_auth != null)
         {
-            await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Clients.Create);
+            var caller = await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Clients.Create);
+            if (!caller.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Creating a multi-facility root Client tenant requires verified platform SuperAdmin authority.");
+            }
+        }
+
+        if (!Enum.IsDefined(typeof(ClientStatus), request.Status))
+        {
+            throw new ValidationException(nameof(request.Status), $"Unsupported client status '{request.Status}'.");
+        }
+
+        if (request.Status == ClientStatus.Terminated)
+        {
+            throw new DomainException("Cannot create a new client directly in Terminated status.", "CLIENT_CANNOT_CREATE_TERMINATED");
+        }
+
+        if (!Enum.IsDefined(typeof(SlaTier), request.SlaTier))
+        {
+            throw new ValidationException(nameof(request.SlaTier), $"Unsupported SLA tier '{request.SlaTier}'.");
         }
 
         var normalizedAccountCode = Client.NormalizeCode(request.AccountCode);
@@ -111,7 +136,7 @@ public class CreateClientCommandHandler : IRequestHandler<CreateClientCommand, C
         if (exists)
         {
             throw new ValidationException(
-                "AccountCode",
+                nameof(request.AccountCode),
                 $"A client with account code '{normalizedAccountCode}' already exists (including historical/archived records).");
         }
 
@@ -132,7 +157,7 @@ public class CreateClientCommandHandler : IRequestHandler<CreateClientCommand, C
             CompanyName = request.CompanyName.Trim(),
             AccountCode = normalizedAccountCode,
             NormalizedAccountCode = normalizedAccountCode,
-            Status = request.Status,
+            Status = ClientStatus.Active,
             SlaTier = request.SlaTier,
             Currency = currency,
             BusinessClassification = request.BusinessClassification?.Trim(),

@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
@@ -92,46 +93,16 @@ public class CreatePurchaseOrderCommandHandler : IRequestHandler<CreatePurchaseO
             throw new ValidationException(nameof(request.ClientId), "A valid ClientId is required to create a purchase order.");
         }
 
-        // 1. Verify Facility and Active Client-Facility Access
-        var facility = await _context.Facilities
-            .FirstOrDefaultAsync(f => f.Id == request.FacilityId, cancellationToken);
-        if (facility == null)
+        // 1-2. Execute under shared CLIENT_LIFECYCLE -> FACILITY_LIFECYCLE -> CLIENT_FACILITY_ACCESS locks
+        // and enforce active Client, active Facility, active ClientFacilityAccess, and active Supplier for all callers.
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], async () =>
         {
-            throw new EntityNotFoundException(nameof(Facility), request.FacilityId);
-        }
-
-        if (!_currentUser.IsStaff)
-        {
-            var hasAccess = await _context.ClientFacilityAccesses
-                .AnyAsync(a => a.ClientId == targetClientId &&
-                               a.FacilityId == request.FacilityId &&
-                               a.Status == FacilityAccessStatus.Active, cancellationToken);
-
-            if (!hasAccess)
-            {
-                throw new ForbiddenException($"Client does not have active authorized access to facility '{facility.FacilityCode}'.");
-            }
-        }
-
-        // 2. Verify Supplier (if provided) belongs to the client and is active
-        Supplier? supplier = null;
-        if (request.SupplierId.HasValue)
-        {
-            supplier = await _context.Suppliers
-                .FirstOrDefaultAsync(s => s.Id == request.SupplierId.Value && s.ClientId == targetClientId && !s.IsDeleted, cancellationToken);
-
-            if (supplier == null)
-            {
-                throw new ValidationException(nameof(request.SupplierId), $"Supplier '{request.SupplierId}' does not belong to this client or does not exist.");
-            }
-
-            if (!supplier.IsActive)
-            {
-                throw new DomainException(
-                    $"Supplier '{supplier.SupplierCode}' is inactive and cannot be used for new purchase orders.",
-                    "SUPPLIER_INACTIVE");
-            }
-        }
+            var (_, facility, _, supplier, _) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                _context,
+                targetClientId,
+                request.FacilityId,
+                supplierId: request.SupplierId,
+                ct: cancellationToken);
 
         // 3. Verify PO Number uniqueness within tenant
         var poNumberNormalized = request.PoNumber.Trim();
@@ -249,5 +220,6 @@ public class CreatePurchaseOrderCommandHandler : IRequestHandler<CreatePurchaseO
                 Notes = l.Notes
             }).ToList()
         };
+        }, cancellationToken);
     }
 }

@@ -277,6 +277,11 @@ public interface IApplicationDbContext
         Guid facilityId,
         Func<Task<TResult>> action,
         CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
+        Guid clientId,
+        IReadOnlyCollection<Guid> facilityIds,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
     bool IsRelationalDatabase { get; }
     bool HasActiveTransaction { get; }
     void ClearChangeTracker();

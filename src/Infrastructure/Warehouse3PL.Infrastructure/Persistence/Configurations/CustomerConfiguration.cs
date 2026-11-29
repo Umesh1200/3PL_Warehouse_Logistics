@@ -71,6 +71,9 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.HasIndex(c => new { c.ClientId, c.NormalizedCustomerCode })
             .IsUnique()
             .HasDatabaseName("ux_customers_client_normalized_code");
+        builder.HasIndex(c => new { c.ClientId, c.Id })
+            .IsUnique()
+            .HasDatabaseName("ux_customers_client_customer_id");
         builder.HasIndex(c => new { c.ClientId, c.CustomerName });
 
         // Relationships

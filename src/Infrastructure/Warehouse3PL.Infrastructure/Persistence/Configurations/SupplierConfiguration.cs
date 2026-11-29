@@ -28,6 +28,10 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Supplier>
             .IsUnique()
             .HasDatabaseName("ux_suppliers_client_normalized_code");
 
+        builder.HasIndex(s => new { s.ClientId, s.Id })
+            .IsUnique()
+            .HasDatabaseName("ux_suppliers_client_supplier_id");
+
         builder.Property(s => s.SupplierCode)
             .HasColumnName("supplier_code")
             .HasMaxLength(50)

@@ -1380,7 +1380,17 @@ try
     var client1ActorId = Guid.NewGuid();
     await using (var clientActorDb = CreateDb(operationalConn, user))
     {
-        clientActorDb.Users.Add(new User
+        var clientAdminRole = await clientActorDb.Roles.FirstOrDefaultAsync(r => r.RoleName == "ClientAdminTest");
+        if (clientAdminRole == null)
+        {
+            clientAdminRole = new Role { RoleName = "ClientAdminTest", Description = "PG Client Admin", IsSystemRole = false };
+            clientAdminRole.RolePermissions.Add(new RolePermission { Role = clientAdminRole, PermissionKey = Permissions.Clients.View, AccessLevel = AccessLevel.Read });
+            clientAdminRole.RolePermissions.Add(new RolePermission { Role = clientAdminRole, PermissionKey = Permissions.Clients.Edit, AccessLevel = AccessLevel.Write });
+            clientAdminRole.RolePermissions.Add(new RolePermission { Role = clientAdminRole, PermissionKey = Permissions.Clients.Delete, AccessLevel = AccessLevel.Admin });
+            clientActorDb.Roles.Add(clientAdminRole);
+            await clientActorDb.SaveChangesAsync();
+        }
+        var cUser = new User
         {
             Id = client1ActorId,
             Email = $"client1-actor-{client1ActorId:N}@nexus3pl.test",
@@ -1390,7 +1400,9 @@ try
             UserType = UserType.Client,
             Status = UserStatus.Active,
             ClientId = client1Id
-        });
+        };
+        clientActorDb.Users.Add(cUser);
+        clientActorDb.UserRoles.Add(new UserRole { User = cUser, Role = clientAdminRole });
         await clientActorDb.SaveChangesAsync();
     }
 

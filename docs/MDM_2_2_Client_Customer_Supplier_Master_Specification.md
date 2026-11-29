@@ -3,7 +3,9 @@
 **Workstream:** Nexus3PL Enterprise Master Data Management (MDM-2)  
 **Stage:** MDM-2.2 — Client, Customer & Supplier Master Data  
 **Authoritative Baseline:** `3c1a03ba7c1fc8cf67ca6ca244be75c5475d45d6` (MDM-2.1 Accepted Closure)  
-**Additive Migration:** `20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences`
+**Additive Migrations:**
+- `20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences`
+- `20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints` (R01–R03 Composite Tenant FKs, Authorization & Lifecycle Remediation)
 
 ---
 
@@ -231,3 +233,8 @@ Migration `20261128061719_MDM2_2_ClientCustomerSupplierAndPreferences` is strict
 3. Deterministically backfills `normalized_account_code`, `normalized_customer_code`, `normalized_supplier_code` via `UPPER(BTRIM(...))`.
 4. Creates permanent unique indexes and partial unique indexes.
 5. `Down()` cleanly reverts all MDM-2.2 tables, indexes, and columns without data loss to pre-existing tables.
+
+Additive remediation migration `20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints`:
+1. Runs a fail-closed `DO $$` preflight verifying zero cross-tenant `customer_addresses` or `supplier_contacts` rows.
+2. Adds composite unique constraints `(client_id, customer_id)` on `customers` and `(client_id, supplier_id)` on `suppliers`, plus composite tenant FKs on `customer_addresses` and `supplier_contacts` (`DeleteBehavior.Restrict`).
+3. Enforces DB-authoritative `PartnerMasterAuthorization` (no empty-DB bypass, `Read` vs `Mutate` access split, explicit `UserType.Client` permissions, `400` identifier conflict rejection) and `ExecuteWithOperationalCommitmentLockAsync` (`CLIENT_LIFECYCLE` -> `FACILITY_LIFECYCLE` -> `CLIENT_FACILITY_ACCESS`) across PO, ASN, OutboundOrder, Bulk Import, and Receiving Session creation.

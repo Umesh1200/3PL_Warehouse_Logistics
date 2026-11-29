@@ -155,7 +155,9 @@ public class GetSupplierByIdQueryHandler : IRequestHandler<GetSupplierByIdQuery,
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var supplier = await _context.Suppliers
             .IgnoreQueryFilters()
@@ -185,7 +187,9 @@ public class UpdateSupplierCommandHandler : IRequestHandler<UpdateSupplierComman
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var supplier = await _context.Suppliers
             .IgnoreQueryFilters()
@@ -245,7 +249,9 @@ public class SetSupplierStatusCommandHandler : IRequestHandler<SetSupplierStatus
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var supplier = await _context.Suppliers
             .IgnoreQueryFilters()
@@ -284,7 +290,9 @@ public class AddSupplierContactCommandHandler : IRequestHandler<AddSupplierConta
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var supplierExists = await _context.Suppliers
             .IgnoreQueryFilters()
@@ -333,7 +341,9 @@ public class UpdateSupplierContactCommandHandler : IRequestHandler<UpdateSupplie
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var contact = await _context.SupplierContacts
             .IgnoreQueryFilters()
@@ -376,7 +386,9 @@ public class DeleteSupplierContactCommandHandler : IRequestHandler<DeleteSupplie
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersEdit, Permissions.Inbound.SuppliersDelete, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var contact = await _context.SupplierContacts
             .IgnoreQueryFilters()

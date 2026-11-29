@@ -34,7 +34,9 @@ public class GetSuppliersQueryHandler : IRequestHandler<GetSuppliersQuery, Paged
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Inbound.SuppliersView, Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var query = _context.Suppliers
             .IgnoreQueryFilters()

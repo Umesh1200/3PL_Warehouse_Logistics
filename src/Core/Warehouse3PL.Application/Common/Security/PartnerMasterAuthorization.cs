@@ -7,6 +7,12 @@ using Warehouse3PL.Domain.ValueObjects;
 
 namespace Warehouse3PL.Application.Common.Security;
 
+public enum PartnerAccessMode
+{
+    Read = 1,
+    Mutate = 2
+}
+
 /// <summary>
 /// DB-authoritative authorization helper for MDM-2.2 Client, Customer, Supplier, Contact,
 /// Facility Access, and Operational Preference master data operations.
@@ -14,11 +20,12 @@ namespace Warehouse3PL.Application.Common.Security;
 /// - Unauthenticated callers rejected (401)
 /// - Driver accounts rejected (403)
 /// - Forged SuperAdmin / permission / tenant claims rejected via live DB User + Role + RolePermission verification (403)
+/// - No test-only empty-DB bypasses in production authorization paths
 /// - Missing tenant context fails closed (403)
-/// - Conflicting X-Tenant-Id header vs route/query/body ClientId rejected (400)
-/// - Conflicting X-Facility-Id header vs route/query/body FacilityId rejected (400)
+/// - Conflicting X-Tenant-Id / X-Facility-Id headers vs route/query/body identifiers rejected (400)
 /// - Non-SuperAdmin Staff strictly scoped to clients associated with their DB-assigned facility
-/// - Client users strictly scoped to their own DB-assigned ClientId (no cross-client read/write/enumeration)
+///   (Active access required for mutations; historical association permitted for read-only inspection)
+/// - Client users strictly scoped to their own DB-assigned ClientId with explicit DB-backed permissions
 /// </summary>
 public sealed class PartnerMasterAuthorization
 {
@@ -70,35 +77,7 @@ public sealed class PartnerMasterAuthorization
             })
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (dbUser == null)
-        {
-            // Pure unit tests on empty in-memory databases (with 0 seeded Users) may mock ICurrentUserContext directly.
-            // Relational databases (PostgreSQL) and any DB containing seeded Users ALWAYS enforce strict DB-authoritative verification.
-            if (!_db.IsRelationalDatabase && !await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
-            {
-                if (_currentUser.UserType == UserType.Driver)
-                {
-                    throw new ForbiddenException("Driver accounts are forbidden from accessing client, customer, or supplier master data.");
-                }
-
-                bool isLegacyUnseededStaffMock = _currentUser.IsStaff &&
-                    _currentUser.Roles.Count == 0 &&
-                    _currentUser.Permissions.Count == 0 &&
-                    !_currentUser.FacilityId.HasValue;
-
-                return new VerifiedCaller(
-                    userId,
-                    _currentUser.UserType ?? (_currentUser.IsStaff ? UserType.Staff : UserType.Client),
-                    _currentUser.TenantId,
-                    _currentUser.FacilityId,
-                    _currentUser.IsSuperAdmin || isLegacyUnseededStaffMock,
-                    _currentUser.Permissions.ToHashSet(StringComparer.OrdinalIgnoreCase));
-            }
-
-            throw new ForbiddenException("Caller is not an active database-verified user account.");
-        }
-
-        if (dbUser.IsDeleted || dbUser.Status != UserStatus.Active)
+        if (dbUser == null || dbUser.IsDeleted || dbUser.Status != UserStatus.Active)
         {
             throw new ForbiddenException("Caller is not an active database-verified user account.");
         }
@@ -155,6 +134,18 @@ public sealed class PartnerMasterAuthorization
         }
     }
 
+    public static void EnsureNoConflictingIdentifiers(string fieldName, Guid? firstId, Guid? secondId, string description)
+    {
+        if (firstId.HasValue && firstId.Value != Guid.Empty &&
+            secondId.HasValue && secondId.Value != Guid.Empty &&
+            firstId.Value != secondId.Value)
+        {
+            throw new ValidationException(
+                fieldName,
+                $"Conflicting {description}: '{firstId.Value}' does not match '{secondId.Value}'.");
+        }
+    }
+
     public async Task<VerifiedCaller> RequireStaffPermissionAsync(
         CancellationToken cancellationToken,
         params string[] allowedPermissions)
@@ -179,20 +170,30 @@ public sealed class PartnerMasterAuthorization
         return caller;
     }
 
-    /// <summary>
-    /// Resolves and authorizes a target ClientId for tenant-scoped partner operations
-    /// (Client detail, Contacts, Preferences, Customers, Suppliers).
-    /// - Client users: strictly confined to their own DB-assigned ClientId; fail closed if missing; 403 on cross-tenant.
-    /// - SuperAdmin Staff: can target any valid ClientId (from request or X-Tenant-Id header).
-    /// - Non-SuperAdmin Staff: must hold one of allowedStaffPermissions AND have an assigned facility
-    ///   that has a ClientFacilityAccess association with the target client (unless skipFacilityClientBindingCheck is true for create-client).
-    /// </summary>
-    public async Task<(VerifiedCaller Caller, Guid ClientId)> ResolveAuthorizedClientScopeAsync(
+    public Task<(VerifiedCaller Caller, Guid ClientId)> ResolveAuthorizedClientScopeAsync(
         Guid? requestedClientId,
         bool allowClientSelf,
         CancellationToken cancellationToken,
         string[]? allowedStaffPermissions = null,
-        string[]? allowedClientPermissions = null)
+        string[]? allowedClientPermissions = null,
+        PartnerAccessMode accessMode = PartnerAccessMode.Mutate)
+    {
+        return ResolveAuthorizedClientScopeCoreAsync(
+            requestedClientId,
+            allowClientSelf,
+            accessMode,
+            allowedStaffPermissions,
+            allowedClientPermissions,
+            cancellationToken);
+    }
+
+    private async Task<(VerifiedCaller Caller, Guid ClientId)> ResolveAuthorizedClientScopeCoreAsync(
+        Guid? requestedClientId,
+        bool allowClientSelf,
+        PartnerAccessMode accessMode,
+        string[]? allowedStaffPermissions,
+        string[]? allowedClientPermissions,
+        CancellationToken cancellationToken)
     {
         EnsureNoConflictingTenantHeader(requestedClientId);
 
@@ -210,7 +211,6 @@ public sealed class PartnerMasterAuthorization
                 throw new ForbiddenException("Client user has no database-verified tenant assignment.");
             }
 
-            // Reject if token tenant_id contradicts DB client assignment
             if (_currentUser.TenantId.HasValue && _currentUser.TenantId.Value != caller.AssignedClientId.Value)
             {
                 throw new ForbiddenException("Token tenant claim does not match database-verified client assignment.");
@@ -227,7 +227,8 @@ public sealed class PartnerMasterAuthorization
                 throw new ForbiddenException("Cross-client access is forbidden.");
             }
 
-            if (allowedClientPermissions is { Length: > 0 } && caller.Permissions.Count > 0)
+            // Fail-closed: always require explicit DB-backed permissions when allowedClientPermissions is specified
+            if (allowedClientPermissions is { Length: > 0 })
             {
                 bool hasClientPerm = allowedClientPermissions.Any(p =>
                     caller.Permissions.Contains(p) && _currentUser.HasPermission(p));
@@ -271,17 +272,27 @@ public sealed class PartnerMasterAuthorization
 
             EnsureNoConflictingFacilityHeader(caller.AssignedFacilityId);
 
-            bool clientInStaffFacility = await _db.ClientFacilityAccesses
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
-                               a.FacilityId == caller.AssignedFacilityId.Value,
-                    cancellationToken);
+            bool clientInStaffFacility = accessMode == PartnerAccessMode.Mutate
+                ? await _db.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
+                                   a.FacilityId == caller.AssignedFacilityId.Value &&
+                                   a.Status == FacilityAccessStatus.Active,
+                        cancellationToken)
+                : await _db.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
+                                   a.FacilityId == caller.AssignedFacilityId.Value,
+                        cancellationToken);
 
             if (!clientInStaffFacility)
             {
                 throw new ForbiddenException(
-                    $"Staff user is not authorized to access client '{effectiveClientId.Value}' outside their assigned facility.");
+                    accessMode == PartnerAccessMode.Mutate
+                        ? $"Staff user is not authorized to mutate client '{effectiveClientId.Value}' without active facility access in facility '{caller.AssignedFacilityId.Value}'."
+                        : $"Staff user is not authorized to access client '{effectiveClientId.Value}' outside their assigned facility.");
             }
         }
 

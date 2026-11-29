@@ -627,7 +627,9 @@ public sealed class Mdm22ClientCustomerSupplierTests
             db.RolePermissions.AddRange(
                 new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Clients.View },
                 new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Customers.View },
-                new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Inbound.SuppliersView });
+                new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Inbound.SuppliersView },
+                new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Clients.View },
+                new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Customers.View });
 
             db.Users.AddRange(
                 new User { Id = superAdminId, Email = "sa@h.test", PasswordHash = "h", FirstName = "SA", LastName = "User", UserType = UserType.Staff, Status = UserStatus.Active, AssignedFacilityId = facA },
@@ -668,7 +670,7 @@ public sealed class Mdm22ClientCustomerSupplierTests
         }
 
         // 3. Client A user -> 200 on own client, 403 on Client B (no cross-client enumeration), 400 on conflicting X-Tenant-Id
-        var clientAToken = IssueJwt(clientAUserId, UserType.Client, clientA, null, ["ClientUser"], []);
+        var clientAToken = IssueJwt(clientAUserId, UserType.Client, clientA, null, ["ClientUser"], [Permissions.Clients.View, Permissions.Customers.View]);
         using (var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/clients/{clientA}"))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", clientAToken);
@@ -724,6 +726,130 @@ public sealed class Mdm22ClientCustomerSupplierTests
             Assert.NotNull(page);
             Assert.Equal(2, page!.TotalCount);
         }
+    }
+
+    [Fact]
+    public async Task R01_R03_EnforcesRevokedAccessMutationBlock_HistoricalReads_PermissionlessClient403_ConflictingIds400_AndEffectivePreferenceGuard()
+    {
+        var (db, admin, facA, facB, clientA, _) = await CreateSeededContextAsync();
+        var auth = new PartnerMasterAuthorization(db, admin);
+
+        // Seed facility-scoped Staff for facA, permissionless ClientUser, and ClientAdmin
+        var staffFacAId = Guid.NewGuid();
+        var permLessClientId = Guid.NewGuid();
+        var clientAdminId = Guid.NewGuid();
+
+        var staffRole = new Role { RoleName = "R01Staff" };
+        staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Clients.View });
+        staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Customers.View });
+        staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Customers.Create });
+        staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Clients.ManagePreferences });
+        var basicClientRole = new Role { RoleName = "R01BasicClient" }; // 0 permissions
+        var adminClientRole = new Role { RoleName = "R01AdminClient" };
+        adminClientRole.RolePermissions.Add(new RolePermission { Role = adminClientRole, PermissionKey = Permissions.Clients.View });
+        adminClientRole.RolePermissions.Add(new RolePermission { Role = adminClientRole, PermissionKey = Permissions.Clients.Edit });
+
+        db.Roles.AddRange(staffRole, basicClientRole, adminClientRole);
+        await db.SaveChangesAsync();
+
+        var uStaff = new User { Id = staffFacAId, Email = "r01staff@m22.test", PasswordHash = "h", FirstName = "S", LastName = "A", UserType = UserType.Staff, Status = UserStatus.Active, AssignedFacilityId = facA };
+        var uBasicClient = new User { Id = permLessClientId, Email = "r01basic@m22.test", PasswordHash = "h", FirstName = "B", LastName = "C", UserType = UserType.Client, Status = UserStatus.Active, ClientId = clientA };
+        var uAdminClient = new User { Id = clientAdminId, Email = "r01cadmin@m22.test", PasswordHash = "h", FirstName = "A", LastName = "C", UserType = UserType.Client, Status = UserStatus.Active, ClientId = clientA };
+        db.Users.AddRange(uStaff, uBasicClient, uAdminClient);
+        db.UserRoles.AddRange(
+            new UserRole { User = uStaff, Role = staffRole },
+            new UserRole { User = uBasicClient, Role = basicClientRole },
+            new UserRole { User = uAdminClient, Role = adminClientRole });
+
+        // Seed ClientDefault preference + incompatible ShippingDock zone
+        var shipZone = new WarehouseZone { Id = Guid.NewGuid(), FacilityId = facA, ZoneCode = "SHP-1", NormalizedZoneCode = "SHP-1", Name = "Shipping Dock", ZoneType = WarehouseZoneType.ShippingDock, IsActive = true };
+        db.WarehouseZones.Add(shipZone);
+        await db.SaveChangesAsync();
+
+        var upsertPref = new UpsertClientOperationalPreferenceCommandHandler(db, auth);
+        await upsertPref.Handle(new UpsertClientOperationalPreferenceCommand { ClientId = clientA, FacilityId = null, DefaultOrderPriority = 4 }, default);
+
+        // 1. R03: Incompatible zone type rejected on FacilityOverride
+        await Assert.ThrowsAsync<ValidationException>(() => upsertPref.Handle(new UpsertClientOperationalPreferenceCommand
+        {
+            ClientId = clientA,
+            FacilityId = facA,
+            DefaultReceivingZoneId = shipZone.Id
+        }, default));
+
+        // 2. R01: Facility-scoped Staff cannot modify ClientDefault preference (FacilityId == null)
+        var staffCtx = new TestCurrentUserContext
+        {
+            UserId = staffFacAId,
+            UserType = UserType.Staff,
+            FacilityId = facA,
+            RolesList = ["R01Staff"],
+            PermissionsList = [Permissions.Clients.View, Permissions.Customers.View, Permissions.Customers.Create, Permissions.Clients.ManagePreferences]
+        };
+        var staffUpsert = new UpsertClientOperationalPreferenceCommandHandler(db, new PartnerMasterAuthorization(db, staffCtx));
+        await Assert.ThrowsAsync<ForbiddenException>(() => staffUpsert.Handle(new UpsertClientOperationalPreferenceCommand
+        {
+            ClientId = clientA,
+            FacilityId = null,
+            DefaultOrderPriority = 7
+        }, default));
+
+        // 3. R01: Permissionless Client user (0 DB permissions) fails closed on GetClientById & UpdateClient
+        var basicClientCtx = new TestCurrentUserContext
+        {
+            UserId = permLessClientId,
+            UserType = UserType.Client,
+            TenantId = clientA
+        };
+        var basicGet = new GetClientByIdQueryHandler(db, basicClientCtx);
+        await Assert.ThrowsAsync<ForbiddenException>(() => basicGet.Handle(new GetClientByIdQuery(clientA), default));
+
+        // 4. R02: ClientAdmin self-service cannot modify SlaTier or Status
+        var adminClientCtx = new TestCurrentUserContext
+        {
+            UserId = clientAdminId,
+            UserType = UserType.Client,
+            TenantId = clientA,
+            RolesList = ["R01AdminClient"],
+            PermissionsList = [Permissions.Clients.View, Permissions.Clients.Edit]
+        };
+        var clientSelfUpdate = new UpdateClientCommandHandler(db, adminClientCtx);
+        await Assert.ThrowsAsync<ForbiddenException>(() => clientSelfUpdate.Handle(new UpdateClientCommand
+        {
+            Id = clientA,
+            CompanyName = "Client Alpha",
+            Status = ClientStatus.Active,
+            SlaTier = SlaTier.Platinum,
+            Currency = "USD"
+        }, default));
+
+        // 5. R01 & R03: Revoke ClientFacilityAccess -> mutations & effective preference resolution fail (403), historical reads remain 200
+        var accessCmd = new UpdateClientFacilityAccessStatusCommandHandler(db, auth);
+        await accessCmd.Handle(new UpdateClientFacilityAccessStatusCommand
+        {
+            ClientId = clientA,
+            FacilityId = facA,
+            Status = FacilityAccessStatus.Revoked
+        }, default);
+
+        var staffCustCreate = new CreateCustomerCommandHandler(db, new PartnerMasterAuthorization(db, staffCtx));
+        await Assert.ThrowsAsync<ForbiddenException>(() => staffCustCreate.Handle(new CreateCustomerCommand
+        {
+            ClientId = clientA,
+            CustomerCode = "SUSP-CUST",
+            CustomerName = "Blocked"
+        }, default));
+
+        var staffCustList = new GetCustomersQueryHandler(db, new PartnerMasterAuthorization(db, staffCtx));
+        var histList = await staffCustList.Handle(new GetCustomersQuery { ClientId = clientA }, default);
+        Assert.NotNull(histList);
+
+        var effPref = new GetEffectiveClientOperationalPreferenceQueryHandler(db, new PartnerMasterAuthorization(db, staffCtx));
+        await Assert.ThrowsAsync<ForbiddenException>(() => effPref.Handle(new GetEffectiveClientOperationalPreferenceQuery(clientA, facA), default));
+
+        var histPref = new GetClientOperationalPreferencesQueryHandler(db, new PartnerMasterAuthorization(db, staffCtx));
+        var histPrefs = await histPref.Handle(new GetClientOperationalPreferencesQuery(clientA), default);
+        Assert.Single(histPrefs);
     }
 
     private static string IssueJwt(

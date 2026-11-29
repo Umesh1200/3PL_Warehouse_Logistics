@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -64,7 +65,9 @@ public class GetClientOperationalPreferencesQueryHandler
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManagePreferences, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManagePreferences, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var query = _context.ClientOperationalPreferences
             .IgnoreQueryFilters()
@@ -126,11 +129,50 @@ public class GetEffectiveClientOperationalPreferenceQueryHandler
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManagePreferences, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManagePreferences, Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         if (caller.UserType == UserType.Staff && !caller.IsSuperAdmin && caller.AssignedFacilityId != request.FacilityId)
         {
             throw new ForbiddenException($"Staff user is not authorized for facility '{request.FacilityId}'.");
+        }
+
+        // Active operational resolution requires Active Client, Active Facility, and Active ClientFacilityAccess
+        var client = await _context.Clients
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == clientId && !c.IsDeleted, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Client), clientId);
+
+        if (client.Status != ClientStatus.Active)
+        {
+            throw new ForbiddenException($"Client '{client.AccountCode}' is '{client.Status}' and has no active effective operational preferences.");
+        }
+
+        var facility = await _context.Facilities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == request.FacilityId && !f.IsDeleted, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Facility), request.FacilityId);
+
+        if (!facility.IsActive)
+        {
+            throw new ForbiddenException($"Facility '{facility.FacilityCode}' is inactive and has no active effective operational preferences.");
+        }
+
+        var hasActiveAccess = await _context.ClientFacilityAccesses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(a => a.ClientId == clientId &&
+                           a.FacilityId == request.FacilityId &&
+                           a.Status == FacilityAccessStatus.Active,
+                cancellationToken);
+
+        if (!hasActiveAccess)
+        {
+            throw new ForbiddenException(
+                $"Client '{client.AccountCode}' does not have active facility access to facility '{facility.FacilityCode}'.");
         }
 
         var candidates = await _context.ClientOperationalPreferences
@@ -168,48 +210,103 @@ public class UpsertClientOperationalPreferenceCommandHandler
             request.ClientId,
             allowClientSelf: false,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.ManagePreferences, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.ManagePreferences, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
-        if (request.FacilityId.HasValue)
+        if (!request.FacilityId.HasValue)
         {
-            if (!caller.IsSuperAdmin && caller.AssignedFacilityId != request.FacilityId.Value)
+            if (!caller.IsSuperAdmin)
             {
-                throw new ForbiddenException($"Staff user is not authorized to configure preferences for facility '{request.FacilityId.Value}'.");
+                throw new ForbiddenException("Configuring client-wide default operational preferences requires verified platform SuperAdmin authority.");
             }
 
-            var hasActiveAccess = await _context.ClientFacilityAccesses
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .AnyAsync(a => a.ClientId == clientId && a.FacilityId == request.FacilityId.Value && a.Status == FacilityAccessStatus.Active, cancellationToken);
-            if (!hasActiveAccess)
+            if (request.DefaultReceivingZoneId.HasValue || request.DefaultShippingZoneId.HasValue)
             {
-                throw new ValidationException("FacilityId", $"Client '{clientId}' does not have active facility access to facility '{request.FacilityId.Value}'.");
+                throw new ValidationException(
+                    "FacilityId",
+                    "Facility-specific default receiving/shipping zones can only be set on a FacilityOverride preference (FacilityId must be specified).");
             }
 
-            await ValidateZoneAsync(request.DefaultReceivingZoneId, request.FacilityId.Value, "DefaultReceivingZoneId", cancellationToken);
-            await ValidateZoneAsync(request.DefaultShippingZoneId, request.FacilityId.Value, "DefaultShippingZoneId", cancellationToken);
-        }
-        else if (request.DefaultReceivingZoneId.HasValue || request.DefaultShippingZoneId.HasValue)
-        {
-            throw new ValidationException(
-                "FacilityId",
-                "Facility-specific default receiving/shipping zones can only be set on a FacilityOverride preference (FacilityId must be specified).");
+            return await _context.ExecuteWithClientLifecycleLockAsync(
+                clientId,
+                () => UpsertInsideLockAsync(clientId, null, cancellationToken),
+                cancellationToken);
         }
 
-        return await _context.ExecuteWithClientLifecycleLockAsync(clientId, async () =>
+        var targetFacilityId = request.FacilityId.Value;
+        if (!caller.IsSuperAdmin && caller.AssignedFacilityId != targetFacilityId)
         {
-            var clientExists = await _context.Clients
+            throw new ForbiddenException($"Staff user is not authorized to configure preferences for facility '{targetFacilityId}'.");
+        }
+
+        return await _context.ExecuteWithClientFacilityAccessLockAsync(
+            clientId,
+            targetFacilityId,
+            () => UpsertInsideLockAsync(clientId, targetFacilityId, cancellationToken),
+            cancellationToken);
+
+        async Task<ClientOperationalPreferenceDto> UpsertInsideLockAsync(Guid cid, Guid? fid, CancellationToken ct)
+        {
+            var client = await _context.Clients
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .AnyAsync(c => c.Id == clientId && !c.IsDeleted, cancellationToken);
-            if (!clientExists)
+                .FirstOrDefaultAsync(c => c.Id == cid && !c.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(Client), cid);
+
+            if (client.Status != ClientStatus.Active)
             {
-                throw new EntityNotFoundException(nameof(Client), clientId);
+                throw new DomainException(
+                    $"Client '{client.AccountCode}' is '{client.Status}' and cannot accept operational preference updates.",
+                    "CLIENT_INACTIVE");
+            }
+
+            if (fid.HasValue)
+            {
+                var facility = await _context.Facilities
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(f => f.Id == fid.Value && !f.IsDeleted, ct)
+                    ?? throw new EntityNotFoundException(nameof(Facility), fid.Value);
+
+                if (!facility.IsActive)
+                {
+                    throw new DomainException(
+                        $"Facility '{facility.FacilityCode}' is inactive and cannot accept operational preference overrides.",
+                        "FACILITY_INACTIVE");
+                }
+
+                var hasActiveAccess = await _context.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.ClientId == cid && a.FacilityId == fid.Value && a.Status == FacilityAccessStatus.Active, ct);
+
+                if (!hasActiveAccess)
+                {
+                    throw new ValidationException(
+                        "FacilityId",
+                        $"Client '{client.AccountCode}' does not have active facility access to facility '{facility.FacilityCode}'.");
+                }
+
+                await ValidateZoneAsync(
+                    request.DefaultReceivingZoneId,
+                    cid,
+                    fid.Value,
+                    "DefaultReceivingZoneId",
+                    [WarehouseZoneType.Receiving, WarehouseZoneType.Staging],
+                    ct);
+
+                await ValidateZoneAsync(
+                    request.DefaultShippingZoneId,
+                    cid,
+                    fid.Value,
+                    "DefaultShippingZoneId",
+                    [WarehouseZoneType.ShippingDock, WarehouseZoneType.Staging],
+                    ct);
             }
 
             var existing = await _context.ClientOperationalPreferences
                 .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(p => p.ClientId == clientId && p.FacilityId == request.FacilityId, cancellationToken);
+                .FirstOrDefaultAsync(p => p.ClientId == cid && p.FacilityId == fid, ct);
 
             if (existing != null)
             {
@@ -229,15 +326,15 @@ public class UpsertClientOperationalPreferenceCommandHandler
                 existing.IsActive = true;
                 existing.ConfigRevision++;
 
-                await _context.SaveChangesAsync(cancellationToken);
+                await _context.SaveChangesAsync(ct);
                 return GetClientOperationalPreferencesQueryHandler.MapDto(existing);
             }
 
             var pref = new ClientOperationalPreference
             {
                 Id = Guid.NewGuid(),
-                ClientId = clientId,
-                FacilityId = request.FacilityId,
+                ClientId = cid,
+                FacilityId = fid,
                 DefaultReceivingZoneId = request.DefaultReceivingZoneId,
                 DefaultShippingZoneId = request.DefaultShippingZoneId,
                 RequireAsnBeforeReceiving = request.RequireAsnBeforeReceiving,
@@ -251,22 +348,43 @@ public class UpsertClientOperationalPreferenceCommandHandler
             };
 
             _context.ClientOperationalPreferences.Add(pref);
-            await _context.SaveChangesAsync(cancellationToken);
+            await _context.SaveChangesAsync(ct);
             return GetClientOperationalPreferencesQueryHandler.MapDto(pref);
-        }, cancellationToken);
+        }
     }
 
-    private async Task ValidateZoneAsync(Guid? zoneId, Guid facilityId, string fieldName, CancellationToken ct)
+    private async Task ValidateZoneAsync(
+        Guid? zoneId,
+        Guid clientId,
+        Guid facilityId,
+        string fieldName,
+        WarehouseZoneType[] allowedZoneTypes,
+        CancellationToken ct)
     {
         if (!zoneId.HasValue) return;
 
-        var valid = await _context.WarehouseZones
+        var zone = await _context.WarehouseZones
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .AnyAsync(z => z.Id == zoneId.Value && z.FacilityId == facilityId && z.IsActive && !z.IsDeleted, ct);
-        if (!valid)
+            .FirstOrDefaultAsync(z => z.Id == zoneId.Value && z.FacilityId == facilityId && z.IsActive && !z.IsDeleted, ct);
+
+        if (zone == null)
         {
             throw new ValidationException(fieldName, $"Zone '{zoneId.Value}' is not an active zone in facility '{facilityId}'.");
+        }
+
+        if (!allowedZoneTypes.Contains(zone.ZoneType))
+        {
+            throw new ValidationException(
+                fieldName,
+                $"Zone '{zone.ZoneCode}' has type '{zone.ZoneType}', which is incompatible with {fieldName}.");
+        }
+
+        if (zone.DedicatedClientId.HasValue && zone.DedicatedClientId.Value != clientId)
+        {
+            throw new ValidationException(
+                fieldName,
+                $"Zone '{zone.ZoneCode}' is dedicated to another client and cannot be assigned as default for client '{clientId}'.");
         }
     }
 }
@@ -288,12 +406,18 @@ public class DeleteClientOperationalPreferenceCommandHandler : IRequestHandler<D
             request.ClientId,
             allowClientSelf: false,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.ManagePreferences, Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.ManagePreferences, Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
 
         var pref = await _context.ClientOperationalPreferences
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(p => p.Id == request.PreferenceId && p.ClientId == clientId, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(ClientOperationalPreference), request.PreferenceId);
+
+        if (!pref.FacilityId.HasValue && !caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Deleting client-wide default operational preferences requires verified platform SuperAdmin authority.");
+        }
 
         if (pref.FacilityId.HasValue && !caller.IsSuperAdmin && caller.AssignedFacilityId != pref.FacilityId.Value)
         {

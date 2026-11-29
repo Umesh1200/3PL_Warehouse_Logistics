@@ -41,7 +41,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Supply", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Supply", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Chicago Hub", FacilityCode = "ORD-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId });
             seed.Customers.Add(new Customer { Id = customerId, ClientId = clientId, CustomerCode = "CUST-01", CustomerName = "Midwest Retailers" });
@@ -106,8 +106,8 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientAId, CompanyName = "Client A", AccountCode = "CLA" });
-            seed.Clients.Add(new Client { Id = clientBId, CompanyName = "Client B", AccountCode = "CLB" });
+            seed.Clients.Add(new Client { Id = clientAId, CompanyName = "Client A", AccountCode = "CLA", Status = ClientStatus.Active });
+            seed.Clients.Add(new Client { Id = clientBId, CompanyName = "Client B", AccountCode = "CLB", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Shared Hub", FacilityCode = "HUB-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientAId, FacilityId = facilityId });
 
@@ -164,7 +164,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Client A", AccountCode = "CLA" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Client A", AccountCode = "CLA", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = unauthorizedFacilityId, Name = "Restricted Hub", FacilityCode = "REST-01" });
             // NOTE: ClientFacilityAccess is intentionally NOT granted!
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-A", Description = "A Item" });
@@ -202,7 +202,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-A", Description = "A Item" });
@@ -256,7 +256,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityAId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityAId });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-A", Description = "A Item" });
@@ -298,7 +298,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId });
             seed.Items.Add(new Item { Id = itemAId, ClientId = clientId, Sku = "SKU-VALID", Description = "Valid Item" });
@@ -378,7 +378,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.OutboundOrders.Add(new OutboundOrder
             {
@@ -438,7 +438,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.OutboundOrders.Add(new OutboundOrder
@@ -497,7 +497,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
 
@@ -608,7 +608,7 @@ public class OutboundOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, Name = "Dallas Hub", FacilityCode = "DFW-01" });
             seed.Locations.Add(new Location { Id = stagingLocId, FacilityId = facilityId, LocationCode = "STAGING-01", Barcode = "BAR-ST-01", LocationType = LocationType.StagingLane });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-CROSSDOCK-COMPAT", Description = "Test SKU" });

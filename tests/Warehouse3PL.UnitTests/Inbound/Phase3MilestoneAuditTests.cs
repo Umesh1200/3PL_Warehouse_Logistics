@@ -58,8 +58,9 @@ public class Phase3MilestoneAuditTests
         // 1. Arrange - Seed Baseline Warehouse, Inventory Locations, PO, ASN, and Outbound Demand
         using (var seed = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail Global" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail Global", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Primary Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
 
             seed.WarehouseZones.Add(new WarehouseZone
             {

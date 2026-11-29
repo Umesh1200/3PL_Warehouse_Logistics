@@ -7,6 +7,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
 namespace Warehouse3PL.Application.Features.Clients;
@@ -86,7 +87,9 @@ public class GetClientContactsQueryHandler : IRequestHandler<GetClientContactsQu
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.View]);
+            allowedStaffPermissions: [Permissions.Clients.View],
+            allowedClientPermissions: [Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var query = _context.ClientContacts
             .IgnoreQueryFilters()
@@ -121,11 +124,18 @@ public class CreateClientContactCommandHandler : IRequestHandler<CreateClientCon
 
     public async Task<ClientContactDto> Handle(CreateClientContactCommand request, CancellationToken cancellationToken)
     {
-        var (_, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
+        var (caller, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
+
+        if (caller.UserType == UserType.Staff && !caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Facility-scoped Staff cannot modify client-wide contacts without platform SuperAdmin authority.");
+        }
 
         var clientExists = await _context.Clients
             .IgnoreQueryFilters()
@@ -170,11 +180,18 @@ public class UpdateClientContactCommandHandler : IRequestHandler<UpdateClientCon
 
     public async Task<ClientContactDto> Handle(UpdateClientContactCommand request, CancellationToken cancellationToken)
     {
-        var (_, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
+        var (caller, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
+
+        if (caller.UserType == UserType.Staff && !caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Facility-scoped Staff cannot modify client-wide contacts without platform SuperAdmin authority.");
+        }
 
         var contact = await _context.ClientContacts
             .IgnoreQueryFilters()
@@ -214,11 +231,18 @@ public class DeleteClientContactCommandHandler : IRequestHandler<DeleteClientCon
 
     public async Task<Unit> Handle(DeleteClientContactCommand request, CancellationToken cancellationToken)
     {
-        var (_, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
+        var (caller, clientId) = await _auth.ResolveAuthorizedClientScopeAsync(
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.Edit]);
+            allowedStaffPermissions: [Permissions.Clients.Edit],
+            allowedClientPermissions: [Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
+
+        if (caller.UserType == UserType.Staff && !caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Facility-scoped Staff cannot modify client-wide contacts without platform SuperAdmin authority.");
+        }
 
         var contact = await _context.ClientContacts
             .IgnoreQueryFilters()

@@ -59,6 +59,11 @@ public class SuppliersController : ControllerBase
         [FromBody] SetPartnerActiveStatusRequest request,
         [FromQuery] Guid? clientId = null)
     {
+        if (clientId.HasValue && request.ClientId.HasValue && clientId.Value != request.ClientId.Value)
+        {
+            return BadRequest("Query clientId does not match body ClientId.");
+        }
+
         var result = await _mediator.Send(new SetSupplierStatusCommand(id, request.IsActive, clientId ?? request.ClientId, request.ExpectedConfigRevision));
         return Ok(result);
     }
@@ -66,6 +71,11 @@ public class SuppliersController : ControllerBase
     [HttpPost("{id:guid}/contacts")]
     public async Task<ActionResult<SupplierContactDto>> AddContact(Guid id, [FromBody] AddSupplierContactCommand command)
     {
+        if (command.SupplierId != Guid.Empty && command.SupplierId != id)
+        {
+            return BadRequest("Route supplier ID does not match body SupplierId.");
+        }
+
         var result = await _mediator.Send(command with { SupplierId = id });
         return Created($"/api/v1/suppliers/{id}/contacts/{result.Id}", result);
     }
@@ -76,6 +86,15 @@ public class SuppliersController : ControllerBase
         Guid contactId,
         [FromBody] UpdateSupplierContactCommand command)
     {
+        if (command.SupplierId != Guid.Empty && command.SupplierId != id)
+        {
+            return BadRequest("Route supplier ID does not match body SupplierId.");
+        }
+        if (command.ContactId != Guid.Empty && command.ContactId != contactId)
+        {
+            return BadRequest("Route contact ID does not match body ContactId.");
+        }
+
         var result = await _mediator.Send(command with { SupplierId = id, ContactId = contactId });
         return Ok(result);
     }

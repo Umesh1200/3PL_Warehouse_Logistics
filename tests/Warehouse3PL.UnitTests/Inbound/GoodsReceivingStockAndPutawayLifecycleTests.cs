@@ -57,7 +57,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess
             {
@@ -268,7 +268,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-DEF-100", Description = "Test Item" });
             seed.Locations.AddRange(
@@ -365,7 +365,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenantProvider, operatorUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-OVERRIDE", Description = "Test Item" });
             seed.Locations.AddRange(
@@ -468,8 +468,9 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
         // Facility with NO pre-existing staging location
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-CHI2", Name = "Chicago West" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-W1", Status = DockDoorStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-AUTO-STG", Description = "Auto Staging SKU" });
             seed.Locations.Add(new Location
@@ -593,8 +594,8 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffFacilityA, dbName))
         {
             seed.Clients.AddRange(
-                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CLA" },
-                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CLB" }
+                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CLA", Status = ClientStatus.Active },
+                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CLB", Status = ClientStatus.Active }
             );
             seed.Facilities.AddRange(
                 new Facility { Id = facilityA, FacilityCode = "FAC-A", Name = "Facility A", IsActive = true },
@@ -682,8 +683,9 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-BLIND", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-B1", Status = DockDoorStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-BLIND-01", Description = "Blind Freight" });
             seed.YardVisits.Add(new YardVisit
@@ -796,8 +798,9 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenantProvider, staffUser, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Apex Retail", AccountCode = "APX", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-IDEMP", Name = "Chicago Hub" });
+            seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "DOOR-I1", Status = DockDoorStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-IDEMP", Description = "Idempotency Test Item" });
 
@@ -875,7 +878,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Lot Client", AccountCode = "LOT" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Lot Client", AccountCode = "LOT", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "LOT-FAC", Name = "Lot Facility" });
             seed.DockDoors.Add(new DockDoor { Id = doorId, FacilityId = facilityId, DoorNumber = "LOT-D1", Status = DockDoorStatus.Active });
             seed.YardVisits.Add(new YardVisit { Id = visitId, FacilityId = facilityId, ClientId = clientId, VisitNumber = "LOT-YV", TrailerNumber = "LOT-TR", Status = YardVisitStatus.AtDock });
@@ -924,7 +927,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
         var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), FacilityId = facilityId, UserType = UserType.Staff };
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Stock Client", AccountCode = "STK" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Stock Client", AccountCode = "STK", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "STK-F", Name = "Stock Facility" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "STK-1", Description = "Stock" });
             seed.Locations.Add(new Location { Id = locationId, FacilityId = facilityId, LocationCode = "STK-BIN", Barcode = "STK-BIN" });
@@ -972,7 +975,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Multi Pallet Client", AccountCode = "MPC" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Multi Pallet Client", AccountCode = "MPC", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "MPC-F", Name = "MPC Facility" });
             seed.Items.AddRange(
                 new Item { Id = itemAId, ClientId = clientId, Sku = "SKU-MPC-A", Description = "Item A" },
@@ -1043,8 +1046,8 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
         using (var seed = TestDbContextFactory.Create(tenant, superUser, dbName))
         {
             seed.Clients.AddRange(
-                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CLA" },
-                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CLB" });
+                new Client { Id = clientA, CompanyName = "Client A", AccountCode = "CLA", Status = ClientStatus.Active },
+                new Client { Id = clientB, CompanyName = "Client B", AccountCode = "CLB", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "CL-F", Name = "Client Facility" });
             seed.Items.AddRange(
                 new Item { Id = itemA, ClientId = clientA, Sku = "SKU-CLA", Description = "Client A Item" },
@@ -1108,7 +1111,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Repeat Client", AccountCode = "RPC" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Repeat Client", AccountCode = "RPC", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "RPC-F", Name = "Repeat Facility" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-RPC", Description = "Repeat Item" });
             seed.Locations.AddRange(
@@ -1164,7 +1167,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Regen Client", AccountCode = "RGC" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Regen Client", AccountCode = "RGC", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "RGC-F", Name = "Regen Facility" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-RGC", Description = "Regen Item" });
             seed.Locations.AddRange(
@@ -1232,7 +1235,7 @@ public class GoodsReceivingStockAndPutawayLifecycleTests
 
         using (var seed = TestDbContextFactory.Create(tenant, user, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Norm Lot Client", AccountCode = "NLC" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Norm Lot Client", AccountCode = "NLC", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "NLC-F", Name = "Norm Facility" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-NLC", Description = "Norm Item" });
             seed.Locations.AddRange(

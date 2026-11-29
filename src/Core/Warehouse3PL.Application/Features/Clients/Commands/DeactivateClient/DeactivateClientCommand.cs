@@ -32,11 +32,16 @@ public class DeactivateClientCommandHandler : IRequestHandler<DeactivateClientCo
 
     public async Task<bool> Handle(DeactivateClientCommand request, CancellationToken cancellationToken)
     {
-        await _auth.ResolveAuthorizedClientScopeAsync(
+        var (caller, _) = await _auth.ResolveAuthorizedClientScopeAsync(
             request.Id,
             allowClientSelf: false,
             cancellationToken,
             allowedStaffPermissions: [Permissions.Clients.Delete]);
+
+        if (!caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Deactivating a client account requires verified platform SuperAdmin authority.");
+        }
 
         return await _context.ExecuteWithClientLifecycleLockAsync(request.Id, async () =>
         {
@@ -71,15 +76,25 @@ public class TransitionClientStatusCommandHandler : IRequestHandler<TransitionCl
 
     public async Task<ClientDto> Handle(TransitionClientStatusCommand request, CancellationToken cancellationToken)
     {
+        if (!Enum.IsDefined(typeof(ClientStatus), request.TargetStatus))
+        {
+            throw new ValidationException(nameof(request.TargetStatus), $"Unsupported client status '{request.TargetStatus}'.");
+        }
+
         var requiredPerms = request.TargetStatus == ClientStatus.Terminated
             ? new[] { Permissions.Clients.Delete, Permissions.Clients.Edit }
             : new[] { Permissions.Clients.Edit };
 
-        await _auth.ResolveAuthorizedClientScopeAsync(
+        var (caller, _) = await _auth.ResolveAuthorizedClientScopeAsync(
             request.Id,
             allowClientSelf: false,
             cancellationToken,
             allowedStaffPermissions: requiredPerms);
+
+        if (!caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Transitioning client lifecycle status requires verified platform SuperAdmin authority.");
+        }
 
         return await _context.ExecuteWithClientLifecycleLockAsync(request.Id, async () =>
         {

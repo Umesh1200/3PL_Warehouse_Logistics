@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Dock;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
@@ -206,9 +207,25 @@ public class StartReceivingSessionCommandHandler : IRequestHandler<StartReceivin
 
         if (targetClientId.HasValue)
         {
-            await _operationalAuth.ValidateClientFacilityAccessAsync(
-                targetClientId.Value, request.FacilityId, cancellationToken);
+            return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId.Value, [request.FacilityId], async () =>
+            {
+                await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                    _context,
+                    targetClientId.Value,
+                    request.FacilityId,
+                    ct: cancellationToken);
+
+                await _operationalAuth.ValidateClientFacilityAccessAsync(
+                    targetClientId.Value, request.FacilityId, cancellationToken);
+
+                return await CreateAndSaveSessionAsync();
+            }, cancellationToken);
         }
+
+        return await CreateAndSaveSessionAsync();
+
+        async Task<ReceivingSessionDto> CreateAndSaveSessionAsync()
+        {
 
         var sessionCount = await _context.ReceivingSessions
             .CountAsync(s => s.FacilityId == request.FacilityId, cancellationToken);
@@ -328,6 +345,7 @@ public class StartReceivingSessionCommandHandler : IRequestHandler<StartReceivin
                 Version = d.Version
             }).ToList()
         };
+        }
     }
 }
 

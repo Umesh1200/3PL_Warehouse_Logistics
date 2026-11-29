@@ -70,7 +70,9 @@ public class GetClientFacilityAccessesQueryHandler : IRequestHandler<GetClientFa
             request.ClientId,
             allowClientSelf: true,
             cancellationToken,
-            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManageAccess]);
+            allowedStaffPermissions: [Permissions.Clients.View, Permissions.Clients.ManageAccess],
+            allowedClientPermissions: [Permissions.Clients.View],
+            accessMode: PartnerAccessMode.Read);
 
         var query = _context.ClientFacilityAccesses
             .IgnoreQueryFilters()

@@ -40,6 +40,8 @@ public class UpdateClientCommandValidator : AbstractValidator<UpdateClientComman
         RuleFor(x => x.Id).NotEmpty();
         RuleFor(x => x.CompanyName).NotEmpty().MaximumLength(200);
         RuleFor(x => x.Currency).NotEmpty().Length(3);
+        RuleFor(x => x.Status).IsInEnum().WithMessage("Invalid client status value.");
+        RuleFor(x => x.SlaTier).IsInEnum().WithMessage("Invalid SLA tier value.");
         RuleFor(x => x.BusinessClassification).MaximumLength(100);
         RuleFor(x => x.TaxRegistrationNumber).MaximumLength(64);
         RuleFor(x => x.BillingAddressLine1).MaximumLength(255);
@@ -72,7 +74,23 @@ public class UpdateClientCommandHandler : IRequestHandler<UpdateClientCommand, C
             allowClientSelf: true,
             cancellationToken,
             allowedStaffPermissions: [Permissions.Clients.Edit],
-            allowedClientPermissions: [Permissions.Clients.Edit]);
+            allowedClientPermissions: [Permissions.Clients.Edit],
+            accessMode: PartnerAccessMode.Mutate);
+
+        if (caller.UserType == UserType.Staff && !caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException("Facility-scoped Staff cannot modify client-wide administrative configuration without platform SuperAdmin authority.");
+        }
+
+        if (!Enum.IsDefined(typeof(ClientStatus), request.Status))
+        {
+            throw new ValidationException(nameof(request.Status), $"Unsupported client status '{request.Status}'.");
+        }
+
+        if (!Enum.IsDefined(typeof(SlaTier), request.SlaTier))
+        {
+            throw new ValidationException(nameof(request.SlaTier), $"Unsupported SLA tier '{request.SlaTier}'.");
+        }
 
         var currency = await _auth.ValidateRequiredCurrencyAsync(request.Currency, cancellationToken);
 
@@ -107,15 +125,48 @@ public class UpdateClientCommandHandler : IRequestHandler<UpdateClientCommand, C
                     $"Client '{client.AccountCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {client.ConfigRevision}).");
             }
 
+            if (client.Status == ClientStatus.Terminated && request.Status != ClientStatus.Terminated)
+            {
+                throw new DomainException(
+                    $"Client '{client.AccountCode}' is Terminated and cannot be reactivated.",
+                    "CLIENT_TERMINATED_IMMUTABLE");
+            }
+
+            if (caller.UserType == UserType.Client)
+            {
+                if (request.Status != client.Status)
+                {
+                    throw new ForbiddenException("Client self-service updates cannot modify account lifecycle status.");
+                }
+                if (request.SlaTier != client.SlaTier)
+                {
+                    throw new ForbiddenException("Client self-service updates cannot modify platform-controlled SLA tier.");
+                }
+                if (!string.Equals(currency, client.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ForbiddenException("Client self-service updates cannot modify commercial billing currency.");
+                }
+                if (request.BusinessClassification != null &&
+                    !string.Equals(request.BusinessClassification.Trim(), client.BusinessClassification, StringComparison.Ordinal))
+                {
+                    throw new ForbiddenException("Client self-service updates cannot modify platform-controlled business classification.");
+                }
+                if (request.TaxRegistrationNumber != null &&
+                    !string.Equals(request.TaxRegistrationNumber.Trim(), client.TaxRegistrationNumber, StringComparison.Ordinal))
+                {
+                    throw new ForbiddenException("Client self-service updates cannot modify platform-controlled tax registration number.");
+                }
+            }
+
             bool transitioningToRestricted =
                 (request.Status == ClientStatus.Suspended || request.Status == ClientStatus.Terminated) &&
                 client.Status != request.Status;
 
             if (transitioningToRestricted)
             {
-                if (caller.UserType != UserType.Staff)
+                if (!caller.IsSuperAdmin)
                 {
-                    throw new ForbiddenException("Only authorized platform Staff may suspend or terminate a client account.");
+                    throw new ForbiddenException("Only verified platform SuperAdmin may suspend or terminate a client account.");
                 }
                 await PartnerMasterDependencyGuard.EnsureClientCanBeDeactivatedAsync(
                     _context, client.Id, client.AccountCode, request.Status, cancellationToken);

@@ -105,7 +105,8 @@ public class CustomerAddressConfiguration : IEntityTypeConfiguration<CustomerAdd
 
         builder.HasOne(a => a.Customer)
             .WithMany(c => c.Addresses)
-            .HasForeignKey(a => a.CustomerId)
+            .HasPrincipalKey(c => new { c.ClientId, c.Id })
+            .HasForeignKey(a => new { a.ClientId, a.CustomerId })
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

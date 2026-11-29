@@ -57,6 +57,11 @@ public class CustomersController : ControllerBase
         [FromBody] SetPartnerActiveStatusRequest request,
         [FromQuery] Guid? clientId = null)
     {
+        if (clientId.HasValue && request.ClientId.HasValue && clientId.Value != request.ClientId.Value)
+        {
+            return BadRequest("Query clientId does not match body ClientId.");
+        }
+
         var result = await _mediator.Send(new SetCustomerStatusCommand(id, request.IsActive, clientId ?? request.ClientId, request.ExpectedConfigRevision));
         return Ok(result);
     }
@@ -79,6 +84,15 @@ public class CustomersController : ControllerBase
         Guid addressId,
         [FromBody] UpdateCustomerAddressCommand command)
     {
+        if (command.CustomerId != Guid.Empty && command.CustomerId != id)
+        {
+            return BadRequest("Route customer ID does not match body CustomerId.");
+        }
+        if (command.AddressId != Guid.Empty && command.AddressId != addressId)
+        {
+            return BadRequest("Route address ID does not match body AddressId.");
+        }
+
         var result = await _mediator.Send(command with { CustomerId = id, AddressId = addressId });
         return Ok(result);
     }
