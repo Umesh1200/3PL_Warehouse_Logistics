@@ -157,7 +157,7 @@ public class CreateClientCommandHandler : IRequestHandler<CreateClientCommand, C
             CompanyName = request.CompanyName.Trim(),
             AccountCode = normalizedAccountCode,
             NormalizedAccountCode = normalizedAccountCode,
-            Status = ClientStatus.Active,
+            Status = request.Status,
             SlaTier = request.SlaTier,
             Currency = currency,
             BusinessClassification = request.BusinessClassification?.Trim(),
