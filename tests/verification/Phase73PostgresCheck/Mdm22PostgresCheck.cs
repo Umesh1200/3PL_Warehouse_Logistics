@@ -80,6 +80,7 @@ internal static class Mdm22PostgresCheck
                     AssignedFacilityId = facA
                 });
                 seedDb.UserRoles.Add(new UserRole { UserId = adminId, RoleId = role.Id });
+                seedDb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, true));
                 await seedDb.SaveChangesAsync();
             }
 

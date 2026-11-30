@@ -1183,6 +1183,11 @@ try
             authSeedDb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, true));
             await authSeedDb.SaveChangesAsync();
         }
+        if (!await authSeedDb.Currencies.AnyAsync(c => c.CurrencyCode == "EUR"))
+        {
+            authSeedDb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("EUR", "978", "Euro", "€", 2, true));
+            await authSeedDb.SaveChangesAsync();
+        }
     }
 
     // 4.1 Authoritative Schema Resolution: GET /api/v1/schemas/Client
