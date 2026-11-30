@@ -157,6 +157,10 @@ internal static class Mdm12PostgresCheck
                     new UserRole { User = uMultiRead, Role = multiReadFacMgrRole },
                     new UserRole { User = uUnassignedRead, Role = multiReadFacMgrRole },
                     new UserRole { User = uAdmin, Role = saRole });
+                if (!await setupDb.Currencies.AnyAsync(c => c.CurrencyCode == "USD"))
+                    setupDb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, true));
+                if (!await setupDb.Currencies.AnyAsync(c => c.CurrencyCode == "NPR"))
+                    setupDb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2, true));
                 await setupDb.SaveChangesAsync();
             }
 
