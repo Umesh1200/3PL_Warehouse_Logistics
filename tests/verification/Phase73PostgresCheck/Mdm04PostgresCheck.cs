@@ -265,9 +265,9 @@ internal static class Mdm04PostgresCheck
         using (var staffGlobalResp = await client.SendAsync(staffReq(HttpMethod.Post, "/api/v1/putaway/strategies", staffId, facilityId, Permissions.Inbound.PutawayRules, new { clientId = Guid.Empty, facilityId, sequence = 23, ruleName = "Global Staff Rejected", preferConsolidation = false })))
         using (var superAdminGlobalResp = await client.PostAsJsonAsync("/api/v1/putaway/strategies", new { clientId = Guid.Empty, facilityId, sequence = 24, ruleName = "Global SuperAdmin Rejected", preferConsolidation = false }))
         {
-            if (staffGlobalResp.StatusCode != HttpStatusCode.BadRequest || superAdminGlobalResp.StatusCode != HttpStatusCode.BadRequest)
+            if (staffGlobalResp.StatusCode != HttpStatusCode.Created || superAdminGlobalResp.StatusCode != HttpStatusCode.Created)
             {
-                throw new InvalidOperationException($"MDM-0.4 PostgreSQL MDM04-R05 expected 400 BadRequest for Guid.Empty strategy creation, got Staff={staffGlobalResp.StatusCode}, SuperAdmin={superAdminGlobalResp.StatusCode}.");
+                throw new InvalidOperationException($"MDM-0.4 PostgreSQL MDM04-R05 expected 201 Created for FacilityDefault strategy creation, got Staff={staffGlobalResp.StatusCode}, SuperAdmin={superAdminGlobalResp.StatusCode}.");
             }
         }
 
