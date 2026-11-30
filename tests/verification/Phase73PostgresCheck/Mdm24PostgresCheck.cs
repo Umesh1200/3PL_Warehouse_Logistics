@@ -73,8 +73,8 @@ VALUES
                     ("@ca", clientAId), ("@cb", clientBId));
 
                 await ExecSqlAsync(conn, @"
-INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, is_active, created_at, version)
-VALUES (@pid, @ca, @f, 'FEFO', TRUE, FALSE, 5, TRUE, NOW(), 1);",
+INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, prefer_full_handling_units, is_active, created_at, version)
+VALUES (@pid, @ca, @f, 'FEFO', TRUE, FALSE, 5, FALSE, TRUE, NOW(), 1);",
                     ("@pid", legacyPolicyId), ("@ca", clientAId), ("@f", facId));
 
                 await migrator.MigrateAsync(Mdm24Migration);
@@ -97,16 +97,16 @@ VALUES (@pid, @ca, @f, 'FEFO', TRUE, FALSE, 5, TRUE, NOW(), 1);",
             {
                 await conn.OpenAsync();
                 await ExecSqlAsync(conn, @"
-INSERT INTO allocation_policies (policy_id, client_id, policy_scope, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, priority, effective_from_utc, config_revision, is_active, created_at, version)
-VALUES (@p1, NULL, 'FacilityDefault', @f, 'FIFO', TRUE, TRUE, 0, 100, NOW(), 1, TRUE, NOW(), 1);",
+INSERT INTO allocation_policies (policy_id, client_id, policy_scope, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, prefer_full_handling_units, priority, effective_from_utc, config_revision, is_active, created_at, version)
+VALUES (@p1, NULL, 'FacilityDefault', @f, 'FIFO', TRUE, TRUE, 0, FALSE, 100, NOW(), 1, TRUE, NOW(), 1);",
                     ("@p1", Guid.NewGuid()), ("@f", facId));
 
                 var dupRejected = false;
                 try
                 {
                     await ExecSqlAsync(conn, @"
-INSERT INTO allocation_policies (policy_id, client_id, policy_scope, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, priority, effective_from_utc, config_revision, is_active, created_at, version)
-VALUES (@p2, NULL, 'FacilityDefault', @f, 'FEFO', TRUE, TRUE, 0, 100, NOW(), 1, TRUE, NOW(), 1);",
+INSERT INTO allocation_policies (policy_id, client_id, policy_scope, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, prefer_full_handling_units, priority, effective_from_utc, config_revision, is_active, created_at, version)
+VALUES (@p2, NULL, 'FacilityDefault', @f, 'FEFO', TRUE, TRUE, 0, FALSE, 100, NOW(), 1, TRUE, NOW(), 1);",
                         ("@p2", Guid.NewGuid()), ("@f", facId));
                 }
                 catch (PostgresException ex) when (ex.SqlState == "23505")
@@ -232,8 +232,8 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
                 await pfConn.OpenAsync();
                 await ExecSqlAsync(pfConn, "INSERT INTO facilities (facility_id, facility_code, name, timezone, country_code, dock_door_count, is_active, is_deleted, created_at) VALUES (@f, 'PF-FAC', 'PF', 'UTC', 'US', 2, TRUE, FALSE, NOW());", ("@f", facId));
                 await ExecSqlAsync(pfConn, "INSERT INTO clients (client_id, account_code, normalized_account_code, company_name, sla_tier, currency, status, is_deleted, config_revision, created_at) VALUES (@ca, 'PF-CLI', 'PF-CLI', 'PF', 'Standard', 'USD', 'Active', FALSE, 1, NOW());", ("@ca", clientAId));
-                await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, is_active, created_at, version) VALUES (@p1, @ca, @f, 'FIFO', TRUE, TRUE, 0, TRUE, NOW(), 1);", ("@p1", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
-                await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, is_active, created_at, version) VALUES (@p2, @ca, @f, 'FEFO', TRUE, TRUE, 0, TRUE, NOW(), 1);", ("@p2", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
+                await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, prefer_full_handling_units, is_active, created_at, version) VALUES (@p1, @ca, @f, 'FIFO', TRUE, TRUE, 0, FALSE, TRUE, NOW(), 1);", ("@p1", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
+                await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, prefer_full_handling_units, is_active, created_at, version) VALUES (@p2, @ca, @f, 'FEFO', TRUE, TRUE, 0, FALSE, TRUE, NOW(), 1);", ("@p2", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
 
                 var preflightFailed = false;
                 try
