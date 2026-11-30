@@ -4100,7 +4100,7 @@ try
             Status = OutboundOrderStatus.InProgress,
             ShippingAddress = new ShippingAddress { OutboundOrderId = pg744OrderId, RecipientName = "PG Dock Receiver", AddressLine1 = "744 Harbor Way", City = "Chicago", StateOrProvince = "IL", PostalCode = "60601", CountryCode = "US" }
         };
-        ord744.Lines.Add(new OutboundOrderLine { Id = pg744LineId, OutboundOrderId = pg744OrderId, ItemId = item1Id, LineNumber = 1, QuantityOrdered = 2m, QuantityAllocated = 2m, Status = OutboundOrderLineStatus.Allocated });
+        ord744.Lines.Add(new OutboundOrderLine { Id = pg744LineId, OutboundOrderId = pg744OrderId, ItemId = item1Id, LineNumber = 1, QuantityOrdered = 2m, QuantityAllocated = 2m, QuantityShipped = 2m, Status = OutboundOrderLineStatus.Allocated });
         var ord744Extra = new OutboundOrder
         {
             Id = pg744ExtraOrderId,
