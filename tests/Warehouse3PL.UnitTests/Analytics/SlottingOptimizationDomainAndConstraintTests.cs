@@ -483,7 +483,7 @@ public class SlottingOptimizationDomainAndConstraintTests
 
         Assert.NotNull(ambientResult);
         Assert.False(ambientResult.IsPhysicallyFeasible);
-        Assert.Contains(ambientResult.ViolatedHardConstraints, v => v.Contains("requires sub-zero zone"));
+        Assert.Contains(ambientResult.ViolatedHardConstraints, v => v.Contains("-18°C or below"));
     }
 
     /// <summary>
@@ -503,7 +503,7 @@ public class SlottingOptimizationDomainAndConstraintTests
 
         Assert.NotNull(result);
         Assert.False(result.IsPhysicallyFeasible);
-        Assert.Contains(result.ViolatedHardConstraints, v => v.Contains("cannot be placed in active general pick face zone"));
+        Assert.Contains(result.ViolatedHardConstraints, v => v.Contains("hazmat-approved"));
     }
 
     /// <summary>

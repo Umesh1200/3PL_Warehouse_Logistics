@@ -91,6 +91,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         EnforceJournalImmutability();
         NormalizeWarehouseMasterEntities();
         NormalizeCatalogAndInventoryEntities();
+        NormalizePolicyEntities();
         if (_isInsideConfigurationOutboxSave || _isInsideCountryLifecycleReconciliation)
         {
             return base.SaveChanges(acceptAllChangesOnSuccess);
@@ -182,6 +183,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         EnforceJournalImmutability();
         NormalizeWarehouseMasterEntities();
         NormalizeCatalogAndInventoryEntities();
+        NormalizePolicyEntities();
         if (_isInsideConfigurationOutboxSave || _isInsideCountryLifecycleReconciliation)
         {
             return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -1192,6 +1194,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<InventoryAllocation> InventoryAllocations => Set<InventoryAllocation>();
     public DbSet<AllocationShortage> AllocationShortages => Set<AllocationShortage>();
     public DbSet<AllocationPolicy> AllocationPolicies => Set<AllocationPolicy>();
+    public DbSet<PickingPolicy> PickingPolicies => Set<PickingPolicy>();
 
     public DbSet<HandlingUnit> HandlingUnits => Set<HandlingUnit>();
     public DbSet<PickWave> PickWaves => Set<PickWave>();
@@ -3181,8 +3184,9 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
 
             var isSoftDeletable = typeof(ISoftDeletable).IsAssignableFrom(clrType);
             var isTenantEntity = typeof(ITenantEntity).IsAssignableFrom(clrType);
+            var isOptionalTenantEntity = typeof(IOptionalTenantEntity).IsAssignableFrom(clrType);
 
-            if (isSoftDeletable || isTenantEntity)
+            if (isSoftDeletable || isTenantEntity || isOptionalTenantEntity)
             {
                 var parameter = Expression.Parameter(clrType, "e");
                 Expression? combinedFilter = null;
@@ -3213,12 +3217,69 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                         ? tenantFilter
                         : Expression.AndAlso(combinedFilter, tenantFilter);
                 }
+                else if (isOptionalTenantEntity)
+                {
+                    // Dynamic instance-aware Filter: BypassTenantFilter || e.ClientId == null || e.ClientId == CurrentTenantId
+                    var tenantIdProperty = Expression.Property(parameter, nameof(IOptionalTenantEntity.ClientId));
+                    var contextExpr = Expression.Constant(this);
+
+                    var bypassProp = Expression.Property(contextExpr, nameof(BypassTenantFilter));
+                    var currentTenantIdProp = Expression.Property(contextExpr, nameof(CurrentTenantId));
+
+                    var isFacilityDefault = Expression.Equal(tenantIdProperty, Expression.Constant(null, typeof(Guid?)));
+                    var tenantMatch = Expression.Equal(tenantIdProperty, currentTenantIdProp);
+                    var tenantFilter = Expression.OrElse(bypassProp, Expression.OrElse(isFacilityDefault, tenantMatch));
+
+                    combinedFilter = combinedFilter == null
+                        ? tenantFilter
+                        : Expression.AndAlso(combinedFilter, tenantFilter);
+                }
 
                 if (combinedFilter != null)
                 {
                     var lambda = Expression.Lambda(combinedFilter, parameter);
                     modelBuilder.Entity(clrType).HasQueryFilter(lambda);
                 }
+            }
+        }
+    }
+
+    private void NormalizePolicyEntities()
+    {
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified))
+            {
+                continue;
+            }
+
+            switch (entry.Entity)
+            {
+                case AllocationPolicy allocationPolicy:
+                    allocationPolicy.PolicyScope = allocationPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case PutawayStrategyRule putawayRule:
+                    putawayRule.PolicyScope = putawayRule.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case PickingPolicy pickingPolicy:
+                    pickingPolicy.PolicyScope = pickingPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case SlottingPolicy slottingPolicy:
+                    slottingPolicy.PolicyScope = slottingPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case ProductAffinityPolicy affinityPolicy:
+                    affinityPolicy.PolicyScope = affinityPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
             }
         }
     }

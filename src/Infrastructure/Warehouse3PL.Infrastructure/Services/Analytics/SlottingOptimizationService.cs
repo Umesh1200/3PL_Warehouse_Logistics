@@ -354,22 +354,15 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         });
         if (!weightPass && weightViolation != null) violatedHards.Add(weightViolation);
 
-        // 7. Temperature Class Compatibility (Hard)
-        bool tempPass = true;
-        string? tempViolation = null;
-        if (location.Zone != null)
-        {
-            if (item.StorageTempClass == StorageTempClass.Frozen && (location.Zone.TempMaxC == null || location.Zone.TempMaxC > -15m))
-            {
-                tempPass = false;
-                tempViolation = $"Frozen item requires sub-zero zone; zone '{location.Zone.ZoneCode}' max temp is {location.Zone.TempMaxC}°C.";
-            }
-            else if (item.StorageTempClass == StorageTempClass.Refrigerated && (location.Zone.TempMaxC == null || location.Zone.TempMaxC > 8m || location.Zone.TempMinC < 0m))
-            {
-                tempPass = false;
-                tempViolation = $"Refrigerated item requires 2°C - 8°C cold zone; zone '{location.Zone.ZoneCode}' is not certified refrigerated.";
-            }
-        }
+        // 7. Temperature Class Compatibility (Hard - MDM24-D02)
+        var thermalCheck = Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+            location.Zone,
+            item.StorageTempClass,
+            item.Sku,
+            location.LocationCode,
+            allowsAmbientDynamicOverflow: true);
+        bool tempPass = thermalCheck.IsSafe;
+        string? tempViolation = thermalCheck.FailureReason;
         evaluations.Add(new SlottingConstraintEvaluationDto
         {
             ConstraintType = SlottingConstraintType.TemperatureClass,
@@ -381,18 +374,14 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         });
         if (!tempPass && tempViolation != null) violatedHards.Add(tempViolation);
 
-        // 8. Hazard Segregation (Hard)
-        bool hazPass = true;
-        string? hazViolation = null;
-        if (!string.IsNullOrWhiteSpace(item.HazardClass))
-        {
-            // Hazardous materials must be in dedicated hazard or bulk zones
-            if (location.Zone?.ZoneType == WarehouseZoneType.PickFace || location.Zone?.ZoneType == WarehouseZoneType.Staging)
-            {
-                hazPass = false;
-                hazViolation = $"Hazardous item ({item.HazardClass}) cannot be placed in active general pick face zone '{location.Zone.ZoneCode}'.";
-            }
-        }
+        // 8. Hazard Segregation (Hard - MDM24-D02)
+        var hazmatCheck = Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+            location.Zone,
+            location.StorageProfile,
+            item,
+            location.LocationCode);
+        bool hazPass = hazmatCheck.IsSafe;
+        string? hazViolation = hazmatCheck.FailureReason;
         evaluations.Add(new SlottingConstraintEvaluationDto
         {
             ConstraintType = SlottingConstraintType.HazardSegregation,
@@ -940,9 +929,17 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                 if (cand.LocationType == LocationType.Cantilever && item.LengthCm < 150m) continue;
                 if (cand.LocationType == LocationType.DockDoor || cand.LocationType == LocationType.StagingLane) continue;
 
-                // 3. Temperature & hazard compatibility
-                if (cand.Zone != null && item.StorageTempClass == StorageTempClass.Frozen && cand.Zone.ZoneType != WarehouseZoneType.ColdStorage) continue;
-                if (!string.IsNullOrWhiteSpace(item.HazardClass) && (cand.Zone?.ZoneType == WarehouseZoneType.PickFace || cand.Zone?.ZoneType == WarehouseZoneType.Staging)) continue;
+                // 3. Temperature & hazard compatibility (MDM24-D02)
+                if (!Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance
+                        .EvaluateThermalCompatibility(cand.Zone, item.StorageTempClass, item.Sku, cand.LocationCode, allowsAmbientDynamicOverflow: true).IsSafe)
+                {
+                    continue;
+                }
+                if (!Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance
+                        .EvaluateHazmatCompatibility(cand.Zone, cand.StorageProfile, item, cand.LocationCode).IsSafe)
+                {
+                    continue;
+                }
 
                 // 4. Standalone destination physical limits
                 decimal candMaxW = cand.MaxWeightKg ?? decimal.MaxValue;

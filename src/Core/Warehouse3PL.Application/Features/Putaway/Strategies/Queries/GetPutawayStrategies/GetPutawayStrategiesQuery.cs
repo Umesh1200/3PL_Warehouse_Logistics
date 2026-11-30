@@ -43,24 +43,33 @@ public class GetPutawayStrategiesQueryHandler : IRequestHandler<GetPutawayStrate
 
         if (scope.ClientId.HasValue)
         {
-            query = query.Where(r => r.ClientId == scope.ClientId.Value || r.ClientId == Guid.Empty);
+            query = query.Where(r => r.ClientId == scope.ClientId.Value || r.ClientId == null);
         }
 
         var rules = await query
-            .OrderBy(r => r.Sequence)
+            .OrderBy(r => r.ClientId.HasValue ? 0 : 1)
+            .ThenBy(r => r.Sequence)
+            .ThenBy(r => r.Id)
             .ToListAsync(cancellationToken);
 
         return rules.Select(r => new PutawayStrategyRuleDto
         {
             Id = r.Id,
             ClientId = r.ClientId,
+            PolicyScope = r.PolicyScope,
             FacilityId = r.FacilityId,
+            ItemCategoryId = r.ItemCategoryId,
+            PreferredZoneId = r.PreferredZoneId,
+            PreferredLocationType = r.PreferredLocationType,
             Sequence = r.Sequence,
             RuleName = r.RuleName,
             TempClassRequirement = r.TempClassRequirement,
             TargetVelocity = r.TargetVelocity,
             PreferConsolidation = r.PreferConsolidation,
             AllowDynamicOverflow = r.AllowDynamicOverflow,
+            EffectiveFromUtc = r.EffectiveFromUtc,
+            EffectiveToUtc = r.EffectiveToUtc,
+            ConfigRevision = r.ConfigRevision,
             IsActive = r.IsActive,
             Version = r.Version
         }).ToList();

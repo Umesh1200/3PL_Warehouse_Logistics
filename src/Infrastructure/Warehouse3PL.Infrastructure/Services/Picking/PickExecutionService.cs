@@ -102,9 +102,23 @@ public class PickExecutionService : IPickExecutionService
             ValidateReleasedWaveForExecution(task);
 
             await _context.AcquireSharedItemLifecycleLocksAsync([task.ItemId], cancellationToken);
-            if (task.Lot != null && _context is Microsoft.EntityFrameworkCore.DbContext dbCtx)
+            if (_context is Microsoft.EntityFrameworkCore.DbContext reloadDbCtx)
             {
-                await dbCtx.Entry(task.Lot).ReloadAsync(cancellationToken);
+                if (task.Item != null)
+                {
+                    await reloadDbCtx.Entry(task.Item).ReloadAsync(cancellationToken);
+                    await reloadDbCtx.Entry(task.Item).Collection(i => i.Barcodes).LoadAsync(cancellationToken);
+                    await reloadDbCtx.Entry(task.Item).Collection(i => i.PackagingUnits).LoadAsync(cancellationToken);
+                }
+                if (task.Lot != null)
+                {
+                    await reloadDbCtx.Entry(task.Lot).ReloadAsync(cancellationToken);
+                }
+            }
+
+            if (task.Item == null || task.Item.IsDeleted || task.Item.Status != ItemStatus.Active)
+            {
+                throw new InvalidDomainStateException($"Item '{task.ItemId}' is inactive or deleted and cannot be picked.");
             }
 
             return await ExecuteConfirmPickCoreAsync(
@@ -165,6 +179,58 @@ public class PickExecutionService : IPickExecutionService
             }
 
             ValidateReleasedWaveForExecution(task);
+
+            await _context.AcquireSharedItemLifecycleLocksAsync([task.ItemId], cancellationToken);
+            if (_context is Microsoft.EntityFrameworkCore.DbContext reloadDbCtx)
+            {
+                if (task.Item != null)
+                {
+                    await reloadDbCtx.Entry(task.Item).ReloadAsync(cancellationToken);
+                    await reloadDbCtx.Entry(task.Item).Collection(i => i.Barcodes).LoadAsync(cancellationToken);
+                    await reloadDbCtx.Entry(task.Item).Collection(i => i.PackagingUnits).LoadAsync(cancellationToken);
+                }
+                if (task.Lot != null)
+                {
+                    await reloadDbCtx.Entry(task.Lot).ReloadAsync(cancellationToken);
+                }
+            }
+
+            if (task.Item == null || task.Item.IsDeleted || task.Item.Status != ItemStatus.Active)
+            {
+                throw new InvalidDomainStateException($"Item '{task.ItemId}' is inactive or deleted and cannot complete short-pick.");
+            }
+
+            // Enforce effective PickingPolicy short-pick rules
+            var nowUtc = DateTime.UtcNow;
+            var pickingPolicyCandidates = await _context.PickingPolicies
+                .AsNoTracking()
+                .Where(p => p.FacilityId == task.FacilityId &&
+                            (p.ClientId == task.ClientId || p.ClientId == null) &&
+                            p.IsActive &&
+                            !p.IsDeleted &&
+                            p.EffectiveFromUtc <= nowUtc &&
+                            (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc))
+                .ToListAsync(cancellationToken);
+            var effectivePickingPolicy = pickingPolicyCandidates
+                .OrderBy(p => p.ClientId == task.ClientId ? 0 : 1)
+                .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
+                .ThenBy(p => p.Priority)
+                .ThenBy(p => p.Id)
+                .FirstOrDefault();
+
+            if (effectivePickingPolicy != null)
+            {
+                if (!effectivePickingPolicy.AllowShortPick)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Short-picking is disallowed by picking policy '{effectivePickingPolicy.Name}'.");
+                }
+                if (!effectivePickingPolicy.AllowSupervisorOverride && request.AllowSupervisorOverride)
+                {
+                    throw new ForbiddenException(
+                        $"Supervisor override is disallowed for short-pick under picking policy '{effectivePickingPolicy.Name}'.");
+                }
+            }
 
             var pickedQty = request.QuantityPicked;
             if (pickedQty < 0)
@@ -229,11 +295,13 @@ public class PickExecutionService : IPickExecutionService
                 var qtyToRelease = Math.Min(discrepancyQty, allocation.RemainingToPickQuantity);
                 allocation.Release(qtyToRelease, request.UserId, $"Short-pick: {request.Reason} - {request.Notes}");
 
-                // Release from source bin stock
-                var sourceStock = await _context.StockOnHand.FirstOrDefaultAsync(s => s.Id == task.StockOnHandId, cancellationToken);
+                // Release from source bin stock (restoring QtyAvailable or QtyQuarantined per Lot QA status)
+                var sourceStock = await _context.StockOnHand
+                    .Include(s => s.Lot)
+                    .FirstOrDefaultAsync(s => s.Id == task.StockOnHandId, cancellationToken);
                 if (sourceStock != null)
                 {
-                    sourceStock.QtyAllocated = Math.Max(0m, sourceStock.QtyAllocated - qtyToRelease);
+                    sourceStock.RestoreAllocatedQuantity(qtyToRelease);
                     if (pickedQty == 0)
                     {
                         sourceStock.Version++;

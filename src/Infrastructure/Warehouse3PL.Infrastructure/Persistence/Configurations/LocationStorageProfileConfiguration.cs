@@ -23,6 +23,8 @@ public class LocationStorageProfileConfiguration : IEntityTypeConfiguration<Loca
         builder.Property(p => p.AllowMixedSku).HasColumnName("allow_mixed_sku").HasDefaultValue(true).IsRequired();
         builder.Property(p => p.AllowMixedLot).HasColumnName("allow_mixed_lot").HasDefaultValue(true).IsRequired();
         builder.Property(p => p.IsPutawayAllowed).HasColumnName("is_putaway_allowed").HasDefaultValue(true).IsRequired();
+        builder.Property(p => p.IsHazmatApproved).HasColumnName("is_hazmat_approved").HasDefaultValue(false).IsRequired();
+        builder.Property(p => p.AllowedHazardClassesCsv).HasColumnName("allowed_hazard_classes_csv").HasMaxLength(500);
         builder.Property(p => p.ConfigRevision).HasColumnName("config_revision").HasDefaultValue(1L).IsConcurrencyToken();
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(p => p.CreatedBy).HasColumnName("created_by");

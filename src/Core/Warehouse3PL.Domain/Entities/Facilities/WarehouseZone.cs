@@ -18,6 +18,8 @@ public class WarehouseZone : AuditableEntity<Guid>, ISoftDeletable
     public decimal? TempMaxC { get; set; }
     public Guid? DedicatedClientId { get; set; }
     public string? Remarks { get; set; }
+    public bool IsHazmatApproved { get; set; }
+    public string? AllowedHazardClassesCsv { get; set; }
     public bool IsActive { get; set; } = true;
     public long ConfigRevision { get; set; } = 1;
 

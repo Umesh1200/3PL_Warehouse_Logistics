@@ -25,6 +25,9 @@ public class AllocationRequest
     public Guid? PreferredLocationId { get; set; }
     public Guid? PreferredLotId { get; set; }
     public string? PreferredLpnCode { get; set; }
+
+    // Existing active lot already committed to this order line (enforces AllowMixedLots across replans)
+    public Guid? ExistingLotId { get; set; }
 }
 
 /// <summary>

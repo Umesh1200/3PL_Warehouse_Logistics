@@ -1,0 +1,248 @@
+using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Domain.Entities.Catalog;
+using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Enums;
+
+namespace Warehouse3PL.Application.Common.Services;
+
+/// <summary>
+/// Unified operational safety floor validator (MDM24-D02) enforcing consistent
+/// thermal bands and hazmat compatibility across allocation, putaway, picking,
+/// slotting, packing, and inventory transfers.
+/// </summary>
+public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorValidator
+{
+    public static readonly OperationalSafetyFloorValidator Instance = new();
+
+    public SafetyFloorEvaluationResult EvaluateThermalCompatibility(
+        WarehouseZone? zone,
+        StorageTempClass storageTempClass,
+        string itemSku,
+        string locationCode,
+        bool allowsAmbientDynamicOverflow = false)
+    {
+        if (storageTempClass == StorageTempClass.Frozen)
+        {
+            var isValidFreezer = zone != null &&
+                zone.TempMaxC.HasValue &&
+                zone.TempMaxC.Value <= -18m &&
+                (!zone.TempMinC.HasValue || zone.TempMinC.Value <= zone.TempMaxC.Value);
+
+            if (!isValidFreezer)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Frozen SKU '{itemSku}' (-18°C or below) cannot be placed/allocated in location '{locationCode}' (zone temp max: {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).",
+                    TempCompatible: false,
+                    HazmatCompatible: true);
+            }
+
+            return SafetyFloorEvaluationResult.Safe();
+        }
+
+        if (storageTempClass == StorageTempClass.Refrigerated)
+        {
+            var isValidChilled = zone != null &&
+                zone.TempMaxC.HasValue &&
+                zone.TempMaxC.Value >= 2m &&
+                zone.TempMaxC.Value <= 8m &&
+                (!zone.TempMinC.HasValue || (zone.TempMinC.Value >= 2m && zone.TempMinC.Value <= zone.TempMaxC.Value));
+
+            if (!isValidChilled)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Refrigerated SKU '{itemSku}' (2°C to 8°C) cannot be placed/allocated in location '{locationCode}' (zone range: {zone?.TempMinC?.ToString() ?? "unspecified"}°C to {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).",
+                    TempCompatible: false,
+                    HazmatCompatible: true);
+            }
+
+            return SafetyFloorEvaluationResult.Safe();
+        }
+
+        if (storageTempClass == StorageTempClass.TemperatureControlled)
+        {
+            var isValidControlled = zone != null &&
+                zone.TempMinC.HasValue &&
+                zone.TempMaxC.HasValue &&
+                zone.TempMinC.Value >= 15m &&
+                zone.TempMaxC.Value <= 25m &&
+                zone.TempMinC.Value <= zone.TempMaxC.Value;
+
+            if (!isValidControlled)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Temperature-controlled SKU '{itemSku}' (15°C to 25°C) cannot be placed/allocated in location '{locationCode}' (zone range: {zone?.TempMinC?.ToString() ?? "unspecified"}°C to {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).",
+                    TempCompatible: false,
+                    HazmatCompatible: true);
+            }
+
+            return SafetyFloorEvaluationResult.Safe();
+        }
+
+        var isColdOrChilledZone = zone != null &&
+            (zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= 8m));
+        if (isColdOrChilledZone && !allowsAmbientDynamicOverflow)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Ambient SKU '{itemSku}' cannot be placed into cold storage location '{locationCode}' unless dynamic overflow is permitted by the effective putaway strategy.",
+                TempCompatible: false,
+                HazmatCompatible: true);
+        }
+
+        return SafetyFloorEvaluationResult.Safe();
+    }
+
+    public SafetyFloorEvaluationResult EvaluateHazmatCompatibility(
+        WarehouseZone? zone,
+        LocationStorageProfile? storageProfile,
+        Item item,
+        string locationCode)
+    {
+        var isHazardous = item.HazardClassification != HazardClassification.None ||
+                          !string.IsNullOrWhiteSpace(item.HazardClass);
+
+        if (!isHazardous)
+        {
+            return SafetyFloorEvaluationResult.Safe();
+        }
+
+        var zoneApproved = zone?.IsHazmatApproved == true;
+        var profileApproved = storageProfile?.IsHazmatApproved == true;
+        if (!zoneApproved && !profileApproved)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because neither zone '{zone?.ZoneCode ?? "none"}' nor location storage profile is hazmat-approved.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        var itemTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(item.HazardClass))
+        {
+            itemTokens.Add(item.HazardClass.Trim());
+        }
+        if (item.HazardClassification != HazardClassification.None)
+        {
+            itemTokens.Add(item.HazardClassification.ToString());
+        }
+
+        // Fail-closed if zone or profile restricts allowed hazard classes and item does not match
+        if (!MatchesAllowedCsv(zone?.AllowedHazardClassesCsv, itemTokens))
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone!.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        if (!MatchesAllowedCsv(storageProfile?.AllowedHazardClassesCsv, itemTokens))
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile!.AllowedHazardClassesCsv}' on location '{locationCode}'.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        return SafetyFloorEvaluationResult.Safe();
+    }
+
+    public SafetyFloorEvaluationResult EvaluateDestinationFloor(
+        WarehouseZone? zone,
+        LocationStorageProfile? storageProfile,
+        Location destination,
+        Item item,
+        bool allowsAmbientDynamicOverflow = false)
+    {
+        if (destination.IsDeleted || !destination.IsActive || destination.Status != LocationStatus.Active)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Destination location '{destination.LocationCode}' is not active (status: {destination.Status}).");
+        }
+
+        if (!destination.IsStorable)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Destination location '{destination.LocationCode}' is not marked as storable.");
+        }
+
+        if (destination.IsLocked || destination.IsDamaged)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Destination location '{destination.LocationCode}' is locked or damaged and cannot accept inventory.");
+        }
+
+        if (zone?.DedicatedClientId is Guid zoneClientId && zoneClientId != item.ClientId)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Destination zone '{zone.ZoneCode}' is dedicated to another client and cannot accept inventory for client '{item.ClientId}'.");
+        }
+
+        if (storageProfile != null)
+        {
+            if (!storageProfile.IsPutawayAllowed)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Putaway is disallowed by storage profile on location '{destination.LocationCode}'.");
+            }
+
+            if (storageProfile.DedicatedClientId.HasValue && storageProfile.DedicatedClientId.Value != item.ClientId)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Destination location '{destination.LocationCode}' is dedicated to another client.");
+            }
+        }
+
+        var thermal = EvaluateThermalCompatibility(
+            zone,
+            item.StorageTempClass,
+            item.Sku,
+            destination.LocationCode,
+            allowsAmbientDynamicOverflow);
+        if (!thermal.IsSafe)
+        {
+            return thermal;
+        }
+
+        var hazmat = EvaluateHazmatCompatibility(
+            zone,
+            storageProfile,
+            item,
+            destination.LocationCode);
+        if (!hazmat.IsSafe)
+        {
+            return hazmat;
+        }
+
+        return SafetyFloorEvaluationResult.Safe();
+    }
+
+    private static bool MatchesAllowedCsv(string? allowedCsv, HashSet<string> itemTokens)
+    {
+        if (string.IsNullOrWhiteSpace(allowedCsv))
+        {
+            return true;
+        }
+
+        if (itemTokens.Count == 0)
+        {
+            return false;
+        }
+
+        var allowed = allowedCsv
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return allowed.Any(token => itemTokens.Contains(token));
+    }
+}

@@ -88,6 +88,21 @@ internal static class ConfigurationScopeMapper
             }
         }
 
+        void RegisterPolicyScopes(
+            EntityEntry entry,
+            Guid? clientId,
+            Guid? facilityId,
+            string entityType,
+            string entityId)
+        {
+            RegisterGuidBothStates(entry, ConfigurationScopeType.Client, "ClientId", clientId, entityType, entityId);
+            RegisterGuidBothStates(entry, ConfigurationScopeType.Facility, "FacilityId", facilityId, entityType, entityId);
+            if (!clientId.HasValue || (entry.State == EntityState.Modified && entry.OriginalValues["ClientId"] == null))
+            {
+                Register(ConfigurationScopeType.Global, GlobalScopeKey, entityType, entityId);
+            }
+        }
+
         foreach (var entry in changeTracker.Entries())
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
@@ -225,6 +240,21 @@ internal static class ConfigurationScopeMapper
                 case ClientOperationalPreference pref:
                     RegisterGuidBothStates(entry, ConfigurationScopeType.Client, nameof(ClientOperationalPreference.ClientId), pref.ClientId, nameof(ClientOperationalPreference), pref.Id.ToString("D"));
                     RegisterGuidBothStates(entry, ConfigurationScopeType.Facility, nameof(ClientOperationalPreference.FacilityId), pref.FacilityId, nameof(ClientOperationalPreference), pref.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Outbound.AllocationPolicy allocationPolicy:
+                    RegisterPolicyScopes(entry, allocationPolicy.ClientId, allocationPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Outbound.AllocationPolicy), allocationPolicy.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Inventory.PutawayStrategyRule putawayRule:
+                    RegisterPolicyScopes(entry, putawayRule.ClientId, putawayRule.FacilityId, nameof(Warehouse3PL.Domain.Entities.Inventory.PutawayStrategyRule), putawayRule.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Outbound.PickingPolicy pickingPolicy:
+                    RegisterPolicyScopes(entry, pickingPolicy.ClientId, pickingPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Outbound.PickingPolicy), pickingPolicy.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Analytics.SlottingPolicy slottingPolicy:
+                    RegisterPolicyScopes(entry, slottingPolicy.ClientId, slottingPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Analytics.SlottingPolicy), slottingPolicy.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Analytics.ProductAffinityPolicy affinityPolicy:
+                    RegisterPolicyScopes(entry, affinityPolicy.ClientId, affinityPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Analytics.ProductAffinityPolicy), affinityPolicy.Id.ToString("D"));
                     break;
 
                 case Customer customer:

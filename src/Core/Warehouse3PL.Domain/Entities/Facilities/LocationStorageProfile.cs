@@ -22,6 +22,8 @@ public class LocationStorageProfile : AuditableEntity<Guid>
     public bool AllowMixedSku { get; set; } = true;
     public bool AllowMixedLot { get; set; } = true;
     public bool IsPutawayAllowed { get; set; } = true;
+    public bool IsHazmatApproved { get; set; }
+    public string? AllowedHazardClassesCsv { get; set; }
     public long ConfigRevision { get; set; } = 1;
 
     public Location Location { get; set; } = null!;

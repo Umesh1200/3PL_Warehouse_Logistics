@@ -314,6 +314,20 @@ public class PackingExecutionService : IPackingExecutionService
                 order.Lines.Select(l => l.ItemId).Distinct().ToList(),
                 cancellationToken);
 
+            if (_context is Microsoft.EntityFrameworkCore.DbContext dbCtx)
+            {
+                foreach (var lineItem in order.Lines.Select(l => l.Item).Where(i => i != null).DistinctBy(i => i!.Id))
+                {
+                    await dbCtx.Entry(lineItem!).ReloadAsync(cancellationToken);
+                    await dbCtx.Entry(lineItem!).Collection(i => i.Barcodes).LoadAsync(cancellationToken);
+                    await dbCtx.Entry(lineItem!).Collection(i => i.PackagingUnits).LoadAsync(cancellationToken);
+                    if (lineItem!.IsDeleted || lineItem.Status != ItemStatus.Active)
+                    {
+                        throw new InvalidDomainStateException($"Item '{lineItem.Sku}' is inactive or deleted and cannot be packed.");
+                    }
+                }
+            }
+
             // 2. Package Validation
             var package = await _context.Packages
                 .Include(p => p.HandlingUnit)

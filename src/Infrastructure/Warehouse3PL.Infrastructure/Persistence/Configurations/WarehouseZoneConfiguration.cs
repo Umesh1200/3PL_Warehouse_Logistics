@@ -71,6 +71,15 @@ public class WarehouseZoneConfiguration : IEntityTypeConfiguration<WarehouseZone
             .HasColumnName("remarks")
             .HasMaxLength(500);
 
+        builder.Property(z => z.IsHazmatApproved)
+            .HasColumnName("is_hazmat_approved")
+            .HasDefaultValue(false)
+            .IsRequired();
+
+        builder.Property(z => z.AllowedHazardClassesCsv)
+            .HasColumnName("allowed_hazard_classes_csv")
+            .HasMaxLength(500);
+
         builder.Property(z => z.ConfigRevision)
             .HasColumnName("config_revision")
             .HasDefaultValue(1L)

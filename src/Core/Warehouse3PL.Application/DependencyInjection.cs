@@ -3,8 +3,10 @@ using FluentValidation;
 using MediatR;
 using Microsoft.Extensions.DependencyInjection;
 using Warehouse3PL.Application.Common.Behaviors;
+using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Mappings;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Common.Services;
 
 namespace Warehouse3PL.Application;
 
@@ -26,6 +28,9 @@ public static class DependencyInjection
         services.AddScoped<CompliancePlatformAuthorization>();
         services.AddScoped<WarehouseMasterAuthorization>();
         services.AddScoped<PartnerMasterAuthorization>();
+        services.AddScoped<PolicyMasterAuthorization>();
+        services.AddScoped<IPolicyMasterService, PolicyMasterService>();
+        services.AddSingleton<IOperationalSafetyFloorValidator, OperationalSafetyFloorValidator>();
 
         // Register MediatR & Pipeline Behaviors
         services.AddMediatR(cfg =>

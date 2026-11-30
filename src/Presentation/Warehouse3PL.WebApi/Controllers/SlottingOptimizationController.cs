@@ -14,21 +14,24 @@ public class SlottingOptimizationController : BaseApiController
     private readonly ISlottingOptimizationService _slottingService;
     private readonly IRelocationRecommendationService _relocationService;
     private readonly ICurrentUserContext _currentUser;
+    private readonly IPolicyMasterService? _policyService;
 
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         IRelocationRecommendationService relocationService,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        IPolicyMasterService? policyService = null)
     {
         _slottingService = slottingService;
         _relocationService = relocationService;
         _currentUser = currentUser;
+        _policyService = policyService;
     }
 
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         ICurrentUserContext currentUser)
-        : this(slottingService, null!, currentUser)
+        : this(slottingService, null!, currentUser, null)
     {
     }
 
@@ -325,5 +328,51 @@ public class SlottingOptimizationController : BaseApiController
         var result = await _relocationService.InspectRecommendationAsync(recommendationId, ct);
         if (result == null) return NotFound();
         return Ok(result);
+    }
+
+    [HttpGet("policies")]
+    [HasPermission(Permissions.Analytics.SlottingView)]
+    [ProducesResponseType(typeof(List<SlottingPolicyDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListPolicies(
+        [FromQuery] Guid? facilityId,
+        [FromQuery] Guid? clientId,
+        [FromQuery] bool includeInactive = false,
+        CancellationToken ct = default)
+    {
+        var result = await _policyService!.ListSlottingPoliciesAsync(facilityId, clientId, includeInactive, ct);
+        return Ok(result);
+    }
+
+    [HttpPut("policies/{policyId:guid}")]
+    [HasPermission(Permissions.Analytics.SlottingManage)]
+    [ProducesResponseType(typeof(SlottingPolicyDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdatePolicy(
+        [FromRoute] Guid policyId,
+        [FromBody] UpdateSlottingPolicyRequest request,
+        CancellationToken ct)
+    {
+        var result = await _policyService!.UpdateSlottingPolicyAsync(policyId, request, ct);
+        return Ok(result);
+    }
+
+    [HttpPatch("policies/{policyId:guid}/status")]
+    [HasPermission(Permissions.Analytics.SlottingManage)]
+    [ProducesResponseType(typeof(SlottingPolicyDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SetPolicyStatus(
+        [FromRoute] Guid policyId,
+        [FromBody] SetPolicyStatusRequest request,
+        CancellationToken ct)
+    {
+        var result = await _policyService!.SetSlottingPolicyStatusAsync(policyId, request.IsActive, ct);
+        return Ok(result);
+    }
+
+    [HttpDelete("policies/{policyId:guid}")]
+    [HasPermission(Permissions.Analytics.SlottingManage)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> DeletePolicy([FromRoute] Guid policyId, CancellationToken ct)
+    {
+        await _policyService!.DeleteSlottingPolicyAsync(policyId, ct);
+        return NoContent();
     }
 }

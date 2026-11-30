@@ -1,5 +1,6 @@
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
 
@@ -159,29 +160,33 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                 $"Item '{stock.Item.Sku}' requires lot expiration date, but none is recorded.");
         }
 
-        // 9. Temperature Integrity & Zone Compatibility
-        if (stock.Item != null && stock.Location.Zone != null)
+        // 9. Temperature Integrity & Hazmat Safety Floor (MDM24-D02)
+        if (stock.Item != null)
         {
             var zone = stock.Location.Zone;
-            if (stock.Item.StorageTempClass == StorageTempClass.Frozen)
+            var thermal = OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+                zone,
+                stock.Item.StorageTempClass,
+                stock.Item.Sku,
+                stock.Location.LocationCode,
+                allowsAmbientDynamicOverflow: true);
+            if (!thermal.IsSafe)
             {
-                var isFrozen = zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= -15m);
-                if (!isFrozen)
-                {
-                    return CandidateEligibilityResult.Ineligible(
-                        ShortageReason.TempClassMismatch,
-                        $"Frozen SKU '{stock.Item.Sku}' cannot be allocated from non-freezer zone '{zone.ZoneCode}'.");
-                }
+                return CandidateEligibilityResult.Ineligible(
+                    ShortageReason.TempClassMismatch,
+                    thermal.FailureReason ?? $"Thermal floor violation at '{stock.Location.LocationCode}'.");
             }
-            else if (stock.Item.StorageTempClass == StorageTempClass.Refrigerated)
+
+            var hazmat = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+                zone,
+                stock.Location.StorageProfile,
+                stock.Item,
+                stock.Location.LocationCode);
+            if (!hazmat.IsSafe)
             {
-                var isChilled = zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= 8m);
-                if (!isChilled)
-                {
-                    return CandidateEligibilityResult.Ineligible(
-                        ShortageReason.TempClassMismatch,
-                        $"Refrigerated SKU '{stock.Item.Sku}' cannot be allocated from non-refrigerated zone '{zone.ZoneCode}'.");
-                }
+                return CandidateEligibilityResult.Ineligible(
+                    ShortageReason.LocationLocked,
+                    hazmat.FailureReason ?? $"Hazmat floor violation at '{stock.Location.LocationCode}'.");
             }
         }
 

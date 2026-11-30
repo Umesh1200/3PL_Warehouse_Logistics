@@ -100,17 +100,7 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
         }
 
         // 2. Query configured active strategy rules for this tenant/facility
-        var strategyRules = await _context.PutawayStrategyRules
-            .AsNoTracking()
-            .Where(r => r.FacilityId == facilityId &&
-                        (r.ClientId == clientId || r.ClientId == Guid.Empty) &&
-                        r.IsActive &&
-                        !r.IsDeleted)
-            .OrderBy(r => r.Sequence)
-            .ThenBy(r => r.Id)
-            .ToListAsync(cancellationToken);
-
-        var effectiveRule = PutawaySafetyValidator.ResolveEffectiveRule(strategyRules, clientId, item);
+        var effectiveRule = await PutawaySafetyValidator.ResolveEffectiveRuleAsync(_context, clientId, facilityId, item, cancellationToken);
         bool preferConsolidation = effectiveRule?.PreferConsolidation ?? true;
         bool allowsDynamicOverflow = effectiveRule?.AllowDynamicOverflow == true;
 

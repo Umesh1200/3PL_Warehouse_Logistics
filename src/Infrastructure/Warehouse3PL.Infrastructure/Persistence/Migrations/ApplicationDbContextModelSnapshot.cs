@@ -3486,6 +3486,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(150)")
                         .HasColumnName("name");
 
+                    b.Property<string>("PolicyScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("FacilityDefault")
+                        .HasColumnName("policy_scope");
+
                     b.Property<DateTime?>("SeasonalEndDateUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("seasonal_end_date_utc");
@@ -3517,7 +3525,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("FacilityId", "ClientId", "IsActive")
                         .HasDatabaseName("ix_product_affinity_policies_facility_id_client_id_is_active");
 
-                    b.ToTable("product_affinity_policies", (string)null);
+                    b.ToTable("product_affinity_policies", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_product_affinity_policies_scope_client", "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.ProjectionCheckpoint", b =>
@@ -3965,6 +3976,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("negative_net_benefit_policy");
 
+                    b.Property<string>("PolicyScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("FacilityDefault")
+                        .HasColumnName("policy_scope");
+
                     b.Property<string>("PrimaryGoal")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -4082,7 +4101,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("FacilityId", "ClientId", "IsActive")
                         .HasDatabaseName("ix_slotting_policies_facility_id_client_id_is_active");
 
-                    b.ToTable("slotting_policies", (string)null);
+                    b.ToTable("slotting_policies", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_slotting_policies_scope_client", "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.SlottingRecommendation", b =>
@@ -9893,6 +9915,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("allow_mixed_sku");
 
+                    b.Property<string>("AllowedHazardClassesCsv")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("allowed_hazard_classes_csv");
+
                     b.Property<long>("ConfigRevision")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
@@ -9915,6 +9942,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
+
+                    b.Property<bool>("IsHazmatApproved")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_hazmat_approved");
 
                     b.Property<bool>("IsPutawayAllowed")
                         .ValueGeneratedOnAdd()
@@ -10075,6 +10108,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("zone_id");
 
+                    b.Property<string>("AllowedHazardClassesCsv")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("allowed_hazard_classes_csv");
+
                     b.Property<long>("ConfigRevision")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
@@ -10116,6 +10154,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("is_deleted");
+
+                    b.Property<bool>("IsHazmatApproved")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_hazmat_approved");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -11743,9 +11787,15 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("allow_dynamic_overflow");
 
-                    b.Property<Guid>("ClientId")
+                    b.Property<Guid?>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -11763,6 +11813,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("deleted_by");
 
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
+
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
@@ -11775,9 +11833,30 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<int?>("ItemCategoryId")
+                        .HasColumnType("integer")
+                        .HasColumnName("item_category_id");
+
+                    b.Property<string>("PolicyScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("ClientOverride")
+                        .HasColumnName("policy_scope");
+
                     b.Property<bool>("PreferConsolidation")
                         .HasColumnType("boolean")
                         .HasColumnName("prefer_consolidation");
+
+                    b.Property<string>("PreferredLocationType")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("preferred_location_type");
+
+                    b.Property<Guid?>("PreferredZoneId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("preferred_zone_id");
 
                     b.Property<string>("RuleName")
                         .IsRequired()
@@ -11816,13 +11895,33 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_putaway_strategy_rules");
 
+                    b.HasIndex("ItemCategoryId")
+                        .HasDatabaseName("ix_putaway_strategy_rules_item_category_id");
+
+                    b.HasIndex("PreferredZoneId")
+                        .HasDatabaseName("ix_putaway_strategy_rules_preferred_zone_id");
+
                     b.HasIndex("ClientId", "FacilityId")
                         .HasDatabaseName("ix_putaway_strategy_rules_client_id_facility_id");
 
                     b.HasIndex("FacilityId", "Sequence")
-                        .HasDatabaseName("ix_putaway_strategy_rules_facility_id_sequence");
+                        .IsUnique()
+                        .HasDatabaseName("ux_putaway_rules_facility_default_seq")
+                        .HasFilter("client_id IS NULL AND is_deleted = FALSE AND is_active = TRUE");
 
-                    b.ToTable("putaway_strategy_rules", (string)null);
+                    b.HasIndex("FacilityId", "ClientId", "Sequence")
+                        .IsUnique()
+                        .HasDatabaseName("ux_putaway_rules_client_override_seq")
+                        .HasFilter("client_id IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE");
+
+                    b.ToTable("putaway_strategy_rules", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_putaway_strategy_rules_effective_dates", "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+
+                            t.HasCheckConstraint("ck_putaway_strategy_rules_scope_client", "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_putaway_strategy_rules_sequence_pos", "sequence >= 1");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Inventory.PutawayTask", b =>
@@ -12133,9 +12232,15 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("allow_partial_allocation");
 
-                    b.Property<Guid>("ClientId")
+                    b.Property<Guid?>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -12150,6 +12255,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("default_strategy");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
 
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")
@@ -12167,9 +12280,23 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("min_days_before_expiry");
 
+                    b.Property<string>("PolicyScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("ClientOverride")
+                        .HasColumnName("policy_scope");
+
                     b.Property<bool>("PreferFullHandlingUnits")
                         .HasColumnType("boolean")
                         .HasColumnName("prefer_full_handling_units");
+
+                    b.Property<int>("Priority")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(100)
+                        .HasColumnName("priority");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -12189,17 +12316,23 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_allocation_policies");
 
-                    b.HasIndex("FacilityId")
-                        .HasDatabaseName("ix_allocation_policies_facility_id");
+                    b.HasIndex("ClientId")
+                        .HasDatabaseName("ix_allocation_policies_client_id");
 
                     b.HasIndex("ItemCategoryId")
                         .HasDatabaseName("ix_allocation_policies_item_category_id");
 
-                    b.HasIndex("ClientId", "FacilityId", "ItemCategoryId")
+                    b.HasIndex("FacilityId", "ClientId", "ItemCategoryId")
                         .IsUnique()
-                        .HasDatabaseName("ix_allocation_policies_client_id_facility_id_item_category_id");
+                        .HasDatabaseName("ux_allocation_policies_scope_active")
+                        .HasFilter("is_active = TRUE");
 
-                    b.ToTable("allocation_policies", (string)null);
+                    b.ToTable("allocation_policies", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_allocation_policies_effective_dates", "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+
+                            t.HasCheckConstraint("ck_allocation_policies_scope_client", "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.AllocationShortage", b =>
@@ -14929,6 +15062,168 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_pick_wave_orders_pick_wave_id_outbound_order_id");
 
                     b.ToTable("pick_wave_orders", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.PickingPolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("policy_id");
+
+                    b.Property<bool>("AllowShortPick")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_short_pick");
+
+                    b.Property<bool>("AllowSupervisorOverride")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_supervisor_override");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<int>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("config_revision");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
+
+                    b.Property<bool>("EnforceFefoForExpiringLots")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enforce_fefo_for_expiring_lots");
+
+                    b.Property<Guid>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<int?>("ItemCategoryId")
+                        .HasColumnType("integer")
+                        .HasColumnName("item_category_id");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("PickingMethod")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("picking_method");
+
+                    b.Property<string>("PolicyScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("FacilityDefault")
+                        .HasColumnName("policy_scope");
+
+                    b.Property<int>("Priority")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(100)
+                        .HasColumnName("priority");
+
+                    b.Property<bool>("RequireItemScanVerification")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_item_scan_verification");
+
+                    b.Property<bool>("RequireLocationScanVerification")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_location_scan_verification");
+
+                    b.Property<bool>("RequireLotScanVerification")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_lot_scan_verification");
+
+                    b.Property<bool>("RequireSupervisorOverrideReason")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_supervisor_override_reason");
+
+                    b.Property<string>("RouteMode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("route_mode");
+
+                    b.Property<decimal>("ShortPickAutoLockThreshold")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(14, 4)
+                        .HasColumnType("numeric(14,4)")
+                        .HasDefaultValue(10m)
+                        .HasColumnName("short_pick_auto_lock_threshold");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_picking_policies");
+
+                    b.HasIndex("ClientId")
+                        .HasDatabaseName("ix_picking_policies_client_id");
+
+                    b.HasIndex("ItemCategoryId")
+                        .HasDatabaseName("ix_picking_policies_item_category_id");
+
+                    b.HasIndex("FacilityId", "ClientId", "ItemCategoryId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_picking_policies_scope_active")
+                        .HasFilter("is_deleted = FALSE AND is_active = TRUE");
+
+                    b.ToTable("picking_policies", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_picking_policies_effective_dates", "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+
+                            t.HasCheckConstraint("ck_picking_policies_scope_client", "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_picking_policies_short_pick_nonneg", "short_pick_auto_lock_threshold >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.ProofOfDelivery", b =>
@@ -21046,7 +21341,6 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ClientId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_putaway_strategy_rules_clients_client_id");
 
                     b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
@@ -21056,9 +21350,25 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_putaway_strategy_rules_facilities_facility_id");
 
+                    b.HasOne("Warehouse3PL.Domain.Entities.Catalog.ItemCategory", "ItemCategory")
+                        .WithMany()
+                        .HasForeignKey("ItemCategoryId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_putaway_strategy_rules_item_categories_item_category_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.WarehouseZone", "PreferredZone")
+                        .WithMany()
+                        .HasForeignKey("PreferredZoneId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_putaway_strategy_rules_warehouse_zones_preferred_zone_id");
+
                     b.Navigation("Client");
 
                     b.Navigation("Facility");
+
+                    b.Navigation("ItemCategory");
+
+                    b.Navigation("PreferredZone");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Inventory.PutawayTask", b =>
@@ -21202,7 +21512,6 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ClientId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_allocation_policies_clients_client_id");
 
                     b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
@@ -22085,6 +22394,34 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("OutboundOrder");
 
                     b.Navigation("PickWave");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.PickingPolicy", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_picking_policies_clients_client_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
+                        .WithMany()
+                        .HasForeignKey("FacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_picking_policies_facilities_facility_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Catalog.ItemCategory", "ItemCategory")
+                        .WithMany()
+                        .HasForeignKey("ItemCategoryId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_picking_policies_item_categories_item_category_id");
+
+                    b.Navigation("Client");
+
+                    b.Navigation("Facility");
+
+                    b.Navigation("ItemCategory");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.ProofOfDelivery", b =>

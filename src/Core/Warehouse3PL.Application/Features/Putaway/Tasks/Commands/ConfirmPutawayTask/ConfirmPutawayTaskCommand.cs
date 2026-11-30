@@ -181,6 +181,8 @@ public class ConfirmPutawayTaskCommandHandler : IRequestHandler<ConfirmPutawayTa
                 .Select(s => (Guid?)s.Id)
                 .FirstOrDefaultAsync(cancellationToken);
 
+            await _context.AcquireSharedItemLifecycleLocksAsync([task.ItemId], cancellationToken);
+
             await using var putawayLocks = await _context.AcquirePutawayExecutionLocksAsync(
                 sourceStockId, actualLocation.Id, cancellationToken);
 
@@ -191,6 +193,20 @@ public class ConfirmPutawayTaskCommandHandler : IRequestHandler<ConfirmPutawayTa
                 {
                     throw new ValidationException(nameof(request.TaskId), "This putaway task has already been completed.");
                 }
+
+                if (task.Item != null)
+                {
+                    await efDb.Entry(task.Item).ReloadAsync(cancellationToken);
+                }
+                if (task.Lot != null)
+                {
+                    await efDb.Entry(task.Lot).ReloadAsync(cancellationToken);
+                }
+            }
+
+            if (task.Item == null || task.Item.IsDeleted || task.Item.Status != ItemStatus.Active)
+            {
+                throw new InvalidDomainStateException($"Item '{task.ItemId}' is inactive or deleted and cannot complete putaway.");
             }
 
             var lockedDestination = await _context.Locations

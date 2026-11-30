@@ -80,6 +80,7 @@ public interface IApplicationDbContext
     DbSet<InventoryAllocation> InventoryAllocations { get; }
     DbSet<AllocationShortage> AllocationShortages { get; }
     DbSet<AllocationPolicy> AllocationPolicies { get; }
+    DbSet<PickingPolicy> PickingPolicies { get; }
 
     DbSet<HandlingUnit> HandlingUnits { get; }
     DbSet<PickWave> PickWaves { get; }

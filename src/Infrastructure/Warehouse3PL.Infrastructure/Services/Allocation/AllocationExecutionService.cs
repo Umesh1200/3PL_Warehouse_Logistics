@@ -253,6 +253,14 @@ public class AllocationExecutionService : IAllocationExecutionService
                     {
                         await _context.SaveChangesAsync(cancellationToken);
 
+                        var existingLotId = line.Allocations
+                            .Where(a => !a.IsDeleted &&
+                                        a.Status != AllocationStatus.Released &&
+                                        a.Status != AllocationStatus.Cancelled &&
+                                        a.LotId.HasValue)
+                            .Select(a => a.LotId)
+                            .FirstOrDefault();
+
                         var fallbackRequest = new AllocationRequest
                         {
                             ClientId = order.ClientId,
@@ -263,7 +271,8 @@ public class AllocationExecutionService : IAllocationExecutionService
                             QuantityRequested = line.RemainingDemand,
                             RequiredLotNumber = line.RequiredLotNumber,
                             MinExpiryDateUtc = line.MinExpiryDateUtc,
-                            StrategyOverride = strategyOverride
+                            StrategyOverride = strategyOverride,
+                            ExistingLotId = existingLotId
                         };
 
                         var fallbackPlan = await _allocationEngine.PlanLineAllocationAsync(fallbackRequest, cancellationToken);
@@ -392,27 +401,63 @@ public class AllocationExecutionService : IAllocationExecutionService
                 await _context.AcquireSharedItemLifecycleLocksAsync(
                     activeAllocations.Select(a => a.ItemId).Distinct().ToList(),
                     cancellationToken);
-            }
 
-            decimal totalDeallocated = 0m;
+                var lockStockIds = activeAllocations
+                    .Select(a => a.StockOnHandId)
+                    .Where(id => id != Guid.Empty)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+                await using var stockLocks = lockStockIds.Count > 0
+                    ? await _context.AcquireStockAllocationLocksAsync(lockStockIds, cancellationToken)
+                    : null;
 
-            foreach (var allocation in activeAllocations)
-            {
-                var activeQty = allocation.ActiveAllocatedQuantity;
-                if (activeQty <= 0) continue;
+                decimal totalDeallocated = 0m;
 
-                var stock = await _context.StockOnHand
-                    .Include(s => s.Lot)
-                    .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
+                foreach (var allocation in activeAllocations)
+                {
+                    var activeQty = allocation.ActiveAllocatedQuantity;
+                    if (activeQty <= 0) continue;
 
-                stock?.RestoreAllocatedQuantity(activeQty);
+                    var stock = await _context.StockOnHand
+                        .Include(s => s.Lot)
+                        .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
 
-                allocation.Release(activeQty, userId ?? Guid.Empty, reason);
+                    if (stock != null)
+                    {
+                        if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                        {
+                            await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                            if (stock.Lot != null)
+                            {
+                                await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                            }
+                        }
+                        stock.RestoreAllocatedQuantity(activeQty);
+                    }
 
-                var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
-                line?.Deallocate(activeQty);
+                    allocation.Release(activeQty, userId ?? Guid.Empty, reason);
 
-                totalDeallocated += activeQty;
+                    var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
+                    line?.Deallocate(activeQty);
+
+                    totalDeallocated += activeQty;
+                }
+
+                order.RecalculateAllocationStatus(userId, reason);
+                order.Version++;
+
+                await _context.CommitTransactionAsync(cancellationToken);
+
+                return new DeallocationExecutionResultDto
+                {
+                    OutboundOrderId = order.Id,
+                    OrderNumber = order.OrderNumber,
+                    RestoredStatus = order.Status,
+                    TotalQuantityDeallocated = totalDeallocated,
+                    AllocationsReleasedCount = activeAllocations.Count,
+                    Reason = reason
+                };
             }
 
             order.RecalculateAllocationStatus(userId, reason);
@@ -425,8 +470,8 @@ public class AllocationExecutionService : IAllocationExecutionService
                 OutboundOrderId = order.Id,
                 OrderNumber = order.OrderNumber,
                 RestoredStatus = order.Status,
-                TotalQuantityDeallocated = totalDeallocated,
-                AllocationsReleasedCount = activeAllocations.Count,
+                TotalQuantityDeallocated = 0m,
+                AllocationsReleasedCount = 0,
                 Reason = reason
             };
         }
@@ -490,12 +535,24 @@ public class AllocationExecutionService : IAllocationExecutionService
             }
 
             await _context.AcquireSharedItemLifecycleLocksAsync([allocation.ItemId], cancellationToken);
+            await using var stockLock = await _context.AcquireStockAllocationLocksAsync([allocation.StockOnHandId], cancellationToken);
 
             var stock = await _context.StockOnHand
                 .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
 
-            stock?.RestoreAllocatedQuantity(toRelease);
+            if (stock != null)
+            {
+                if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                {
+                    await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                    if (stock.Lot != null)
+                    {
+                        await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                    }
+                }
+                stock.RestoreAllocatedQuantity(toRelease);
+            }
 
             allocation.Release(toRelease, userId ?? Guid.Empty, reason);
             allocation.OutboundOrderLine.Deallocate(toRelease);

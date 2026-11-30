@@ -23,6 +23,17 @@ public class SlottingPolicyConfiguration : IEntityTypeConfiguration<SlottingPoli
             .HasColumnName("client_id")
             .IsRequired(false);
 
+        builder.Property(p => p.PolicyScope)
+            .HasColumnName("policy_scope")
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .HasDefaultValue(Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault)
+            .IsRequired();
+
+        builder.ToTable(t => t.HasCheckConstraint(
+            "ck_slotting_policies_scope_client",
+            "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)"));
+
         builder.Property(p => p.ZoneId)
             .HasColumnName("zone_id")
             .IsRequired(false);

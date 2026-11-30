@@ -1145,6 +1145,7 @@ public class RelocationRecommendationService : IRelocationRecommendationService
         CancellationToken cancellationToken = default)
     {
         var batch = await _dbContext.SlottingRecommendationBatches
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Include(b => b.Policy)
             .Include(b => b.Recommendations)

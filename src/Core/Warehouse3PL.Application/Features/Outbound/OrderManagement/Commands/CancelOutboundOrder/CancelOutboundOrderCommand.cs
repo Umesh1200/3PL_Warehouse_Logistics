@@ -51,36 +51,93 @@ public class CancelOutboundOrderCommandHandler : IRequestHandler<CancelOutboundO
     {
         _outboundAuth.EnsureIdentityAllowed(allowClient: true, nameof(CancelOutboundOrderCommand));
 
-        var order = await _context.OutboundOrders
-            .Include(o => o.ShippingAddress)
-            .Include(o => o.Customer)
-            .Include(o => o.Facility)
-            .Include(o => o.DestinationFacility)
-            .Include(o => o.Lines)
-                .ThenInclude(l => l.Item)
-            .Include(o => o.StatusHistories)
-            .FirstOrDefaultAsync(o => o.Id == request.OrderId, cancellationToken);
-
-        if (order == null)
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(OutboundOrder), request.OrderId);
-        }
+            var order = await _context.OutboundOrders
+                .Include(o => o.ShippingAddress)
+                .Include(o => o.Customer)
+                .Include(o => o.Facility)
+                .Include(o => o.DestinationFacility)
+                .Include(o => o.Lines)
+                    .ThenInclude(l => l.Item)
+                .Include(o => o.Allocations)
+                .Include(o => o.StatusHistories)
+                .FirstOrDefaultAsync(o => o.Id == request.OrderId, cancellationToken);
 
-        await _outboundAuth.ValidateEntityReadOrClientMutationAsync(
-            nameof(OutboundOrder),
-            order.Id,
-            order.ClientId,
-            order.FacilityId,
-            allowClient: true,
-            isMutation: true,
-            cancellationToken);
+            if (order == null)
+            {
+                throw new EntityNotFoundException(nameof(OutboundOrder), request.OrderId);
+            }
 
-        var operatorId = _currentUser.UserId ?? Guid.Empty;
-        order.Cancel(request.Reason.Trim(), operatorId);
+            await _outboundAuth.ValidateEntityReadOrClientMutationAsync(
+                nameof(OutboundOrder),
+                order.Id,
+                order.ClientId,
+                order.FacilityId,
+                allowClient: true,
+                isMutation: true,
+                cancellationToken);
 
-        await _context.SaveChangesAsync(cancellationToken);
+            var operatorId = _currentUser.UserId ?? Guid.Empty;
+            var reason = request.Reason.Trim();
 
-        return new OutboundOrderDto
+            var activeAllocations = order.Allocations
+                .Where(a => !a.IsDeleted &&
+                            a.ActiveAllocatedQuantity > 0 &&
+                            (a.Status == Domain.Enums.AllocationStatus.Allocated ||
+                             a.Status == Domain.Enums.AllocationStatus.PartiallyPicked))
+                .ToList();
+
+            if (activeAllocations.Count > 0)
+            {
+                await _context.AcquireSharedItemLifecycleLocksAsync(
+                    activeAllocations.Select(a => a.ItemId).Distinct().ToList(),
+                    cancellationToken);
+
+                var stockIds = activeAllocations
+                    .Select(a => a.StockOnHandId)
+                    .Where(id => id != Guid.Empty)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+
+                await using var stockLocks = stockIds.Count > 0
+                    ? await _context.AcquireStockAllocationLocksAsync(stockIds, cancellationToken)
+                    : null;
+
+                foreach (var allocation in activeAllocations)
+                {
+                    var activeQty = allocation.ActiveAllocatedQuantity;
+                    if (activeQty <= 0) continue;
+
+                    var stock = await _context.StockOnHand
+                        .Include(s => s.Lot)
+                        .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
+
+                    if (stock != null)
+                    {
+                        if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                        {
+                            await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                            if (stock.Lot != null)
+                            {
+                                await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                            }
+                        }
+                        stock.RestoreAllocatedQuantity(activeQty);
+                    }
+
+                    allocation.Release(activeQty, operatorId, $"Order cancelled: {reason}");
+                    var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
+                    line?.Deallocate(activeQty);
+                }
+            }
+
+            order.Cancel(reason, operatorId);
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            return new OutboundOrderDto
         {
             Id = order.Id,
             ClientId = order.ClientId,
@@ -154,6 +211,7 @@ public class CancelOutboundOrderCommandHandler : IRequestHandler<CancelOutboundO
                 ChangedAtUtc = h.ChangedAtUtc
             }).ToList()
         };
+        }, cancellationToken);
     }
 }
 

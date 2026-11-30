@@ -46,14 +46,15 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
         var facility = await _context.Facilities.FindAsync([request.FacilityId], cancellationToken);
         if (facility == null) throw new EntityNotFoundException(nameof(facility), request.FacilityId);
 
-        if (request.StagingLocationId.HasValue)
+        Guid? resolvedStagingLocationId = request.StagingLocationId;
+        if (resolvedStagingLocationId.HasValue)
         {
             var stagingLoc = await _context.Locations
                 .AsNoTracking()
-                .FirstOrDefaultAsync(l => l.Id == request.StagingLocationId.Value && !l.IsDeleted, cancellationToken);
+                .FirstOrDefaultAsync(l => l.Id == resolvedStagingLocationId.Value && !l.IsDeleted, cancellationToken);
             if (stagingLoc == null)
             {
-                throw new EntityNotFoundException(nameof(Location), request.StagingLocationId.Value);
+                throw new EntityNotFoundException(nameof(Location), resolvedStagingLocationId.Value);
             }
             if (stagingLoc.FacilityId != request.FacilityId)
             {
@@ -64,6 +65,25 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             {
                 throw new ValidationException(nameof(request.StagingLocationId),
                     $"Location '{stagingLoc.LocationCode}' is '{stagingLoc.LocationType}'. Shipment staging requires StagingLane or DockDoor.");
+            }
+        }
+        else
+        {
+            var pref = await Application.Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, request.ClientId, request.FacilityId, cancellationToken);
+            if (pref?.DefaultShippingZoneId.HasValue == true)
+            {
+                resolvedStagingLocationId = await _context.Locations
+                    .AsNoTracking()
+                    .Where(l => l.FacilityId == request.FacilityId &&
+                                l.ZoneId == pref.DefaultShippingZoneId.Value &&
+                                !l.IsDeleted &&
+                                l.IsActive &&
+                                l.Status == LocationStatus.Active &&
+                                (l.LocationType == LocationType.StagingLane || l.LocationType == LocationType.DockDoor))
+                    .OrderBy(l => l.LocationCode)
+                    .Select(l => (Guid?)l.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
             }
         }
 
@@ -79,7 +99,7 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             ShipmentNumber = shipmentNumber,
             CarrierCode = request.CarrierCode.Trim(),
             CarrierServiceLevel = request.ServiceLevel,
-            StagingLocationId = request.StagingLocationId,
+            StagingLocationId = resolvedStagingLocationId,
             Status = ShipmentStatus.Draft
         };
 
@@ -1117,7 +1137,9 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                 TimestampUtc = custody.TransferredAtUtc
             });
 
-            // 6. Check Associated Outbound Orders (Support Partial Order Dispatch)
+            // 6. Check Associated Outbound Orders (Support Partial Order Dispatch unless disallowed by ClientOperationalPreference)
+            var clientPref = await Application.Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, shipment.ClientId, shipment.FacilityId, cancellationToken);
             var completedOrders = new List<Guid>();
             var orderIds = shipment.Packages.Select(p => p.OutboundOrderId).Distinct().ToList();
 
@@ -1142,6 +1164,13 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     }
                     else
                     {
+                        if (clientPref?.AllowPartialShipments == false)
+                        {
+                            throw new ValidationException(
+                                nameof(shipment),
+                                $"Partial shipments are disallowed by client operational preference for order '{order.OrderNumber}'.");
+                        }
+
                         _logger.LogInformation("Order '{Order}' remains InProgress (Partial order shipment)", order.OrderNumber);
                     }
                 }

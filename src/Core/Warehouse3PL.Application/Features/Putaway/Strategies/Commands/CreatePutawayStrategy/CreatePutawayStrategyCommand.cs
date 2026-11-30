@@ -14,14 +14,19 @@ namespace Warehouse3PL.Application.Features.Putaway.Strategies.Commands.CreatePu
 
 public record CreatePutawayStrategyCommand : IRequest<PutawayStrategyRuleDto>
 {
-    public Guid ClientId { get; init; }
+    public Guid? ClientId { get; init; }
     public Guid FacilityId { get; init; }
+    public int? ItemCategoryId { get; init; }
+    public Guid? PreferredZoneId { get; init; }
+    public LocationType? PreferredLocationType { get; init; }
     public int Sequence { get; init; }
     public string RuleName { get; init; } = string.Empty;
     public StorageTempClass TempClassRequirement { get; init; } = StorageTempClass.Ambient;
     public VelocityClass? TargetVelocity { get; init; }
     public bool PreferConsolidation { get; init; } = true;
     public bool AllowDynamicOverflow { get; init; } = false;
+    public DateTime? EffectiveFromUtc { get; init; }
+    public DateTime? EffectiveToUtc { get; init; }
 }
 
 public class CreatePutawayStrategyCommandValidator : AbstractValidator<CreatePutawayStrategyCommand>
@@ -96,40 +101,77 @@ public class CreatePutawayStrategyCommandHandler : IRequestHandler<CreatePutaway
             throw new EntityNotFoundException(nameof(Facility), request.FacilityId);
         }
 
-        // PutawayStrategyRule.ClientId currently carries a required FK to clients (`fk_putaway_strategy_rules_clients_client_id`).
-        // Facility-wide default-rule persistence (nullable ClientId or separate facility-default table) is a deferred MDM-2 schema dependency;
-        // reject Guid.Empty cleanly for all callers instead of hitting a PostgreSQL FK violation.
-        if (request.ClientId == Guid.Empty)
+        Guid? normalizedClientId = request.ClientId.HasValue && request.ClientId.Value != Guid.Empty
+            ? request.ClientId.Value
+            : null;
+
+        if (normalizedClientId.HasValue)
         {
-            throw new ValidationException(
-                nameof(request.ClientId),
-                "Facility-wide default putaway strategy rules (ClientId = Guid.Empty) are not supported by the current client-scoped schema; provide an active ClientId assigned to this facility.");
+            var hasActiveClientFacilityAccess = await _context.ClientFacilityAccesses
+                .AsNoTracking()
+                .AnyAsync(a => a.ClientId == normalizedClientId.Value &&
+                               a.FacilityId == request.FacilityId &&
+                               a.Status == FacilityAccessStatus.Active &&
+                               !a.Client.IsDeleted &&
+                               a.Client.Status == ClientStatus.Active,
+                    cancellationToken);
+
+            if (!hasActiveClientFacilityAccess)
+            {
+                throw new ForbiddenException($"Client '{normalizedClientId}' does not have an active relationship with facility '{request.FacilityId}'.");
+            }
         }
 
-        var hasActiveClientFacilityAccess = await _context.ClientFacilityAccesses
-            .AsNoTracking()
-            .AnyAsync(a => a.ClientId == request.ClientId &&
-                           a.FacilityId == request.FacilityId &&
-                           a.Status == FacilityAccessStatus.Active &&
-                           !a.Client.IsDeleted &&
-                           a.Client.Status == ClientStatus.Active,
-                cancellationToken);
-
-        if (!hasActiveClientFacilityAccess)
+        if (request.EffectiveFromUtc.HasValue && request.EffectiveToUtc.HasValue && request.EffectiveFromUtc > request.EffectiveToUtc)
         {
-            throw new ForbiddenException($"Client '{request.ClientId}' does not have an active relationship with facility '{request.FacilityId}'.");
+            throw new ValidationException(nameof(request.EffectiveToUtc), "EffectiveToUtc must be greater than or equal to EffectiveFromUtc.");
+        }
+
+        if (request.ItemCategoryId.HasValue)
+        {
+            var categoryExists = await _context.ItemCategories
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == request.ItemCategoryId.Value &&
+                               c.IsActive,
+                    cancellationToken);
+            if (!categoryExists)
+            {
+                throw new EntityNotFoundException(nameof(Warehouse3PL.Domain.Entities.Catalog.ItemCategory), request.ItemCategoryId.Value);
+            }
+        }
+
+        if (request.PreferredZoneId.HasValue)
+        {
+            var zoneExists = await _context.WarehouseZones
+                .AsNoTracking()
+                .AnyAsync(z => z.Id == request.PreferredZoneId.Value &&
+                               z.FacilityId == request.FacilityId &&
+                               !z.IsDeleted &&
+                               z.IsActive,
+                    cancellationToken);
+            if (!zoneExists)
+            {
+                throw new EntityNotFoundException(nameof(WarehouseZone), request.PreferredZoneId.Value);
+            }
         }
 
         var rule = new PutawayStrategyRule
         {
-            ClientId = request.ClientId,
+            ClientId = normalizedClientId,
+            PolicyScope = normalizedClientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
             FacilityId = request.FacilityId,
+            ItemCategoryId = request.ItemCategoryId,
+            PreferredZoneId = request.PreferredZoneId,
+            PreferredLocationType = request.PreferredLocationType,
             Sequence = request.Sequence,
-            RuleName = request.RuleName,
+            RuleName = request.RuleName.Trim(),
             TempClassRequirement = request.TempClassRequirement,
             TargetVelocity = request.TargetVelocity,
             PreferConsolidation = request.PreferConsolidation,
             AllowDynamicOverflow = request.AllowDynamicOverflow,
+            EffectiveFromUtc = request.EffectiveFromUtc ?? DateTime.UtcNow,
+            EffectiveToUtc = request.EffectiveToUtc,
+            ConfigRevision = 1,
             IsActive = true
         };
 
@@ -140,13 +182,20 @@ public class CreatePutawayStrategyCommandHandler : IRequestHandler<CreatePutaway
         {
             Id = rule.Id,
             ClientId = rule.ClientId,
+            PolicyScope = rule.PolicyScope,
             FacilityId = rule.FacilityId,
+            ItemCategoryId = rule.ItemCategoryId,
+            PreferredZoneId = rule.PreferredZoneId,
+            PreferredLocationType = rule.PreferredLocationType,
             Sequence = rule.Sequence,
             RuleName = rule.RuleName,
             TempClassRequirement = rule.TempClassRequirement,
             TargetVelocity = rule.TargetVelocity,
             PreferConsolidation = rule.PreferConsolidation,
             AllowDynamicOverflow = rule.AllowDynamicOverflow,
+            EffectiveFromUtc = rule.EffectiveFromUtc,
+            EffectiveToUtc = rule.EffectiveToUtc,
+            ConfigRevision = rule.ConfigRevision,
             IsActive = rule.IsActive,
             Version = rule.Version
         };

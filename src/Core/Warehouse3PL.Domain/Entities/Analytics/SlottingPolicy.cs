@@ -10,10 +10,11 @@ namespace Warehouse3PL.Domain.Entities.Analytics;
 /// operational stock ledger records (StockOnHand) or physical locations until an authorized WMS relocation workflow executes.
 /// Phase 6.3.7 ABC-Based Intelligent Warehouse Slotting Optimization.
 /// </summary>
-public class SlottingPolicy : AuditableEntity<Guid>
+public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
 {
     public Guid? FacilityId { get; set; }
     public Guid? ClientId { get; set; }
+    public PolicyScope PolicyScope { get; set; } = PolicyScope.FacilityDefault;
     public Guid? ZoneId { get; set; }
 
     public string Name { get; set; } = "Standard Warehouse Slotting Policy";

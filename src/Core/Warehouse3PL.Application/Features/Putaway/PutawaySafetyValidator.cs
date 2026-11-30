@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -26,28 +27,40 @@ public static class PutawaySafetyValidator
         Item item,
         CancellationToken cancellationToken)
     {
+        var nowUtc = DateTime.UtcNow;
         var strategyRules = await context.PutawayStrategyRules
             .AsNoTracking()
             .Where(r => r.FacilityId == facilityId &&
-                        (r.ClientId == clientId || r.ClientId == Guid.Empty) &&
+                        (r.ClientId == clientId || r.ClientId == null) &&
                         r.IsActive &&
-                        !r.IsDeleted)
+                        !r.IsDeleted &&
+                        r.EffectiveFromUtc <= nowUtc &&
+                        (!r.EffectiveToUtc.HasValue || r.EffectiveToUtc.Value >= nowUtc))
             .OrderBy(r => r.Sequence)
             .ThenBy(r => r.Id)
             .ToListAsync(cancellationToken);
 
-        return ResolveEffectiveRule(strategyRules, clientId, item);
+        var categoryIds = await context.ItemCategories
+            .AsNoTracking()
+            .Where(c => c.CategoryMappings.Any(m => m.ItemId == item.Id))
+            .Select(c => c.Id)
+            .ToListAsync(cancellationToken);
+
+        return ResolveEffectiveRule(strategyRules, clientId, item, categoryIds);
     }
 
     public static PutawayStrategyRule? ResolveEffectiveRule(
         IEnumerable<PutawayStrategyRule> rules,
         Guid clientId,
-        Item item)
+        Item item,
+        IReadOnlyCollection<int>? itemCategoryIds = null)
     {
         return rules
             .Where(r => r.TempClassRequirement == item.StorageTempClass &&
+                        (!r.ItemCategoryId.HasValue || (itemCategoryIds != null && itemCategoryIds.Contains(r.ItemCategoryId.Value))) &&
                         (!r.TargetVelocity.HasValue || (int)r.TargetVelocity.Value == (int)item.AbcVelocity))
             .OrderBy(r => r.ClientId == clientId ? 0 : 1)
+            .ThenBy(r => r.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(r => r.TargetVelocity.HasValue ? 0 : 1)
             .ThenBy(r => r.Sequence)
             .ThenBy(r => r.Id)
@@ -61,70 +74,14 @@ public static class PutawaySafetyValidator
         bool allowsAmbientDynamicOverflow,
         out string? failureReason)
     {
-        if (item.StorageTempClass == StorageTempClass.Frozen)
-        {
-            var isValidFreezer = zone != null &&
-                zone.TempMaxC.HasValue &&
-                zone.TempMaxC.Value <= -18m &&
-                (!zone.TempMinC.HasValue || zone.TempMinC.Value <= zone.TempMaxC.Value);
-
-            if (!isValidFreezer)
-            {
-                failureReason = $"Frozen SKU '{item.Sku}' (-18°C or below) cannot be put away into location '{destination.LocationCode}' (zone temp max: {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).";
-                return false;
-            }
-
-            failureReason = null;
-            return true;
-        }
-
-        if (item.StorageTempClass == StorageTempClass.Refrigerated)
-        {
-            var isValidChilled = zone != null &&
-                zone.TempMaxC.HasValue &&
-                zone.TempMaxC.Value >= 2m &&
-                zone.TempMaxC.Value <= 8m &&
-                (!zone.TempMinC.HasValue || (zone.TempMinC.Value >= 2m && zone.TempMinC.Value <= zone.TempMaxC.Value));
-
-            if (!isValidChilled)
-            {
-                failureReason = $"Refrigerated SKU '{item.Sku}' (2°C to 8°C) cannot be put away into location '{destination.LocationCode}' (zone range: {zone?.TempMinC?.ToString() ?? "unspecified"}°C to {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).";
-                return false;
-            }
-
-            failureReason = null;
-            return true;
-        }
-
-        if (item.StorageTempClass == StorageTempClass.TemperatureControlled)
-        {
-            var isValidControlled = zone != null &&
-                zone.TempMinC.HasValue &&
-                zone.TempMaxC.HasValue &&
-                zone.TempMinC.Value >= 15m &&
-                zone.TempMaxC.Value <= 25m &&
-                zone.TempMinC.Value <= zone.TempMaxC.Value;
-
-            if (!isValidControlled)
-            {
-                failureReason = $"Temperature-controlled SKU '{item.Sku}' (15°C to 25°C) cannot be put away into location '{destination.LocationCode}' (zone range: {zone?.TempMinC?.ToString() ?? "unspecified"}°C to {zone?.TempMaxC?.ToString() ?? "unspecified"}°C).";
-                return false;
-            }
-
-            failureReason = null;
-            return true;
-        }
-
-        var isColdOrChilledZone = zone != null &&
-            (zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= 8m));
-        if (isColdOrChilledZone && !allowsAmbientDynamicOverflow)
-        {
-            failureReason = $"Ambient SKU '{item.Sku}' cannot be placed into cold storage location '{destination.LocationCode}' unless dynamic overflow is permitted by the effective putaway strategy.";
-            return false;
-        }
-
-        failureReason = null;
-        return true;
+        var result = OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+            zone,
+            item.StorageTempClass,
+            item.Sku,
+            destination.LocationCode,
+            allowsAmbientDynamicOverflow);
+        failureReason = result.FailureReason;
+        return result.IsSafe;
     }
 
     public static async Task ValidateDestinationSafetyAndCapacityAsync(
@@ -187,14 +144,26 @@ public static class PutawaySafetyValidator
         var effectiveRule = await ResolveEffectiveRuleAsync(context, item.ClientId, destination.FacilityId, item, cancellationToken);
         var allowsDynamicOverflow = effectiveRule?.AllowDynamicOverflow == true;
 
-        if (!IsZoneTemperatureCompatible(destination.Zone, item, destination, allowsDynamicOverflow, out var failureReason))
+        var safetyResult = OperationalSafetyFloorValidator.Instance.EvaluateDestinationFloor(
+            destination.Zone,
+            storageProfile,
+            destination,
+            item,
+            allowsDynamicOverflow);
+        if (!safetyResult.IsSafe)
         {
-            throw new ValidationException(nameof(destination), failureReason!);
+            throw new ValidationException(nameof(destination), safetyResult.FailureReason!);
         }
+
+        var clientPref = await ClientOperationalPreferenceResolver.ResolveAsync(
+            context, item.ClientId, destination.FacilityId, cancellationToken);
+        bool disallowMixedLots = (storageProfile != null && !storageProfile.AllowMixedLot) ||
+                                 (clientPref != null && !clientPref.AllowLotMixingInLocation);
 
         bool needsStockCheck = destination.MaxWeightKg.HasValue ||
                                destination.MaxVolumeCm3.HasValue ||
-                               (storageProfile != null && (!storageProfile.AllowMixedSku || !storageProfile.AllowMixedLot));
+                               (storageProfile != null && !storageProfile.AllowMixedSku) ||
+                               disallowMixedLots;
 
         if (needsStockCheck)
         {
@@ -213,7 +182,7 @@ public static class PutawaySafetyValidator
                     $"Destination location '{destination.LocationCode}' does not allow mixed SKUs.");
             }
 
-            if (storageProfile != null && !storageProfile.AllowMixedLot &&
+            if (disallowMixedLots &&
                 existingStocks.Any(s => s.TotalQuantity > 0m && s.LotId != lotId))
             {
                 throw new ValidationException(
@@ -344,9 +313,15 @@ public static class PutawaySafetyValidator
             }
         }
 
+        var clientPref = await ClientOperationalPreferenceResolver.ResolveAsync(
+            context, clientId, destination.FacilityId, cancellationToken);
+        bool disallowMixedLots = (storageProfile != null && !storageProfile.AllowMixedLot) ||
+                                 (clientPref != null && !clientPref.AllowLotMixingInLocation);
+
         bool needsStockCheck = destination.MaxWeightKg.HasValue ||
                                destination.MaxVolumeCm3.HasValue ||
-                               (storageProfile != null && (!storageProfile.AllowMixedSku || !storageProfile.AllowMixedLot));
+                               (storageProfile != null && !storageProfile.AllowMixedSku) ||
+                               disallowMixedLots;
 
         if (needsStockCheck)
         {
@@ -374,7 +349,7 @@ public static class PutawaySafetyValidator
                 }
             }
 
-            if (storageProfile != null && !storageProfile.AllowMixedLot)
+            if (disallowMixedLots)
             {
                 var projectedLots = activeExisting.Select(s => s.LotId)
                     .Concat(positiveIncoming.Select(l => l.LotId))

@@ -1,4 +1,5 @@
 using Warehouse3PL.Domain.Common;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Domain.Entities.Analytics;
 
@@ -6,10 +7,11 @@ namespace Warehouse3PL.Domain.Entities.Analytics;
 /// Configurable policy parameters for market-basket product affinity mining and co-locational slotting rules.
 /// Phase 6.3.7.3 Product Affinity & Co-Locational Slotting Rules.
 /// </summary>
-public class ProductAffinityPolicy : AuditableEntity<Guid>
+public class ProductAffinityPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
 {
     public Guid? FacilityId { get; set; }
     public Guid? ClientId { get; set; }
+    public PolicyScope PolicyScope { get; set; } = PolicyScope.FacilityDefault;
 
     public string Name { get; set; } = "Standard Product Affinity Policy";
     public string? Description { get; set; }

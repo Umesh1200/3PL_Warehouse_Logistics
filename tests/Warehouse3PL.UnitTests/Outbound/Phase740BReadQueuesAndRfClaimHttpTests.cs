@@ -591,9 +591,9 @@ public sealed class Phase740BReadQueuesAndRfClaimHttpTests : IAsyncLifetime
         using var scope = _app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-        // Verify inventory conservation: source bin QtyAvailable=20, QtyAllocated=0 (5 picked + 5 released on short-pick); tote QtyAllocated=5; Pick tx count = 1
+        // Verify inventory conservation: source bin QtyAvailable=25, QtyAllocated=0 (5 picked + 5 restored to available on short-pick); tote QtyAllocated=5; Pick tx count = 1
         var srcStock = await db.StockOnHand.IgnoreQueryFilters().SingleAsync(s => s.Id == StockBinAId);
-        Assert.Equal(20m, srcStock.QtyAvailable);
+        Assert.Equal(25m, srcStock.QtyAvailable);
         Assert.Equal(0m, srcStock.QtyAllocated);
 
         var toteStock = await db.StockOnHand.IgnoreQueryFilters().SingleAsync(s => s.HandlingUnitId == ToteAId);

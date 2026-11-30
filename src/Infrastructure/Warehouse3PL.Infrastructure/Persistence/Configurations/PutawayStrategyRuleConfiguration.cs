@@ -8,7 +8,16 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
 {
     public void Configure(EntityTypeBuilder<PutawayStrategyRule> builder)
     {
-        builder.ToTable("putaway_strategy_rules");
+        builder.ToTable("putaway_strategy_rules", t =>
+        {
+            t.HasCheckConstraint(
+                "ck_putaway_strategy_rules_scope_client",
+                "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)");
+            t.HasCheckConstraint("ck_putaway_strategy_rules_sequence_pos", "sequence >= 1");
+            t.HasCheckConstraint(
+                "ck_putaway_strategy_rules_effective_dates",
+                "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+        });
 
         builder.HasKey(r => r.Id);
         builder.Property(r => r.Id)
@@ -16,12 +25,29 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
             .ValueGeneratedNever();
 
         builder.Property(r => r.ClientId)
-            .HasColumnName("client_id")
-            .IsRequired();
+            .HasColumnName("client_id");
 
         builder.Property(r => r.FacilityId)
             .HasColumnName("facility_id")
             .IsRequired();
+
+        builder.Property(r => r.PolicyScope)
+            .HasColumnName("policy_scope")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(Domain.Enums.PolicyScope.ClientOverride)
+            .IsRequired();
+
+        builder.Property(r => r.ItemCategoryId)
+            .HasColumnName("item_category_id");
+
+        builder.Property(r => r.PreferredZoneId)
+            .HasColumnName("preferred_zone_id");
+
+        builder.Property(r => r.PreferredLocationType)
+            .HasColumnName("preferred_location_type")
+            .HasConversion<string>()
+            .HasMaxLength(30);
 
         builder.Property(r => r.Sequence)
             .HasColumnName("sequence")
@@ -51,8 +77,20 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
             .HasColumnName("allow_dynamic_overflow")
             .IsRequired();
 
+        builder.Property(r => r.EffectiveFromUtc)
+            .HasColumnName("effective_from_utc")
+            .IsRequired();
+
+        builder.Property(r => r.EffectiveToUtc)
+            .HasColumnName("effective_to_utc");
+
         builder.Property(r => r.IsActive)
             .HasColumnName("is_active")
+            .IsRequired();
+
+        builder.Property(r => r.ConfigRevision)
+            .HasColumnName("config_revision")
+            .HasDefaultValue(1)
             .IsRequired();
 
         builder.Property(r => r.Version)
@@ -72,7 +110,14 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
         builder.HasQueryFilter(r => !r.IsDeleted);
 
         // Indexes
-        builder.HasIndex(r => new { r.FacilityId, r.Sequence });
+        builder.HasIndex(r => new { r.FacilityId, r.Sequence })
+            .HasDatabaseName("ux_putaway_rules_facility_default_seq")
+            .IsUnique()
+            .HasFilter("client_id IS NULL AND is_deleted = FALSE AND is_active = TRUE");
+        builder.HasIndex(r => new { r.FacilityId, r.ClientId, r.Sequence })
+            .HasDatabaseName("ux_putaway_rules_client_override_seq")
+            .IsUnique()
+            .HasFilter("client_id IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE");
         builder.HasIndex(r => new { r.ClientId, r.FacilityId });
 
         // Relationships
@@ -85,6 +130,16 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
             .WithMany()
             .HasForeignKey(r => r.FacilityId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(r => r.ItemCategory)
+            .WithMany()
+            .HasForeignKey(r => r.ItemCategoryId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.PreferredZone)
+            .WithMany()
+            .HasForeignKey(r => r.PreferredZoneId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 

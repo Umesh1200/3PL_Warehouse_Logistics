@@ -23,7 +23,7 @@ public record CreateOutboundOrderCommand : IRequest<OutboundOrderDto>
     public string? ExternalOrderReference { get; init; }
 
     public OutboundOrderType OrderType { get; init; } = OutboundOrderType.B2BSalesOrder;
-    public int Priority { get; init; } = 1;
+    public int Priority { get; init; } = 0;
 
     public CarrierServiceLevel ServiceLevel { get; init; } = CarrierServiceLevel.StandardGround;
     public string? CarrierCode { get; init; }
@@ -236,6 +236,12 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
         }
 
         // 7. Construct OutboundOrder and Children
+        var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+            _context, clientId, request.FacilityId, cancellationToken);
+        var effectivePriority = request.Priority > 0
+            ? request.Priority
+            : (clientPref?.DefaultOrderPriority ?? 1);
+
         var order = new OutboundOrder
         {
             ClientId = clientId,
@@ -246,7 +252,7 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
             ExternalOrderReference = request.ExternalOrderReference?.Trim(),
             OrderType = request.OrderType,
             Status = OutboundOrderStatus.Released,
-            Priority = request.Priority,
+            Priority = effectivePriority,
             ServiceLevel = request.ServiceLevel,
             CarrierCode = request.CarrierCode,
             CustomerName = customer?.CustomerName ?? request.ShippingAddress.CompanyName ?? request.ShippingAddress.RecipientName,
