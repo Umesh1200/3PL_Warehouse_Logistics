@@ -810,7 +810,7 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                     await using var badCmd = new NpgsqlCommand($@"
 INSERT INTO item_barcodes (barcode_id, client_id, item_id, barcode_value, normalized_barcode_value, barcode_symbology, is_primary, is_active, created_at)
 VALUES ('99999999-9999-9999-9999-999999999991', '{clientId}', '{pkgItem1}', 'LEG-CROSS-79', 'LEG-CROSS-79', 'CODE_128', FALSE, FALSE, NOW());
-INSERT INTO packaging_units (packaging_unit_id, client_id, item_id, unit_level, unit_name, uom_code, conversion_qty, weight_kg, length_cm, width_cm, height_cm, volume_cm3, barcode, normalized_barcode, is_active, config_revision, created_at)
+INSERT INTO packaging_units (unit_id, client_id, item_id, unit_level, unit_name, uom_code, conversion_qty, weight_kg, length_cm, width_cm, height_cm, volume_cm3, barcode, normalized_barcode, is_active, config_revision, created_at)
 VALUES ('99999999-9999-9999-9999-999999999992', '{clientId}', '{pkgItem2}', 4, 'LegPal', 'CS', 50, 1, 1, 1, 1, 1, 'LEG-CROSS-79', 'LEG-CROSS-79', FALSE, 1, NOW());", c);
                     await badCmd.ExecuteNonQueryAsync();
                 }
@@ -822,7 +822,7 @@ VALUES ('99999999-9999-9999-9999-999999999992', '{clientId}', '{pkgItem2}', 4, '
                 await using (var c = new NpgsqlConnection(targetConn))
                 {
                     await c.OpenAsync();
-                    await using var fixCmd = new NpgsqlCommand("DELETE FROM packaging_units WHERE packaging_unit_id = '99999999-9999-9999-9999-999999999992';", c);
+                    await using var fixCmd = new NpgsqlCommand("DELETE FROM packaging_units WHERE unit_id = '99999999-9999-9999-9999-999999999992';", c);
                     await fixCmd.ExecuteNonQueryAsync();
                 }
                 await migrator.MigrateAsync(PreMdm23Migration);
