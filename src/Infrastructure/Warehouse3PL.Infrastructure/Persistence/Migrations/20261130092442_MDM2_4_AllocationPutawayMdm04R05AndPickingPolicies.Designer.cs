@@ -11908,12 +11908,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_putaway_strategy_rules_client_id_facility_id");
 
                     b.HasIndex("FacilityId", "Sequence")
-                        .IsUnique()
                         .HasDatabaseName("ux_putaway_rules_facility_default_seq")
                         .HasFilter("client_id IS NULL AND is_deleted = FALSE AND is_active = TRUE");
 
                     b.HasIndex("FacilityId", "ClientId", "Sequence")
-                        .IsUnique()
                         .HasDatabaseName("ux_putaway_rules_client_override_seq")
                         .HasFilter("client_id IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE");
 
