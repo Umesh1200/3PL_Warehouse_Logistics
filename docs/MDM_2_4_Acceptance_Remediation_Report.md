@@ -76,3 +76,25 @@
 - **Exact Hazard Classification Validation:** Replaced substring/prefix matching in `OperationalSafetyFloorValidator.IsRecognizedHazardToken` with an exact normalized token + explicit legacy alias set (`UNKNOWN_FLAMMABLE` and `Class3 unknown custom text` rejected; `Class3`, `Class-3-Flammable`, `Flammable Liquid`, etc. supported) and added a contradictory structured-vs-free-text classification guard in `EvaluateHazmatCompatibility`.
 - **Effective Preference Validity:** Updated `ClientOperationalPreferenceResolver.ResolveAsync` to filter `DefaultReceivingZoneId` (`Receiving`/`Staging`) and `DefaultShippingZoneId` (`ShippingDock`/`Staging`) by active state, facility, zone type, and client dedication without mutating persisted preferences.
 - **Verification:** `1,508 / 1,508` `.NET` unit & integration tests passed (`Mdm24Closure_CategoryGuardPickingPutaway_ExactHazardTokens_And_EffectivePreferenceZoneFiltering` added), `Phase73PostgresCheck` built clean, and GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`) verified.
+
+---
+
+## 6. Final Targeted Closure Addendum (C01–C02)
+
+**Baseline:** `11211b4291979a3ac18dc07a30a762e19a6313ac`  
+**Schema Migrations:** None added.
+
+### C01 — Canonical Hazard Classification
+- **`OperationalSafetyFloorValidator`:** Replaced string-only token checks with `CanonicalHazardTokenMap` mapping every recognized enum value and legacy UN/DOT alias (`Class1`–`Class9`, `Class-3-Flammable`, `Flammable Liquid`, etc.) to canonical `HazardClassification` values.
+- **Contradiction & Unknown Rejection:** Rejects contradictory structured vs free-text classifications (e.g., `HazardClassification.Flammable` + `HazardClass = "Class8"`) even if a zone/profile allowlist contains both tokens; rejects unknown/ambiguous tokens (`UNKNOWN_FLAMMABLE`, `Class3 unknown custom text`); preserves compatible alias matching.
+
+### C02 — Policy Reference Lifecycle Serialization
+- **Unconditional Category-Hierarchy Locking (`PolicyMasterService`):** `Update*` and `Set*StatusAsync` for `AllocationPolicy`, `PutawayStrategyRule`, and `PickingPolicy` now unconditionally acquire `ExecuteWithGlobalHierarchyLockAsync` outermost (never relying solely on mutable pre-lock `ItemCategoryId` snapshots), preserving `GlobalHierarchy -> OperationalCommitment/FacilityHierarchy -> ZoneLifecycle` ordering.
+- **In-Lock Zone Revalidation:** `SetPutawayStrategyStatusAsync` and `SetSlottingPolicyStatusAsync` re-read `PreferredZoneId` / `ZoneId` inside the lock, acquire `ExecuteWithZoneLifecycleLockAsync` if the zone reference changed since pre-lock read, and revalidate `ValidateCategoryExistsAsync` and `ValidateZoneExistsAsync` before activating.
+- **Live PostgreSQL Concurrency (`PG-91`):** Added `Barrier(2)` multi-context concurrency tests in `Mdm24PostgresCheck.cs` verifying `SetAllocationPolicyStatusAsync(true)` vs `SetItemCategoryStatusCommand(false)` and `SetPutawayStrategyStatusAsync(true)` vs `UpdateWarehouseZoneStatusCommand(false)` serialize cleanly with zero deadlocks and zero invalid active references.
+
+### Verification Summary
+- **`.NET` Suite (`dotnet test Warehouse3PL.slnx --no-restore`):** `1,509 / 1,509` passed (`0` failed, `0` skipped).
+- **Frontend & E2E:** `tsc --noEmit` + `vite build`, `111 / 111` Vitest, and `34 / 34` Playwright Chromium E2E.
+- **Live PostgreSQL 16 & Redis 7 (`Phase73PostgresCheck`, `PG-1`–`PG-91`):** Verified in GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`).
+- **Remaining Limitations:** Exhaustive multi-node/stress concurrency testing is deferred to `MDM-2.7`; standalone `AllocationPolicy` / `PickingPolicy` UI screens remain deferred to UI backlog.

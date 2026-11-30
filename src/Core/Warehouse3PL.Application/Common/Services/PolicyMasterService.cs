@@ -216,7 +216,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -274,7 +274,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
@@ -402,7 +402,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, request.PreferredZoneId, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, request.PreferredZoneId, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -463,7 +463,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.PreferredZoneId, scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.PreferredZoneId, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
             var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
@@ -471,8 +471,25 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             if (isActive && !existing.IsActive)
             {
-                await ValidateCategoryExistsAsync(existing.ItemCategoryId, ct);
-                await ValidateZoneExistsAsync(existing.FacilityId, existing.PreferredZoneId, ct);
+                async Task<PutawayStrategyRuleDto> ActivateRuleAsync()
+                {
+                    await ValidateCategoryExistsAsync(existing.ItemCategoryId, ct);
+                    await ValidateZoneExistsAsync(existing.FacilityId, existing.PreferredZoneId, ct);
+
+                    existing.IsActive = true;
+                    existing.ConfigRevision++;
+                    existing.Version++;
+
+                    await _context.SaveChangesAsync(ct);
+                    return MapPutawayDto(existing);
+                }
+
+                if (existing.PreferredZoneId.HasValue && existing.PreferredZoneId != scopeInfo.PreferredZoneId)
+                {
+                    return await _context.ExecuteWithZoneLifecycleLockAsync(existing.FacilityId, existing.PreferredZoneId.Value, ActivateRuleAsync, ct);
+                }
+
+                return await ActivateRuleAsync();
             }
 
             existing.IsActive = isActive;
@@ -732,7 +749,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -798,7 +815,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, scopeInfo.ItemCategoryId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, lockCategoryHierarchy: true, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
             var existing = await _context.PickingPolicies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
@@ -1165,7 +1182,21 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             if (isActive && !existing.IsActive && existing.FacilityId.HasValue)
             {
-                await ValidateZoneExistsAsync(existing.FacilityId.Value, existing.ZoneId, ct);
+                async Task<SlottingPolicyDto> ActivateSlottingAsync()
+                {
+                    await ValidateZoneExistsAsync(existing.FacilityId.Value, existing.ZoneId, ct);
+                    existing.IsActive = true;
+                    existing.Version++;
+                    await _context.SaveChangesAsync(ct);
+                    return MapSlottingDto(existing);
+                }
+
+                if (existing.ZoneId.HasValue && existing.ZoneId != scopeInfo.ZoneId)
+                {
+                    return await _context.ExecuteWithZoneLifecycleLockAsync(existing.FacilityId.Value, existing.ZoneId.Value, ActivateSlottingAsync, ct);
+                }
+
+                return await ActivateSlottingAsync();
             }
 
             existing.IsActive = isActive;
@@ -1213,13 +1244,22 @@ public sealed class PolicyMasterService : IPolicyMasterService
         Guid? zoneId,
         Func<Task<T>> action,
         CancellationToken ct)
-        => ExecuteWithPolicyLockAsync(clientId, facilityId, zoneId, null, action, ct);
+        => ExecuteWithPolicyLockAsync(clientId, facilityId, zoneId, false, action, ct);
+
+    private Task<T> ExecuteWithPolicyLockAsync<T>(
+        Guid? clientId,
+        Guid? facilityId,
+        Guid? zoneId,
+        int? categoryId,
+        Func<Task<T>> action,
+        CancellationToken ct)
+        => ExecuteWithPolicyLockAsync(clientId, facilityId, zoneId, categoryId.HasValue, action, ct);
 
     private async Task<T> ExecuteWithPolicyLockAsync<T>(
         Guid? clientId,
         Guid? facilityId,
         Guid? zoneId,
-        int? categoryId,
+        bool lockCategoryHierarchy,
         Func<Task<T>> action,
         CancellationToken ct)
     {
@@ -1253,7 +1293,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
             return await _context.ExecuteWithGlobalHierarchyLockAsync(action, ct);
         }
 
-        if (categoryId.HasValue && (clientId.HasValue || facilityId.HasValue))
+        if (lockCategoryHierarchy && (clientId.HasValue || facilityId.HasValue))
         {
             return await _context.ExecuteWithGlobalHierarchyLockAsync(ExecuteInnerLocksAsync, ct);
         }

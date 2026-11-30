@@ -1192,6 +1192,63 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
         Assert.Equal(inactiveShippingZone.Id, persisted.DefaultShippingZoneId);
     }
 
+    [Fact]
+    public void Mdm24C01_CanonicalHazardClassification_RejectsContradictoryAliases_And_SupportsCompatibleAliases()
+    {
+        var flamAndCorrosiveZone = new WarehouseZone
+        {
+            ZoneCode = "Z-BOTH",
+            IsHazmatApproved = true,
+            AllowedHazardClassesCsv = "Flammable,Class8"
+        };
+        var flamOnlyZone = new WarehouseZone
+        {
+            ZoneCode = "Z-FLM",
+            IsHazmatApproved = true,
+            AllowedHazardClassesCsv = "Flammable"
+        };
+
+        // 1. Contradictory structured + alias classification rejected even if allowlist contains both tokens!
+        var contradictoryItem = new Item
+        {
+            Sku = "SKU-CONTRA-1",
+            HazardClassification = HazardClassification.Flammable,
+            HazardClass = "Class8"
+        };
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(flamAndCorrosiveZone, null, contradictoryItem, "LOC-1").IsSafe);
+
+        // 2. Compatible alias (Flammable + Class3) accepted by zone allowing Flammable
+        var compatStructuredAndAlias = new Item
+        {
+            Sku = "SKU-ALIAS-OK",
+            HazardClassification = HazardClassification.Flammable,
+            HazardClass = "Class3"
+        };
+        Assert.True(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(flamOnlyZone, null, compatStructuredAndAlias, "LOC-2").IsSafe);
+
+        // 3. Legacy alias-only item (None + Class-3-Flammable) accepted by zone allowing Flammable
+        var legacyAliasItem = new Item
+        {
+            Sku = "SKU-LEG-OK",
+            HazardClassification = HazardClassification.None,
+            HazardClass = "Class-3-Flammable"
+        };
+        Assert.True(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(flamOnlyZone, null, legacyAliasItem, "LOC-3").IsSafe);
+
+        // 4. Unknown classification rejected
+        var unknownItem = new Item
+        {
+            Sku = "SKU-UNK-C01",
+            HazardClassification = HazardClassification.None,
+            HazardClass = "UNKNOWN_FLAMMABLE"
+        };
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(flamOnlyZone, null, unknownItem, "LOC-4").IsSafe);
+    }
+
     private sealed class TestClock : IDateTimeProvider
     {
         public DateTime UtcNow => DateTime.UtcNow;

@@ -9,6 +9,7 @@ using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.CancelOutboundOrder;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -293,6 +294,111 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
                     throw new InvalidOperationException("PG-90 failed: GetActivePolicyForFacilityAsync persisted a SlottingPolicy on read.");
             }
             Console.WriteLine("  [PASS] PG-89/PG-90: DB-authoritative PolicyMasterAuthorization, global facility-less policy & read-only Slotting verified on PG16");
+
+            // PG-91: Deterministic live PostgreSQL concurrency tests for policy activation vs category/zone deactivation
+            {
+                int concCatId;
+                Guid concAllocId;
+                Guid concZoneId = Guid.NewGuid();
+                Guid concPutRuleId;
+
+                await using (var seedDb = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId))
+                {
+                    var cat = new ItemCategory { CategoryCode = "PG91-CAT", CategoryName = "PG91 Cat", IsActive = true };
+                    seedDb.ItemCategories.Add(cat);
+                    await seedDb.SaveChangesAsync();
+                    concCatId = cat.Id;
+
+                    var zone = new WarehouseZone { Id = concZoneId, FacilityId = facId, ZoneCode = "PG91-ZN", NormalizedZoneCode = "PG91-ZN", Name = "PG91 Zone", ZoneType = WarehouseZoneType.BulkStorage, IsActive = true };
+                    seedDb.WarehouseZones.Add(zone);
+
+                    var alloc = new AllocationPolicy
+                    {
+                        ClientId = null,
+                        PolicyScope = PolicyScope.FacilityDefault,
+                        FacilityId = facId,
+                        ItemCategoryId = concCatId,
+                        DefaultStrategy = AllocationStrategyType.FIFO,
+                        IsActive = false
+                    };
+                    var putRule = new PutawayStrategyRule
+                    {
+                        ClientId = null,
+                        PolicyScope = PolicyScope.FacilityDefault,
+                        FacilityId = facId,
+                        PreferredZoneId = concZoneId,
+                        Sequence = 91,
+                        RuleName = "PG91-Put",
+                        IsActive = false
+                    };
+                    seedDb.AllocationPolicies.Add(alloc);
+                    seedDb.PutawayStrategyRules.Add(putRule);
+                    await seedDb.SaveChangesAsync();
+                    concAllocId = alloc.Id;
+                    concPutRuleId = putRule.Id;
+                }
+
+                // Race 1: SetAllocationPolicyStatusAsync(true) vs SetItemCategoryStatusCommand(false)
+                var barrier1 = new Barrier(2);
+                var tAllocActivate = Task.Run(async () =>
+                {
+                    await using var db1 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId);
+                    var ctx1 = new FakeUserCtx { UserId = pgAdminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                    var svc1 = new PolicyMasterService(db1, new PolicyMasterAuthorization(db1, ctx1), ctx1);
+                    barrier1.SignalAndWait();
+                    try { await svc1.SetAllocationPolicyStatusAsync(concAllocId, true, CancellationToken.None); }
+                    catch (Exception ex) when (ex is EntityNotFoundException or DomainException) { }
+                });
+                var tCatDeactivate = Task.Run(async () =>
+                {
+                    await using var db2 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId);
+                    var ctx2 = new FakeUserCtx { UserId = pgAdminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                    var handler2 = new Warehouse3PL.Application.Features.Items.SetItemCategoryStatusCommandHandler(db2, new PartnerMasterAuthorization(db2, ctx2));
+                    barrier1.SignalAndWait();
+                    try { await handler2.Handle(new Warehouse3PL.Application.Features.Items.SetItemCategoryStatusCommand(concCatId, false), CancellationToken.None); }
+                    catch (Exception ex) when (ex is EntityNotFoundException or DomainException) { }
+                });
+                await Task.WhenAll(tAllocActivate, tCatDeactivate);
+
+                await using (var vDb1 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId))
+                {
+                    var catAfter = await vDb1.ItemCategories.AsNoTracking().SingleAsync(c => c.Id == concCatId);
+                    var allocAfter = await vDb1.AllocationPolicies.AsNoTracking().SingleAsync(p => p.Id == concAllocId);
+                    if (allocAfter.IsActive && !catAfter.IsActive)
+                        throw new InvalidOperationException("PG-91 failed: active AllocationPolicy references inactive ItemCategory after concurrent race.");
+                }
+
+                // Race 2: SetPutawayStrategyStatusAsync(true) vs UpdateWarehouseZoneStatusCommand(false)
+                var barrier2 = new Barrier(2);
+                var tPutActivate = Task.Run(async () =>
+                {
+                    await using var db1 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId);
+                    var ctx1 = new FakeUserCtx { UserId = pgAdminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                    var svc1 = new PolicyMasterService(db1, new PolicyMasterAuthorization(db1, ctx1), ctx1);
+                    barrier2.SignalAndWait();
+                    try { await svc1.SetPutawayStrategyStatusAsync(concPutRuleId, true, CancellationToken.None); }
+                    catch (Exception ex) when (ex is EntityNotFoundException or DomainException) { }
+                });
+                var tZoneDeactivate = Task.Run(async () =>
+                {
+                    await using var db2 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId);
+                    var ctx2 = new FakeUserCtx { UserId = pgAdminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                    var handler2 = new Warehouse3PL.Application.Features.WarehouseMaster.UpdateWarehouseZoneStatusCommandHandler(db2, new WarehouseMasterAuthorization(db2, ctx2));
+                    barrier2.SignalAndWait();
+                    try { await handler2.Handle(new Warehouse3PL.Application.Features.WarehouseMaster.UpdateWarehouseZoneStatusCommand(concZoneId, false), CancellationToken.None); }
+                    catch (Exception ex) when (ex is EntityNotFoundException or DomainException) { }
+                });
+                await Task.WhenAll(tPutActivate, tZoneDeactivate);
+
+                await using (var vDb2 = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId))
+                {
+                    var zoneAfter = await vDb2.WarehouseZones.AsNoTracking().SingleAsync(z => z.Id == concZoneId);
+                    var putAfter = await vDb2.PutawayStrategyRules.AsNoTracking().SingleAsync(r => r.Id == concPutRuleId);
+                    if (putAfter.IsActive && !zoneAfter.IsActive)
+                        throw new InvalidOperationException("PG-91 failed: active PutawayStrategyRule references inactive WarehouseZone after concurrent race.");
+                }
+            }
+            Console.WriteLine("  [PASS] PG-91: Concurrent policy activation vs category/zone deactivation serialized cleanly on PG16");
         }
         finally
         {

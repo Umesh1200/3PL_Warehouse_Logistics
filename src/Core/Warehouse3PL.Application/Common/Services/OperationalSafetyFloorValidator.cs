@@ -120,7 +120,9 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         }
 
         var normalizedHazardClass = item.HazardClass?.Trim();
-        if (!string.IsNullOrWhiteSpace(normalizedHazardClass) && !IsRecognizedHazardToken(normalizedHazardClass))
+        HazardClassification[]? freeTextCanonicalClasses = null;
+        if (!string.IsNullOrWhiteSpace(normalizedHazardClass) &&
+            !CanonicalHazardTokenMap.TryGetValue(normalizedHazardClass, out freeTextCanonicalClasses))
         {
             return new SafetyFloorEvaluationResult(
                 false,
@@ -129,7 +131,7 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
                 HazmatCompatible: false);
         }
 
-        if (item.HazardClassification == HazardClassification.None && string.IsNullOrWhiteSpace(normalizedHazardClass))
+        if (item.HazardClassification == HazardClassification.None && freeTextCanonicalClasses == null)
         {
             return new SafetyFloorEvaluationResult(
                 false,
@@ -139,10 +141,8 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         }
 
         if (item.HazardClassification != HazardClassification.None &&
-            !string.IsNullOrWhiteSpace(normalizedHazardClass) &&
-            Enum.TryParse<HazardClassification>(normalizedHazardClass, ignoreCase: true, out var parsedFreeText) &&
-            parsedFreeText != HazardClassification.None &&
-            parsedFreeText != item.HazardClassification)
+            freeTextCanonicalClasses != null &&
+            !freeTextCanonicalClasses.Contains(item.HazardClassification))
         {
             return new SafetyFloorEvaluationResult(
                 false,
@@ -198,9 +198,13 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
             itemTokens.Add(item.HazardClassification.ToString());
         }
 
+        var itemCanonicalClasses = item.HazardClassification != HazardClassification.None
+            ? [item.HazardClassification]
+            : freeTextCanonicalClasses!;
+
         // Fail-closed against zone allowlist; optional storageProfile may inherit zone allowlist when unset,
         // or further restrict it, but must never weaken the zone allowlist.
-        if (zone != null && !MatchesAllowedCsv(zone.AllowedHazardClassesCsv, itemTokens))
+        if (zone != null && !MatchesAllowedCsv(zone.AllowedHazardClassesCsv, itemTokens, itemCanonicalClasses))
         {
             return new SafetyFloorEvaluationResult(
                 false,
@@ -210,7 +214,7 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         }
 
         if (!string.IsNullOrWhiteSpace(storageProfile?.AllowedHazardClassesCsv) &&
-            !MatchesAllowedCsv(storageProfile.AllowedHazardClassesCsv, itemTokens))
+            !MatchesAllowedCsv(storageProfile.AllowedHazardClassesCsv, itemTokens, itemCanonicalClasses))
         {
             return new SafetyFloorEvaluationResult(
                 false,
@@ -298,34 +302,62 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         return SafetyFloorEvaluationResult.Safe();
     }
 
-    private static readonly HashSet<string> RecognizedHazardTokens = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, HazardClassification[]> CanonicalHazardTokenMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        nameof(HazardClassification.Flammable),
-        nameof(HazardClassification.Corrosive),
-        nameof(HazardClassification.Toxic),
-        nameof(HazardClassification.Oxidizer),
-        nameof(HazardClassification.Explosive),
-        nameof(HazardClassification.Radioactive),
-        nameof(HazardClassification.CompressedGas),
-        nameof(HazardClassification.Biohazard),
-        nameof(HazardClassification.LithiumBattery),
-        nameof(HazardClassification.EnvironmentalHazard),
-        "Class1", "Class 1", "Class-1",
-        "Class2", "Class 2", "Class-2",
-        "Class3", "Class 3", "Class-3",
-        "Class4", "Class 4", "Class-4",
-        "Class5", "Class 5", "Class-5",
-        "Class6", "Class 6", "Class-6",
-        "Class7", "Class 7", "Class-7",
-        "Class8", "Class 8", "Class-8",
-        "Class9", "Class 9", "Class-9",
-        "Class-3-Flammable",
-        "Class 3 Flammable Liquid",
-        "Class 3 - Flammable Liquid",
-        "Flammable Liquid",
-        "Compressed Gas",
-        "Lithium",
-        "Environmental"
+        [nameof(HazardClassification.Explosive)] = [HazardClassification.Explosive],
+        ["Class1"] = [HazardClassification.Explosive],
+        ["Class 1"] = [HazardClassification.Explosive],
+        ["Class-1"] = [HazardClassification.Explosive],
+
+        [nameof(HazardClassification.CompressedGas)] = [HazardClassification.CompressedGas],
+        ["Compressed Gas"] = [HazardClassification.CompressedGas],
+        ["Class2"] = [HazardClassification.CompressedGas],
+        ["Class 2"] = [HazardClassification.CompressedGas],
+        ["Class-2"] = [HazardClassification.CompressedGas],
+
+        [nameof(HazardClassification.Flammable)] = [HazardClassification.Flammable],
+        ["Flammable Liquid"] = [HazardClassification.Flammable],
+        ["Class3"] = [HazardClassification.Flammable],
+        ["Class 3"] = [HazardClassification.Flammable],
+        ["Class-3"] = [HazardClassification.Flammable],
+        ["Class-3-Flammable"] = [HazardClassification.Flammable],
+        ["Class 3 Flammable Liquid"] = [HazardClassification.Flammable],
+        ["Class 3 - Flammable Liquid"] = [HazardClassification.Flammable],
+        ["Class4"] = [HazardClassification.Flammable],
+        ["Class 4"] = [HazardClassification.Flammable],
+        ["Class-4"] = [HazardClassification.Flammable],
+
+        [nameof(HazardClassification.Oxidizer)] = [HazardClassification.Oxidizer],
+        ["Class5"] = [HazardClassification.Oxidizer],
+        ["Class 5"] = [HazardClassification.Oxidizer],
+        ["Class-5"] = [HazardClassification.Oxidizer],
+
+        [nameof(HazardClassification.Toxic)] = [HazardClassification.Toxic],
+        ["Class6"] = [HazardClassification.Toxic],
+        ["Class 6"] = [HazardClassification.Toxic],
+        ["Class-6"] = [HazardClassification.Toxic],
+
+        [nameof(HazardClassification.Radioactive)] = [HazardClassification.Radioactive],
+        ["Class7"] = [HazardClassification.Radioactive],
+        ["Class 7"] = [HazardClassification.Radioactive],
+        ["Class-7"] = [HazardClassification.Radioactive],
+
+        [nameof(HazardClassification.Corrosive)] = [HazardClassification.Corrosive],
+        ["Class8"] = [HazardClassification.Corrosive],
+        ["Class 8"] = [HazardClassification.Corrosive],
+        ["Class-8"] = [HazardClassification.Corrosive],
+
+        [nameof(HazardClassification.Biohazard)] = [HazardClassification.Biohazard],
+
+        [nameof(HazardClassification.LithiumBattery)] = [HazardClassification.LithiumBattery],
+        ["Lithium"] = [HazardClassification.LithiumBattery],
+
+        [nameof(HazardClassification.EnvironmentalHazard)] = [HazardClassification.EnvironmentalHazard],
+        ["Environmental"] = [HazardClassification.EnvironmentalHazard],
+
+        ["Class9"] = [HazardClassification.LithiumBattery, HazardClassification.EnvironmentalHazard],
+        ["Class 9"] = [HazardClassification.LithiumBattery, HazardClassification.EnvironmentalHazard],
+        ["Class-9"] = [HazardClassification.LithiumBattery, HazardClassification.EnvironmentalHazard]
     };
 
     public static bool IsRecognizedHazardToken(string? token)
@@ -335,7 +367,7 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
             return false;
         }
 
-        return RecognizedHazardTokens.Contains(token.Trim());
+        return CanonicalHazardTokenMap.ContainsKey(token.Trim());
     }
 
     public static string? ValidateAllowedHazardClassesCsv(bool isHazmatApproved, string? allowedCsv, string paramName)
@@ -370,7 +402,10 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         return trimmed;
     }
 
-    private static bool MatchesAllowedCsv(string? allowedCsv, HashSet<string> itemTokens)
+    private static bool MatchesAllowedCsv(
+        string? allowedCsv,
+        HashSet<string> itemTokens,
+        IReadOnlyCollection<HazardClassification> itemCanonicalClasses)
     {
         if (string.IsNullOrWhiteSpace(allowedCsv) || itemTokens.Count == 0)
         {
@@ -380,6 +415,20 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         var allowed = allowedCsv
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        return allowed.Any(token => itemTokens.Contains(token));
+        foreach (var token in allowed)
+        {
+            if (itemTokens.Contains(token))
+            {
+                return true;
+            }
+
+            if (CanonicalHazardTokenMap.TryGetValue(token, out var allowedClasses) &&
+                allowedClasses.Any(c => itemCanonicalClasses.Contains(c)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
