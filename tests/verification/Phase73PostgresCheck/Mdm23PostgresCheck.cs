@@ -410,7 +410,7 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                 var rcv = new ReceivingSession
                 {
                     Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, SessionNumber = "RCV-BLIND-65",
-                    Status = ReceivingStatus.InProgress, IsBlindReceiving = true, StartedAtUtc = DateTime.UtcNow
+                    Status = ReceivingStatus.InProgress, IsBlindReceiving = true, ReceivedByUserId = adminId, StartedAtUtc = DateTime.UtcNow
                 };
                 db.ReceivingSessions.Add(rcv);
                 await db.SaveChangesAsync();
