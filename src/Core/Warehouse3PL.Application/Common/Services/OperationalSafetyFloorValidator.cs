@@ -138,6 +138,19 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
                 HazmatCompatible: false);
         }
 
+        if (item.HazardClassification != HazardClassification.None &&
+            !string.IsNullOrWhiteSpace(normalizedHazardClass) &&
+            Enum.TryParse<HazardClassification>(normalizedHazardClass, ignoreCase: true, out var parsedFreeText) &&
+            parsedFreeText != HazardClassification.None &&
+            parsedFreeText != item.HazardClassification)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' has contradictory hazard classifications ('{item.HazardClassification}' vs '{item.HazardClass}').",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
         if (zone != null && !zone.IsHazmatApproved)
         {
             return new SafetyFloorEvaluationResult(
@@ -285,22 +298,35 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         return SafetyFloorEvaluationResult.Safe();
     }
 
-    private static readonly string[] RecognizedHazardKeywords =
-    [
-        "Flammable",
-        "Corrosive",
-        "Toxic",
-        "Oxidizer",
-        "Explosive",
-        "Radioactive",
-        "CompressedGas",
+    private static readonly HashSet<string> RecognizedHazardTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        nameof(HazardClassification.Flammable),
+        nameof(HazardClassification.Corrosive),
+        nameof(HazardClassification.Toxic),
+        nameof(HazardClassification.Oxidizer),
+        nameof(HazardClassification.Explosive),
+        nameof(HazardClassification.Radioactive),
+        nameof(HazardClassification.CompressedGas),
+        nameof(HazardClassification.Biohazard),
+        nameof(HazardClassification.LithiumBattery),
+        nameof(HazardClassification.EnvironmentalHazard),
+        "Class1", "Class 1", "Class-1",
+        "Class2", "Class 2", "Class-2",
+        "Class3", "Class 3", "Class-3",
+        "Class4", "Class 4", "Class-4",
+        "Class5", "Class 5", "Class-5",
+        "Class6", "Class 6", "Class-6",
+        "Class7", "Class 7", "Class-7",
+        "Class8", "Class 8", "Class-8",
+        "Class9", "Class 9", "Class-9",
+        "Class-3-Flammable",
+        "Class 3 Flammable Liquid",
+        "Class 3 - Flammable Liquid",
+        "Flammable Liquid",
         "Compressed Gas",
-        "Biohazard",
-        "LithiumBattery",
         "Lithium",
-        "EnvironmentalHazard",
         "Environmental"
-    ];
+    };
 
     public static bool IsRecognizedHazardToken(string? token)
     {
@@ -309,23 +335,7 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
             return false;
         }
 
-        var trimmed = token.Trim();
-        if (Enum.TryParse<HazardClassification>(trimmed, ignoreCase: true, out var parsed) &&
-            parsed != HazardClassification.None &&
-            Enum.IsDefined(typeof(HazardClassification), parsed))
-        {
-            return true;
-        }
-
-        if (System.Text.RegularExpressions.Regex.IsMatch(
-                trimmed,
-                @"^Class[\s\-]?[1-9](\b|-|$)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-        {
-            return true;
-        }
-
-        return RecognizedHazardKeywords.Any(k => trimmed.Contains(k, StringComparison.OrdinalIgnoreCase));
+        return RecognizedHazardTokens.Contains(token.Trim());
     }
 
     public static string? ValidateAllowedHazardClassesCsv(bool isHazmatApproved, string? allowedCsv, string paramName)

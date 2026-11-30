@@ -1109,6 +1109,89 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
             }));
     }
 
+    [Fact]
+    public async Task Mdm24Closure_CategoryGuardPickingPutaway_ExactHazardTokens_And_EffectivePreferenceZoneFiltering()
+    {
+        var s = await CreateSeededAsync();
+
+        // 1. Active PickingPolicy & PutawayStrategyRule prevent category deactivation/deletion
+        var catPick = new ItemCategory { CategoryCode = "CAT-PCK-G", CategoryName = "Pick Guard", IsActive = true };
+        var catPut = new ItemCategory { CategoryCode = "CAT-PUT-G", CategoryName = "Put Guard", IsActive = true };
+        s.Db.ItemCategories.AddRange(catPick, catPut);
+        await s.Db.SaveChangesAsync();
+
+        var policySvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, s.StaffUser), s.StaffUser);
+        await policySvc.CreatePickingPolicyAsync(new CreatePickingPolicyRequest(s.ClientAId, s.FacilityId, catPick.Id, "GuardPick"), CancellationToken.None);
+        var putHandler = new Warehouse3PL.Application.Features.Putaway.Strategies.Commands.CreatePutawayStrategy.CreatePutawayStrategyCommandHandler(
+            s.Db, s.StaffUser, new PolicyMasterAuthorization(s.Db, s.StaffUser));
+        await putHandler.Handle(new Warehouse3PL.Application.Features.Putaway.Strategies.Commands.CreatePutawayStrategy.CreatePutawayStrategyCommand
+        {
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            ItemCategoryId = catPut.Id,
+            Sequence = 9,
+            RuleName = "GuardPut"
+        }, CancellationToken.None);
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.DomainException>(() =>
+            Warehouse3PL.Application.Features.Items.ItemMasterDependencyGuard.EnsureCategoryCanBeDeactivatedOrDeletedAsync(
+                s.Db, catPick.Id, catPick.CategoryCode, CancellationToken.None));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.DomainException>(() =>
+            Warehouse3PL.Application.Features.Items.ItemMasterDependencyGuard.EnsureCategoryCanBeDeactivatedOrDeletedAsync(
+                s.Db, catPut.Id, catPut.CategoryCode, CancellationToken.None));
+
+        // 2. Substring/prefix hazard tokens rejected; exact tokens & valid aliases supported
+        Assert.False(OperationalSafetyFloorValidator.IsRecognizedHazardToken("UNKNOWN_FLAMMABLE"));
+        Assert.False(OperationalSafetyFloorValidator.IsRecognizedHazardToken("Class3 unknown custom text"));
+        Assert.True(OperationalSafetyFloorValidator.IsRecognizedHazardToken("Class3"));
+        Assert.True(OperationalSafetyFloorValidator.IsRecognizedHazardToken("Class-3-Flammable"));
+        Assert.True(OperationalSafetyFloorValidator.IsRecognizedHazardToken("Flammable Liquid"));
+
+        // 3. ClientOperationalPreferenceResolver filters invalid receiving/shipping zone refs without mutating DB
+        var badReceivingZone = new WarehouseZone
+        {
+            Id = Guid.NewGuid(),
+            FacilityId = s.FacilityId,
+            ZoneCode = "Z-BAD-RCV",
+            Name = "Wrong Type",
+            ZoneType = WarehouseZoneType.BulkStorage,
+            IsActive = true
+        };
+        var inactiveShippingZone = new WarehouseZone
+        {
+            Id = Guid.NewGuid(),
+            FacilityId = s.FacilityId,
+            ZoneCode = "Z-INACT-SHP",
+            Name = "Inactive Ship",
+            ZoneType = WarehouseZoneType.ShippingDock,
+            IsActive = false
+        };
+        s.Db.WarehouseZones.AddRange(badReceivingZone, inactiveShippingZone);
+        var pref = new ClientOperationalPreference
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            DefaultReceivingZoneId = badReceivingZone.Id,
+            DefaultShippingZoneId = inactiveShippingZone.Id,
+            DefaultOrderPriority = 7,
+            IsActive = true
+        };
+        s.Db.ClientOperationalPreferences.Add(pref);
+        await s.Db.SaveChangesAsync();
+
+        var resolvedPref = await ClientOperationalPreferenceResolver.ResolveAsync(s.Db, s.ClientAId, s.FacilityId, CancellationToken.None);
+        Assert.NotNull(resolvedPref);
+        Assert.Null(resolvedPref!.DefaultReceivingZoneId);
+        Assert.Null(resolvedPref.DefaultShippingZoneId);
+        Assert.Equal(7, resolvedPref.DefaultOrderPriority);
+
+        // Persisted preference must remain untouched
+        var persisted = await s.Db.ClientOperationalPreferences.AsNoTracking().SingleAsync(p => p.Id == pref.Id);
+        Assert.Equal(badReceivingZone.Id, persisted.DefaultReceivingZoneId);
+        Assert.Equal(inactiveShippingZone.Id, persisted.DefaultShippingZoneId);
+    }
+
     private sealed class TestClock : IDateTimeProvider
     {
         public DateTime UtcNow => DateTime.UtcNow;

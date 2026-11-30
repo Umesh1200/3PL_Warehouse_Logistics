@@ -64,3 +64,15 @@
 - **Frontend & E2E:** `tsc --noEmit` + `vite build`, `111 / 111` Vitest, and `34 / 34` Playwright Chromium E2E verified (no frontend source files modified in F01–F03).
 - **Live PostgreSQL 16 & Redis 7 (`Phase73PostgresCheck`, `PG-1`–`PG-90`):** Verified in GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`).
 - **Deferred (Noncritical):** Standalone `AllocationPolicy` / `PickingPolicy` UI management screens remain deferred to UI backlog; all backend policy & safety floor enforcement is active.
+
+---
+
+## 5. Minimal Closure Patch Addendum
+
+**Baseline:** `532f88d0ea3d5a35c00a9dc84da9bc9c38df031f`  
+**Schema Migrations:** None added.
+
+- **Policy Reference Lifecycle:** Extended `ItemMasterDependencyGuard.EnsureCategoryCanBeDeactivatedOrDeletedAsync` to block deactivation/deletion when active `PickingPolicies` or `PutawayStrategyRules` reference the category; extended `WarehouseInventoryDependencyGuard.EnsureZoneCanBeDeactivatedAsync` to block deactivation when active `PutawayStrategyRules` or `SlottingPolicies` reference the zone; wrapped category-referencing policy mutations (`PolicyMasterService` and `CreatePutawayStrategyCommandHandler`) in outer `ExecuteWithGlobalHierarchyLockAsync` preserving `GlobalHierarchy -> OperationalCommitment/FacilityHierarchy -> ZoneLifecycle` ordering; revalidated `PreferredZoneId` on `UpdatePutawayStrategyAsync`.
+- **Exact Hazard Classification Validation:** Replaced substring/prefix matching in `OperationalSafetyFloorValidator.IsRecognizedHazardToken` with an exact normalized token + explicit legacy alias set (`UNKNOWN_FLAMMABLE` and `Class3 unknown custom text` rejected; `Class3`, `Class-3-Flammable`, `Flammable Liquid`, etc. supported) and added a contradictory structured-vs-free-text classification guard in `EvaluateHazmatCompatibility`.
+- **Effective Preference Validity:** Updated `ClientOperationalPreferenceResolver.ResolveAsync` to filter `DefaultReceivingZoneId` (`Receiving`/`Staging`) and `DefaultShippingZoneId` (`ShippingDock`/`Staging`) by active state, facility, zone type, and client dedication without mutating persisted preferences.
+- **Verification:** `1,508 / 1,508` `.NET` unit & integration tests passed (`Mdm24Closure_CategoryGuardPickingPutaway_ExactHazardTokens_And_EffectivePreferenceZoneFiltering` added), `Phase73PostgresCheck` built clean, and GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`) verified.

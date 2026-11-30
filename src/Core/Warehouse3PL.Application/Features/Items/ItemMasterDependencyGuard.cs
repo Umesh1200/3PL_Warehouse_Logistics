@@ -434,6 +434,22 @@ public static class ItemMasterDependencyGuard
                 "CATEGORY_USED_BY_POLICY");
         }
 
+        if (await db.PickingPolicies.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(p => p.ItemCategoryId == categoryId && !p.IsDeleted && p.IsActive, ct))
+        {
+            throw new DomainException(
+                $"Cannot deactivate or delete category '{categoryCode}' while active PickingPolicy rules reference it.",
+                "CATEGORY_USED_BY_POLICY");
+        }
+
+        if (await db.PutawayStrategyRules.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(r => r.ItemCategoryId == categoryId && !r.IsDeleted && r.IsActive, ct))
+        {
+            throw new DomainException(
+                $"Cannot deactivate or delete category '{categoryCode}' while active PutawayStrategyRule rules reference it.",
+                "CATEGORY_USED_BY_POLICY");
+        }
+
         if (await db.ItemCategoryMappings.AsNoTracking().AnyAsync(m => m.CategoryId == categoryId, ct))
         {
             throw new DomainException(

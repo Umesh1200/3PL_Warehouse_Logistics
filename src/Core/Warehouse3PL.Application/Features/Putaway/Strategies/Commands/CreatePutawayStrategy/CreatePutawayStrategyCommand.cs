@@ -154,23 +154,35 @@ public class CreatePutawayStrategyCommandHandler : IRequestHandler<CreatePutaway
             };
         }
 
-        if (request.ClientId.HasValue)
+        async Task<PutawayStrategyRuleDto> ExecuteWithFacilityAndZoneLocksAsync()
         {
-            return await _context.ExecuteWithOperationalCommitmentLockAsync(
-                request.ClientId.Value,
-                [request.FacilityId],
+            if (request.ClientId.HasValue)
+            {
+                return await _context.ExecuteWithOperationalCommitmentLockAsync(
+                    request.ClientId.Value,
+                    [request.FacilityId],
+                    () => request.PreferredZoneId.HasValue
+                        ? _context.ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value, ExecuteCreateAsync, cancellationToken)
+                        : ExecuteCreateAsync(),
+                    cancellationToken);
+            }
+
+            return await _context.ExecuteWithFacilityHierarchyLockAsync(
+                request.FacilityId,
                 () => request.PreferredZoneId.HasValue
                     ? _context.ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value, ExecuteCreateAsync, cancellationToken)
                     : ExecuteCreateAsync(),
                 cancellationToken);
         }
 
-        return await _context.ExecuteWithFacilityHierarchyLockAsync(
-            request.FacilityId,
-            () => request.PreferredZoneId.HasValue
-                ? _context.ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value, ExecuteCreateAsync, cancellationToken)
-                : ExecuteCreateAsync(),
-            cancellationToken);
+        if (request.ItemCategoryId.HasValue)
+        {
+            return await _context.ExecuteWithGlobalHierarchyLockAsync(
+                ExecuteWithFacilityAndZoneLocksAsync,
+                cancellationToken);
+        }
+
+        return await ExecuteWithFacilityAndZoneLocksAsync();
     }
 }
 

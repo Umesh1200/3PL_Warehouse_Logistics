@@ -547,6 +547,35 @@ public static class WarehouseInventoryDependencyGuard
                 $"Cannot deactivate zone '{zoneCode}' while active client operational preferences reference it as a default receiving or shipping zone.",
                 "ZONE_DEACTIVATION_BLOCKED_PREFERENCES");
         }
+
+        var hasActivePutawayRules = await db.PutawayStrategyRules
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(r => r.FacilityId == facilityId &&
+                           r.PreferredZoneId == zoneId &&
+                           !r.IsDeleted &&
+                           r.IsActive,
+                ct);
+        if (hasActivePutawayRules)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while active PutawayStrategyRule policies reference it.",
+                "ZONE_DEACTIVATION_BLOCKED_POLICY");
+        }
+
+        var hasActiveSlottingPolicies = await db.SlottingPolicies
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(p => (!p.FacilityId.HasValue || p.FacilityId == facilityId) &&
+                           p.ZoneId == zoneId &&
+                           p.IsActive,
+                ct);
+        if (hasActiveSlottingPolicies)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while active SlottingPolicy policies reference it.",
+                "ZONE_DEACTIVATION_BLOCKED_POLICY");
+        }
     }
 
     public static async Task EnsureFacilityCanBeDeactivatedAsync(

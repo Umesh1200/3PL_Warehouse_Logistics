@@ -149,7 +149,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, request.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -210,13 +210,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.AllocationPolicies
             .AsNoTracking()
             .Where(p => p.Id == id)
-            .Select(p => new { p.ClientId, p.FacilityId })
+            .Select(p => new { p.ClientId, p.FacilityId, p.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -268,13 +268,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.AllocationPolicies
             .AsNoTracking()
             .Where(p => p.Id == id)
-            .Select(p => new { p.ClientId, p.FacilityId })
+            .Select(p => new { p.ClientId, p.FacilityId, p.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
@@ -396,16 +396,17 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.PutawayStrategyRules
             .AsNoTracking()
             .Where(r => r.Id == id && !r.IsDeleted)
-            .Select(r => new { r.ClientId, r.FacilityId })
+            .Select(r => new { r.ClientId, r.FacilityId, r.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, request.PreferredZoneId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, request.PreferredZoneId, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+            await ValidateZoneExistsAsync(scopeInfo.FacilityId, request.PreferredZoneId, ct);
 
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "PUTAWAY_RULE",
@@ -456,13 +457,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.PutawayStrategyRules
             .AsNoTracking()
             .Where(r => r.Id == id && !r.IsDeleted)
-            .Select(r => new { r.ClientId, r.FacilityId, r.PreferredZoneId })
+            .Select(r => new { r.ClientId, r.FacilityId, r.PreferredZoneId, r.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.PreferredZoneId, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.PreferredZoneId, scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
             var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
@@ -655,7 +656,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
         await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, request.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -725,13 +726,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.PickingPolicies
             .AsNoTracking()
             .Where(p => p.Id == id && !p.IsDeleted)
-            .Select(p => new { p.ClientId, p.FacilityId })
+            .Select(p => new { p.ClientId, p.FacilityId, p.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, request.ItemCategoryId ?? scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
             await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
@@ -791,13 +792,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.PickingPolicies
             .AsNoTracking()
             .Where(p => p.Id == id && !p.IsDeleted)
-            .Select(p => new { p.ClientId, p.FacilityId })
+            .Select(p => new { p.ClientId, p.FacilityId, p.ItemCategoryId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, scopeInfo.ItemCategoryId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
             var existing = await _context.PickingPolicies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
@@ -1206,39 +1207,58 @@ public sealed class PolicyMasterService : IPolicyMasterService
     // Helpers & Mappers
     // ──────────────────────────────────────────────────────────────────────────
 
-    private async Task<T> ExecuteWithPolicyLockAsync<T>(
+    private Task<T> ExecuteWithPolicyLockAsync<T>(
         Guid? clientId,
         Guid? facilityId,
         Guid? zoneId,
         Func<Task<T>> action,
         CancellationToken ct)
+        => ExecuteWithPolicyLockAsync(clientId, facilityId, zoneId, null, action, ct);
+
+    private async Task<T> ExecuteWithPolicyLockAsync<T>(
+        Guid? clientId,
+        Guid? facilityId,
+        Guid? zoneId,
+        int? categoryId,
+        Func<Task<T>> action,
+        CancellationToken ct)
     {
-        if (facilityId.HasValue && zoneId.HasValue)
+        async Task<T> ExecuteInnerLocksAsync()
         {
-            Func<Task<T>> lockedWithZone = () =>
-                _context.ExecuteWithZoneLifecycleLockAsync(facilityId.Value, zoneId.Value, action, ct);
+            if (facilityId.HasValue && zoneId.HasValue)
+            {
+                Func<Task<T>> lockedWithZone = () =>
+                    _context.ExecuteWithZoneLifecycleLockAsync(facilityId.Value, zoneId.Value, action, ct);
 
-            return clientId.HasValue
-                ? await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], lockedWithZone, ct)
-                : await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, lockedWithZone, ct);
+                return clientId.HasValue
+                    ? await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], lockedWithZone, ct)
+                    : await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, lockedWithZone, ct);
+            }
+
+            if (clientId.HasValue && facilityId.HasValue)
+            {
+                return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], action, ct);
+            }
+
+            if (facilityId.HasValue)
+            {
+                return await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, action, ct);
+            }
+
+            if (clientId.HasValue)
+            {
+                return await _context.ExecuteWithClientLifecycleLockAsync(clientId.Value, action, ct);
+            }
+
+            return await _context.ExecuteWithGlobalHierarchyLockAsync(action, ct);
         }
 
-        if (clientId.HasValue && facilityId.HasValue)
+        if (categoryId.HasValue && (clientId.HasValue || facilityId.HasValue))
         {
-            return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], action, ct);
+            return await _context.ExecuteWithGlobalHierarchyLockAsync(ExecuteInnerLocksAsync, ct);
         }
 
-        if (facilityId.HasValue)
-        {
-            return await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, action, ct);
-        }
-
-        if (clientId.HasValue)
-        {
-            return await _context.ExecuteWithClientLifecycleLockAsync(clientId.Value, action, ct);
-        }
-
-        return await _context.ExecuteWithGlobalHierarchyLockAsync(action, ct);
+        return await ExecuteInnerLocksAsync();
     }
 
     private static void ValidateSupportedPickingOptions(PickRouteMode routeMode, PickingMethod pickingMethod)
