@@ -747,7 +747,7 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                 var ob = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OrderNumber = "OB-F02-81", OrderType = OutboundOrderType.B2BSalesOrder, Status = OutboundOrderStatus.Allocated, CustomerName = "C81" };
                 var obLine = new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ob.Id, LineNumber = 1, ItemId = f02ItemId, QuantityOrdered = 10m, QuantityAllocated = 10m };
                 ob.Lines.Add(obLine);
-                var alloc = new InventoryAllocation { Id = Guid.NewGuid(), ClientId = clientId, OutboundOrderId = ob.Id, OutboundOrderLineId = obLine.Id, ItemId = f02ItemId, LocationId = binA.Id, LotId = lot1.Id, StockOnHandId = soh1.Id, QuantityAllocated = 10m, QuantityPicked = 4m, Status = AllocationStatus.PartiallyPicked };
+                var alloc = new InventoryAllocation { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OutboundOrderId = ob.Id, OutboundOrderLineId = obLine.Id, ItemId = f02ItemId, LocationId = binA.Id, LotId = lot1.Id, StockOnHandId = soh1.Id, QuantityAllocated = 10m, QuantityPicked = 4m, Status = AllocationStatus.PartiallyPicked };
                 db.Locations.AddRange(binA, binB);
                 db.InventoryLots.AddRange(lot1, lot2);
                 db.StockOnHand.AddRange(soh1, soh2, sohB);
