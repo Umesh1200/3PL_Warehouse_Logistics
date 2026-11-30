@@ -593,6 +593,8 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
             await using (var db = CreatePgDb(targetConn, adminUser))
             {
                 db.InventoryLots.Add(new InventoryLot { Id = Guid.NewGuid(), ClientId = clientId, ItemId = blindItemId, LotNumber = "lot-mix-65", NormalizedLotNumber = "LOT-MIX-65", QaStatus = LotQaStatus.Released });
+                var discs = await db.ReceivingDiscrepancies.Where(d => d.ReceivingSessionId == blindSessionId && d.Status == DiscrepancyResolutionStatus.PendingReview).ToListAsync();
+                foreach (var d in discs) d.Resolve(DiscrepancyResolutionStatus.Approved, adminId, "PG-73 approved");
                 await db.SaveChangesAsync();
                 await new CompleteReceivingSessionCommandHandler(db, adminUser, new WarehouseOperationalAuthorization(db, adminUser))
                     .Handle(new CompleteReceivingSessionCommand { ReceivingSessionId = blindSessionId }, default);
