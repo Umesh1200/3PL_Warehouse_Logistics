@@ -128,6 +128,7 @@ VALUES
                 var backfilled = await migDb.Items.AsNoTracking().FirstAsync(i => i.Id == Guid.Parse("11111111-1111-1111-1111-111111111111"));
                 if (backfilled.NormalizedSku != "DUP-SKU-1")
                     throw new Exception($"PG-54 failed: normalized_sku backfill expected 'DUP-SKU-1', got '{backfilled.NormalizedSku}'.");
+                await migDb.Database.MigrateAsync();
             }
             Console.WriteLine("  [PASS] PG-54: Pre-MDM-2.3 preflight collision detection, rollback, remediation & deterministic backfill verified.");
 
