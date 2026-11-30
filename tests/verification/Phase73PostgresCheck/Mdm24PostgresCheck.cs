@@ -272,7 +272,7 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
             .UseNpgsql(connStr)
             .Options;
         var t = new FakeTenant { BypassTenantFilter = bypassTenant, TenantId = tenantId };
-        var u = new FakeUserCtx { UserId = userId, FacilityId = facilityId, TenantId = tenantId, UserType = UserType.Staff, IsSuperAdmin = bypassTenant };
+        var u = new FakeUserCtx { UserId = userId, FacilityId = facilityId, TenantId = tenantId, UserType = bypassTenant ? UserType.Staff : UserType.Client, IsSuperAdmin = bypassTenant };
         return new ApplicationDbContext(opts, t, u, new AuditableEntityInterceptor(u, new FakeClock()));
     }
 
