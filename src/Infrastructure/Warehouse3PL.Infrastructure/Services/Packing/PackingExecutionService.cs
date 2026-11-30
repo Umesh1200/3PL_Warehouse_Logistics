@@ -310,6 +310,9 @@ public class PackingExecutionService : IPackingExecutionService
             }
 
             var order = session.OutboundOrder;
+            await _context.AcquireSharedItemLifecycleLocksAsync(
+                order.Lines.Select(l => l.ItemId).Distinct().ToList(),
+                cancellationToken);
 
             // 2. Package Validation
             var package = await _context.Packages
@@ -459,17 +462,25 @@ public class PackingExecutionService : IPackingExecutionService
             }
 
             var scannedBarcode = request.ScannedItemBarcode.Trim();
-            var matchingLine = order.Lines.FirstOrDefault(l =>
+            var matchingLines = order.Lines.Where(l =>
                 !l.IsDeleted &&
                 (string.Equals(l.Item.Sku, scannedBarcode, StringComparison.OrdinalIgnoreCase) ||
                  l.Item.Barcodes.Any(b => b.IsActive && string.Equals(b.BarcodeValue, scannedBarcode, StringComparison.OrdinalIgnoreCase)) ||
-                 l.Item.PackagingUnits.Any(p => p.IsActive && !string.IsNullOrWhiteSpace(p.Barcode) && string.Equals(p.Barcode, scannedBarcode, StringComparison.OrdinalIgnoreCase))));
+                 l.Item.PackagingUnits.Any(p => p.IsActive && !string.IsNullOrWhiteSpace(p.Barcode) && string.Equals(p.Barcode, scannedBarcode, StringComparison.OrdinalIgnoreCase))))
+                .ToList();
 
-            if (matchingLine == null)
+            if (matchingLines.Count == 0)
             {
                 throw new ValidationException(nameof(request.ScannedItemBarcode),
                     $"Scanned item barcode '{scannedBarcode}' does not match any item on Order '{order.OrderNumber}'.");
             }
+            if (matchingLines.Select(l => l.ItemId).Distinct().Count() > 1)
+            {
+                throw new DomainException(
+                    $"Ambiguous barcode '{scannedBarcode}' matches multiple items on Order '{order.OrderNumber}'.",
+                    "AMBIGUOUS_BARCODE_SCAN");
+            }
+            var matchingLine = matchingLines[0];
 
             var item = matchingLine.Item;
 
@@ -521,6 +532,22 @@ public class PackingExecutionService : IPackingExecutionService
             else
             {
                 toteStock = toteStockList.First();
+            }
+
+            if (toteStock.Lot != null)
+            {
+                if (toteStock.Lot.QaStatus != LotQaStatus.Released)
+                {
+                    throw new DomainException(
+                        $"Lot '{toteStock.Lot.LotNumber}' is in QA status '{toteStock.Lot.QaStatus}' and cannot be packed.",
+                        "LOT_QA_NOT_RELEASED");
+                }
+                if (toteStock.Lot.IsExpired)
+                {
+                    throw new DomainException(
+                        $"Lot '{toteStock.Lot.LotNumber}' is expired and cannot be packed.",
+                        "LOT_EXPIRED");
+                }
             }
 
             if (request.Quantity > toteStock.QtyAllocated)

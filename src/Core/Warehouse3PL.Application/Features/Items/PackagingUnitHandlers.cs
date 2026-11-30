@@ -59,23 +59,15 @@ public class GetPackagingUnitsQueryHandler : IRequestHandler<GetPackagingUnitsQu
 
     public async Task<List<PackagingUnitDto>> Handle(GetPackagingUnitsQuery request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.View],
-            allowedClientPermissions: [Permissions.Items.View],
-            accessMode: PartnerAccessMode.Read);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Read,
+            [Permissions.Items.View],
+            [Permissions.Items.View],
+            cancellationToken);
 
         return await _context.PackagingUnits
             .AsNoTracking()
@@ -114,6 +106,16 @@ public class ConvertPackagingQuantityQueryHandler : IRequestHandler<ConvertPacka
 
     public async Task<PackagingConversionResultDto> Handle(ConvertPackagingQuantityQuery request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Read,
+            [Permissions.Items.View],
+            [Permissions.Items.View],
+            cancellationToken);
+
         if (request.Quantity < 0)
         {
             throw new ValidationException(nameof(request.Quantity), "Quantity cannot be negative.");
@@ -122,18 +124,8 @@ public class ConvertPackagingQuantityQueryHandler : IRequestHandler<ConvertPacka
         var item = await _context.Items
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .FirstOrDefaultAsync(i => i.Id == request.ItemId && !i.IsDeleted, cancellationToken)
+            .FirstOrDefaultAsync(i => i.Id == request.ItemId && i.ClientId == itemClientId && !i.IsDeleted, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, item.ClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            item.ClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.View],
-            allowedClientPermissions: [Permissions.Items.View],
-            accessMode: PartnerAccessMode.Read);
 
         if (request.FromPackagingUnitId.HasValue)
         {
@@ -159,17 +151,35 @@ public class ConvertPackagingQuantityQueryHandler : IRequestHandler<ConvertPacka
             return new PackagingConversionResultDto(item.Id, item.BaseUomCode, request.Quantity, request.Quantity, "IDENTITY");
         }
 
-        var skuPkgByUom = await _context.PackagingUnits
+        var skuPkgMatches = await _context.PackagingUnits
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.ItemId == item.Id && p.IsActive && p.UomCode == fromUom, cancellationToken);
-        if (skuPkgByUom != null)
+            .Where(p => p.ItemId == item.Id && p.IsActive && p.UomCode == fromUom)
+            .ToListAsync(cancellationToken);
+        if (skuPkgMatches.Count > 1)
         {
+            throw new DomainException(
+                $"Multiple active packaging units on item '{item.Sku}' use UOM '{fromUom}'. Specify FromPackagingUnitId explicitly.",
+                "PACKAGING_UOM_AMBIGUOUS");
+        }
+        if (skuPkgMatches.Count == 1)
+        {
+            var skuPkgByUom = skuPkgMatches[0];
             return new PackagingConversionResultDto(
                 item.Id,
                 item.BaseUomCode,
                 request.Quantity,
                 Math.Round(request.Quantity * skuPkgByUom.ConversionQty, 4, MidpointRounding.AwayFromZero),
                 $"SKU_PACKAGING_UOM:{fromUom}");
+        }
+
+        var fromUomDef = await _context.UomDefinitions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.UomCode == fromUom && u.IsActive, cancellationToken);
+        if (fromUomDef != null && fromUomDef.Dimension == UomDimension.Count)
+        {
+            throw new DomainException(
+                $"Count-dimension UOM '{fromUom}' requires a SKU-specific PackagingUnit conversion for item '{item.Sku}'.",
+                "UOM_SKU_SPECIFIC_CONVERSION_REQUIRED");
         }
 
         var physicalConv = await _context.UomConversions
@@ -204,6 +214,16 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
 
     public async Task<PackagingUnitDto> Handle(UpsertPackagingUnitCommand request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
+
         if (!Enum.IsDefined(typeof(PackagingUnitLevel), request.UnitLevel))
         {
             throw new ValidationException(nameof(request.UnitLevel), $"Unsupported UnitLevel '{request.UnitLevel}'.");
@@ -221,41 +241,44 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
             throw new ValidationException(nameof(request.WeightKg), "Packaging dimensions and weight cannot be negative.");
         }
 
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
-
         var uomCode = await ItemMasterDependencyGuard.ValidateActiveUomCodeAsync(
             _context, request.UomCode, nameof(request.UomCode), cancellationToken);
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
+            var item = await _context.Items
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(i => i.Id == request.ItemId && i.ClientId == itemClientId && !i.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
+
+            if (request.UnitLevel == PackagingUnitLevel.Each)
+            {
+                if (request.ConversionQty != 1m)
+                {
+                    throw new DomainException("The base 'Each' packaging unit must have ConversionQty equal to 1.", "PACKAGING_BASE_CONVERSION_INVALID");
+                }
+                if (!string.Equals(uomCode, item.BaseUomCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new DomainException($"The base 'Each' packaging unit UomCode must match Item.BaseUomCode '{item.BaseUomCode}'.", "PACKAGING_BASE_UOM_MISMATCH");
+                }
+            }
+
             var trimmedBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
             var normBarcode = PackagingUnit.NormalizeBarcodeValue(trimmedBarcode);
 
             if (normBarcode != null)
             {
-                var dupBarcode = await _context.PackagingUnits
-                    .AsNoTracking()
-                    .AnyAsync(p => p.ItemId == request.ItemId && p.IsActive && p.NormalizedBarcode == normBarcode && p.Id != request.Id, cancellationToken);
-                if (dupBarcode)
-                {
-                    throw new DomainException($"Barcode '{trimmedBarcode}' is already used by another active packaging unit on this item.", "PACKAGING_BARCODE_DUPLICATE");
-                }
+                await ItemMasterDependencyGuard.EnsureBarcodeAvailableForItemAsync(
+                    _context, itemClientId, request.ItemId, normBarcode, null, request.Id, cancellationToken);
             }
 
             PackagingUnit entity;
@@ -270,12 +293,31 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
                     throw new ConcurrencyException("PACKAGING_CONCURRENCY_CONFLICT", $"PackagingUnit '{entity.UnitName}' was modified concurrently.");
                 }
 
-                if (entity.ConversionQty != request.ConversionQty || !string.Equals(entity.UomCode, uomCode, StringComparison.OrdinalIgnoreCase))
+                if (entity.UnitLevel == PackagingUnitLevel.Each && request.UnitLevel != PackagingUnitLevel.Each)
+                {
+                    throw new DomainException("Cannot change UnitLevel away from the required base 'Each' packaging unit.", "PACKAGING_BASE_UNIT_REQUIRED");
+                }
+
+                if (entity.UnitLevel != request.UnitLevel)
+                {
+                    var levelExists = await _context.PackagingUnits
+                        .AsNoTracking()
+                        .AnyAsync(p => p.ItemId == request.ItemId && p.IsActive && p.UnitLevel == request.UnitLevel && p.Id != entity.Id, cancellationToken);
+                    if (levelExists)
+                    {
+                        throw new DomainException($"An active packaging unit at level '{request.UnitLevel}' already exists for this item.", "PACKAGING_LEVEL_DUPLICATE");
+                    }
+                }
+
+                if (entity.ConversionQty != request.ConversionQty ||
+                    entity.UnitLevel != request.UnitLevel ||
+                    !string.Equals(entity.UomCode, uomCode, StringComparison.OrdinalIgnoreCase))
                 {
                     await ItemMasterDependencyGuard.EnsurePackagingUnitCanChangeOrDeleteAsync(
                         _context, itemClientId, request.ItemId, entity.Id, entity.UnitName, cancellationToken);
                 }
 
+                entity.ClientId = itemClientId;
                 entity.UnitLevel = request.UnitLevel;
                 entity.UnitName = request.UnitName.Trim();
                 entity.UomCode = uomCode;
@@ -301,6 +343,7 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
 
                 entity = new PackagingUnit
                 {
+                    ClientId = itemClientId,
                     ItemId = request.ItemId,
                     UnitLevel = request.UnitLevel,
                     UnitName = request.UnitName.Trim(),
@@ -354,26 +397,26 @@ public class DeletePackagingUnitCommandHandler : IRequestHandler<DeletePackaging
 
     public async Task<Unit> Handle(DeletePackagingUnitCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            accessMode: PartnerAccessMode.Mutate);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            cancellationToken);
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                accessMode: PartnerAccessMode.Mutate);
+
             var unit = await _context.PackagingUnits
                 .FirstOrDefaultAsync(p => p.Id == request.UnitId && p.ItemId == request.ItemId && p.IsActive, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(PackagingUnit), request.UnitId);

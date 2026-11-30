@@ -7738,8 +7738,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ClientId", "NormalizedBarcodeValue")
                         .IsUnique()
-                        .HasDatabaseName("ix_item_barcodes_client_id_normalized_barcode_value")
-                        .HasFilter("is_active = TRUE");
+                        .HasDatabaseName("ix_item_barcodes_client_id_normalized_barcode_value");
 
                     b.ToTable("item_barcodes", (string)null);
                 });
@@ -7886,6 +7885,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("barcode");
 
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
                     b.Property<int>("ConfigRevision")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -7982,10 +7985,13 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("ItemId")
                         .HasDatabaseName("ix_packaging_units_item_id");
 
-                    b.HasIndex("ItemId", "NormalizedBarcode")
+                    b.HasIndex("ClientId", "ItemId")
+                        .HasDatabaseName("ix_packaging_units_client_id_item_id");
+
+                    b.HasIndex("ClientId", "NormalizedBarcode")
                         .IsUnique()
-                        .HasDatabaseName("ix_packaging_units_item_id_normalized_barcode")
-                        .HasFilter("normalized_barcode IS NOT NULL AND is_active = TRUE");
+                        .HasDatabaseName("ix_packaging_units_client_id_normalized_barcode")
+                        .HasFilter("normalized_barcode IS NOT NULL");
 
                     b.HasIndex("ItemId", "UnitLevel")
                         .IsUnique()
@@ -19880,10 +19886,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Catalog.Item", "Item")
                         .WithMany("PackagingUnits")
-                        .HasForeignKey("ItemId")
+                        .HasForeignKey("ClientId", "ItemId")
+                        .HasPrincipalKey("ClientId", "Id")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
-                        .HasConstraintName("fk_packaging_units_items_item_id");
+                        .HasConstraintName("fk_packaging_units_items_client_id_item_id");
 
                     b.Navigation("Item");
                 });

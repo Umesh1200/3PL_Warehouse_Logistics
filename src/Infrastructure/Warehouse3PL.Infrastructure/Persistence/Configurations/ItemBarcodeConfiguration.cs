@@ -59,8 +59,7 @@ public class ItemBarcodeConfiguration : IEntityTypeConfiguration<ItemBarcode>
         builder.HasIndex(ib => ib.ItemId);
         builder.HasIndex(ib => ib.BarcodeValue);
         builder.HasIndex(ib => new { ib.ClientId, ib.NormalizedBarcodeValue })
-            .IsUnique()
-            .HasFilter("is_active = TRUE");
+            .IsUnique();
         builder.HasIndex(ib => ib.ItemId)
             .HasDatabaseName("ix_item_barcodes_item_id_primary")
             .IsUnique()

@@ -89,7 +89,8 @@ public class CreateAsnCommandHandler : IRequestHandler<CreateAsnCommand, Advance
             throw new ValidationException(nameof(request.ClientId), "A valid ClientId is required to register an ASN.");
         }
 
-        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], async () =>
+        var lockItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], lockItemIds, async () =>
         {
             // 1 & 3. Enforce active Client, active Facility, active ClientFacilityAccess, and active Supplier under shared lock
             var (_, facility, _, supplier, _) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(

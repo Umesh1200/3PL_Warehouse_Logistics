@@ -89,7 +89,14 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
         var lockFacilities = new List<Guid> { request.FacilityId };
         lockFacilities.AddRange(distinctDestinationFacilityIds);
 
-        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, async () =>
+        var lockItemIds = request.Orders
+            .SelectMany(o => o.Lines)
+            .Select(l => l.ItemId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList();
+
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, lockItemIds, async () =>
         {
             await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
                 _context,

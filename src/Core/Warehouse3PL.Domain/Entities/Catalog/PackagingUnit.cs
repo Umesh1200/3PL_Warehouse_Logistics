@@ -9,6 +9,7 @@ namespace Warehouse3PL.Domain.Entities.Catalog;
 /// </summary>
 public class PackagingUnit : BaseEntity<Guid>
 {
+    public Guid ClientId { get; set; }
     public Guid ItemId { get; set; }
     public PackagingUnitLevel UnitLevel { get; set; } = PackagingUnitLevel.Each;
     public string UnitName { get; set; } = "Each";

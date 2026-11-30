@@ -148,6 +148,14 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                     break;
                 case Domain.Entities.Catalog.PackagingUnit pkg:
                     pkg.NormalizedBarcode = Domain.Entities.Catalog.PackagingUnit.NormalizeBarcodeValue(pkg.Barcode);
+                    if (pkg.ClientId == Guid.Empty)
+                    {
+                        var clientId = pkg.Item?.ClientId
+                            ?? Items.Local.FirstOrDefault(i => i.Id == pkg.ItemId)?.ClientId
+                            ?? Items.IgnoreQueryFilters().AsNoTracking().Where(i => i.Id == pkg.ItemId).Select(i => i.ClientId).FirstOrDefault();
+                        if (clientId != Guid.Empty)
+                            pkg.ClientId = clientId;
+                    }
                     break;
                 case Domain.Entities.Catalog.ItemCategory cat:
                     if (string.IsNullOrWhiteSpace(cat.CategoryCode))
@@ -2900,13 +2908,27 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         });
     }
 
-    public async Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
+    public Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
         Guid clientId,
         IReadOnlyCollection<Guid> facilityIds,
         Func<Task<TResult>> action,
         CancellationToken cancellationToken = default)
+        => ExecuteWithOperationalCommitmentLockAsync(clientId, facilityIds, Array.Empty<Guid>(), action, cancellationToken);
+
+    public async Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
+        Guid clientId,
+        IReadOnlyCollection<Guid> facilityIds,
+        IReadOnlyCollection<Guid> itemIds,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
     {
         var orderedFacilityIds = facilityIds
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
+        var orderedItemIds = itemIds
             .Where(id => id != Guid.Empty)
             .Distinct()
             .OrderBy(id => id)
@@ -2941,6 +2963,14 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                         $"SELECT pg_advisory_xact_lock_shared(hashtextextended({accessLockKey}, 0::bigint))",
                         cancellationToken);
                 }
+
+                foreach (var itemId in orderedItemIds)
+                {
+                    var itemLockKey = $"ITEM_LIFECYCLE:{itemId:N}";
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT pg_advisory_xact_lock_shared(hashtextextended({itemLockKey}, 0::bigint))",
+                        cancellationToken);
+                }
             }
         }
 
@@ -2973,6 +3003,25 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                 throw;
             }
         });
+    }
+
+    public async Task AcquireSharedItemLifecycleLocksAsync(
+        IReadOnlyCollection<Guid> itemIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational() ||
+            Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            return;
+        }
+
+        foreach (var itemId in itemIds.Where(id => id != Guid.Empty).Distinct().OrderBy(id => id))
+        {
+            var itemLockKey = $"ITEM_LIFECYCLE:{itemId:N}";
+            await Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock_shared(hashtextextended({itemLockKey}, 0::bigint))",
+                cancellationToken);
+        }
     }
 
     public async Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(

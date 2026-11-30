@@ -129,7 +129,9 @@ public class AllocationExecutionService : IAllocationExecutionService
 
                 // Pre-lock candidate stock rows for all active SKUs in global sorted StockOnHandId order BEFORE planning
                 // so concurrent allocators serialize cleanly without stale plans, InMemory lock gaps, or lock-order deadlocks.
-                var activeItemIds = activeLines.Select(l => l.ItemId).Distinct().ToList();
+                var activeItemIds = activeLines.Select(l => l.ItemId).Distinct().OrderBy(id => id).ToList();
+                await _context.AcquireSharedItemLifecycleLocksAsync(activeItemIds, cancellationToken);
+
                 var preLockStockIds = await _context.StockOnHand
                     .AsNoTracking()
                     .Where(s => s.ClientId == order.ClientId &&

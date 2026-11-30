@@ -665,9 +665,12 @@ public class ReturnReceivingService : IReturnReceivingService
                 resolvedTargets[line.Id] = targetLocId.Value;
             }
 
+            var lineItemIds = linesToPost.Select(l => l.ItemId).Distinct().OrderBy(id => id).ToList();
+            await _context.AcquireSharedItemLifecycleLocksAsync(lineItemIds, cancellationToken);
+
             var distinctLocIds = resolvedTargets.Values.Distinct().OrderBy(id => id).ToList();
 
-            // Acquire deterministic FACILITY_LIFECYCLE(SH) -> sorted ZONE_LIFECYCLE(SH) -> sorted LOCATION_LIFECYCLE(EX)
+            // Acquire deterministic ITEM_LIFECYCLE(SH) -> FACILITY_LIFECYCLE(SH) -> sorted ZONE_LIFECYCLE(SH) -> sorted LOCATION_LIFECYCLE(EX)
             // with stale zone-membership detection & safe full-transaction retry
             await using var destLocks = await _context.AcquireMultiLocationExecutionLocksAsync(
                 session.FacilityId, distinctLocIds, cancellationToken);
@@ -684,7 +687,6 @@ public class ReturnReceivingService : IReturnReceivingService
                 .Where(l => distinctLocIds.Contains(l.Id) && !l.IsDeleted)
                 .ToDictionaryAsync(l => l.Id, cancellationToken);
 
-            var lineItemIds = linesToPost.Select(l => l.ItemId).Distinct().ToList();
             var itemsById = await _context.Items
                 .AsNoTracking()
                 .Where(i => lineItemIds.Contains(i.Id))

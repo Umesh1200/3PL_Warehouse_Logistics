@@ -60,39 +60,51 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
 
     public async Task<ReceiptLineDto> Handle(ScanReceiptLineCommand request, CancellationToken cancellationToken)
     {
-        var session = await _context.ReceivingSessions
-            .Include(s => s.Facility)
-            .Include(s => s.Lines)
-            .Include(s => s.Discrepancies)
-            .Include(s => s.PurchaseOrder)
-                .ThenInclude(po => po!.Lines)
-            .Include(s => s.AdvanceShippingNotice)
-                .ThenInclude(asn => asn!.Lines)
-            .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken);
+        var preSession = await _context.ReceivingSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
 
-        if (session == null)
-        {
-            throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
-        }
+        await _operationalAuth.ValidateReceivingSessionAccessAsync(preSession, cancellationToken);
 
-        // Enforce trusted tenant and authorized facility scope
-        await _operationalAuth.ValidateReceivingSessionAccessAsync(session, cancellationToken);
-
-        if (session.Status == ReceivingStatus.Completed || session.Status == ReceivingStatus.Cancelled)
-        {
-            throw new ValidationException(
-                nameof(request.ReceivingSessionId),
-                $"Cannot scan lines into receiving session '{session.SessionNumber}' in '{session.Status}' status.");
-        }
-
-        var item = await _context.Items
+        var preItemClientId = preSession.ClientId ?? await _context.Items
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(i => i.Id == request.ItemId, cancellationToken);
+            .AsNoTracking()
+            .Where(i => i.Id == request.ItemId)
+            .Select(i => (Guid?)i.ClientId)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
 
-        if (item == null)
-        {
-            throw new EntityNotFoundException(nameof(Item), request.ItemId);
-        }
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(
+            preItemClientId,
+            [preSession.FacilityId],
+            [request.ItemId],
+            async () =>
+            {
+                var session = await _context.ReceivingSessions
+                    .Include(s => s.Facility)
+                    .Include(s => s.Lines)
+                    .Include(s => s.Discrepancies)
+                    .Include(s => s.PurchaseOrder)
+                        .ThenInclude(po => po!.Lines)
+                    .Include(s => s.AdvanceShippingNotice)
+                        .ThenInclude(asn => asn!.Lines)
+                    .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
+
+                await _operationalAuth.ValidateReceivingSessionAccessAsync(session, cancellationToken);
+
+                if (session.Status == ReceivingStatus.Completed || session.Status == ReceivingStatus.Cancelled)
+                {
+                    throw new ValidationException(
+                        nameof(request.ReceivingSessionId),
+                        $"Cannot scan lines into receiving session '{session.SessionNumber}' in '{session.Status}' status.");
+                }
+
+                var item = await _context.Items
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(i => i.Id == request.ItemId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
 
         if (session.ClientId.HasValue && item.ClientId != session.ClientId.Value)
         {
@@ -325,5 +337,7 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
             ScannedAtUtc = receiptLine.ScannedAtUtc,
             Version = receiptLine.Version
         };
+            },
+            cancellationToken);
     }
 }

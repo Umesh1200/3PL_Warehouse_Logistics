@@ -153,6 +153,8 @@ public class ItemsController : BaseApiController
     [ProducesResponseType(typeof(PackagingUnitDto), StatusCodes.Status201Created)]
     public async Task<IActionResult> AddPackagingUnit(Guid itemId, [FromBody] UpsertPackagingUnitCommand command, [FromQuery] Guid? clientId, CancellationToken ct)
     {
+        if (command.Id.HasValue)
+            return BadRequest(new { error = "Packaging unit Id must not be supplied when creating a packaging unit." });
         if (command.ItemId != Guid.Empty && command.ItemId != itemId)
             return BadRequest(new { error = "Route itemId does not match body ItemId." });
         if (clientId.HasValue && command.ClientId.HasValue && clientId.Value != command.ClientId.Value)

@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Catalog;
+using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -12,6 +14,74 @@ namespace Warehouse3PL.Application.Features.Items;
 /// </summary>
 public static class ItemMasterDependencyGuard
 {
+    public static async Task<Guid> ResolveAuthorizedItemClientIdAsync(
+        IApplicationDbContext db,
+        PartnerMasterAuthorization auth,
+        Guid itemId,
+        Guid? requestedClientId,
+        PartnerAccessMode accessMode,
+        string[] allowedStaffPermissions,
+        string[] allowedClientPermissions,
+        CancellationToken ct)
+    {
+        var scope = await auth.AuthorizeRecordAccessAsync(
+            requestedClientId,
+            allowClientSelf: true,
+            accessMode,
+            allowedStaffPermissions,
+            allowedClientPermissions,
+            ct);
+
+        var query = db.Items
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(i => i.Id == itemId && !i.IsDeleted);
+
+        if (scope.ScopedClientId.HasValue)
+            query = query.Where(i => i.ClientId == scope.ScopedClientId.Value);
+        else if (scope.AllowedClientIdsQuery is not null)
+            query = query.Where(i => scope.AllowedClientIdsQuery.Contains(i.ClientId));
+
+        return await query
+            .Select(i => (Guid?)i.ClientId)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(Item), itemId);
+    }
+
+    public static async Task<Guid> ResolveAuthorizedLotClientIdAsync(
+        IApplicationDbContext db,
+        PartnerMasterAuthorization auth,
+        Guid lotId,
+        Guid? requestedClientId,
+        bool allowClientSelf,
+        PartnerAccessMode accessMode,
+        string[] allowedStaffPermissions,
+        string[] allowedClientPermissions,
+        CancellationToken ct)
+    {
+        var scope = await auth.AuthorizeRecordAccessAsync(
+            requestedClientId,
+            allowClientSelf,
+            accessMode,
+            allowedStaffPermissions,
+            allowedClientPermissions,
+            ct);
+
+        var query = db.InventoryLots
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(l => l.Id == lotId);
+
+        if (scope.ScopedClientId.HasValue)
+            query = query.Where(l => l.ClientId == scope.ScopedClientId.Value);
+        else if (scope.AllowedClientIdsQuery is not null)
+            query = query.Where(l => scope.AllowedClientIdsQuery.Contains(l.ClientId));
+
+        return await query
+            .Select(l => (Guid?)l.ClientId)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(InventoryLot), lotId);
+    }
     public static async Task<string> ValidateActiveUomCodeAsync(
         IApplicationDbContext db,
         string? uomCode,
@@ -19,7 +89,7 @@ public static class ItemMasterDependencyGuard
         CancellationToken ct)
     {
         var normalized = string.IsNullOrWhiteSpace(uomCode) ? "EA" : uomCode.Trim().ToUpperInvariant();
-        if (await db.UomDefinitions.AsNoTracking().AnyAsync(ct))
+        if (db.IsRelationalDatabase || await db.UomDefinitions.AsNoTracking().AnyAsync(ct))
         {
             var uom = await db.UomDefinitions
                 .AsNoTracking()
@@ -43,7 +113,7 @@ public static class ItemMasterDependencyGuard
             return null;
         }
         var normalized = countryCode.Trim().ToUpperInvariant();
-        if (await db.CountryProfiles.AsNoTracking().AnyAsync(ct))
+        if (db.IsRelationalDatabase || await db.CountryProfiles.AsNoTracking().AnyAsync(ct))
         {
             var country = await db.CountryProfiles
                 .AsNoTracking()
@@ -54,6 +124,90 @@ public static class ItemMasterDependencyGuard
             }
         }
         return normalized;
+    }
+
+    public static async Task EnsureBarcodeAvailableForItemAsync(
+        IApplicationDbContext db,
+        Guid clientId,
+        Guid? targetItemId,
+        string normalizedBarcode,
+        Guid? excludeBarcodeId,
+        Guid? excludePackagingUnitId,
+        CancellationToken ct)
+    {
+        var skuConflict = await db.Items
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(i => i.ClientId == clientId &&
+                           i.NormalizedSku == normalizedBarcode &&
+                           (!targetItemId.HasValue || i.Id != targetItemId.Value),
+                ct);
+        if (skuConflict)
+        {
+            throw new DomainException(
+                $"Barcode '{normalizedBarcode}' conflicts with an existing SKU for this client.",
+                "BARCODE_CONFLICTS_WITH_SKU");
+        }
+
+        var barcodeConflict = await db.ItemBarcodes
+            .AsNoTracking()
+            .AnyAsync(b => b.ClientId == clientId &&
+                           b.NormalizedBarcodeValue == normalizedBarcode &&
+                           (!excludeBarcodeId.HasValue || b.Id != excludeBarcodeId.Value),
+                ct);
+        if (barcodeConflict)
+        {
+            throw new DomainException(
+                $"Barcode '{normalizedBarcode}' is already registered (active or historical) for this client.",
+                "ITEM_BARCODE_ALREADY_EXISTS");
+        }
+
+        var pkgConflict = await db.PackagingUnits
+            .AsNoTracking()
+            .AnyAsync(p => p.ClientId == clientId &&
+                           p.NormalizedBarcode == normalizedBarcode &&
+                           (!excludePackagingUnitId.HasValue || p.Id != excludePackagingUnitId.Value),
+                ct);
+        if (pkgConflict)
+        {
+            throw new DomainException(
+                $"Barcode '{normalizedBarcode}' is already registered on a packaging unit (active or historical) for this client.",
+                "PACKAGING_BARCODE_DUPLICATE");
+        }
+    }
+
+    public static async Task EnsureSkuDoesNotCollideWithBarcodesAsync(
+        IApplicationDbContext db,
+        Guid clientId,
+        Guid? targetItemId,
+        string normalizedSku,
+        CancellationToken ct)
+    {
+        var barcodeConflict = await db.ItemBarcodes
+            .AsNoTracking()
+            .AnyAsync(b => b.ClientId == clientId &&
+                           b.NormalizedBarcodeValue == normalizedSku &&
+                           (!targetItemId.HasValue || b.ItemId != targetItemId.Value),
+                ct);
+        if (barcodeConflict)
+        {
+            throw new DomainException(
+                $"SKU '{normalizedSku}' conflicts with an existing item barcode for this client.",
+                "SKU_CONFLICTS_WITH_BARCODE");
+        }
+
+        var pkgConflict = await db.PackagingUnits
+            .AsNoTracking()
+            .AnyAsync(p => p.ClientId == clientId &&
+                           p.NormalizedBarcode == normalizedSku &&
+                           (!targetItemId.HasValue || p.ItemId != targetItemId.Value),
+                ct);
+        if (pkgConflict)
+        {
+            throw new DomainException(
+                $"SKU '{normalizedSku}' conflicts with an existing packaging unit barcode for this client.",
+                "SKU_CONFLICTS_WITH_BARCODE");
+        }
     }
 
     public static async Task EnsureItemIsActiveForCommitmentAsync(
@@ -140,6 +294,33 @@ public static class ItemMasterDependencyGuard
                             ci.CycleCount.Status != CycleCountStatus.Cancelled, ct))
             return true;
 
+        if (await db.ReceiptLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(rl => rl.ItemId == itemId &&
+                            rl.ReceivingSession.Status != ReceivingStatus.Completed &&
+                            rl.ReceivingSession.Status != ReceivingStatus.Cancelled, ct))
+            return true;
+
+        if (await db.ReturnReceivingLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(rl => rl.ClientId == clientId && rl.ItemId == itemId &&
+                            rl.ReturnReceivingSession.Status != ReturnReceivingSessionStatus.Completed &&
+                            rl.ReturnReceivingSession.Status != ReturnReceivingSessionStatus.Cancelled, ct))
+            return true;
+
+        if (await db.CrossDockPlanLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(cd => cd.ItemId == itemId && !cd.IsDeleted &&
+                            cd.CrossDockPlan.ClientId == clientId &&
+                            cd.CrossDockPlan.Status != CrossDockPlanStatus.Completed &&
+                            cd.CrossDockPlan.Status != CrossDockPlanStatus.Cancelled, ct))
+            return true;
+
+        if (await db.PackageLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(pl => pl.ItemId == itemId &&
+                            !pl.Package.IsDeleted &&
+                            pl.Package.ClientId == clientId &&
+                            pl.Package.Status != PackageStatus.Loaded &&
+                            pl.Package.Status != PackageStatus.Cancelled, ct))
+            return true;
+
         return false;
     }
 
@@ -211,7 +392,17 @@ public static class ItemMasterDependencyGuard
             .AnyAsync(s => s.ClientId == clientId && s.ItemId == itemId &&
                            (s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold) > 0, ct);
 
-        if (usedInOpenOrders || usedInOpenAsns || hasStock)
+        bool usedInOpenReceipts = await db.ReceiptLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(rl => rl.ItemId == itemId &&
+                            rl.ReceivingSession.Status != ReceivingStatus.Completed &&
+                            rl.ReceivingSession.Status != ReceivingStatus.Cancelled, ct);
+
+        bool usedInOpenReturns = await db.ReturnReceivingLines.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(rl => rl.ClientId == clientId && rl.ItemId == itemId &&
+                            rl.ReturnReceivingSession.Status != ReturnReceivingSessionStatus.Completed &&
+                            rl.ReturnReceivingSession.Status != ReturnReceivingSessionStatus.Cancelled, ct);
+
+        if (usedInOpenOrders || usedInOpenAsns || hasStock || usedInOpenReceipts || usedInOpenReturns)
         {
             throw new DomainException(
                 $"Cannot modify conversion or delete packaging unit '{unitName}' while physical stock or open order/ASN lines reference it.",

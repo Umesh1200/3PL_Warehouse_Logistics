@@ -33,6 +33,14 @@ public class GetItemsQueryHandler : IRequestHandler<GetItemsQuery, PagedResult<I
 
     public async Task<PagedResult<ItemDto>> Handle(GetItemsQuery request, CancellationToken cancellationToken)
     {
+        var scope = await _auth.AuthorizeRecordAccessAsync(
+            request.ClientId,
+            allowClientSelf: true,
+            PartnerAccessMode.Read,
+            [Permissions.Items.View],
+            [Permissions.Items.View],
+            cancellationToken);
+
         if (request.PageNumber < 1)
         {
             throw new ValidationException(nameof(request.PageNumber), "PageNumber must be at least 1.");
@@ -43,12 +51,6 @@ public class GetItemsQueryHandler : IRequestHandler<GetItemsQuery, PagedResult<I
             throw new ValidationException(nameof(request.SearchTerm), "SearchTerm cannot exceed 100 characters.");
         }
 
-        var caller = await _auth.VerifyAuthenticatedCallerAsync(cancellationToken);
-        if (caller.UserType == UserType.Driver)
-        {
-            throw new ForbiddenException("Driver accounts cannot access Item Master catalog APIs.");
-        }
-
         var query = _context.Items
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -57,48 +59,13 @@ public class GetItemsQueryHandler : IRequestHandler<GetItemsQuery, PagedResult<I
             .Include(i => i.CategoryMappings)
             .Where(i => !i.IsDeleted);
 
-        if (caller.UserType == UserType.Client)
+        if (scope.ScopedClientId.HasValue)
         {
-            var (_, authorizedClientId) = await _auth.ResolveAuthorizedClientScopeAsync(
-                request.ClientId,
-                allowClientSelf: true,
-                cancellationToken,
-                allowedStaffPermissions: [Permissions.Items.View],
-                allowedClientPermissions: [Permissions.Items.View],
-                accessMode: PartnerAccessMode.Read);
-            query = query.Where(i => i.ClientId == authorizedClientId);
+            query = query.Where(i => i.ClientId == scope.ScopedClientId.Value);
         }
-        else
+        else if (scope.AllowedClientIdsQuery is not null)
         {
-            if (!caller.Permissions.Contains(Permissions.Items.View))
-            {
-                throw new ForbiddenException($"Missing required permission '{Permissions.Items.View}'.");
-            }
-
-            if (request.ClientId.HasValue)
-            {
-                var (_, authorizedClientId) = await _auth.ResolveAuthorizedClientScopeAsync(
-                    request.ClientId.Value,
-                    allowClientSelf: false,
-                    cancellationToken,
-                    allowedStaffPermissions: [Permissions.Items.View],
-                    accessMode: PartnerAccessMode.Read);
-                query = query.Where(i => i.ClientId == authorizedClientId);
-            }
-            else if (!caller.IsSuperAdmin)
-            {
-                if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
-                {
-                    throw new ForbiddenException("Staff user without an assigned facility cannot list multi-tenant items.");
-                }
-                var facId = caller.AssignedFacilityId.Value;
-                var accessibleClientIds = _context.ClientFacilityAccesses
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(a => a.FacilityId == facId)
-                    .Select(a => a.ClientId);
-                query = query.Where(i => accessibleClientIds.Contains(i.ClientId));
-            }
+            query = query.Where(i => scope.AllowedClientIdsQuery.Contains(i.ClientId));
         }
 
         if (request.Status.HasValue)

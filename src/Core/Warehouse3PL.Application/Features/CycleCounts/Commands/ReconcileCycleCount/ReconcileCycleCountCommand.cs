@@ -53,6 +53,10 @@ public class ReconcileCycleCountCommandHandler : IRequestHandler<ReconcileCycleC
                 throw new EntityNotFoundException(nameof(CycleCount), request.CycleCountId);
             }
 
+            await _context.AcquireSharedItemLifecycleLocksAsync(
+                count.Items.Select(i => i.ItemId).Distinct().ToList(),
+                cancellationToken);
+
             var discrepancies = 0;
 
             foreach (var countItem in count.Items.Where(i => i.CountedQty.HasValue && !i.IsReconciled))

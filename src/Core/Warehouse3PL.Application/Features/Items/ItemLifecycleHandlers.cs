@@ -89,24 +89,24 @@ public class GetItemByIdQueryHandler : IRequestHandler<GetItemByIdQuery, ItemDto
 
     public async Task<ItemDto> Handle(GetItemByIdQuery request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            PartnerAccessMode.Read,
+            [Permissions.Items.View],
+            [Permissions.Items.View],
+            cancellationToken);
+
         var item = await _context.Items
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Include(i => i.Barcodes.Where(b => b.IsActive))
             .Include(i => i.PackagingUnits.Where(p => p.IsActive))
             .Include(i => i.CategoryMappings)
-            .FirstOrDefaultAsync(i => i.Id == request.Id && !i.IsDeleted, cancellationToken)
+            .FirstOrDefaultAsync(i => i.Id == request.Id && i.ClientId == itemClientId && !i.IsDeleted, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Item), request.Id);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, item.ClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            item.ClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.View],
-            allowedClientPermissions: [Permissions.Items.View],
-            accessMode: PartnerAccessMode.Read);
 
         return GetItemsQueryHandler.MapToDto(item);
     }
@@ -125,6 +125,16 @@ public class UpdateItemCommandHandler : IRequestHandler<UpdateItemCommand, ItemD
 
     public async Task<ItemDto> Handle(UpdateItemCommand request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
+
         if (request.RequiresExpiryDate && !request.IsLotTracked)
         {
             throw new ValidationException(nameof(request.RequiresExpiryDate), "Items requiring expiry date tracking must also enable IsLotTracked.");
@@ -138,24 +148,6 @@ public class UpdateItemCommandHandler : IRequestHandler<UpdateItemCommand, ItemD
             throw new ValidationException(nameof(request.ShelfLifeDays), "Shelf-life values cannot be negative.");
         }
 
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.Id && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.Id);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
-
         var baseUomCode = await ItemMasterDependencyGuard.ValidateActiveUomCodeAsync(
             _context, request.BaseUomCode, nameof(request.BaseUomCode), cancellationToken);
         var currencyCode = await _auth.ValidateRequiredCurrencyAsync(request.UnitPriceCurrencyCode, cancellationToken);
@@ -164,6 +156,14 @@ public class UpdateItemCommandHandler : IRequestHandler<UpdateItemCommand, ItemD
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.Id, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
             var item = await _context.Items
                 .IgnoreQueryFilters()
                 .Include(i => i.Barcodes)
@@ -183,6 +183,13 @@ public class UpdateItemCommandHandler : IRequestHandler<UpdateItemCommand, ItemD
                 throw new ConcurrencyException("ITEM_CONCURRENCY_CONFLICT", $"Item '{item.Sku}' was modified concurrently.");
             }
 
+            if (request.IsSerialized && !item.IsSerialized)
+            {
+                throw new DomainException(
+                    "Mandatory serial-tracked item activation (IsSerialized = true) is not operationally enabled in MDM-2.3.",
+                    "SERIAL_TRACKING_NOT_ENABLED");
+            }
+
             await ItemMasterDependencyGuard.EnsureTrackingOrUomCanChangeAsync(
                 _context,
                 item,
@@ -192,11 +199,22 @@ public class UpdateItemCommandHandler : IRequestHandler<UpdateItemCommand, ItemD
                 baseUomCode,
                 cancellationToken);
 
+            var baseUomChanged = !string.Equals(item.BaseUomCode, baseUomCode, StringComparison.OrdinalIgnoreCase);
+
             item.Description = request.Description.Trim();
             item.ShortName = request.ShortName?.Trim();
             item.UnitPrice = request.UnitPrice;
             item.UnitPriceCurrencyCode = currencyCode;
             item.BaseUomCode = baseUomCode;
+            if (baseUomChanged)
+            {
+                var baseUnit = item.PackagingUnits.FirstOrDefault(p => p.IsActive && p.UnitLevel == PackagingUnitLevel.Each);
+                if (baseUnit != null)
+                {
+                    baseUnit.UomCode = baseUomCode;
+                    baseUnit.ConfigRevision++;
+                }
+            }
             item.CountryOfOrigin = countryOfOrigin;
             item.HsTariffCode = request.HsTariffCode?.Trim().ToUpperInvariant();
             item.WeightKg = request.WeightKg;
@@ -237,31 +255,31 @@ public class SetItemStatusCommandHandler : IRequestHandler<SetItemStatusCommand,
 
     public async Task<ItemDto> Handle(SetItemStatusCommand request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            cancellationToken);
+
         if (!Enum.IsDefined(typeof(ItemStatus), request.Status))
         {
             throw new ValidationException(nameof(request.Status), $"Unsupported item status '{request.Status}'.");
         }
 
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.Id && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.Id);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            accessMode: PartnerAccessMode.Mutate);
-
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.Id, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                accessMode: PartnerAccessMode.Mutate);
+
             var item = await _context.Items
                 .IgnoreQueryFilters()
                 .Include(i => i.Barcodes)
@@ -302,26 +320,26 @@ public class DeleteItemCommandHandler : IRequestHandler<DeleteItemCommand, Unit>
 
     public async Task<Unit> Handle(DeleteItemCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.Id && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.Id);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Delete],
-            allowedClientPermissions: [Permissions.Items.Delete],
-            accessMode: PartnerAccessMode.Mutate);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Delete],
+            [Permissions.Items.Delete],
+            cancellationToken);
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.Id, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Delete],
+                allowedClientPermissions: [Permissions.Items.Delete],
+                accessMode: PartnerAccessMode.Mutate);
+
             var item = await _context.Items
                 .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(i => i.Id == request.Id && i.ClientId == itemClientId && !i.IsDeleted, cancellationToken)

@@ -49,23 +49,15 @@ public class GetItemBarcodesQueryHandler : IRequestHandler<GetItemBarcodesQuery,
 
     public async Task<List<ItemBarcodeDto>> Handle(GetItemBarcodesQuery request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.View],
-            allowedClientPermissions: [Permissions.Items.View],
-            accessMode: PartnerAccessMode.Read);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Read,
+            [Permissions.Items.View],
+            [Permissions.Items.View],
+            cancellationToken);
 
         return await _context.ItemBarcodes
             .AsNoTracking()
@@ -114,12 +106,20 @@ public class LookupItemByBarcodeQueryHandler : IRequestHandler<LookupItemByBarco
 
         var pkgItemIds = await _context.PackagingUnits
             .AsNoTracking()
-            .Where(p => p.IsActive && p.NormalizedBarcode == norm && p.Item.ClientId == clientId && !p.Item.IsDeleted)
+            .Where(p => p.IsActive && p.NormalizedBarcode == norm && p.ClientId == clientId && !p.Item.IsDeleted)
             .Select(p => p.ItemId)
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        var allItemIds = barcodeItemIds.Union(pkgItemIds).ToList();
+        var skuItemIds = await _context.Items
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(i => i.ClientId == clientId && !i.IsDeleted && i.NormalizedSku == norm)
+            .Select(i => i.Id)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var allItemIds = barcodeItemIds.Union(pkgItemIds).Union(skuItemIds).ToList();
         if (allItemIds.Count == 0)
         {
             throw new EntityNotFoundException("ItemBarcode", request.Barcode);
@@ -155,6 +155,16 @@ public class AddItemBarcodeCommandHandler : IRequestHandler<AddItemBarcodeComman
 
     public async Task<ItemBarcodeDto> Handle(AddItemBarcodeCommand request, CancellationToken cancellationToken)
     {
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
+
         if (string.IsNullOrWhiteSpace(request.BarcodeValue) || request.BarcodeValue.Trim().Length > 100)
         {
             throw new ValidationException(nameof(request.BarcodeValue), "BarcodeValue must be between 1 and 100 characters.");
@@ -164,38 +174,21 @@ public class AddItemBarcodeCommandHandler : IRequestHandler<AddItemBarcodeComman
             throw new ValidationException(nameof(request.Symbology), $"Unsupported symbology '{request.Symbology}'.");
         }
 
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
-
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
             var trimmed = request.BarcodeValue.Trim();
             var norm = ItemBarcode.NormalizeValue(trimmed);
 
-            var conflict = await _context.ItemBarcodes
-                .AsNoTracking()
-                .AnyAsync(b => b.ClientId == itemClientId && b.NormalizedBarcodeValue == norm, cancellationToken);
-            if (conflict)
-            {
-                throw new DomainException(
-                    $"Barcode '{trimmed}' is already registered (active or historical) for this client and cannot be silently reassigned.",
-                    "BARCODE_ALREADY_EXISTS");
-            }
+            await ItemMasterDependencyGuard.EnsureBarcodeAvailableForItemAsync(
+                _context, itemClientId, request.ItemId, norm, null, null, cancellationToken);
 
             if (request.PackagingUnitId.HasValue)
             {
@@ -252,26 +245,26 @@ public class SetPrimaryItemBarcodeCommandHandler : IRequestHandler<SetPrimaryIte
 
     public async Task<ItemBarcodeDto> Handle(SetPrimaryItemBarcodeCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
             var barcodes = await _context.ItemBarcodes
                 .Where(b => b.ItemId == request.ItemId && b.ClientId == itemClientId && b.IsActive)
                 .ToListAsync(cancellationToken);
@@ -303,26 +296,26 @@ public class DeactivateItemBarcodeCommandHandler : IRequestHandler<DeactivateIte
 
     public async Task<Unit> Handle(DeactivateItemBarcodeCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
-            accessMode: PartnerAccessMode.Mutate);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            [Permissions.Items.Edit, Permissions.Items.Delete],
+            cancellationToken);
 
         return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                allowedClientPermissions: [Permissions.Items.Edit, Permissions.Items.Delete],
+                accessMode: PartnerAccessMode.Mutate);
+
             var target = await _context.ItemBarcodes
                 .FirstOrDefaultAsync(b => b.Id == request.BarcodeId && b.ItemId == request.ItemId && b.ClientId == itemClientId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ItemBarcode), request.BarcodeId);

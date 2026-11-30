@@ -234,10 +234,47 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
                 resolvedLineTargets[line.Id] = stagingLocId.Value;
             }
 
-            // Acquire deterministic FACILITY_LIFECYCLE(SH) -> sorted ZONE_LIFECYCLE(SH) -> sorted LOCATION_LIFECYCLE(EX)
+            // Acquire deterministic ITEM_LIFECYCLE(SH) -> FACILITY_LIFECYCLE(SH) -> ZONE_LIFECYCLE(SH) -> LOCATION_LIFECYCLE(EX)
+            var distinctItemIds = lockedSession.Lines.Select(l => l.ItemId).Distinct().OrderBy(id => id).ToList();
+            await _context.AcquireSharedItemLifecycleLocksAsync(distinctItemIds, cancellationToken);
+
             var distinctStagingIds = resolvedLineTargets.Values.Distinct().OrderBy(id => id).ToList();
             await using var stagingLocks = await _context.AcquireMultiLocationExecutionLocksAsync(
                 lockedSession.FacilityId, distinctStagingIds, cancellationToken);
+
+            var lockedItemsById = await _context.Items
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(i => distinctItemIds.Contains(i.Id))
+                .ToDictionaryAsync(i => i.Id, cancellationToken);
+
+            foreach (var line in lockedSession.Lines)
+            {
+                if (!lockedItemsById.TryGetValue(line.ItemId, out var lockedItem) || lockedItem.IsDeleted || lockedItem.Status != ItemStatus.Active)
+                {
+                    throw new DomainException($"Item '{line.Item?.Sku ?? line.ItemId.ToString()}' is inactive or deleted and cannot complete receiving.", "ITEM_INACTIVE");
+                }
+                if (lockedItem.IsLotTracked && string.IsNullOrWhiteSpace(line.LotNumber))
+                {
+                    throw new ValidationException(nameof(line.LotNumber), $"Item '{lockedItem.Sku}' is lot-tracked and requires a LotNumber.");
+                }
+                if (lockedItem.RequiresExpiryDate && !line.ExpirationDate.HasValue)
+                {
+                    throw new ValidationException(nameof(line.ExpirationDate), $"Item '{lockedItem.Sku}' requires an ExpirationDate.");
+                }
+                if (line.ManufactureDate.HasValue && line.ExpirationDate.HasValue && line.ExpirationDate.Value < line.ManufactureDate.Value)
+                {
+                    throw new ValidationException(nameof(line.ExpirationDate), $"ExpirationDate cannot precede ManufactureDate for item '{lockedItem.Sku}'.");
+                }
+                if (lockedItem.MinReceivingShelfLifeDays > 0 &&
+                    line.ExpirationDate.HasValue &&
+                    line.ExpirationDate.Value < DateTime.UtcNow.AddDays(lockedItem.MinReceivingShelfLifeDays))
+                {
+                    throw new DomainException(
+                        $"Item '{lockedItem.Sku}' requires at least {lockedItem.MinReceivingShelfLifeDays} days remaining shelf life upon receipt.",
+                        "RECEIVING_SHELF_LIFE_INSUFFICIENT");
+                }
+            }
 
             // Re-validate active facility under lock
             await WarehouseMaster.WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(
@@ -378,8 +415,15 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
                             .FirstOrDefaultAsync(l =>
                                 l.ClientId == clientId &&
                                 l.ItemId == line.ItemId &&
-                                l.LotNumber == normalizedLot,
+                                l.NormalizedLotNumber == normalizedLot,
                                 cancellationToken);
+
+                        if (lot != null && lot.QaStatus == LotQaStatus.Rejected)
+                        {
+                            throw new DomainException(
+                                $"Lot '{lot.LotNumber}' is Rejected and cannot post inventory.",
+                                "LOT_REJECTED_CANNOT_POST");
+                        }
 
                         if (lot == null)
                         {
@@ -441,7 +485,18 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
 
                 if (line.Condition == ReceiptConditionStatus.Sound)
                 {
-                    stock.QtyAvailable += line.QuantityReceived;
+                    if (lot != null && lot.QaStatus == LotQaStatus.Hold)
+                    {
+                        stock.QtyOnHold += line.QuantityReceived;
+                    }
+                    else if (lot != null && (lot.QaStatus == LotQaStatus.Quarantine || lot.IsExpired))
+                    {
+                        stock.QtyQuarantined += line.QuantityReceived;
+                    }
+                    else
+                    {
+                        stock.QtyAvailable += line.QuantityReceived;
+                    }
                 }
                 else if (line.Condition == ReceiptConditionStatus.Damaged)
                 {

@@ -93,9 +93,10 @@ public class CreatePurchaseOrderCommandHandler : IRequestHandler<CreatePurchaseO
             throw new ValidationException(nameof(request.ClientId), "A valid ClientId is required to create a purchase order.");
         }
 
-        // 1-2. Execute under shared CLIENT_LIFECYCLE -> FACILITY_LIFECYCLE -> CLIENT_FACILITY_ACCESS locks
-        // and enforce active Client, active Facility, active ClientFacilityAccess, and active Supplier for all callers.
-        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], async () =>
+        // 1-2. Execute under shared CLIENT_LIFECYCLE -> FACILITY_LIFECYCLE -> CLIENT_FACILITY_ACCESS -> ITEM_LIFECYCLE locks
+        // and enforce active Client, active Facility, active ClientFacilityAccess, active Supplier, and active Items.
+        var lockItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(targetClientId, [request.FacilityId], lockItemIds, async () =>
         {
             var (_, facility, _, supplier, _) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
                 _context,

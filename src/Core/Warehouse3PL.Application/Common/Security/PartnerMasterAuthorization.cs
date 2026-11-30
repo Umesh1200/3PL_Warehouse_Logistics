@@ -195,9 +195,8 @@ public sealed class PartnerMasterAuthorization
         string[]? allowedClientPermissions,
         CancellationToken cancellationToken)
     {
-        EnsureNoConflictingTenantHeader(requestedClientId);
-
         var caller = await VerifyAuthenticatedCallerAsync(cancellationToken);
+        EnsureNoConflictingTenantHeader(requestedClientId);
 
         if (caller.UserType == UserType.Client)
         {
@@ -299,6 +298,138 @@ public sealed class PartnerMasterAuthorization
         return (caller, effectiveClientId.Value);
     }
 
+    public sealed record AuthorizedRecordScope(
+        VerifiedCaller Caller,
+        Guid? ScopedClientId,
+        IQueryable<Guid>? AllowedClientIdsQuery);
+
+    public async Task<AuthorizedRecordScope> AuthorizeRecordAccessAsync(
+        Guid? requestedClientId,
+        bool allowClientSelf,
+        PartnerAccessMode accessMode,
+        string[]? allowedStaffPermissions,
+        string[]? allowedClientPermissions,
+        CancellationToken cancellationToken)
+    {
+        var caller = await VerifyAuthenticatedCallerAsync(cancellationToken);
+
+        if (caller.UserType == UserType.Client)
+        {
+            if (!allowClientSelf)
+            {
+                throw new ForbiddenException("Client accounts are not permitted to perform this operation.");
+            }
+
+            if (!caller.AssignedClientId.HasValue || caller.AssignedClientId.Value == Guid.Empty)
+            {
+                throw new ForbiddenException("Client user has no database-verified tenant assignment.");
+            }
+
+            if (_currentUser.TenantId.HasValue && _currentUser.TenantId.Value != caller.AssignedClientId.Value)
+            {
+                throw new ForbiddenException("Token tenant claim does not match database-verified client assignment.");
+            }
+
+            var headerTenantId = _currentUser.RequestedTenantId;
+            if (headerTenantId.HasValue && headerTenantId.Value != Guid.Empty && headerTenantId.Value != caller.AssignedClientId.Value)
+            {
+                throw new ForbiddenException("Cross-tenant X-Tenant-Id header is forbidden for Client accounts.");
+            }
+
+            if (requestedClientId.HasValue && requestedClientId.Value != Guid.Empty && requestedClientId.Value != caller.AssignedClientId.Value)
+            {
+                throw new ForbiddenException("Cross-client access is forbidden.");
+            }
+
+            if (allowedClientPermissions is { Length: > 0 })
+            {
+                bool hasClientPerm = allowedClientPermissions.Any(p =>
+                    caller.Permissions.Contains(p) && _currentUser.HasPermission(p));
+                if (!hasClientPerm)
+                {
+                    throw new ForbiddenException(
+                        $"Client user lacks required database-verified permission ({string.Join(" or ", allowedClientPermissions)}).");
+                }
+            }
+
+            return new AuthorizedRecordScope(caller, caller.AssignedClientId.Value, null);
+        }
+
+        // Staff path
+        if (!caller.IsSuperAdmin && allowedStaffPermissions is { Length: > 0 })
+        {
+            bool hasStaffPerm = allowedStaffPermissions.Any(p =>
+                caller.Permissions.Contains(p) && _currentUser.HasPermission(p));
+            if (!hasStaffPerm)
+            {
+                throw new ForbiddenException(
+                    $"Active Staff user lacks required database-verified permission ({string.Join(" or ", allowedStaffPermissions)}).");
+            }
+        }
+
+        if (!caller.IsSuperAdmin)
+        {
+            if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+            {
+                throw new ForbiddenException("Non-SuperAdmin Staff user has no assigned facility scope.");
+            }
+
+            EnsureNoConflictingFacilityHeader(caller.AssignedFacilityId);
+        }
+
+        EnsureNoConflictingTenantHeader(requestedClientId);
+
+        Guid? effectiveClientId = requestedClientId is { } rc && rc != Guid.Empty
+            ? rc
+            : (_currentUser.RequestedTenantId is { } ht && ht != Guid.Empty ? ht : _currentUser.TenantId);
+
+        if (effectiveClientId.HasValue)
+        {
+            if (!caller.IsSuperAdmin)
+            {
+                bool clientInStaffFacility = accessMode == PartnerAccessMode.Mutate
+                    ? await _db.ClientFacilityAccesses
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
+                                       a.FacilityId == caller.AssignedFacilityId!.Value &&
+                                       a.Status == FacilityAccessStatus.Active,
+                            cancellationToken)
+                    : await _db.ClientFacilityAccesses
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
+                                       a.FacilityId == caller.AssignedFacilityId!.Value,
+                            cancellationToken);
+
+                if (!clientInStaffFacility)
+                {
+                    throw new ForbiddenException(
+                        accessMode == PartnerAccessMode.Mutate
+                            ? $"Staff user is not authorized to mutate client '{effectiveClientId.Value}' without active facility access in facility '{caller.AssignedFacilityId!.Value}'."
+                            : $"Staff user is not authorized to access client '{effectiveClientId.Value}' outside their assigned facility.");
+                }
+            }
+
+            return new AuthorizedRecordScope(caller, effectiveClientId.Value, null);
+        }
+
+        if (caller.IsSuperAdmin)
+        {
+            return new AuthorizedRecordScope(caller, null, null);
+        }
+
+        var staffFacilityId = caller.AssignedFacilityId!.Value;
+        var allowedQuery = _db.ClientFacilityAccesses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(a => a.FacilityId == staffFacilityId &&
+                        (accessMode == PartnerAccessMode.Read || a.Status == FacilityAccessStatus.Active))
+            .Select(a => a.ClientId);
+
+        return new AuthorizedRecordScope(caller, null, allowedQuery);
+    }
+
     public async Task<string> ValidateRequiredCurrencyAsync(string currencyCode, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(currencyCode))
@@ -316,7 +447,7 @@ public sealed class PartnerMasterAuthorization
             throw new ValidationException("Currency", ex.Message);
         }
 
-        if (await _db.Currencies.AsNoTracking().AnyAsync(cancellationToken))
+        if (_db.IsRelationalDatabase || await _db.Currencies.AsNoTracking().AnyAsync(cancellationToken))
         {
             var isActive = await _db.Currencies
                 .AsNoTracking()

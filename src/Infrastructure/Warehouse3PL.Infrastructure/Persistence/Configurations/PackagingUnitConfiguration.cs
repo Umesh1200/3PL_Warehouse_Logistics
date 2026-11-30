@@ -82,6 +82,10 @@ public class PackagingUnitConfiguration : IEntityTypeConfiguration<PackagingUnit
             .HasColumnName("config_revision")
             .HasDefaultValue(1);
 
+        builder.Property(pu => pu.ClientId)
+            .HasColumnName("client_id")
+            .IsRequired();
+
         builder.Property(pu => pu.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(pu => pu.CreatedBy).HasColumnName("created_by");
         builder.Property(pu => pu.UpdatedAt).HasColumnName("updated_at");
@@ -93,14 +97,15 @@ public class PackagingUnitConfiguration : IEntityTypeConfiguration<PackagingUnit
         builder.HasIndex(pu => new { pu.ItemId, pu.UnitLevel })
             .IsUnique()
             .HasFilter("is_active = TRUE");
-        builder.HasIndex(pu => new { pu.ItemId, pu.NormalizedBarcode })
+        builder.HasIndex(pu => new { pu.ClientId, pu.NormalizedBarcode })
             .IsUnique()
-            .HasFilter("normalized_barcode IS NOT NULL AND is_active = TRUE");
+            .HasFilter("normalized_barcode IS NOT NULL");
 
-        // Relationship
+        // Composite tenant-safe FK to items(client_id, item_id)
         builder.HasOne(pu => pu.Item)
             .WithMany(i => i.PackagingUnits)
-            .HasForeignKey(pu => pu.ItemId)
+            .HasForeignKey(pu => new { pu.ClientId, pu.ItemId })
+            .HasPrincipalKey(i => new { i.ClientId, i.Id })
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.Ignore(pu => pu.UomDefinition);

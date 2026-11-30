@@ -155,7 +155,8 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
             ? new[] { request.FacilityId, request.DestinationFacilityId.Value }
             : new[] { request.FacilityId };
 
-        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, async () =>
+        var lockItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, lockItemIds, async () =>
         {
             // 1-3. Validate active Client, active Facility/DestinationFacility, active ClientFacilityAccess, and active Customer under shared locks
             var (_, sourceFacility, destFacility, _, customer) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(

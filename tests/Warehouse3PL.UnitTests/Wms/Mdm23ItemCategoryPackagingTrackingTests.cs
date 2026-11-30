@@ -453,21 +453,50 @@ public sealed class Mdm23ItemCategoryPackagingTrackingTests
         app.MapControllers();
         await app.StartAsync();
 
+        var facB = Guid.NewGuid();
+        var staffUserId = Guid.NewGuid();
+        var permLessClientId = Guid.NewGuid();
+        var clientBItemId = Guid.NewGuid();
+        var nonExistentItemId = Guid.NewGuid();
+
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            db.Facilities.Add(new Facility { Id = facA, FacilityCode = "FAC-H23", Name = "HTTP Hub", IsActive = true });
+            db.Facilities.AddRange(
+                new Facility { Id = facA, FacilityCode = "FAC-H23", Name = "HTTP Hub", IsActive = true },
+                new Facility { Id = facB, FacilityCode = "FAC-H23-B", Name = "HTTP Hub B", IsActive = true });
             db.Clients.AddRange(
                 new Client { Id = clientA, CompanyName = "HTTP A", AccountCode = "HTTP-A", NormalizedAccountCode = "HTTP-A", Status = ClientStatus.Active, Currency = "USD" },
                 new Client { Id = clientB, CompanyName = "HTTP B", AccountCode = "HTTP-B", NormalizedAccountCode = "HTTP-B", Status = ClientStatus.Active, Currency = "USD" });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientA, FacilityId = facA, Status = FacilityAccessStatus.Active });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientB, FacilityId = facA, Status = FacilityAccessStatus.Revoked });
+
             var role = new Role { RoleName = "ClientItemMgr" };
             role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Items.View });
             role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Items.Create });
-            db.Roles.Add(role);
+            role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Items.Edit });
+            var staffRole = new Role { RoleName = "StaffItemMgr" };
+            staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Items.View });
+            staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Permissions.Items.Edit });
+            db.Roles.AddRange(role, staffRole);
+
             var cu = new User { Id = clientAUserId, Email = "cu@m23.test", PasswordHash = "h", FirstName = "C", LastName = "U", UserType = UserType.Client, ClientId = clientA, Status = UserStatus.Active };
+            var permLess = new User { Id = permLessClientId, Email = "pl@m23.test", PasswordHash = "h", FirstName = "P", LastName = "L", UserType = UserType.Client, ClientId = clientA, Status = UserStatus.Active };
             var drv = new User { Id = driverId, Email = "dr@m23.test", PasswordHash = "h", FirstName = "D", LastName = "V", UserType = UserType.Driver, Status = UserStatus.Active };
-            db.Users.AddRange(cu, drv);
-            db.UserRoles.Add(new UserRole { User = cu, Role = role });
+            var staff = new User { Id = staffUserId, Email = "st@m23.test", PasswordHash = "h", FirstName = "S", LastName = "T", UserType = UserType.Staff, AssignedFacilityId = facA, Status = UserStatus.Active };
+            db.Users.AddRange(cu, permLess, drv, staff);
+            db.UserRoles.AddRange(
+                new UserRole { User = cu, Role = role },
+                new UserRole { User = staff, Role = staffRole });
+            db.Items.Add(new Item
+            {
+                Id = clientBItemId,
+                ClientId = clientB,
+                Sku = "HTTP-B-SKU",
+                NormalizedSku = "HTTP-B-SKU",
+                Description = "Foreign Item",
+                Status = ItemStatus.Active
+            });
             await db.SaveChangesAsync();
         }
 
@@ -506,6 +535,7 @@ public sealed class Mdm23ItemCategoryPackagingTrackingTests
         }
 
         // 5. ClientA creates own item -> 201 Created
+        Guid clientAItemId;
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/v1/items")
         {
             Content = JsonContent.Create(new { sku = "HTTP-SKU-1", description = "HTTP Item" })
@@ -514,7 +544,150 @@ public sealed class Mdm23ItemCategoryPackagingTrackingTests
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", IssueJwt(clientAUserId, UserType.Client, clientA, null, [], [Permissions.Items.Create]));
             using var r = await http.SendAsync(req);
             Assert.Equal(HttpStatusCode.Created, r.StatusCode);
+            var jsonOpts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            jsonOpts.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+            var created = await r.Content.ReadFromJsonAsync<ItemDto>(jsonOpts);
+            clientAItemId = created!.Id;
         }
+
+        // 6. R01: Staff with omitted ClientId + conflicting X-Facility-Id -> 400
+        using (var req = new HttpRequestMessage(HttpMethod.Get, "/api/v1/items"))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", IssueJwt(staffUserId, UserType.Staff, null, facA, [], [Permissions.Items.View]));
+            req.Headers.Add("X-Facility-Id", facB.ToString());
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        }
+
+        // 7. R01: Staff with omitted ClientId + X-Tenant-Id = ClientB (Revoked access) -> 403 on mutation
+        using (var req = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/items/{clientBItemId}/barcodes")
+        {
+            Content = JsonContent.Create(new { barcodeValue = "REVOKED-B1", symbology = "CODE_128" })
+        })
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", IssueJwt(staffUserId, UserType.Staff, null, facA, [], [Permissions.Items.Edit]));
+            req.Headers.Add("X-Tenant-Id", clientB.ToString());
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+
+        // 8. R01: Foreign existing vs nonexistent item IDs -> identical 404 (no existence oracle)
+        using (var req1 = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/items/{clientBItemId}"))
+        using (var req2 = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/items/{nonExistentItemId}"))
+        {
+            var jwt = IssueJwt(clientAUserId, UserType.Client, clientA, null, [], [Permissions.Items.View]);
+            req1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+            req2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+            using var r1 = await http.SendAsync(req1);
+            using var r2 = await http.SendAsync(req2);
+            Assert.Equal(HttpStatusCode.NotFound, r1.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, r2.StatusCode);
+        }
+
+        // 9. R01: Permissionless Client caller rejected with 403 even on nonexistent item ID
+        using (var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/items/{nonExistentItemId}"))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", IssueJwt(permLessClientId, UserType.Client, clientA, null, [], [Permissions.Items.View]));
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        }
+
+        // 10. R01: POST packaging-units with unexpected body Id -> 400 BadRequest
+        using (var req = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/items/{clientAItemId}/packaging-units")
+        {
+            Content = JsonContent.Create(new { id = Guid.NewGuid(), unitLevel = "Case", unitName = "Case", uomCode = "EA", conversionQty = 12 })
+        })
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", IssueJwt(clientAUserId, UserType.Client, clientA, null, [], [Permissions.Items.Edit]));
+            using var r = await http.SendAsync(req);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Mdm23_R03_R04_Packaging_Barcode_And_SerialBoundary_Enforced()
+    {
+        var (db, admin, _, clientA, _) = await CreateSeededContextAsync();
+        var auth = new PartnerMasterAuthorization(db, admin);
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+
+        // R04: Serialized item creation rejected while serial execution is deferred
+        var serialEx = await Assert.ThrowsAsync<DomainException>(() =>
+            new CreateItemCommandHandler(db, tenant, admin, auth).Handle(new CreateItemCommand
+            {
+                ClientId = clientA,
+                Sku = "SER-BLOCK-1",
+                Description = "Serialized",
+                IsSerialized = true
+            }, CancellationToken.None));
+        Assert.Equal("SERIAL_TRACKING_NOT_ENABLED", serialEx.Code);
+
+        var created = await new CreateItemCommandHandler(db, tenant, admin, auth).Handle(new CreateItemCommand
+        {
+            ClientId = clientA,
+            Sku = "PKG-INV-1",
+            Description = "Packaging Invariants",
+            BaseUomCode = "EA",
+            PrimaryBarcode = "BASE-BAR-1"
+        }, CancellationToken.None);
+
+        var baseUnit = created.PackagingUnits.Single(u => u.UnitLevel == PackagingUnitLevel.Each);
+
+        // R03: Cannot mutate base Each ConversionQty away from 1 or UomCode away from BaseUomCode
+        var baseConvEx = await Assert.ThrowsAsync<DomainException>(() =>
+            new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+            {
+                Id = baseUnit.Id,
+                ItemId = created.Id,
+                ClientId = clientA,
+                UnitLevel = PackagingUnitLevel.Each,
+                UnitName = "Each",
+                UomCode = "EA",
+                ConversionQty = 12m,
+                WeightKg = 1m
+            }, CancellationToken.None));
+        Assert.Equal("PACKAGING_BASE_CONVERSION_INVALID", baseConvEx.Code);
+
+        // R03: Cannot reuse ItemBarcode on PackagingUnit (cross-table collision)
+        var crossTblEx = await Assert.ThrowsAsync<DomainException>(() =>
+            new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+            {
+                ItemId = created.Id,
+                ClientId = clientA,
+                UnitLevel = PackagingUnitLevel.Case,
+                UnitName = "Case",
+                UomCode = "CS",
+                ConversionQty = 24m,
+                Barcode = "base-bar-1"
+            }, CancellationToken.None));
+        Assert.Equal("ITEM_BARCODE_ALREADY_EXISTS", crossTblEx.Code);
+
+        // R03: Ambiguous UOM conversion rejected when multiple active packaging units share UOM
+        await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+        {
+            ItemId = created.Id,
+            ClientId = clientA,
+            UnitLevel = PackagingUnitLevel.InnerPack,
+            UnitName = "Inner",
+            UomCode = "CS",
+            ConversionQty = 6m,
+            Barcode = "CS-INNER"
+        }, CancellationToken.None);
+        await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+        {
+            ItemId = created.Id,
+            ClientId = clientA,
+            UnitLevel = PackagingUnitLevel.Case,
+            UnitName = "Case",
+            UomCode = "CS",
+            ConversionQty = 24m,
+            Barcode = "CS-OUTER"
+        }, CancellationToken.None);
+
+        var ambigEx = await Assert.ThrowsAsync<DomainException>(() =>
+            new ConvertPackagingQuantityQueryHandler(db, auth).Handle(
+                new ConvertPackagingQuantityQuery(created.Id, null, "CS", 2m, clientA), CancellationToken.None));
+        Assert.Equal("PACKAGING_UOM_AMBIGUOUS", ambigEx.Code);
     }
 
     private static string IssueJwt(Guid userId, UserType userType, Guid? tenantId, Guid? facilityId, IEnumerable<string> roles, IEnumerable<string> permissions)

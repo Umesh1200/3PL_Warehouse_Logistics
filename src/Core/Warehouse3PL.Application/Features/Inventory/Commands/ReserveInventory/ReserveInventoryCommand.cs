@@ -67,6 +67,21 @@ public class ReserveInventoryCommandHandler : IRequestHandler<ReserveInventoryCo
                 throw new DomainException($"Item '{request.ItemId}' is inactive or deleted and cannot be reserved.", "ITEM_INACTIVE");
             }
 
+            var stockId = await _context.StockOnHand
+                .AsNoTracking()
+                .Where(s =>
+                    s.ClientId == request.ClientId &&
+                    s.FacilityId == request.FacilityId &&
+                    s.ItemId == request.ItemId &&
+                    s.LocationId == request.LocationId &&
+                    s.LotId == request.LotId)
+                .Select(s => (Guid?)s.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            await using var stockLock = stockId.HasValue
+                ? await _context.AcquireStockAllocationLocksAsync([stockId.Value], cancellationToken)
+                : null;
+
             var stock = await _context.StockOnHand
                 .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s =>
@@ -76,11 +91,10 @@ public class ReserveInventoryCommandHandler : IRequestHandler<ReserveInventoryCo
                     s.LocationId == request.LocationId &&
                     s.LotId == request.LotId, cancellationToken);
 
-            if (stock == null || stock.QtyAvailable < request.Quantity)
+            if (stock == null)
             {
-                var available = stock?.QtyAvailable ?? 0m;
                 throw new ValidationException(nameof(request.Quantity),
-                    $"Cannot reserve inventory. Available: {available}, Requested: {request.Quantity}.");
+                    $"Cannot reserve inventory. Available: 0, Requested: {request.Quantity}.");
             }
 
             if (stock.Lot != null)
@@ -93,6 +107,12 @@ public class ReserveInventoryCommandHandler : IRequestHandler<ReserveInventoryCo
                 {
                     throw new DomainException($"Lot '{stock.Lot.LotNumber}' is expired and cannot be reserved.", "LOT_EXPIRED");
                 }
+            }
+
+            if (stock.QtyAvailable < request.Quantity)
+            {
+                throw new ValidationException(nameof(request.Quantity),
+                    $"Cannot reserve inventory. Available: {stock.QtyAvailable}, Requested: {request.Quantity}.");
             }
 
             // State transition

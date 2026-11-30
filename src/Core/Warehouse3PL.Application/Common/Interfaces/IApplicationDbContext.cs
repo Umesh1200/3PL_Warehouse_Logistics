@@ -282,6 +282,15 @@ public interface IApplicationDbContext
         IReadOnlyCollection<Guid> facilityIds,
         Func<Task<TResult>> action,
         CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithOperationalCommitmentLockAsync<TResult>(
+        Guid clientId,
+        IReadOnlyCollection<Guid> facilityIds,
+        IReadOnlyCollection<Guid> itemIds,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
+    Task AcquireSharedItemLifecycleLocksAsync(
+        IReadOnlyCollection<Guid> itemIds,
+        CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(
         Guid clientId,
         Guid itemId,

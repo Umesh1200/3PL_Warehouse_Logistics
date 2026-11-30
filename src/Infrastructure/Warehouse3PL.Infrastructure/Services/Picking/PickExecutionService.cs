@@ -101,6 +101,12 @@ public class PickExecutionService : IPickExecutionService
 
             ValidateReleasedWaveForExecution(task);
 
+            await _context.AcquireSharedItemLifecycleLocksAsync([task.ItemId], cancellationToken);
+            if (task.Lot != null && _context is Microsoft.EntityFrameworkCore.DbContext dbCtx)
+            {
+                await dbCtx.Entry(task.Lot).ReloadAsync(cancellationToken);
+            }
+
             return await ExecuteConfirmPickCoreAsync(
                 task,
                 request,

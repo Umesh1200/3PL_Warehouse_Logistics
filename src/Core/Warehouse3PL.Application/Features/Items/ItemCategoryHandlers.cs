@@ -62,7 +62,7 @@ public class GetItemCategoriesQueryHandler : IRequestHandler<GetItemCategoriesQu
     public async Task<List<ItemCategoryDto>> Handle(GetItemCategoriesQuery request, CancellationToken cancellationToken)
     {
         var caller = await _auth.VerifyAuthenticatedCallerAsync(cancellationToken);
-        if (caller.UserType == UserType.Driver || !caller.Permissions.Contains(Permissions.Items.View))
+        if (caller.UserType == UserType.Driver || (!caller.IsSuperAdmin && !caller.Permissions.Contains(Permissions.Items.View)))
         {
             throw new ForbiddenException("Caller is not authorized to view item categories.");
         }
@@ -97,7 +97,7 @@ public class GetItemCategoryByIdQueryHandler : IRequestHandler<GetItemCategoryBy
     public async Task<ItemCategoryDto> Handle(GetItemCategoryByIdQuery request, CancellationToken cancellationToken)
     {
         var caller = await _auth.VerifyAuthenticatedCallerAsync(cancellationToken);
-        if (caller.UserType == UserType.Driver || !caller.Permissions.Contains(Permissions.Items.View))
+        if (caller.UserType == UserType.Driver || (!caller.IsSuperAdmin && !caller.Permissions.Contains(Permissions.Items.View)))
         {
             throw new ForbiddenException("Caller is not authorized to view item categories.");
         }
@@ -143,6 +143,12 @@ public class CreateItemCategoryCommandHandler : IRequestHandler<CreateItemCatego
 
         return await _context.ExecuteWithGlobalHierarchyLockAsync(async () =>
         {
+            var recheck = await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Items.Edit, Permissions.Items.Create);
+            if (!recheck.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Platform-managed ItemCategory mutations require SuperAdmin authority.");
+            }
+
             var normCode = ItemCategory.NormalizeCode(request.CategoryCode);
             var normName = ItemCategory.NormalizeCode(request.CategoryName);
 
@@ -226,6 +232,12 @@ public class UpdateItemCategoryCommandHandler : IRequestHandler<UpdateItemCatego
 
         return await _context.ExecuteWithGlobalHierarchyLockAsync(async () =>
         {
+            var recheck = await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Items.Edit);
+            if (!recheck.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Platform-managed ItemCategory mutations require SuperAdmin authority.");
+            }
+
             var cat = await _context.ItemCategories
                 .FirstOrDefaultAsync(c => c.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ItemCategory), request.Id);
@@ -328,6 +340,12 @@ public class SetItemCategoryStatusCommandHandler : IRequestHandler<SetItemCatego
 
         return await _context.ExecuteWithGlobalHierarchyLockAsync(async () =>
         {
+            var recheck = await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Items.Edit);
+            if (!recheck.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Platform-managed ItemCategory mutations require SuperAdmin authority.");
+            }
+
             var cat = await _context.ItemCategories
                 .FirstOrDefaultAsync(c => c.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ItemCategory), request.Id);
@@ -369,6 +387,12 @@ public class DeleteItemCategoryCommandHandler : IRequestHandler<DeleteItemCatego
 
         return await _context.ExecuteWithGlobalHierarchyLockAsync(async () =>
         {
+            var recheck = await _auth.RequireStaffPermissionAsync(cancellationToken, Permissions.Items.Edit);
+            if (!recheck.IsSuperAdmin)
+            {
+                throw new ForbiddenException("Platform-managed ItemCategory mutations require SuperAdmin authority.");
+            }
+
             var cat = await _context.ItemCategories
                 .FirstOrDefaultAsync(c => c.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ItemCategory), request.Id);
@@ -395,26 +419,27 @@ public class AssignItemCategoryCommandHandler : IRequestHandler<AssignItemCatego
 
     public async Task<Unit> Handle(AssignItemCategoryCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
 
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
-
-        return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
+        return await _context.ExecuteWithGlobalHierarchyLockAsync(() =>
+            _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
             var cat = await _context.ItemCategories
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.Id == request.CategoryId, cancellationToken)
@@ -439,7 +464,7 @@ public class AssignItemCategoryCommandHandler : IRequestHandler<AssignItemCatego
             }
 
             return Unit.Value;
-        }, cancellationToken);
+        }, cancellationToken), cancellationToken);
     }
 }
 
@@ -456,26 +481,27 @@ public class RemoveItemCategoryCommandHandler : IRequestHandler<RemoveItemCatego
 
     public async Task<Unit> Handle(RemoveItemCategoryCommand request, CancellationToken cancellationToken)
     {
-        var itemClientId = await _context.Items
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
-            .Select(i => (Guid?)i.ClientId)
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
+        var itemClientId = await ItemMasterDependencyGuard.ResolveAuthorizedItemClientIdAsync(
+            _context,
+            _auth,
+            request.ItemId,
+            request.ClientId,
+            PartnerAccessMode.Mutate,
+            [Permissions.Items.Edit],
+            [Permissions.Items.Edit],
+            cancellationToken);
 
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, itemClientId, "Requested ClientId does not match Item ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            itemClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Items.Edit],
-            allowedClientPermissions: [Permissions.Items.Edit],
-            accessMode: PartnerAccessMode.Mutate);
-
-        return await _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
+        return await _context.ExecuteWithGlobalHierarchyLockAsync(() =>
+            _context.ExecuteWithItemLifecycleLockAsync(itemClientId, request.ItemId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                itemClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Edit],
+                allowedClientPermissions: [Permissions.Items.Edit],
+                accessMode: PartnerAccessMode.Mutate);
+
             var mapping = await _context.ItemCategoryMappings
                 .FirstOrDefaultAsync(m => m.ItemId == request.ItemId && m.CategoryId == request.CategoryId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ItemCategoryMapping), request.CategoryId);
@@ -483,6 +509,6 @@ public class RemoveItemCategoryCommandHandler : IRequestHandler<RemoveItemCatego
             _context.ItemCategoryMappings.Remove(mapping);
             await _context.SaveChangesAsync(cancellationToken);
             return Unit.Value;
-        }, cancellationToken);
+        }, cancellationToken), cancellationToken);
     }
 }

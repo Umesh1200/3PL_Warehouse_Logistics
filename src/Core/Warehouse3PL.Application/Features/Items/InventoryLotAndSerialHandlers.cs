@@ -68,57 +68,23 @@ public class GetInventoryLotsQueryHandler : IRequestHandler<GetInventoryLotsQuer
 
     public async Task<PagedResult<InventoryLotDto>> Handle(GetInventoryLotsQuery request, CancellationToken cancellationToken)
     {
-        var caller = await _auth.VerifyAuthenticatedCallerAsync(cancellationToken);
-        if (caller.UserType == UserType.Driver)
-        {
-            throw new ForbiddenException("Driver accounts cannot access Inventory Lot records.");
-        }
+        var scope = await _auth.AuthorizeRecordAccessAsync(
+            request.ClientId,
+            allowClientSelf: true,
+            PartnerAccessMode.Read,
+            [Permissions.Inventory.View, Permissions.Inbound.QualityInspect, Permissions.Items.View],
+            [Permissions.Inventory.View, Permissions.Items.View],
+            cancellationToken);
 
         var query = _context.InventoryLots.IgnoreQueryFilters().AsNoTracking();
 
-        if (caller.UserType == UserType.Client)
+        if (scope.ScopedClientId.HasValue)
         {
-            var (_, authorizedClientId) = await _auth.ResolveAuthorizedClientScopeAsync(
-                request.ClientId,
-                allowClientSelf: true,
-                cancellationToken,
-                allowedStaffPermissions: [Permissions.Inventory.View, Permissions.Inbound.QualityInspect, Permissions.Items.View],
-                allowedClientPermissions: [Permissions.Inventory.View, Permissions.Items.View],
-                accessMode: PartnerAccessMode.Read);
-            query = query.Where(l => l.ClientId == authorizedClientId);
+            query = query.Where(l => l.ClientId == scope.ScopedClientId.Value);
         }
-        else
+        else if (scope.AllowedClientIdsQuery is not null)
         {
-            if (!caller.Permissions.Contains(Permissions.Inventory.View) &&
-                !caller.Permissions.Contains(Permissions.Inbound.QualityInspect) &&
-                !caller.Permissions.Contains(Permissions.Items.View))
-            {
-                throw new ForbiddenException("Missing required lot view permission.");
-            }
-
-            if (request.ClientId.HasValue)
-            {
-                var (_, cid) = await _auth.ResolveAuthorizedClientScopeAsync(
-                    request.ClientId.Value,
-                    allowClientSelf: false,
-                    cancellationToken,
-                    allowedStaffPermissions: [Permissions.Inventory.View, Permissions.Inbound.QualityInspect, Permissions.Items.View],
-                    accessMode: PartnerAccessMode.Read);
-                query = query.Where(l => l.ClientId == cid);
-            }
-            else if (!caller.IsSuperAdmin)
-            {
-                if (!caller.AssignedFacilityId.HasValue)
-                {
-                    throw new ForbiddenException("Staff user without an assigned facility cannot list multi-tenant lots.");
-                }
-                var facId = caller.AssignedFacilityId.Value;
-                var accessibleClients = _context.ClientFacilityAccesses
-                    .IgnoreQueryFilters().AsNoTracking()
-                    .Where(a => a.FacilityId == facId)
-                    .Select(a => a.ClientId);
-                query = query.Where(l => accessibleClients.Contains(l.ClientId));
-            }
+            query = query.Where(l => scope.AllowedClientIdsQuery.Contains(l.ClientId));
         }
 
         if (request.ItemId.HasValue) query = query.Where(l => l.ItemId == request.ItemId.Value);
@@ -160,21 +126,22 @@ public class GetInventoryLotByIdQueryHandler : IRequestHandler<GetInventoryLotBy
 
     public async Task<InventoryLotDto> Handle(GetInventoryLotByIdQuery request, CancellationToken cancellationToken)
     {
+        var lotClientId = await ItemMasterDependencyGuard.ResolveAuthorizedLotClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            allowClientSelf: true,
+            PartnerAccessMode.Read,
+            [Permissions.Inventory.View, Permissions.Inbound.QualityInspect, Permissions.Items.View],
+            [Permissions.Inventory.View, Permissions.Items.View],
+            cancellationToken);
+
         var lot = await _context.InventoryLots
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .FirstOrDefaultAsync(l => l.Id == request.Id, cancellationToken)
+            .FirstOrDefaultAsync(l => l.Id == request.Id && l.ClientId == lotClientId, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(InventoryLot), request.Id);
-
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, lot.ClientId, "Requested ClientId does not match Lot ClientId.");
-
-        await _auth.ResolveAuthorizedClientScopeAsync(
-            lot.ClientId,
-            allowClientSelf: true,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Inventory.View, Permissions.Inbound.QualityInspect, Permissions.Items.View],
-            allowedClientPermissions: [Permissions.Inventory.View, Permissions.Items.View],
-            accessMode: PartnerAccessMode.Read);
 
         return new InventoryLotDto(
             lot.Id, lot.ClientId, lot.ItemId, lot.LotNumber, lot.ManufactureDate, lot.ExpirationDate,
@@ -195,38 +162,169 @@ public class SetInventoryLotQaStatusCommandHandler : IRequestHandler<SetInventor
 
     public async Task<InventoryLotDto> Handle(SetInventoryLotQaStatusCommand request, CancellationToken cancellationToken)
     {
+        var lotClientId = await ItemMasterDependencyGuard.ResolveAuthorizedLotClientIdAsync(
+            _context,
+            _auth,
+            request.Id,
+            request.ClientId,
+            allowClientSelf: false,
+            PartnerAccessMode.Mutate,
+            [Permissions.Inbound.QualityInspect, Permissions.Inventory.Adjust],
+            [],
+            cancellationToken);
+
         if (!Enum.IsDefined(typeof(LotQaStatus), request.QaStatus))
         {
             throw new ValidationException(nameof(request.QaStatus), $"Unsupported LotQaStatus '{request.QaStatus}'.");
         }
 
-        var lotMeta = await _context.InventoryLots
+        var lotItemId = await _context.InventoryLots
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(l => l.Id == request.Id)
-            .Select(l => new { l.ClientId, l.ItemId })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(InventoryLot), request.Id);
+            .Where(l => l.Id == request.Id && l.ClientId == lotClientId)
+            .Select(l => l.ItemId)
+            .FirstOrDefaultAsync(cancellationToken);
 
-        PartnerMasterAuthorization.EnsureNoConflictingIdentifiers("CLIENT_ID_CONFLICT", request.ClientId, lotMeta.ClientId, "Requested ClientId does not match Lot ClientId.");
-
-        var (caller, _) = await _auth.ResolveAuthorizedClientScopeAsync(
-            lotMeta.ClientId,
-            allowClientSelf: false,
-            cancellationToken,
-            allowedStaffPermissions: [Permissions.Inbound.QualityInspect, Permissions.Inventory.Adjust],
-            accessMode: PartnerAccessMode.Mutate);
-
-        return await _context.ExecuteWithItemLifecycleLockAsync(lotMeta.ClientId, lotMeta.ItemId, async () =>
+        return await _context.ExecuteWithItemLifecycleLockAsync(lotClientId, lotItemId, async () =>
         {
+            var (caller, _) = await _auth.ResolveAuthorizedClientScopeAsync(
+                lotClientId,
+                allowClientSelf: false,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Inbound.QualityInspect, Permissions.Inventory.Adjust],
+                accessMode: PartnerAccessMode.Mutate);
+
             var lot = await _context.InventoryLots
                 .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(l => l.Id == request.Id && l.ClientId == lotMeta.ClientId, cancellationToken)
+                .FirstOrDefaultAsync(l => l.Id == request.Id && l.ClientId == lotClientId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(InventoryLot), request.Id);
 
             if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != lot.ConfigRevision)
             {
                 throw new ConcurrencyException("LOT_CONCURRENCY_CONFLICT", $"Lot '{lot.LotNumber}' was modified concurrently.");
+            }
+
+            if (request.QaStatus == LotQaStatus.Released && lot.IsExpired)
+            {
+                throw new DomainException($"Expired lot '{lot.LotNumber}' cannot be released.", "LOT_EXPIRED_CANNOT_RELEASE");
+            }
+
+            if (request.QaStatus != LotQaStatus.Released)
+            {
+                // Release any active unpicked allocations for this lot before moving physical stock to Hold/Quarantine
+                var activeAllocs = await _context.InventoryAllocations
+                    .Where(a => a.ClientId == lotClientId &&
+                                a.LotId == lot.Id &&
+                                !a.IsDeleted &&
+                                a.Status != AllocationStatus.Picked &&
+                                a.Status != AllocationStatus.Released &&
+                                a.Status != AllocationStatus.Cancelled)
+                    .ToListAsync(cancellationToken);
+
+                if (activeAllocs.Count > 0)
+                {
+                    var allocIds = activeAllocs.Select(a => a.Id).ToList();
+                    var pendingPicks = await _context.PickTasks
+                        .Where(p => allocIds.Contains(p.InventoryAllocationId) &&
+                                    p.Status != PickTaskStatus.Completed &&
+                                    p.Status != PickTaskStatus.ShortPicked &&
+                                    p.Status != PickTaskStatus.Cancelled)
+                        .ToListAsync(cancellationToken);
+
+                    foreach (var p in pendingPicks)
+                    {
+                        p.Status = PickTaskStatus.Cancelled;
+                    }
+
+                    var allocStockIds = activeAllocs.Select(a => a.StockOnHandId).Distinct().ToList();
+                    var allocStocks = await _context.StockOnHand
+                        .Where(s => allocStockIds.Contains(s.Id))
+                        .ToDictionaryAsync(s => s.Id, cancellationToken);
+
+                    foreach (var alloc in activeAllocs)
+                    {
+                        if (allocStocks.TryGetValue(alloc.StockOnHandId, out var allocStock))
+                        {
+                            var releaseQty = Math.Min(alloc.QuantityAllocated, allocStock.QtyAllocated);
+                            allocStock.QtyAllocated -= releaseQty;
+                            allocStock.QtyAvailable += releaseQty;
+                            allocStock.Version++;
+                        }
+                        alloc.Status = AllocationStatus.Released;
+                        alloc.IsDeleted = true;
+                    }
+                }
+
+                var lotStocks = await _context.StockOnHand
+                    .Where(s => s.ClientId == lotClientId && s.LotId == lot.Id)
+                    .ToListAsync(cancellationToken);
+
+                foreach (var stock in lotStocks)
+                {
+                    decimal moved = 0m;
+                    if (request.QaStatus == LotQaStatus.Hold && stock.QtyAvailable > 0)
+                    {
+                        moved = stock.QtyAvailable;
+                        stock.QtyAvailable = 0m;
+                        stock.QtyOnHold += moved;
+                    }
+                    else if (request.QaStatus is LotQaStatus.Quarantine or LotQaStatus.Rejected &&
+                             (stock.QtyAvailable > 0 || stock.QtyOnHold > 0))
+                    {
+                        moved = stock.QtyAvailable + stock.QtyOnHold;
+                        stock.QtyAvailable = 0m;
+                        stock.QtyOnHold = 0m;
+                        stock.QtyQuarantined += moved;
+                    }
+
+                    if (moved > 0)
+                    {
+                        stock.Version++;
+                        _context.InventoryTransactions.Add(new InventoryTransaction
+                        {
+                            ClientId = lotClientId,
+                            FacilityId = stock.FacilityId,
+                            ItemId = stock.ItemId,
+                            LotId = lot.Id,
+                            FromLocationId = stock.LocationId,
+                            ToLocationId = stock.LocationId,
+                            TxType = InventoryTxType.StatusChange,
+                            Quantity = moved,
+                            ReferenceType = "LotQaStatus",
+                            ReferenceId = lot.Id,
+                            Notes = $"Lot QA transition to {request.QaStatus}"
+                        });
+                    }
+                }
+            }
+            else
+            {
+                var lotStocks = await _context.StockOnHand
+                    .Where(s => s.ClientId == lotClientId && s.LotId == lot.Id && (s.QtyOnHold > 0 || s.QtyQuarantined > 0))
+                    .ToListAsync(cancellationToken);
+
+                foreach (var stock in lotStocks)
+                {
+                    var releasedQty = stock.QtyOnHold + stock.QtyQuarantined;
+                    stock.QtyOnHold = 0m;
+                    stock.QtyQuarantined = 0m;
+                    stock.QtyAvailable += releasedQty;
+                    stock.Version++;
+                    _context.InventoryTransactions.Add(new InventoryTransaction
+                    {
+                        ClientId = lotClientId,
+                        FacilityId = stock.FacilityId,
+                        ItemId = stock.ItemId,
+                        LotId = lot.Id,
+                        FromLocationId = stock.LocationId,
+                        ToLocationId = stock.LocationId,
+                        TxType = InventoryTxType.StatusChange,
+                        Quantity = releasedQty,
+                        ReferenceType = "LotQaStatus",
+                        ReferenceId = lot.Id,
+                        Notes = "Lot QA Released"
+                    });
+                }
             }
 
             lot.QaStatus = request.QaStatus;
@@ -257,55 +355,23 @@ public class GetInventorySerialsQueryHandler : IRequestHandler<GetInventorySeria
 
     public async Task<PagedResult<InventorySerialDto>> Handle(GetInventorySerialsQuery request, CancellationToken cancellationToken)
     {
-        var caller = await _auth.VerifyAuthenticatedCallerAsync(cancellationToken);
-        if (caller.UserType == UserType.Driver)
-        {
-            throw new ForbiddenException("Driver accounts cannot access Inventory Serial records.");
-        }
+        var scope = await _auth.AuthorizeRecordAccessAsync(
+            request.ClientId,
+            allowClientSelf: true,
+            PartnerAccessMode.Read,
+            [Permissions.Inventory.View, Permissions.Items.View],
+            [Permissions.Inventory.View, Permissions.Items.View],
+            cancellationToken);
 
         var query = _context.InventorySerials.IgnoreQueryFilters().AsNoTracking();
 
-        if (caller.UserType == UserType.Client)
+        if (scope.ScopedClientId.HasValue)
         {
-            var (_, authorizedClientId) = await _auth.ResolveAuthorizedClientScopeAsync(
-                request.ClientId,
-                allowClientSelf: true,
-                cancellationToken,
-                allowedStaffPermissions: [Permissions.Inventory.View, Permissions.Items.View],
-                allowedClientPermissions: [Permissions.Inventory.View, Permissions.Items.View],
-                accessMode: PartnerAccessMode.Read);
-            query = query.Where(s => s.ClientId == authorizedClientId);
+            query = query.Where(s => s.ClientId == scope.ScopedClientId.Value);
         }
-        else
+        else if (scope.AllowedClientIdsQuery is not null)
         {
-            if (!caller.Permissions.Contains(Permissions.Inventory.View) && !caller.Permissions.Contains(Permissions.Items.View))
-            {
-                throw new ForbiddenException("Missing required serial view permission.");
-            }
-
-            if (request.ClientId.HasValue)
-            {
-                var (_, cid) = await _auth.ResolveAuthorizedClientScopeAsync(
-                    request.ClientId.Value,
-                    allowClientSelf: false,
-                    cancellationToken,
-                    allowedStaffPermissions: [Permissions.Inventory.View, Permissions.Items.View],
-                    accessMode: PartnerAccessMode.Read);
-                query = query.Where(s => s.ClientId == cid);
-            }
-            else if (!caller.IsSuperAdmin)
-            {
-                if (!caller.AssignedFacilityId.HasValue)
-                {
-                    throw new ForbiddenException("Staff user without an assigned facility cannot list multi-tenant serials.");
-                }
-                var facId = caller.AssignedFacilityId.Value;
-                var accessibleClients = _context.ClientFacilityAccesses
-                    .IgnoreQueryFilters().AsNoTracking()
-                    .Where(a => a.FacilityId == facId)
-                    .Select(a => a.ClientId);
-                query = query.Where(s => accessibleClients.Contains(s.ClientId));
-            }
+            query = query.Where(s => scope.AllowedClientIdsQuery.Contains(s.ClientId));
         }
 
         if (request.ItemId.HasValue) query = query.Where(s => s.ItemId == request.ItemId.Value);

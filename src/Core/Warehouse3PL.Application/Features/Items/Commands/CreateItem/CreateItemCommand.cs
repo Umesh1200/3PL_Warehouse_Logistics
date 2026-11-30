@@ -103,6 +103,12 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
             allowedClientPermissions: [Permissions.Items.Create],
             accessMode: PartnerAccessMode.Mutate);
 
+        if (request.IsSerialized)
+        {
+            throw new DomainException(
+                "Mandatory serial-tracked item creation (IsSerialized = true) is not operationally enabled in MDM-2.3.",
+                "SERIAL_TRACKING_NOT_ENABLED");
+        }
         if (request.RequiresExpiryDate && !request.IsLotTracked)
         {
             throw new ValidationException(nameof(request.RequiresExpiryDate), "Items requiring expiry date tracking must also enable IsLotTracked.");
@@ -130,6 +136,14 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
 
         return await _context.ExecuteWithClientLifecycleLockAsync(targetClientId, async () =>
         {
+            await _auth.ResolveAuthorizedClientScopeAsync(
+                targetClientId,
+                allowClientSelf: true,
+                cancellationToken,
+                allowedStaffPermissions: [Permissions.Items.Create],
+                allowedClientPermissions: [Permissions.Items.Create],
+                accessMode: PartnerAccessMode.Mutate);
+
             var client = await _context.Clients
                 .IgnoreQueryFilters()
                 .AsNoTracking()
@@ -153,17 +167,15 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
                 throw new ValidationException(nameof(request.Sku), $"An item with SKU '{normalizedSku}' already exists for this client.");
             }
 
+            await ItemMasterDependencyGuard.EnsureSkuDoesNotCollideWithBarcodesAsync(
+                _context, targetClientId, null, normalizedSku, cancellationToken);
+
             var trimmedBarcode = string.IsNullOrWhiteSpace(request.PrimaryBarcode) ? null : request.PrimaryBarcode.Trim();
             if (trimmedBarcode != null)
             {
                 var normBarcode = ItemBarcode.NormalizeValue(trimmedBarcode);
-                var barcodeConflict = await _context.ItemBarcodes
-                    .AsNoTracking()
-                    .AnyAsync(b => b.ClientId == targetClientId && b.IsActive && b.NormalizedBarcodeValue == normBarcode, cancellationToken);
-                if (barcodeConflict)
-                {
-                    throw new ValidationException(nameof(request.PrimaryBarcode), $"Barcode '{trimmedBarcode}' is already assigned to an active item for this client.");
-                }
+                await ItemMasterDependencyGuard.EnsureBarcodeAvailableForItemAsync(
+                    _context, targetClientId, null, normBarcode, null, null, cancellationToken);
             }
 
             var item = new Item
@@ -215,6 +227,7 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
 
             item.PackagingUnits.Add(new PackagingUnit
             {
+                ClientId = targetClientId,
                 ItemId = item.Id,
                 UnitLevel = PackagingUnitLevel.Each,
                 UnitName = "Each",

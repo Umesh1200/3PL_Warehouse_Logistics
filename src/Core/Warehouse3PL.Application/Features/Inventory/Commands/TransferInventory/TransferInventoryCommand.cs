@@ -59,16 +59,35 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
-            // 1. Fetch Source Stock Balance
-            var sourceStock = await _context.StockOnHand
-                .Include(s => s.Item)
-                .Include(s => s.Lot)
-                .FirstOrDefaultAsync(s =>
+            await _context.AcquireSharedItemLifecycleLocksAsync([request.ItemId], cancellationToken);
+
+            // 1. Locate Source Stock Balance ID for locking
+            var sourceStockId = await _context.StockOnHand
+                .AsNoTracking()
+                .Where(s =>
                     s.ClientId == request.ClientId &&
                     s.FacilityId == request.FacilityId &&
                     s.ItemId == request.ItemId &&
                     s.LocationId == request.FromLocationId &&
-                    s.LotId == request.LotId, cancellationToken);
+                    s.LotId == request.LotId)
+                .Select(s => (Guid?)s.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (!sourceStockId.HasValue)
+            {
+                throw new ValidationException(nameof(request.Quantity),
+                    $"Insufficient available stock at source location. Requested: {request.Quantity}, Available: 0.");
+            }
+
+            // 2. Acquire canonical ITEM_LIFECYCLE(SH) -> FacilityLifecycle(SH) -> ZoneLifecycle(SH) -> LocationLifecycle(EX) -> StockOnHand locks
+            await using var moveLocks = await _context.AcquirePutawayExecutionLocksAsync(
+                sourceStockId.Value, request.ToLocationId, cancellationToken);
+
+            // Re-read authoritative source stock & lot under lock
+            var sourceStock = await _context.StockOnHand
+                .Include(s => s.Item)
+                .Include(s => s.Lot)
+                .FirstOrDefaultAsync(s => s.Id == sourceStockId.Value, cancellationToken);
 
             if (sourceStock == null || sourceStock.QtyAvailable < request.Quantity)
             {
@@ -77,16 +96,21 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
                     $"Insufficient available stock at source location. Requested: {request.Quantity}, Available: {available}.");
             }
 
-            if (sourceStock.Lot != null && sourceStock.Lot.QaStatus != LotQaStatus.Released)
+            if (sourceStock.Lot != null)
             {
-                throw new DomainException(
-                    $"Lot '{sourceStock.Lot.LotNumber}' is in QA status '{sourceStock.Lot.QaStatus}' and cannot be transferred as available stock.",
-                    "LOT_QA_NOT_RELEASED");
+                if (sourceStock.Lot.QaStatus != LotQaStatus.Released)
+                {
+                    throw new DomainException(
+                        $"Lot '{sourceStock.Lot.LotNumber}' is in QA status '{sourceStock.Lot.QaStatus}' and cannot be transferred as available stock.",
+                        "LOT_QA_NOT_RELEASED");
+                }
+                if (sourceStock.Lot.IsExpired)
+                {
+                    throw new DomainException(
+                        $"Lot '{sourceStock.Lot.LotNumber}' is expired and cannot be transferred as available stock.",
+                        "LOT_EXPIRED");
+                }
             }
-
-            // 2. Acquire canonical FacilityLifecycle(SH) -> ZoneLifecycle(SH) -> LocationLifecycle(EX) -> StockOnHand locks (MDM21-R04 & F03-A/C)
-            await using var moveLocks = await _context.AcquirePutawayExecutionLocksAsync(
-                sourceStock.Id, request.ToLocationId, cancellationToken);
 
             await WarehouseMaster.WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(
                 _context, request.FacilityId, cancellationToken);

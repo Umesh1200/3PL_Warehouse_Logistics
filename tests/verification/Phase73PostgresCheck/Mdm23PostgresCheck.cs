@@ -1,19 +1,26 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Features.Clients.Commands.CreateClient;
 using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Application.Features.Inbound.PurchaseOrders.Commands.CreatePurchaseOrder;
+using Warehouse3PL.Application.Features.Inbound.Receiving.Commands.CompleteReceivingSession;
+using Warehouse3PL.Application.Features.Inbound.Receiving.Commands.ScanReceiptLine;
 using Warehouse3PL.Application.Features.Inventory.Commands.ReserveInventory;
 using Warehouse3PL.Application.Features.Items;
 using Warehouse3PL.Application.Features.Items.Commands.CreateItem;
+using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.CreateOutboundOrder;
+using Warehouse3PL.Application.Features.Outbound.OrderManagement.Commands.ImportOutboundOrdersBulk;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
@@ -21,16 +28,17 @@ using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.Infrastructure.Persistence.Interceptors;
 using Warehouse3PL.Infrastructure.Services;
+using Warehouse3PL.Infrastructure.Services.Allocation;
 using Warehouse3PL.Infrastructure.Services.Reference;
 
 internal static class Mdm23PostgresCheck
 {
     private const string PreMdm23Migration = "20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints";
-    private const string Mdm23Migration = "20261129093458_MDM2_3_ItemCategoryPackagingAndTracking";
+    private const string Mdm23Migration = "20261130032932_MDM2_3_R01_R04_IntegrityAndSerialization";
 
     public static async Task RunAsync(string baseConnectionString)
     {
-        Console.WriteLine("\n[MDM-2.3] Running Live PostgreSQL 16 Item, Category, Packaging & Tracking Verification (PG-54 to PG-63)...");
+        Console.WriteLine("\n[MDM-2.3] Running Live PostgreSQL 16 Item, Category, Packaging & Tracking Verification (PG-54 to PG-75)...");
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString);
         var dbName = $"nexus_mdm23_pg_{Guid.NewGuid():N}"[..26];
@@ -349,6 +357,306 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                     throw new Exception($"PG-61 failed: hasItemEpoch={hasItemEpoch}, hasGlobalOutbox={hasGlobalOutbox}.");
             }
             Console.WriteLine("  [PASS] PG-61: MDM-1.5 ConfigurationScopeEpoch & outbox invalidation verified for Catalog entities.");
+
+            // PG-64: Item deactivation vs PO creation (both deterministic orderings)
+            Guid ordItem1, ordItem2;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var h = new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser));
+                ordItem1 = (await h.Handle(new CreateItemCommand { ClientId = clientId, Sku = "ORD-PO-A", Description = "Ord A" }, default)).Id;
+                ordItem2 = (await h.Handle(new CreateItemCommand { ClientId = clientId, Sku = "ORD-PO-B", Description = "Ord B" }, default)).Id;
+            }
+            // Ordering 1: PO first -> Item deactivation blocked
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                await new CreatePurchaseOrderCommandHandler(db, adminUser).Handle(new CreatePurchaseOrderCommand
+                {
+                    ClientId = clientId, FacilityId = facId, PoNumber = "PO-ORD-64A",
+                    Lines = [new CreatePoLineItemDto { LineNumber = 1, ItemId = ordItem1, ExpectedQty = 2m, UnitPrice = 1m }]
+                }, default);
+                bool blocked = false;
+                try { await new SetItemStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser)).Handle(new SetItemStatusCommand(ordItem1, ItemStatus.Inactive, clientId), default); }
+                catch (DomainException ex) when (ex.Code == "ITEM_HAS_ACTIVE_DEPENDENCIES") { blocked = true; }
+                if (!blocked) throw new Exception("PG-64 failed: Item deactivation allowed with open PO.");
+            }
+            // Ordering 2: Item deactivation first -> PO blocked
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                await new SetItemStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser)).Handle(new SetItemStatusCommand(ordItem2, ItemStatus.Inactive, clientId), default);
+                bool blocked = false;
+                try
+                {
+                    await new CreatePurchaseOrderCommandHandler(db, adminUser).Handle(new CreatePurchaseOrderCommand
+                    {
+                        ClientId = clientId, FacilityId = facId, PoNumber = "PO-ORD-64B",
+                        Lines = [new CreatePoLineItemDto { LineNumber = 1, ItemId = ordItem2, ExpectedQty = 2m, UnitPrice = 1m }]
+                    }, default);
+                }
+                catch (DomainException ex) when (ex.Code == "ITEM_INACTIVE") { blocked = true; }
+                if (!blocked) throw new Exception("PG-64 failed: PO allowed on inactive item.");
+            }
+            Console.WriteLine("  [PASS] PG-64: Item deactivation vs PO creation verified in both orderings.");
+
+            // PG-65: Blind receiving open ReceiptLine blocks item deactivation & tracking mutation
+            Guid blindItemId, blindSessionId, stagingLocId;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                blindItemId = (await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "BLIND-65", Description = "Blind Item", IsLotTracked = true }, default)).Id;
+                var stgLoc = new Location { Id = Guid.NewGuid(), FacilityId = facId, LocationCode = "STG-M23-65", Barcode = "STG-M23-65", LocationType = LocationType.StagingLane, IsReceiving = true, IsActive = true };
+                db.Locations.Add(stgLoc);
+                var rcv = new ReceivingSession
+                {
+                    Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, SessionNumber = "RCV-BLIND-65",
+                    Status = ReceivingStatus.InProgress, IsBlindReceiving = true, StartedAtUtc = DateTime.UtcNow
+                };
+                db.ReceivingSessions.Add(rcv);
+                await db.SaveChangesAsync();
+                blindSessionId = rcv.Id;
+                stagingLocId = stgLoc.Id;
+
+                await new ScanReceiptLineCommandHandler(db, new WarehouseOperationalAuthorization(db, adminUser)).Handle(new ScanReceiptLineCommand
+                {
+                    ReceivingSessionId = blindSessionId, ItemId = blindItemId, QuantityReceived = 5m,
+                    LotNumber = "lot-mix-65", StagingLocationId = stagingLocId, Condition = ReceiptConditionStatus.Sound
+                }, default);
+
+                bool blocked = false;
+                try { await new SetItemStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser)).Handle(new SetItemStatusCommand(blindItemId, ItemStatus.Inactive, clientId), default); }
+                catch (DomainException ex) when (ex.Code == "ITEM_HAS_ACTIVE_DEPENDENCIES") { blocked = true; }
+                if (!blocked) throw new Exception("PG-65 failed: Item deactivation allowed while open blind ReceiptLine exists.");
+            }
+            Console.WriteLine("  [PASS] PG-65: Blind receiving open ReceiptLine blocks item deactivation/tracking mutation.");
+
+            // PG-66: Item restriction vs outbound & bulk import creation
+            Guid outItemId;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                outItemId = (await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "OUT-66", Description = "Out Item" }, default)).Id;
+                await new SetItemStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser)).Handle(new SetItemStatusCommand(outItemId, ItemStatus.Inactive, clientId), default);
+                var obTenant = new PgTenantProvider { TenantIdOverride = clientId, BypassTenantFilter = false };
+                var obAddr = new CreateShippingAddressDto { RecipientName = "Cust", AddressLine1 = "1 Main", City = "Chicago", StateOrProvince = "IL", PostalCode = "60601", CountryCode = "US" };
+                bool outBlocked = false;
+                try
+                {
+                    await new CreateOutboundOrderCommandHandler(db, obTenant, adminUser).Handle(
+                        new CreateOutboundOrderCommand
+                        {
+                            FacilityId = facId, OrderNumber = "OB-66", ShippingAddress = obAddr,
+                            Lines = [new CreateOutboundOrderLineDto { ItemId = outItemId, QuantityOrdered = 1m }]
+                        }, default);
+                }
+                catch (DomainException ex) when (ex.Code == "ITEM_INACTIVE") { outBlocked = true; }
+                if (!outBlocked) throw new Exception("PG-66 failed: Outbound order allowed on inactive item.");
+
+                var bulkRes = await new ImportOutboundOrdersBulkCommandHandler(db, obTenant, adminUser).Handle(
+                    new ImportOutboundOrdersBulkCommand
+                    {
+                        FacilityId = facId, SourceFileName = "bulk66.csv",
+                        Orders = [new CreateOutboundOrderCommand { FacilityId = facId, ExternalOrderReference = "EXT-66", ShippingAddress = obAddr, Lines = [new CreateOutboundOrderLineDto { ItemId = outItemId, QuantityOrdered = 1m }] }]
+                    }, default);
+                if (bulkRes.SuccessfulRows != 0 || bulkRes.FailedRows != 1)
+                    throw new Exception($"PG-66 failed: Bulk import expected 0 success / 1 failed, got {bulkRes.SuccessfulRows}/{bulkRes.FailedRows}.");
+            }
+            Console.WriteLine("  [PASS] PG-66: Item restriction enforced on outbound and bulk import creation.");
+
+            // PG-67: Lot QA Hold vs actual AllocationExecutionService (concurrent barrier)
+            Guid allocItemId, allocLotId, allocOrderId, allocStockId;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                allocItemId = (await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "ALLOC-QA-67", Description = "Alloc QA", IsLotTracked = true }, default)).Id;
+                var zone = await db.WarehouseZones.FirstAsync(z => z.FacilityId == facId);
+                var bin = new Location { Id = Guid.NewGuid(), FacilityId = facId, ZoneId = zone.Id, LocationCode = "BIN-67", Barcode = "BIN-67", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true };
+                var lot = new InventoryLot { Id = Guid.NewGuid(), ClientId = clientId, ItemId = allocItemId, LotNumber = "LOT-67", QaStatus = LotQaStatus.Released };
+                var soh = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, ItemId = allocItemId, LocationId = bin.Id, LotId = lot.Id, QtyAvailable = 10m };
+                var ob = new OutboundOrder
+                {
+                    Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OrderNumber = "OB-ALLOC-67",
+                    OrderType = OutboundOrderType.B2BSalesOrder, Status = OutboundOrderStatus.Draft, CustomerName = "C67"
+                };
+                ob.Lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ob.Id, LineNumber = 1, ItemId = allocItemId, QuantityOrdered = 4m });
+                db.Locations.Add(bin);
+                db.InventoryLots.Add(lot);
+                db.StockOnHand.Add(soh);
+                db.OutboundOrders.Add(ob);
+                await db.SaveChangesAsync();
+                allocLotId = lot.Id;
+                allocOrderId = ob.Id;
+                allocStockId = soh.Id;
+            }
+            using (var barrier = new Barrier(2))
+            {
+                var tHold = Task.Run(async () =>
+                {
+                    await using var db1 = CreatePgDb(targetConn, adminUser);
+                    barrier.SignalAndWait();
+                    await new SetInventoryLotQaStatusCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                        .Handle(new SetInventoryLotQaStatusCommand(allocLotId, LotQaStatus.Hold, "PG-67 Hold", clientId), default);
+                });
+                var tAlloc = Task.Run(async () =>
+                {
+                    await using var db2 = CreatePgDb(targetConn, adminUser);
+                    var filter = new AllocationCandidateFilter();
+                    var engine = new AllocationEngine(db2, new AllocationStrategyResolver([new FifoAllocationStrategy(db2, filter)]), filter);
+                    var svc = new AllocationExecutionService(db2, engine, filter, new PgTenantProvider());
+                    barrier.SignalAndWait();
+                    await svc.ExecuteOrderAllocationAsync(allocOrderId, cancellationToken: default);
+                });
+                await Task.WhenAll(tHold, tAlloc);
+            }
+            await using (var vdb = CreatePgDb(targetConn, adminUser))
+            {
+                var lot = await vdb.InventoryLots.AsNoTracking().FirstAsync(x => x.Id == allocLotId);
+                var soh = await vdb.StockOnHand.AsNoTracking().FirstAsync(x => x.Id == allocStockId);
+                if (lot.QaStatus != LotQaStatus.Hold || soh.QtyAvailable != 0m || soh.QtyAllocated != 0m || soh.QtyOnHold != 10m)
+                    throw new Exception($"PG-67 invariant failed: QaStatus={lot.QaStatus}, Avail={soh.QtyAvailable}, Alloc={soh.QtyAllocated}, Hold={soh.QtyOnHold}.");
+            }
+            Console.WriteLine("  [PASS] PG-67: Concurrent Lot QA Hold vs AllocationExecutionService serialized with full stock conservation.");
+
+            // PG-68, PG-69, PG-70, PG-71, PG-72: Concurrent cross-item packaging barcode, ItemBarcode vs PackagingUnit collision, historical reuse, base packaging & ambiguous UOM
+            Guid pkgItem1, pkgItem2;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var h = new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser));
+                pkgItem1 = (await h.Handle(new CreateItemCommand { ClientId = clientId, Sku = "PKG-68-A", Description = "Pkg A", PrimaryBarcode = "HIST-BAR-70" }, default)).Id;
+                pkgItem2 = (await h.Handle(new CreateItemCommand { ClientId = clientId, Sku = "PKG-68-B", Description = "Pkg B" }, default)).Id;
+            }
+            using (var barrier = new Barrier(2))
+            {
+                var t1 = Task.Run(async () =>
+                {
+                    await using var db1 = CreatePgDb(targetConn, adminUser);
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await new UpsertPackagingUnitCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                            .Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem1, ClientId = clientId, UnitLevel = PackagingUnitLevel.Case, UnitName = "Case", UomCode = "CS", ConversionQty = 12m, Barcode = "RACE-PKG-68" }, default);
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is DomainException or DbUpdateException) { return false; }
+                });
+                var t2 = Task.Run(async () =>
+                {
+                    await using var db2 = CreatePgDb(targetConn, adminUser);
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await new UpsertPackagingUnitCommandHandler(db2, new PartnerMasterAuthorization(db2, adminUser))
+                            .Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem2, ClientId = clientId, UnitLevel = PackagingUnitLevel.Case, UnitName = "Case", UomCode = "CS", ConversionQty = 12m, Barcode = "RACE-PKG-68" }, default);
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is DomainException or DbUpdateException) { return false; }
+                });
+                var pkgRace = await Task.WhenAll(t1, t2);
+                if (pkgRace.Count(x => x) != 1)
+                    throw new Exception($"PG-68 failed: expected exactly 1 cross-item packaging barcode success, got {pkgRace.Count(x => x)}.");
+            }
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var auth = new PartnerMasterAuthorization(db, adminUser);
+                // PG-69: ItemBarcode vs PackagingUnit collision
+                await new AddItemBarcodeCommandHandler(db, auth).Handle(new AddItemBarcodeCommand(pkgItem2, "CROSS-IB-PU-69", BarcodeSymbology.CODE_128, null, false, clientId), default);
+                bool puBlocked = false;
+                try { await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem2, ClientId = clientId, UnitLevel = PackagingUnitLevel.Pallet, UnitName = "Pallet", UomCode = "CS", ConversionQty = 100m, Barcode = "cross-ib-pu-69" }, default); }
+                catch (DomainException) { puBlocked = true; }
+                if (!puBlocked) throw new Exception("PG-69 failed: PackagingUnit reused active ItemBarcode.");
+
+                // PG-70: Deactivate barcode & reject historical reuse in CreateItemCommand
+                var ibId = await db.ItemBarcodes.Where(b => b.ItemId == pkgItem1 && b.NormalizedBarcodeValue == "HIST-BAR-70").Select(b => b.Id).FirstAsync();
+                await new DeactivateItemBarcodeCommandHandler(db, auth).Handle(new DeactivateItemBarcodeCommand(pkgItem1, ibId, clientId), default);
+                bool histBlocked = false;
+                try { await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, auth).Handle(new CreateItemCommand { ClientId = clientId, Sku = "HIST-70-NEW", Description = "Hist", PrimaryBarcode = "HIST-BAR-70" }, default); }
+                catch (DomainException) { histBlocked = true; }
+                if (!histBlocked) throw new Exception("PG-70 failed: CreateItemCommand reused historical deactivated barcode.");
+
+                // PG-71: Base packaging deletion rejected
+                var eachId = await db.PackagingUnits.Where(p => p.ItemId == pkgItem1 && p.UnitLevel == PackagingUnitLevel.Each).Select(p => p.Id).FirstAsync();
+                bool delBlocked = false;
+                try { await new DeletePackagingUnitCommandHandler(db, auth).Handle(new DeletePackagingUnitCommand(pkgItem1, eachId, clientId), default); }
+                catch (DomainException ex) when (ex.Code == "PACKAGING_BASE_UNIT_REQUIRED") { delBlocked = true; }
+                if (!delBlocked) throw new Exception("PG-71 failed: Base Each packaging deletion allowed.");
+
+                // PG-72: Ambiguous UOM conversion rejected
+                await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem2, ClientId = clientId, UnitLevel = PackagingUnitLevel.InnerPack, UnitName = "Inner", UomCode = "CS", ConversionQty = 6m }, default);
+                bool ambigBlocked = false;
+                try { await new ConvertPackagingQuantityQueryHandler(db, auth).Handle(new ConvertPackagingQuantityQuery(pkgItem2, null, "CS", 2m, clientId), default); }
+                catch (DomainException ex) when (ex.Code == "PACKAGING_UOM_AMBIGUOUS") { ambigBlocked = true; }
+                if (!ambigBlocked) throw new Exception("PG-72 failed: Ambiguous UOM conversion was not rejected.");
+            }
+            Console.WriteLine("  [PASS] PG-68 to PG-72: Cross-item/cross-table/historical barcode, base packaging & ambiguous UOM invariants verified.");
+
+            // PG-73: Migrated mixed-case lot lookup + CompleteReceivingSession without duplicate lot insert
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                db.InventoryLots.Add(new InventoryLot { Id = Guid.NewGuid(), ClientId = clientId, ItemId = blindItemId, LotNumber = "lot-mix-65", NormalizedLotNumber = "LOT-MIX-65", QaStatus = LotQaStatus.Released });
+                await db.SaveChangesAsync();
+                await new CompleteReceivingSessionCommandHandler(db, adminUser, new WarehouseOperationalAuthorization(db, adminUser))
+                    .Handle(new CompleteReceivingSessionCommand { ReceivingSessionId = blindSessionId }, default);
+                var lotCount = await db.InventoryLots.CountAsync(l => l.ClientId == clientId && l.ItemId == blindItemId && l.NormalizedLotNumber == "LOT-MIX-65");
+                if (lotCount != 1) throw new Exception($"PG-73 failed: expected 1 lot row, got {lotCount}.");
+            }
+            Console.WriteLine("  [PASS] PG-73: Mixed-case lot resolved and posted via CompleteReceivingSession without duplicate lot insert.");
+
+            // PG-74: Category assignment vs category deactivation
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var auth = new PartnerMasterAuthorization(db, adminUser);
+                var cat74 = await new CreateItemCategoryCommandHandler(db, auth).Handle(new CreateItemCategoryCommand("PG74-CAT", "PG74 Cat"), default);
+                await new AssignItemCategoryCommandHandler(db, auth).Handle(new AssignItemCategoryCommand(pkgItem1, cat74.Id, clientId), default);
+                bool catBlocked = false;
+                try { await new SetItemCategoryStatusCommandHandler(db, auth).Handle(new SetItemCategoryStatusCommand(cat74.Id, false), default); }
+                catch (DomainException ex) when (ex.Code == "CATEGORY_HAS_DEPENDENCIES") { catBlocked = true; }
+                if (!catBlocked) throw new Exception("PG-74 failed: Category deactivation allowed while item mapping exists.");
+            }
+            Console.WriteLine("  [PASS] PG-74: Category assignment vs deactivation dependency verified.");
+
+            // PG-75: Concurrent direct SQL opposite category reparenting (serialized by trigger advisory lock)
+            int sqlC1, sqlC2;
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var auth = new PartnerMasterAuthorization(db, adminUser);
+                sqlC1 = (await new CreateItemCategoryCommandHandler(db, auth).Handle(new CreateItemCategoryCommand("SQL-C1", "SQL C1"), default)).Id;
+                sqlC2 = (await new CreateItemCategoryCommandHandler(db, auth).Handle(new CreateItemCategoryCommand("SQL-C2", "SQL C2"), default)).Id;
+            }
+            using (var barrier = new Barrier(2))
+            {
+                var s1 = Task.Run(async () =>
+                {
+                    await using var conn = new NpgsqlConnection(targetConn);
+                    await conn.OpenAsync();
+                    await using var tx = await conn.BeginTransactionAsync();
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await using var cmd = new NpgsqlCommand($"UPDATE item_categories SET parent_category_id = {sqlC2} WHERE category_id = {sqlC1};", conn, tx);
+                        await cmd.ExecuteNonQueryAsync();
+                        await tx.CommitAsync();
+                        return true;
+                    }
+                    catch (PostgresException) { await tx.RollbackAsync(); return false; }
+                });
+                var s2 = Task.Run(async () =>
+                {
+                    await using var conn = new NpgsqlConnection(targetConn);
+                    await conn.OpenAsync();
+                    await using var tx = await conn.BeginTransactionAsync();
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await using var cmd = new NpgsqlCommand($"UPDATE item_categories SET parent_category_id = {sqlC1} WHERE category_id = {sqlC2};", conn, tx);
+                        await cmd.ExecuteNonQueryAsync();
+                        await tx.CommitAsync();
+                        return true;
+                    }
+                    catch (PostgresException) { await tx.RollbackAsync(); return false; }
+                });
+                var sqlRes = await Task.WhenAll(s1, s2);
+                if (sqlRes.Count(x => x) != 1)
+                    throw new Exception($"PG-75 failed: expected exactly 1 direct SQL reparent success without cycle, got {sqlRes.Count(x => x)}.");
+            }
+            Console.WriteLine("  [PASS] PG-75: Concurrent direct SQL opposite category reparenting serialized without cycle.");
 
             // PG-62 & PG-63: Reversible Down() -> re-Up() and --migrate-db service-level ExecuteSafeUpgradeAsync
             await using (var migDb = CreatePgDb(targetConn))
