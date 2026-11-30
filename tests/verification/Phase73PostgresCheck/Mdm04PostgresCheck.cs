@@ -221,7 +221,29 @@ internal static class Mdm04PostgresCheck
                 new PutawayTask { Id = taskTcOkId, ClientId = client1Id, FacilityId = facilityId, ItemId = itemTempCtrlId, SourceLocationId = stagingLocId, SuggestedLocationId = binTempCtrlId, LpnCode = "M4-TC-OK", Quantity = 2m, Status = PutawayTaskStatus.Pending },
                 new PutawayTask { Id = taskAmbOverflowBlockedId, ClientId = client1Id, FacilityId = facilityId, ItemId = itemPutawayId, SourceLocationId = stagingLocId, SuggestedLocationId = binColdId, LpnCode = "M4-AMB-CLD", Quantity = 2m, Status = PutawayTaskStatus.Pending });
 
+            var facStaffId = Guid.NewGuid();
+            var facRole = new Role { RoleName = "Mdm04FacLead" };
+            seedDb.Roles.Add(facRole);
             await seedDb.SaveChangesAsync();
+            seedDb.RolePermissions.AddRange(
+                new RolePermission { RoleId = facRole.Id, PermissionKey = Permissions.Inbound.PutawayRules, AccessLevel = AccessLevel.Write },
+                new RolePermission { RoleId = facRole.Id, PermissionKey = Permissions.Outbound.OrdersAllocate, AccessLevel = AccessLevel.Write },
+                new RolePermission { RoleId = facRole.Id, PermissionKey = Permissions.Outbound.OrdersView, AccessLevel = AccessLevel.Read });
+            seedDb.Users.Add(new User
+            {
+                Id = facStaffId,
+                Email = "mdm04-facstaff@nexus.local",
+                FirstName = "Mdm04",
+                LastName = "Staff",
+                PasswordHash = "h",
+                UserType = UserType.Staff,
+                AssignedFacilityId = facilityId,
+                Status = UserStatus.Active
+            });
+            seedDb.UserRoles.Add(new UserRole { UserId = facStaffId, RoleId = facRole.Id });
+
+            await seedDb.SaveChangesAsync();
+            staffId = facStaffId;
         }
 
         // 1. Authorization HTTP checks on /allocate strategyOverride & /putaway/strategies
