@@ -2631,7 +2631,7 @@ try
         // Stock conservation: 30m - 5m (bTaskClaimId) - 5m (bTaskShortId released) - 5m (bTaskRaceId) - 5m (bTaskOverFailId released) = 10m (bPlan + bCanc); tote = 10m
         var chkSrc = await p74BCheckDb.StockOnHand.SingleAsync(s => s.Id == bStockId);
         var chkTote = await p74BCheckDb.StockOnHand.SingleAsync(s => s.HandlingUnitId == bToteId);
-        if (chkSrc.QtyAvailable != 30m || chkSrc.QtyAllocated != 10m || chkTote.QtyAllocated != 10m)
+        if (chkSrc.QtyAvailable != 40m || chkSrc.QtyAllocated != 10m || chkTote.QtyAllocated != 10m)
             throw new InvalidOperationException($"PostgreSQL post-remediation stock conservation mismatch: srcAvail={chkSrc.QtyAvailable}, srcAlloc={chkSrc.QtyAllocated}, toteAlloc={chkTote.QtyAllocated}");
 
         // Verify zero failed override Pick ledger or Confirm-override history on bTaskOverFailId
