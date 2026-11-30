@@ -289,6 +289,12 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
                     orderNumber = $"SO-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpper()}";
                 }
 
+                var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                    _context, clientId, request.FacilityId, cancellationToken);
+                var effectivePriority = orderCmd.Priority > 0
+                    ? orderCmd.Priority
+                    : (clientPref?.DefaultOrderPriority ?? 1);
+
                 var order = new OutboundOrder
                 {
                     ClientId = clientId,
@@ -301,7 +307,7 @@ public class ImportOutboundOrdersBulkCommandHandler : IRequestHandler<ImportOutb
                     ExternalOrderReference = rowLog.ExternalOrderReference,
                     OrderType = orderCmd.OrderType,
                     Status = OutboundOrderStatus.Released,
-                    Priority = orderCmd.Priority,
+                    Priority = effectivePriority,
                     ServiceLevel = orderCmd.ServiceLevel,
                     CarrierCode = orderCmd.CarrierCode,
                     CustomerName = orderCmd.ShippingAddress?.CompanyName ?? orderCmd.ShippingAddress?.RecipientName ?? "Bulk Import Recipient",

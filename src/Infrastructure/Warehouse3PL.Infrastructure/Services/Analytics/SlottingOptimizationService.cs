@@ -111,9 +111,12 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         ValidateFacilityAccess(facilityId);
         ValidateTenantAccess(clientId);
 
+        var nowUtc = DateTime.UtcNow;
         var query = _dbContext.SlottingPolicies
             .AsNoTracking()
-            .Where(p => p.IsActive && (p.FacilityId == facilityId || p.FacilityId == null));
+            .Where(p => p.IsActive &&
+                        p.EffectiveFromUtc <= nowUtc &&
+                        (p.FacilityId == facilityId || p.FacilityId == null));
 
         if (clientId.HasValue)
         {
@@ -139,15 +142,12 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             return MapPolicyToDto(bestPolicy);
         }
 
-        // Return standard default policy fallback (and persist so foreign key relationships are valid)
+        // Ephemeral default policy fallback on read (MDM24-R02: reads must not implicitly persist configuration)
         var defaultPolicy = SlottingPolicy.Create(
             name: "Standard Facility Slotting Policy",
             facilityId: facilityId,
             clientId: clientId,
             zoneId: zoneId);
-
-        _dbContext.SlottingPolicies.Add(defaultPolicy);
-        await _dbContext.SaveChangesAsync(cancellationToken);
 
         return MapPolicyToDto(defaultPolicy);
     }

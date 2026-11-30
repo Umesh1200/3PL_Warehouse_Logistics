@@ -161,9 +161,18 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
                             .OrderBy(l => l.LocationCode)
                             .ToListAsync(cancellationToken);
 
-                        fallbackStagingLocation = candidates.FirstOrDefault(l =>
-                            (l.Zone == null || (l.Zone.IsActive && (!l.Zone.DedicatedClientId.HasValue || l.Zone.DedicatedClientId.Value == lineClientId))) &&
-                            (l.StorageProfile == null || !l.StorageProfile.DedicatedClientId.HasValue || l.StorageProfile.DedicatedClientId.Value == lineClientId));
+                        var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                            _context, lineClientId, lockedSession.FacilityId, cancellationToken);
+
+                        var eligibleCandidates = candidates.Where(l =>
+                            (l.Zone == null || (l.Zone.IsActive && !l.Zone.IsDeleted && (!l.Zone.DedicatedClientId.HasValue || l.Zone.DedicatedClientId.Value == lineClientId))) &&
+                            (l.StorageProfile == null || !l.StorageProfile.DedicatedClientId.HasValue || l.StorageProfile.DedicatedClientId.Value == lineClientId))
+                            .ToList();
+
+                        fallbackStagingLocation = (clientPref?.DefaultReceivingZoneId.HasValue == true
+                                ? eligibleCandidates.FirstOrDefault(l => l.ZoneId == clientPref.DefaultReceivingZoneId.Value)
+                                : null)
+                            ?? eligibleCandidates.FirstOrDefault();
                     }
 
                     if (fallbackStagingLocation == null)

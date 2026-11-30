@@ -61,7 +61,8 @@ public class AllocationEngine : IAllocationEngine
             ItemId = request.ItemId,
             Sku = item?.Sku ?? string.Empty,
             QuantityRequested = request.QuantityRequested,
-            StrategyUsed = strategyType
+            StrategyUsed = strategyType,
+            AllowMixedLots = policy.AllowMixedLots
         };
 
         // 4. Select ordered eligible candidates via strategy
@@ -291,11 +292,11 @@ public class AllocationEngine : IAllocationEngine
         Guid itemId,
         CancellationToken cancellationToken)
     {
-        var itemCategoryId = await _context.ItemCategories
+        var itemCategoryIds = await _context.ItemCategories
             .AsNoTracking()
-            .Where(c => c.CategoryMappings.Any(m => m.ItemId == itemId))
-            .Select(c => (int?)c.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+            .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == itemId))
+            .Select(c => c.Id)
+            .ToListAsync(cancellationToken);
 
         var nowUtc = DateTime.UtcNow;
         var candidates = await _context.AllocationPolicies
@@ -305,13 +306,14 @@ public class AllocationEngine : IAllocationEngine
                         p.IsActive &&
                         p.EffectiveFromUtc <= nowUtc &&
                         (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
-                        (!p.ItemCategoryId.HasValue || (itemCategoryId.HasValue && p.ItemCategoryId.Value == itemCategoryId.Value)))
+                        (!p.ItemCategoryId.HasValue || itemCategoryIds.Contains(p.ItemCategoryId.Value)))
             .ToListAsync(cancellationToken);
 
         var resolved = candidates
             .OrderBy(p => p.ClientId == clientId ? 0 : 1)
             .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
             .FirstOrDefault();
 
@@ -340,6 +342,8 @@ public class AllocationEngine : IAllocationEngine
                 .ThenInclude(l => l.Locks)
             .Include(s => s.Location)
                 .ThenInclude(l => l.Zone)
+            .Include(s => s.Location)
+                .ThenInclude(l => l.StorageProfile)
             .Include(s => s.Lot)
             .Include(s => s.Item)
             .Where(s => s.ClientId == request.ClientId &&

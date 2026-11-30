@@ -38,6 +38,8 @@ public class FifoAllocationStrategy : IAllocationStrategy
                 .ThenInclude(l => l.Locks)
             .Include(s => s.Location)
                 .ThenInclude(l => l.Zone)
+            .Include(s => s.Location)
+                .ThenInclude(l => l.StorageProfile)
             .Include(s => s.Lot)
             .Include(s => s.Item)
             .Include(s => s.HandlingUnit)

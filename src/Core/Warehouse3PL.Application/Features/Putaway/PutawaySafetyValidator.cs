@@ -42,7 +42,7 @@ public static class PutawaySafetyValidator
 
         var categoryIds = await context.ItemCategories
             .AsNoTracking()
-            .Where(c => c.CategoryMappings.Any(m => m.ItemId == item.Id))
+            .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == item.Id))
             .Select(c => c.Id)
             .ToListAsync(cancellationToken);
 
@@ -63,6 +63,7 @@ public static class PutawaySafetyValidator
             .ThenBy(r => r.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(r => r.TargetVelocity.HasValue ? 0 : 1)
             .ThenBy(r => r.Sequence)
+            .ThenBy(r => r.ItemCategoryId ?? int.MaxValue)
             .ThenBy(r => r.Id)
             .FirstOrDefault();
     }
@@ -310,6 +311,16 @@ public static class PutawaySafetyValidator
             if (!IsZoneTemperatureCompatible(destination.Zone, item, destination, allowsDynamicOverflow, out var failureReason))
             {
                 throw new ValidationException(nameof(destination), failureReason!);
+            }
+
+            var hazmat = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+                destination.Zone,
+                storageProfile,
+                item,
+                destination.LocationCode);
+            if (!hazmat.IsSafe)
+            {
+                throw new ValidationException(nameof(destination), hazmat.FailureReason ?? "Hazmat safety floor violation.");
             }
         }
 

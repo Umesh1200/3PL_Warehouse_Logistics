@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Enums;
@@ -112,6 +113,8 @@ public sealed record CreateWarehouseZoneCommand : IRequest<WarehouseZoneDto>
     public decimal? TempMinC { get; init; }
     public decimal? TempMaxC { get; init; }
     public Guid? DedicatedClientId { get; init; }
+    public bool IsHazmatApproved { get; init; }
+    public string? AllowedHazardClassesCsv { get; init; }
     public string? Remarks { get; init; }
 }
 
@@ -178,6 +181,8 @@ public sealed class CreateWarehouseZoneCommandHandler : IRequestHandler<CreateWa
                 TempMinC = request.TempMinC,
                 TempMaxC = request.TempMaxC,
                 DedicatedClientId = request.DedicatedClientId,
+                IsHazmatApproved = request.IsHazmatApproved,
+                AllowedHazardClassesCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv) ? null : request.AllowedHazardClassesCsv.Trim(),
                 Remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim(),
                 IsActive = true,
                 ConfigRevision = 1,
@@ -201,6 +206,8 @@ public sealed record UpdateWarehouseZoneCommand : IRequest<WarehouseZoneDto>
     public decimal? TempMinC { get; init; }
     public decimal? TempMaxC { get; init; }
     public Guid? DedicatedClientId { get; init; }
+    public bool IsHazmatApproved { get; init; }
+    public string? AllowedHazardClassesCsv { get; init; }
     public string? Remarks { get; init; }
 }
 
@@ -353,11 +360,92 @@ public sealed class UpdateWarehouseZoneCommandHandler : IRequestHandler<UpdateWa
                     }
                 }
 
+                if (!request.IsHazmatApproved)
+                {
+                    var hasHazmatProfile = await _db.LocationStorageProfiles
+                        .AsNoTracking()
+                        .AnyAsync(p => p.FacilityId == facilityId &&
+                                       p.Location.ZoneId == zone.Id &&
+                                       p.IsHazmatApproved,
+                            cancellationToken);
+                    if (hasHazmatProfile)
+                    {
+                        throw new DomainException(
+                            $"Cannot disable hazmat approval on zone '{zone.ZoneCode}' while a location storage profile in the zone is hazmat-approved.",
+                            "ZONE_LOCATION_HAZMAT_CONFLICT");
+                    }
+                }
+
+                var proposedNormalizedHazardCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv)
+                    ? null
+                    : request.AllowedHazardClassesCsv.Trim();
+
+                // MDM24-R03: Reject thermal or hazmat zone changes that invalidate existing stock in the zone
+                var zoneStocks = await _db.StockOnHand
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Include(s => s.Item)
+                    .Include(s => s.Location)
+                        .ThenInclude(l => l.StorageProfile)
+                    .Where(s => s.FacilityId == facilityId && s.Location.ZoneId == zone.Id)
+                    .Where(WarehouseInventoryDependencyGuard.HasAnyStockExpression)
+                    .ToListAsync(cancellationToken);
+
+                if (zoneStocks.Count > 0)
+                {
+                    var proposedZone = new WarehouseZone
+                    {
+                        Id = zone.Id,
+                        FacilityId = zone.FacilityId,
+                        ZoneCode = zone.ZoneCode,
+                        Name = request.Name.Trim(),
+                        ZoneType = request.ZoneType,
+                        TempMinC = request.TempMinC,
+                        TempMaxC = request.TempMaxC,
+                        DedicatedClientId = request.DedicatedClientId,
+                        IsHazmatApproved = request.IsHazmatApproved,
+                        AllowedHazardClassesCsv = proposedNormalizedHazardCsv,
+                        IsActive = zone.IsActive
+                    };
+
+                    foreach (var s in zoneStocks)
+                    {
+                        if (s.Item.StorageTempClass != StorageTempClass.Ambient)
+                        {
+                            var thermalCheck = OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+                                proposedZone,
+                                s.Item.StorageTempClass,
+                                s.Item.Sku,
+                                s.Location.LocationCode);
+                            if (!thermalCheck.IsSafe)
+                            {
+                                throw new DomainException(
+                                    thermalCheck.FailureReason ?? $"Zone '{zone.ZoneCode}' safety change conflicts with existing stock of SKU '{s.Item.Sku}'.",
+                                    "ZONE_SAFETY_STOCK_CONFLICT");
+                            }
+                        }
+
+                        var hazmatCheck = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+                            proposedZone,
+                            s.Location.StorageProfile,
+                            s.Item,
+                            s.Location.LocationCode);
+                        if (!hazmatCheck.IsSafe)
+                        {
+                            throw new DomainException(
+                                hazmatCheck.FailureReason ?? $"Zone '{zone.ZoneCode}' hazmat change conflicts with existing stock of SKU '{s.Item.Sku}'.",
+                                "ZONE_SAFETY_STOCK_CONFLICT");
+                        }
+                    }
+                }
+
                 zone.Name = request.Name.Trim();
                 zone.ZoneType = request.ZoneType;
                 zone.TempMinC = request.TempMinC;
                 zone.TempMaxC = request.TempMaxC;
                 zone.DedicatedClientId = request.DedicatedClientId;
+                zone.IsHazmatApproved = request.IsHazmatApproved;
+                zone.AllowedHazardClassesCsv = proposedNormalizedHazardCsv;
                 zone.Remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
                 zone.ConfigRevision++;
                 zone.UpdatedBy = userId;

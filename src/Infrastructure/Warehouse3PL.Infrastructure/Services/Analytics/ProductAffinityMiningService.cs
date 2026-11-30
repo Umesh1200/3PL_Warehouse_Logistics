@@ -461,12 +461,17 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         Guid? clientId,
         CancellationToken cancellationToken)
     {
+        var nowUtc = DateTime.UtcNow;
         // 1. Specific facility + client
         if (clientId.HasValue)
         {
             var clientPolicy = await _dbContext.ProductAffinityPolicies
                 .AsNoTracking()
-                .Where(p => p.FacilityId == facilityId && p.ClientId == clientId.Value && p.IsActive)
+                .Where(p => p.FacilityId == facilityId &&
+                            p.ClientId == clientId.Value &&
+                            p.IsActive &&
+                            (!p.SeasonalStartDateUtc.HasValue || p.SeasonalStartDateUtc.Value <= nowUtc) &&
+                            (!p.SeasonalEndDateUtc.HasValue || p.SeasonalEndDateUtc.Value >= nowUtc))
                 .OrderByDescending(p => p.Version)
                 .FirstOrDefaultAsync(cancellationToken);
 
@@ -476,7 +481,11 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         // 2. Facility default
         var facilityPolicy = await _dbContext.ProductAffinityPolicies
             .AsNoTracking()
-            .Where(p => p.FacilityId == facilityId && p.ClientId == null && p.IsActive)
+            .Where(p => p.FacilityId == facilityId &&
+                        p.ClientId == null &&
+                        p.IsActive &&
+                        (!p.SeasonalStartDateUtc.HasValue || p.SeasonalStartDateUtc.Value <= nowUtc) &&
+                        (!p.SeasonalEndDateUtc.HasValue || p.SeasonalEndDateUtc.Value >= nowUtc))
             .OrderByDescending(p => p.Version)
             .FirstOrDefaultAsync(cancellationToken);
 

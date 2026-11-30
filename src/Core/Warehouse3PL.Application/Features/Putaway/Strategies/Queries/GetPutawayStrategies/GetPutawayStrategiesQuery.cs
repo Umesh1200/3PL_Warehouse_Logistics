@@ -16,34 +16,39 @@ public class GetPutawayStrategiesQueryHandler : IRequestHandler<GetPutawayStrate
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
     private readonly WarehouseOperationalAuthorization _operationalAuth;
+    private readonly PolicyMasterAuthorization _policyAuth;
 
     public GetPutawayStrategiesQueryHandler(
         IApplicationDbContext context,
         ICurrentUserContext currentUser,
-        WarehouseOperationalAuthorization operationalAuth)
+        WarehouseOperationalAuthorization operationalAuth,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _currentUser = currentUser;
         _operationalAuth = operationalAuth;
+        _policyAuth = policyAuth ?? new PolicyMasterAuthorization(context, currentUser);
     }
 
     public async Task<List<PutawayStrategyRuleDto>> Handle(GetPutawayStrategiesQuery request, CancellationToken cancellationToken)
     {
-        var scope = await _operationalAuth.ResolveQueryScopeAsync(request.ClientId, request.FacilityId, cancellationToken);
-        var isVerifiedSuperAdmin = _currentUser.IsSuperAdmin && _currentUser.UserType == UserType.Staff;
-        if (!isVerifiedSuperAdmin && !_currentUser.HasPermission(Permissions.Inbound.PutawayRules))
-        {
-            throw new ForbiddenException("Permission 'inbound:putaway:rules' is required to inspect putaway strategy rules.");
-        }
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ClientId, nameof(request.ClientId));
 
-        var targetFacilityId = scope.FacilityId ?? request.FacilityId;
+        var (_, _, scopedClientId, scopedFacilityId) = await _policyAuth.AuthorizeReadAsync(
+            request.ClientId,
+            request.FacilityId,
+            Permissions.Inbound.PutawayRules,
+            cancellationToken);
+
+        var targetFacilityId = scopedFacilityId ?? request.FacilityId;
         var query = _context.PutawayStrategyRules
             .AsNoTracking()
             .Where(r => r.FacilityId == targetFacilityId && r.IsActive && !r.IsDeleted);
 
-        if (scope.ClientId.HasValue)
+        if (scopedClientId.HasValue)
         {
-            query = query.Where(r => r.ClientId == scope.ClientId.Value || r.ClientId == null);
+            query = query.Where(r => r.ClientId == scopedClientId.Value || r.ClientId == null);
         }
 
         var rules = await query

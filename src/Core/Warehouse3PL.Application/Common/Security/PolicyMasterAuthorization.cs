@@ -8,52 +8,54 @@ using Warehouse3PL.Domain.Exceptions;
 namespace Warehouse3PL.Application.Common.Security;
 
 /// <summary>
-/// Authorizes read and write operations across MDM-2.4 policy masters
+/// DB-authoritative authorization helper for MDM-2.4 policy masters
 /// (AllocationPolicy, PutawayStrategyRule, PickingPolicy, SlottingPolicy, ProductAffinityPolicy).
+/// Reuses PartnerMasterAuthorization.VerifyAuthenticatedCallerAsync for live DB role/permission verification.
 /// </summary>
 public sealed class PolicyMasterAuthorization
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
+    private readonly ITenantProvider? _tenantProvider;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
     public PolicyMasterAuthorization(
         IApplicationDbContext context,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        ITenantProvider? tenantProvider = null)
     {
         _context = context;
         _currentUser = currentUser;
+        _tenantProvider = tenantProvider;
+        _partnerAuth = new PartnerMasterAuthorization(context, currentUser);
     }
 
-    public async Task<(bool IsStaff, Guid? ScopedClientId, Guid? ScopedFacilityId)> AuthorizeReadAsync(
+    public async Task<(bool IsStaff, bool IsSuperAdmin, Guid? ScopedClientId, Guid? ScopedFacilityId)> AuthorizeReadAsync(
         Guid? requestedClientId,
         Guid? requestedFacilityId,
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue)
-        {
-            throw new UnauthorizedException("Authentication is required to access operational policies.");
-        }
+        RejectEmptyScopeGuid(requestedClientId, nameof(requestedClientId));
+        RejectEmptyScopeGuid(requestedFacilityId, nameof(requestedFacilityId));
 
-        if (_currentUser.UserType == UserType.Driver)
-        {
-            throw new ForbiddenException("Driver accounts cannot access operational policy masters.");
-        }
+        var caller = await _partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
+        ValidateHeaderConsistency(requestedClientId, requestedFacilityId);
 
-        var isVerifiedSuperAdmin = _currentUser.IsSuperAdmin && _currentUser.UserType == UserType.Staff;
-        if (!isVerifiedSuperAdmin && !_currentUser.HasPermission(requiredPermission))
+        if (!caller.IsSuperAdmin &&
+            (!caller.Permissions.Contains(requiredPermission) || !_currentUser.HasPermission(requiredPermission)))
         {
             throw new ForbiddenException($"Permission '{requiredPermission}' is required.");
         }
 
-        if (_currentUser.UserType == UserType.Client)
+        if (caller.UserType == UserType.Client)
         {
-            if (!_currentUser.TenantId.HasValue)
+            if (!caller.AssignedClientId.HasValue || caller.AssignedClientId.Value == Guid.Empty)
             {
                 throw new ForbiddenException("Client user has no assigned tenant.");
             }
 
-            if (requestedClientId.HasValue && requestedClientId.Value != _currentUser.TenantId.Value)
+            if (requestedClientId.HasValue && requestedClientId.Value != caller.AssignedClientId.Value)
             {
                 throw new ForbiddenException("Client users cannot access another client's policies.");
             }
@@ -62,7 +64,7 @@ public sealed class PolicyMasterAuthorization
             {
                 var hasAccess = await _context.ClientFacilityAccesses
                     .AsNoTracking()
-                    .AnyAsync(a => a.ClientId == _currentUser.TenantId.Value &&
+                    .AnyAsync(a => a.ClientId == caller.AssignedClientId.Value &&
                                    a.FacilityId == requestedFacilityId.Value &&
                                    a.Status == FacilityAccessStatus.Active &&
                                    !a.Client.IsDeleted &&
@@ -70,34 +72,29 @@ public sealed class PolicyMasterAuthorization
                         cancellationToken);
                 if (!hasAccess)
                 {
-                    throw new ForbiddenException($"Client '{_currentUser.TenantId}' is not active in facility '{requestedFacilityId}'.");
+                    throw new ForbiddenException($"Client '{caller.AssignedClientId}' is not active in facility '{requestedFacilityId}'.");
                 }
             }
 
-            return (false, _currentUser.TenantId.Value, requestedFacilityId);
+            return (false, false, caller.AssignedClientId.Value, requestedFacilityId);
         }
 
         // Staff path
-        var targetFacilityId = requestedFacilityId ?? _currentUser.FacilityId;
-        if (!isVerifiedSuperAdmin)
+        var targetFacilityId = requestedFacilityId ?? caller.AssignedFacilityId;
+        if (!caller.IsSuperAdmin)
         {
-            if (!_currentUser.FacilityId.HasValue)
+            if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
             {
                 throw new ForbiddenException("Staff user has no assigned facility.");
             }
 
-            if (requestedFacilityId.HasValue && requestedFacilityId.Value != _currentUser.FacilityId.Value)
+            if (requestedFacilityId.HasValue && requestedFacilityId.Value != caller.AssignedFacilityId.Value)
             {
                 throw new ForbiddenException($"Staff member is not authorized for facility '{requestedFacilityId}'.");
             }
-
-            if (_currentUser.RequestedFacilityId.HasValue && _currentUser.RequestedFacilityId.Value != _currentUser.FacilityId.Value)
-            {
-                throw new ForbiddenException("Requested facility header does not match assigned facility.");
-            }
         }
 
-        return (true, requestedClientId, targetFacilityId);
+        return (true, caller.IsSuperAdmin, requestedClientId, targetFacilityId);
     }
 
     public async Task AuthorizeWriteAsync(
@@ -106,89 +103,85 @@ public sealed class PolicyMasterAuthorization
         string requiredPermission,
         CancellationToken cancellationToken)
     {
-        if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue)
-        {
-            throw new UnauthorizedException("Authentication is required to manage operational policies.");
-        }
+        RejectEmptyScopeGuid(clientId, nameof(clientId));
+        RejectEmptyScopeGuid(facilityId, nameof(facilityId));
 
-        if (_currentUser.UserType == UserType.Driver)
-        {
-            throw new ForbiddenException("Driver accounts cannot manage operational policies.");
-        }
+        var caller = await _partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
+        ValidateHeaderConsistency(clientId, facilityId);
 
-        var dbUser = await _context.Users
-            .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.Id == _currentUser.UserId.Value && !u.IsDeleted && u.Status == UserStatus.Active, cancellationToken);
-        if (dbUser == null)
-        {
-            throw new UnauthorizedException("User account is inactive or missing.");
-        }
-
-        var isVerifiedSuperAdmin = _currentUser.IsSuperAdmin && dbUser.UserType == UserType.Staff;
-        if (!isVerifiedSuperAdmin && !_currentUser.HasPermission(requiredPermission))
+        if (!caller.IsSuperAdmin &&
+            (!caller.Permissions.Contains(requiredPermission) || !_currentUser.HasPermission(requiredPermission)))
         {
             throw new ForbiddenException($"Permission '{requiredPermission}' is required.");
         }
 
-        if (!clientId.HasValue)
+        // Facility-less policies:
+        // - Global (clientId == null && facilityId == null): SuperAdmin ONLY
+        // - Client-wide across all facilities (clientId != null && facilityId == null): SuperAdmin OR owning Client
+        if (!facilityId.HasValue)
         {
-            // FacilityDefault policies can ONLY be mutated by authorized Staff
-            if (dbUser.UserType != UserType.Staff)
+            if (!clientId.HasValue)
+            {
+                if (!caller.IsSuperAdmin)
+                {
+                    throw new ForbiddenException("Only a database-verified SuperAdmin can manage global facility-less policies.");
+                }
+            }
+            else
+            {
+                if (caller.UserType == UserType.Client)
+                {
+                    if (!caller.AssignedClientId.HasValue || caller.AssignedClientId.Value != clientId.Value)
+                    {
+                        throw new ForbiddenException("Client users can only manage their own client-wide policies.");
+                    }
+                }
+                else if (!caller.IsSuperAdmin)
+                {
+                    throw new ForbiddenException("Facility-scoped staff cannot manage facility-less or client-wide policies.");
+                }
+            }
+        }
+        else if (!clientId.HasValue)
+        {
+            // FacilityDefault policies can ONLY be mutated by authorized Staff for that facility
+            if (caller.UserType != UserType.Staff)
             {
                 throw new ForbiddenException("Only authorized warehouse staff can manage facility-default policies.");
             }
 
-            if (!isVerifiedSuperAdmin)
+            if (!caller.IsSuperAdmin &&
+                (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value != facilityId.Value))
             {
-                if (!dbUser.AssignedFacilityId.HasValue || (facilityId.HasValue && dbUser.AssignedFacilityId.Value != facilityId.Value))
-                {
-                    throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
-                }
-
-                if (_currentUser.RequestedFacilityId.HasValue && _currentUser.RequestedFacilityId.Value != dbUser.AssignedFacilityId.Value)
-                {
-                    throw new ForbiddenException("Requested facility header does not match assigned facility.");
-                }
+                throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
             }
         }
         else
         {
-            // ClientOverride policies: authorized Staff in facility OR authorized Client owning that ClientId
-            if (dbUser.UserType == UserType.Client)
+            // ClientOverride policies in a facility: SuperAdmin, facility-assigned Staff, or owning Client
+            if (caller.UserType == UserType.Client)
             {
-                if (!dbUser.ClientId.HasValue || dbUser.ClientId.Value != clientId.Value)
+                if (!caller.AssignedClientId.HasValue || caller.AssignedClientId.Value != clientId.Value)
                 {
                     throw new ForbiddenException("Client users can only manage their own client-override policies.");
                 }
             }
-            else if (dbUser.UserType == UserType.Staff)
+            else if (caller.UserType == UserType.Staff)
             {
-                if (!isVerifiedSuperAdmin)
+                if (!caller.IsSuperAdmin &&
+                    (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value != facilityId.Value))
                 {
-                    if (!dbUser.AssignedFacilityId.HasValue || (facilityId.HasValue && dbUser.AssignedFacilityId.Value != facilityId.Value))
-                    {
-                        throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
-                    }
-
-                    if (_currentUser.RequestedFacilityId.HasValue && _currentUser.RequestedFacilityId.Value != dbUser.AssignedFacilityId.Value)
-                    {
-                        throw new ForbiddenException("Requested facility header does not match assigned facility.");
-                    }
+                    throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
                 }
             }
             else
             {
                 throw new ForbiddenException("Unauthorized user type.");
             }
+        }
 
-            var clientActive = await _context.Clients
-                .AsNoTracking()
-                .AnyAsync(c => c.Id == clientId.Value && !c.IsDeleted && c.Status == ClientStatus.Active, cancellationToken);
-            if (!clientActive)
-            {
-                throw new EntityNotFoundException(nameof(Client), clientId.Value);
-            }
-
+        if (clientId.HasValue)
+        {
             if (facilityId.HasValue)
             {
                 var hasAccess = await _context.ClientFacilityAccesses
@@ -202,6 +195,14 @@ public sealed class PolicyMasterAuthorization
                     throw new ForbiddenException($"Client '{clientId}' does not have active access to facility '{facilityId}'.");
                 }
             }
+
+            var clientActive = await _context.Clients
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == clientId.Value && !c.IsDeleted && c.Status == ClientStatus.Active, cancellationToken);
+            if (!clientActive)
+            {
+                throw new ForbiddenException($"Client '{clientId}' is not active.");
+            }
         }
 
         if (facilityId.HasValue)
@@ -213,6 +214,37 @@ public sealed class PolicyMasterAuthorization
             {
                 throw new EntityNotFoundException(nameof(Facility), facilityId.Value);
             }
+        }
+    }
+
+    public static void RejectEmptyScopeGuid(Guid? id, string paramName)
+    {
+        if (id.HasValue && id.Value == Guid.Empty)
+        {
+            throw new ValidationException(paramName, $"{paramName} cannot be Guid.Empty. Omit or pass null for facility-default scope.");
+        }
+    }
+
+    private void ValidateHeaderConsistency(Guid? requestedClientId, Guid? requestedFacilityId)
+    {
+        var headerFacilityId = _currentUser.RequestedFacilityId;
+        if (headerFacilityId.HasValue && headerFacilityId.Value != Guid.Empty &&
+            requestedFacilityId.HasValue && requestedFacilityId.Value != Guid.Empty &&
+            headerFacilityId.Value != requestedFacilityId.Value)
+        {
+            throw new ValidationException(
+                "FacilityId",
+                $"Conflicting facility scope: X-Facility-Id header '{headerFacilityId.Value}' does not match request FacilityId '{requestedFacilityId.Value}'.");
+        }
+
+        if (_tenantProvider != null && !_tenantProvider.BypassTenantFilter &&
+            _tenantProvider.TenantId.HasValue && _tenantProvider.TenantId.Value != Guid.Empty &&
+            requestedClientId.HasValue && requestedClientId.Value != Guid.Empty &&
+            _tenantProvider.TenantId.Value != requestedClientId.Value)
+        {
+            throw new ValidationException(
+                "ClientId",
+                $"Conflicting tenant scope: X-Tenant-Id header '{_tenantProvider.TenantId.Value}' does not match request ClientId '{requestedClientId.Value}'.");
         }
     }
 }

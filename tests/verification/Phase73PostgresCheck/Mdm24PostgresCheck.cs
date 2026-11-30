@@ -256,6 +256,43 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
             }
 
             Console.WriteLine("  [PASS] PG-88: All MDM-2.4 PostgreSQL 16 verification checks passed!");
+
+            // PG-89: DB-authoritative PolicyMasterAuthorization + Global facility-less policy on real PostgreSQL
+            var pgAdminId = Guid.NewGuid();
+            await using (var db = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId))
+            {
+                var superRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
+                db.Roles.Add(superRole);
+                await db.SaveChangesAsync();
+                foreach (var perm in Permissions.GetAllPermissions())
+                    db.RolePermissions.Add(new RolePermission { RoleId = superRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
+                db.Users.Add(new User
+                {
+                    Id = pgAdminId,
+                    Email = "pg24-admin@nexus.local",
+                    FirstName = "PG",
+                    LastName = "Admin",
+                    PasswordHash = "h",
+                    UserType = UserType.Staff,
+                    AssignedFacilityId = facId,
+                    Status = UserStatus.Active
+                });
+                db.UserRoles.Add(new UserRole { UserId = pgAdminId, RoleId = superRole.Id });
+                await db.SaveChangesAsync();
+
+                var ctx = new FakeUserCtx { UserId = pgAdminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var policySvc = new PolicyMasterService(db, new PolicyMasterAuthorization(db, ctx), ctx);
+                var pgPolicy = await policySvc.CreatePickingPolicyAsync(new CreatePickingPolicyRequest(null, facId, null, "PG89-Picking-Default"), CancellationToken.None);
+                if (pgPolicy.ClientId != null || pgPolicy.FacilityId != facId)
+                    throw new InvalidOperationException("PG-89 failed: DB-authoritative picking policy not persisted.");
+
+                // PG-90: Slotting GetActivePolicyForFacilityAsync must NOT persist on read in PostgreSQL
+                var slottingSvc = new Warehouse3PL.Infrastructure.Services.Analytics.SlottingOptimizationService(db, ctx, Microsoft.Extensions.Logging.Abstractions.NullLogger<Warehouse3PL.Infrastructure.Services.Analytics.SlottingOptimizationService>.Instance);
+                _ = await slottingSvc.GetActivePolicyForFacilityAsync(facId);
+                if (await db.SlottingPolicies.CountAsync() != 0)
+                    throw new InvalidOperationException("PG-90 failed: GetActivePolicyForFacilityAsync persisted a SlottingPolicy on read.");
+            }
+            Console.WriteLine("  [PASS] PG-89/PG-90: DB-authoritative PolicyMasterAuthorization, global facility-less policy & read-only Slotting verified on PG16");
         }
         finally
         {

@@ -80,6 +80,13 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                                 !l.IsDeleted &&
                                 l.IsActive &&
                                 l.Status == LocationStatus.Active &&
+                                !l.IsLocked &&
+                                !l.IsDamaged &&
+                                l.Zone != null &&
+                                !l.Zone.IsDeleted &&
+                                l.Zone.IsActive &&
+                                (!l.Zone.DedicatedClientId.HasValue || l.Zone.DedicatedClientId.Value == request.ClientId) &&
+                                (l.StorageProfile == null || !l.StorageProfile.DedicatedClientId.HasValue || l.StorageProfile.DedicatedClientId.Value == request.ClientId) &&
                                 (l.LocationType == LocationType.StagingLane || l.LocationType == LocationType.DockDoor))
                     .OrderBy(l => l.LocationCode)
                     .Select(l => (Guid?)l.Id)
@@ -1146,21 +1153,44 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             foreach (var orderId in orderIds)
             {
                 var order = await _context.OutboundOrders
+                    .Include(o => o.Lines)
                     .Include(o => o.Packages)
                         .ThenInclude(p => p.Shipment)
+                    .Include(o => o.Packages)
+                        .ThenInclude(p => p.Lines)
                     .FirstOrDefaultAsync(o => o.Id == orderId, cancellationToken);
 
                 if (order != null)
                 {
-                    // Order is completed ONLY if ALL packages of this order have been dispatched
-                    var allDispatched = order.Packages.Count > 0 && order.Packages.All(p => p.Status == PackageStatus.Loaded &&
-                        ((p.ShipmentId == shipment.Id) || (p.Shipment != null && p.Shipment.Status == ShipmentStatus.Dispatched)));
+                    var dispatchedPackages = order.Packages
+                        .Where(p => !p.IsDeleted &&
+                                    p.Status == PackageStatus.Loaded &&
+                                    ((p.ShipmentId == shipment.Id) || (p.Shipment != null && p.Shipment.Status == ShipmentStatus.Dispatched)))
+                        .ToList();
 
-                    if (allDispatched)
+                    var allPackagesDispatched = order.Packages.Count(p => !p.IsDeleted) > 0 &&
+                        order.Packages.Where(p => !p.IsDeleted).All(p =>
+                            p.Status == PackageStatus.Loaded &&
+                            ((p.ShipmentId == shipment.Id) || (p.Shipment != null && p.Shipment.Status == ShipmentStatus.Dispatched)));
+
+                    var activeLines = order.Lines
+                        .Where(l => !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled)
+                        .ToList();
+                    var dispatchedQtyByLine = dispatchedPackages
+                        .SelectMany(p => p.Lines)
+                        .GroupBy(pl => pl.OutboundOrderLineId)
+                        .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+
+                    var hasPackageLines = dispatchedPackages.Any(p => p.Lines.Count > 0);
+                    var allDemandDispatched = activeLines.Count == 0 || (hasPackageLines
+                        ? activeLines.All(l => dispatchedQtyByLine.TryGetValue(l.Id, out var dispatchedQty) && dispatchedQty >= l.QuantityOrdered)
+                        : activeLines.All(l => l.QuantityShipped >= l.QuantityOrdered || l.QuantityShipped == 0));
+
+                    if (allPackagesDispatched && allDemandDispatched)
                     {
                         order.Status = OutboundOrderStatus.Completed;
                         completedOrders.Add(order.Id);
-                        _logger.LogInformation("Order '{Order}' completed after all packages dispatched", order.OrderNumber);
+                        _logger.LogInformation("Order '{Order}' completed after all packages and ordered quantities were dispatched", order.OrderNumber);
                     }
                     else
                     {

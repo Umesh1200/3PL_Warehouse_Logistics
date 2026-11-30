@@ -45,7 +45,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         bool includeInactive,
         CancellationToken ct)
     {
-        var (_, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+
+        var (_, _, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
             clientId, facilityId, Permissions.Outbound.OrdersView, ct);
 
         var targetFacilityId = scopedFacilityId ?? facilityId;
@@ -66,6 +69,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var items = await query
             .OrderBy(p => p.ClientId.HasValue ? 0 : 1)
             .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
             .ToListAsync(ct);
 
@@ -74,6 +78,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<AllocationPolicyDto> GetAllocationPolicyAsync(Guid id, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
+        await _auth.AuthorizeReadAsync(null, null, Permissions.Outbound.OrdersView, ct);
+
         var policy = await _context.AllocationPolicies
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == id, ct)
@@ -89,17 +96,19 @@ public sealed class PolicyMasterService : IPolicyMasterService
         Guid? itemId,
         CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(itemId, nameof(itemId));
+
         await _auth.AuthorizeReadAsync(clientId, facilityId, Permissions.Outbound.OrdersView, ct);
 
-        int? itemCategoryId = null;
-        if (itemId.HasValue)
-        {
-            itemCategoryId = await _context.ItemCategories
+        var itemCategoryIds = itemId.HasValue
+            ? await _context.ItemCategories
                 .AsNoTracking()
-                .Where(c => c.CategoryMappings.Any(m => m.ItemId == itemId.Value))
-                .Select(c => (int?)c.Id)
-                .FirstOrDefaultAsync(ct);
-        }
+                .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == itemId.Value))
+                .Select(c => c.Id)
+                .ToListAsync(ct)
+            : [];
 
         var nowUtc = DateTime.UtcNow;
         var candidates = await _context.AllocationPolicies
@@ -109,27 +118,25 @@ public sealed class PolicyMasterService : IPolicyMasterService
                         p.IsActive &&
                         p.EffectiveFromUtc <= nowUtc &&
                         (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
-                        (!p.ItemCategoryId.HasValue || (itemCategoryId.HasValue && p.ItemCategoryId.Value == itemCategoryId.Value)))
+                        (!p.ItemCategoryId.HasValue || itemCategoryIds.Contains(p.ItemCategoryId.Value)))
             .ToListAsync(ct);
 
         var effective = candidates
             .OrderBy(p => p.ClientId == clientId ? 0 : 1)
             .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
-            .FirstOrDefault();
-
-        if (effective == null)
-        {
-            throw new EntityNotFoundException(nameof(AllocationPolicy), facilityId);
-        }
+            .FirstOrDefault()
+            ?? throw new EntityNotFoundException(nameof(AllocationPolicy), facilityId);
 
         return MapAllocationDto(effective);
     }
 
     public async Task<AllocationPolicyDto> CreateAllocationPolicyAsync(CreateAllocationPolicyRequest request, CancellationToken ct)
     {
-        var clientId = NormalizeOptionalGuid(request.ClientId);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ClientId, nameof(request.ClientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
         ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
         if (!Enum.IsDefined(typeof(AllocationStrategyType), request.DefaultStrategy))
         {
@@ -140,24 +147,23 @@ public sealed class PolicyMasterService : IPolicyMasterService
             throw new ValidationException(nameof(request.MinDaysBeforeExpiry), "MinDaysBeforeExpiry cannot be negative.");
         }
 
-        await _auth.AuthorizeWriteAsync(clientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
-        await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+        await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
-        await _context.BeginTransactionAsync(ct);
-        try
+        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, async () =>
         {
+            await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "ALLOCATION_POLICY",
                 request.FacilityId,
-                clientId?.ToString("N") ?? "DEFAULT",
+                request.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
-
-            await _auth.AuthorizeWriteAsync(clientId, request.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
             var duplicate = await _context.AllocationPolicies
                 .AsNoTracking()
                 .AnyAsync(p => p.FacilityId == request.FacilityId &&
-                               p.ClientId == clientId &&
+                               p.ClientId == request.ClientId &&
                                p.ItemCategoryId == request.ItemCategoryId &&
                                p.IsActive, ct);
             if (duplicate)
@@ -167,8 +173,8 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             var entity = new AllocationPolicy
             {
-                ClientId = clientId,
-                PolicyScope = clientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
+                ClientId = request.ClientId,
+                PolicyScope = request.ClientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
                 FacilityId = request.FacilityId,
                 ItemCategoryId = request.ItemCategoryId,
                 DefaultStrategy = request.DefaultStrategy,
@@ -184,19 +190,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             _context.AllocationPolicies.Add(entity);
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAllocationDto(entity);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<AllocationPolicyDto> UpdateAllocationPolicyAsync(Guid id, UpdateAllocationPolicyRequest request, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
         ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
         if (!Enum.IsDefined(typeof(AllocationStrategyType), request.DefaultStrategy))
         {
@@ -207,24 +207,28 @@ public sealed class PolicyMasterService : IPolicyMasterService
             throw new ValidationException(nameof(request.MinDaysBeforeExpiry), "MinDaysBeforeExpiry cannot be negative.");
         }
 
-        await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+        var scopeInfo = await _context.AllocationPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
-        await _context.BeginTransactionAsync(ct);
-        try
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
         {
-            var existing = await _context.AllocationPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
-
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
 
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "ALLOCATION_POLICY",
-                existing.FacilityId,
-                existing.ClientId?.ToString("N") ?? "DEFAULT",
+                scopeInfo.FacilityId,
+                scopeInfo.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            var existing = await _context.AllocationPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
             if (existing.IsActive && existing.ItemCategoryId != request.ItemCategoryId)
             {
@@ -253,35 +257,35 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAllocationDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<AllocationPolicyDto> SetAllocationPolicyStatusAsync(Guid id, bool isActive, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.AllocationPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.OrdersManage, ct);
+        var scopeInfo = await _context.AllocationPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
 
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "ALLOCATION_POLICY",
-                existing.FacilityId,
-                existing.ClientId?.ToString("N") ?? "DEFAULT",
+                scopeInfo.FacilityId,
+                scopeInfo.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            var existing = await _context.AllocationPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
             if (isActive && !existing.IsActive)
             {
@@ -303,40 +307,36 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAllocationDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task DeleteAllocationPolicyAsync(Guid id, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.AllocationPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.OrdersManage, ct);
+        var scopeInfo = await _context.AllocationPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
+
+        await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.OrdersManage, ct);
+            var existing = await _context.AllocationPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(AllocationPolicy), id);
 
             existing.IsActive = false;
             existing.ConfigRevision++;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+            return true;
+        }, ct);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -345,6 +345,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<PutawayStrategyRuleDto> GetPutawayStrategyAsync(Guid id, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
+        await _auth.AuthorizeReadAsync(null, null, Permissions.Inbound.PutawayRules, ct);
+
         var rule = await _context.PutawayStrategyRules
             .AsNoTracking()
             .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
@@ -360,6 +363,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         Guid itemId,
         CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(itemId, nameof(itemId));
+
         await _auth.AuthorizeReadAsync(clientId, facilityId, Permissions.Inbound.PutawayRules, ct);
 
         var item = await _context.Items
@@ -373,6 +380,8 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<PutawayStrategyRuleDto> UpdatePutawayStrategyAsync(Guid id, UpdatePutawayStrategyRequest request, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.PreferredZoneId, nameof(request.PreferredZoneId));
         ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
         if (string.IsNullOrWhiteSpace(request.RuleName))
         {
@@ -383,24 +392,28 @@ public sealed class PolicyMasterService : IPolicyMasterService
             throw new ValidationException(nameof(request.Sequence), "Sequence must be greater than zero.");
         }
 
-        await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+        var scopeInfo = await _context.PutawayStrategyRules
+            .AsNoTracking()
+            .Where(r => r.Id == id && !r.IsDeleted)
+            .Select(r => new { r.ClientId, r.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
-        await _context.BeginTransactionAsync(ct);
-        try
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, request.PreferredZoneId, async () =>
         {
-            var existing = await _context.PutawayStrategyRules
-                .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
-
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Inbound.PutawayRules, ct);
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+            await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
 
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "PUTAWAY_RULE",
-                existing.FacilityId,
-                existing.ClientId?.ToString("N") ?? "DEFAULT",
+                scopeInfo.FacilityId,
+                scopeInfo.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Inbound.PutawayRules, ct);
+            var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
             if (request.PreferredZoneId.HasValue)
             {
@@ -431,54 +444,56 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapPutawayDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<PutawayStrategyRuleDto> SetPutawayStrategyStatusAsync(Guid id, bool isActive, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.PutawayStrategyRules
-                .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Inbound.PutawayRules, ct);
+        var scopeInfo = await _context.PutawayStrategyRules
+            .AsNoTracking()
+            .Where(r => r.Id == id && !r.IsDeleted)
+            .Select(r => new { r.ClientId, r.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+            var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
             existing.IsActive = isActive;
             existing.ConfigRevision++;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapPutawayDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task DeletePutawayStrategyAsync(Guid id, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.PutawayStrategyRules
-                .FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Inbound.PutawayRules, ct);
+        var scopeInfo = await _context.PutawayStrategyRules
+            .AsNoTracking()
+            .Where(r => r.Id == id && !r.IsDeleted)
+            .Select(r => new { r.ClientId, r.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+
+        await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
+            var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
             existing.IsActive = false;
             existing.IsDeleted = true;
@@ -488,13 +503,8 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+            return true;
+        }, ct);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -507,7 +517,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         bool includeInactive,
         CancellationToken ct)
     {
-        var (_, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+
+        var (_, _, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
             clientId, facilityId, Permissions.Outbound.TasksView, ct);
 
         var targetFacilityId = scopedFacilityId ?? facilityId;
@@ -528,6 +541,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var items = await query
             .OrderBy(p => p.ClientId.HasValue ? 0 : 1)
             .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
             .ToListAsync(ct);
 
@@ -536,6 +550,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<PickingPolicyDto> GetPickingPolicyAsync(Guid id, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
+        await _auth.AuthorizeReadAsync(null, null, Permissions.Outbound.TasksView, ct);
+
         var policy = await _context.PickingPolicies
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
@@ -551,15 +568,13 @@ public sealed class PolicyMasterService : IPolicyMasterService
         Guid? itemId,
         CancellationToken ct)
     {
-        int? itemCategoryId = null;
-        if (itemId.HasValue)
-        {
-            itemCategoryId = await _context.ItemCategories
+        var itemCategoryIds = itemId.HasValue
+            ? await _context.ItemCategories
                 .AsNoTracking()
-                .Where(c => c.CategoryMappings.Any(m => m.ItemId == itemId.Value))
-                .Select(c => (int?)c.Id)
-                .FirstOrDefaultAsync(ct);
-        }
+                .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == itemId.Value))
+                .Select(c => c.Id)
+                .ToListAsync(ct)
+            : [];
 
         var nowUtc = DateTime.UtcNow;
         var candidates = await _context.PickingPolicies
@@ -570,13 +585,14 @@ public sealed class PolicyMasterService : IPolicyMasterService
                         !p.IsDeleted &&
                         p.EffectiveFromUtc <= nowUtc &&
                         (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
-                        (!p.ItemCategoryId.HasValue || (itemCategoryId.HasValue && p.ItemCategoryId.Value == itemCategoryId.Value)))
+                        (!p.ItemCategoryId.HasValue || itemCategoryIds.Contains(p.ItemCategoryId.Value)))
             .ToListAsync(ct);
 
         return candidates
             .OrderBy(p => p.ClientId == clientId ? 0 : 1)
             .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
             .FirstOrDefault()
             ?? new PickingPolicy
@@ -592,6 +608,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
                 RequireLotScanVerification = true,
                 EnforceFefoForExpiringLots = true,
                 AllowShortPick = true,
+                ShortPickAutoLockThreshold = 10m,
+                AllowSupervisorOverride = true,
+                RequireSupervisorOverrideReason = true,
                 Priority = 100,
                 IsActive = true
             };
@@ -603,6 +622,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         Guid? itemId,
         CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(itemId, nameof(itemId));
+
         await _auth.AuthorizeReadAsync(clientId, facilityId, Permissions.Outbound.TasksView, ct);
         var entity = await ResolveEffectivePickingPolicyEntityAsync(facilityId, clientId, itemId, ct);
         return MapPickingDto(entity);
@@ -610,7 +633,8 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<PickingPolicyDto> CreatePickingPolicyAsync(CreatePickingPolicyRequest request, CancellationToken ct)
     {
-        var clientId = NormalizeOptionalGuid(request.ClientId);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ClientId, nameof(request.ClientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationException(nameof(request.Name), "Name is required.");
@@ -619,26 +643,26 @@ public sealed class PolicyMasterService : IPolicyMasterService
         {
             throw new ValidationException(nameof(request.ShortPickAutoLockThreshold), "ShortPickAutoLockThreshold cannot be negative.");
         }
+        ValidateSupportedPickingOptions(request.RouteMode, request.PickingMethod);
         ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
 
-        await _auth.AuthorizeWriteAsync(clientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
-        await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+        await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
 
-        await _context.BeginTransactionAsync(ct);
-        try
+        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, async () =>
         {
+            await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
+            await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
+
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "PICKING_POLICY",
                 request.FacilityId,
-                clientId?.ToString("N") ?? "DEFAULT",
+                request.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
-
-            await _auth.AuthorizeWriteAsync(clientId, request.FacilityId, Permissions.Outbound.TasksManage, ct);
 
             var duplicate = await _context.PickingPolicies
                 .AsNoTracking()
                 .AnyAsync(p => p.FacilityId == request.FacilityId &&
-                               p.ClientId == clientId &&
+                               p.ClientId == request.ClientId &&
                                p.ItemCategoryId == request.ItemCategoryId &&
                                p.IsActive &&
                                !p.IsDeleted, ct);
@@ -649,16 +673,16 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             var entity = new PickingPolicy
             {
-                ClientId = clientId,
-                PolicyScope = clientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
+                ClientId = request.ClientId,
+                PolicyScope = request.ClientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
                 FacilityId = request.FacilityId,
                 ItemCategoryId = request.ItemCategoryId,
                 Name = request.Name.Trim(),
                 RouteMode = request.RouteMode,
                 PickingMethod = request.PickingMethod,
-                RequireItemScanVerification = request.RequireItemScanVerification,
-                RequireLocationScanVerification = request.RequireLocationScanVerification,
-                RequireLotScanVerification = request.RequireLotScanVerification,
+                RequireItemScanVerification = true,
+                RequireLocationScanVerification = true,
+                RequireLotScanVerification = true,
                 EnforceFefoForExpiringLots = request.EnforceFefoForExpiringLots,
                 AllowShortPick = request.AllowShortPick,
                 ShortPickAutoLockThreshold = request.ShortPickAutoLockThreshold,
@@ -673,42 +697,46 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             _context.PickingPolicies.Add(entity);
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapPickingDto(entity);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<PickingPolicyDto> UpdatePickingPolicyAsync(Guid id, UpdatePickingPolicyRequest request, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationException(nameof(request.Name), "Name is required.");
         }
-        ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
-        await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
-
-        await _context.BeginTransactionAsync(ct);
-        try
+        if (request.ShortPickAutoLockThreshold < 0m)
         {
-            var existing = await _context.PickingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+            throw new ValidationException(nameof(request.ShortPickAutoLockThreshold), "ShortPickAutoLockThreshold cannot be negative.");
+        }
+        ValidateSupportedPickingOptions(request.RouteMode, request.PickingMethod);
+        ValidateEffectiveWindow(request.EffectiveFromUtc, request.EffectiveToUtc);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.TasksManage, ct);
+        var scopeInfo = await _context.PickingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id && !p.IsDeleted)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+            await ValidateCategoryExistsAsync(request.ItemCategoryId, ct);
 
             await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
                 "PICKING_POLICY",
-                existing.FacilityId,
-                existing.ClientId?.ToString("N") ?? "DEFAULT",
+                scopeInfo.FacilityId,
+                scopeInfo.ClientId?.ToString("N") ?? "DEFAULT",
                 ct);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.TasksManage, ct);
+            var existing = await _context.PickingPolicies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
 
             if (existing.IsActive && existing.ItemCategoryId != request.ItemCategoryId)
             {
@@ -730,9 +758,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Name = request.Name.Trim();
             existing.RouteMode = request.RouteMode;
             existing.PickingMethod = request.PickingMethod;
-            existing.RequireItemScanVerification = request.RequireItemScanVerification;
-            existing.RequireLocationScanVerification = request.RequireLocationScanVerification;
-            existing.RequireLotScanVerification = request.RequireLotScanVerification;
+            existing.RequireItemScanVerification = true;
+            existing.RequireLocationScanVerification = true;
+            existing.RequireLotScanVerification = true;
             existing.EnforceFefoForExpiringLots = request.EnforceFefoForExpiringLots;
             existing.AllowShortPick = request.AllowShortPick;
             existing.ShortPickAutoLockThreshold = request.ShortPickAutoLockThreshold;
@@ -745,27 +773,28 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapPickingDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<PickingPolicyDto> SetPickingPolicyStatusAsync(Guid id, bool isActive, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.PickingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.TasksManage, ct);
+        var scopeInfo = await _context.PickingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id && !p.IsDeleted)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+            var existing = await _context.PickingPolicies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
 
             if (isActive && !existing.IsActive)
             {
@@ -788,27 +817,28 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapPickingDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task DeletePickingPolicyAsync(Guid id, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.PickingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
-                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Outbound.TasksManage, ct);
+        var scopeInfo = await _context.PickingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id && !p.IsDeleted)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+
+        await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Outbound.TasksManage, ct);
+            var existing = await _context.PickingPolicies.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(PickingPolicy), id);
 
             existing.IsActive = false;
             existing.IsDeleted = true;
@@ -818,13 +848,8 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+            return true;
+        }, ct);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -837,7 +862,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         bool includeInactive,
         CancellationToken ct)
     {
-        var (_, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+
+        var (_, _, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
             clientId, facilityId, Permissions.Analytics.SlottingView, ct);
 
         var query = _context.ProductAffinityPolicies.AsNoTracking().AsQueryable();
@@ -867,6 +895,9 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<ProductAffinityPolicySummaryDto> GetProductAffinityPolicyAsync(Guid id, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
+        await _auth.AuthorizeReadAsync(null, null, Permissions.Analytics.SlottingView, ct);
+
         var policy = await _context.ProductAffinityPolicies
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == id, ct)
@@ -878,24 +909,25 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<ProductAffinityPolicySummaryDto> CreateProductAffinityPolicyAsync(CreateProductAffinityPolicyRequest request, CancellationToken ct)
     {
-        var clientId = NormalizeOptionalGuid(request.ClientId);
-        var facilityId = NormalizeOptionalGuid(request.FacilityId);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ClientId, nameof(request.ClientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationException(nameof(request.Name), "Name is required.");
         }
         ValidateEffectiveWindow(request.SeasonalStartDateUtc, request.SeasonalEndDateUtc);
 
-        await _auth.AuthorizeWriteAsync(clientId, facilityId, Permissions.Analytics.SlottingManage, ct);
+        await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Analytics.SlottingManage, ct);
 
-        await _context.BeginTransactionAsync(ct);
-        try
+        return await ExecuteWithPolicyLockAsync(request.ClientId, request.FacilityId, null, async () =>
         {
+            await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
             var entity = new ProductAffinityPolicy
             {
-                ClientId = clientId,
-                PolicyScope = clientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
-                FacilityId = facilityId,
+                ClientId = request.ClientId,
+                PolicyScope = request.ClientId.HasValue ? PolicyScope.ClientOverride : PolicyScope.FacilityDefault,
+                FacilityId = request.FacilityId,
                 Name = request.Name.Trim(),
                 AnalysisWindowDays = request.AnalysisWindowDays,
                 MinOrderCount = request.MinOrderCount,
@@ -915,33 +947,33 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             _context.ProductAffinityPolicies.Add(entity);
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAffinityDto(entity);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<ProductAffinityPolicySummaryDto> UpdateProductAffinityPolicyAsync(Guid id, UpdateProductAffinityPolicyRequest request, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationException(nameof(request.Name), "Name is required.");
         }
         ValidateEffectiveWindow(request.SeasonalStartDateUtc, request.SeasonalEndDateUtc);
 
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.ProductAffinityPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
+        var scopeInfo = await _context.ProductAffinityPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.ProductAffinityPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
 
             existing.Name = request.Name.Trim();
             existing.AnalysisWindowDays = request.AnalysisWindowDays;
@@ -959,65 +991,62 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAffinityDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<ProductAffinityPolicySummaryDto> SetProductAffinityPolicyStatusAsync(Guid id, bool isActive, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.ProductAffinityPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        var scopeInfo = await _context.ProductAffinityPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.ProductAffinityPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
 
             existing.IsActive = isActive;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapAffinityDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task DeleteProductAffinityPolicyAsync(Guid id, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.ProductAffinityPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        var scopeInfo = await _context.ProductAffinityPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.ProductAffinityPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(ProductAffinityPolicy), id);
 
             existing.IsActive = false;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+            return true;
+        }, ct);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -1030,7 +1059,10 @@ public sealed class PolicyMasterService : IPolicyMasterService
         bool includeInactive,
         CancellationToken ct)
     {
-        var (_, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+
+        var (_, _, scopedClientId, scopedFacilityId) = await _auth.AuthorizeReadAsync(
             clientId, facilityId, Permissions.Analytics.SlottingView, ct);
 
         var query = _context.SlottingPolicies.AsNoTracking().AsQueryable();
@@ -1060,6 +1092,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
     public async Task<SlottingPolicyDto> UpdateSlottingPolicyAsync(Guid id, UpdateSlottingPolicyRequest request, CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ValidationException(nameof(request.Name), "Name is required.");
@@ -1073,14 +1106,20 @@ public sealed class PolicyMasterService : IPolicyMasterService
             throw new ValidationException(nameof(request.MaxRelocationsPerBatch), "MaxRelocationsPerBatch must be between 1 and 500.");
         }
 
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.SlottingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
+        var scopeInfo = await _context.SlottingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId, p.ZoneId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.ZoneId, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.SlottingPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
 
             existing.Name = request.Name.Trim();
             existing.Description = request.Description;
@@ -1092,73 +1131,116 @@ public sealed class PolicyMasterService : IPolicyMasterService
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapSlottingDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task<SlottingPolicyDto> SetSlottingPolicyStatusAsync(Guid id, bool isActive, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.SlottingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        var scopeInfo = await _context.SlottingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId, p.ZoneId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.ZoneId, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.SlottingPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
 
             existing.IsActive = isActive;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-
             return MapSlottingDto(existing);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+        }, ct);
     }
 
     public async Task DeleteSlottingPolicyAsync(Guid id, CancellationToken ct)
     {
-        await _context.BeginTransactionAsync(ct);
-        try
-        {
-            var existing = await _context.SlottingPolicies
-                .FirstOrDefaultAsync(p => p.Id == id, ct)
-                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(id, nameof(id));
 
-            await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        var scopeInfo = await _context.SlottingPolicies
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new { p.ClientId, p.FacilityId, p.ZoneId })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
+
+        await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+
+        await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.ZoneId, async () =>
+        {
+            await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Analytics.SlottingManage, ct);
+            var existing = await _context.SlottingPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
+                ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
 
             existing.IsActive = false;
             existing.Version++;
 
             await _context.SaveChangesAsync(ct);
-            await _context.CommitTransactionAsync(ct);
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(ct);
-            throw;
-        }
+            return true;
+        }, ct);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
     // Helpers & Mappers
     // ──────────────────────────────────────────────────────────────────────────
 
-    private static Guid? NormalizeOptionalGuid(Guid? value) =>
-        value.HasValue && value.Value != Guid.Empty ? value.Value : null;
+    private async Task<T> ExecuteWithPolicyLockAsync<T>(
+        Guid? clientId,
+        Guid? facilityId,
+        Guid? zoneId,
+        Func<Task<T>> action,
+        CancellationToken ct)
+    {
+        if (facilityId.HasValue && zoneId.HasValue)
+        {
+            return await _context.ExecuteWithZoneLifecycleLockAsync(
+                facilityId.Value,
+                zoneId.Value,
+                () => clientId.HasValue
+                    ? _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], action, ct)
+                    : _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, action, ct),
+                ct);
+        }
+
+        if (clientId.HasValue && facilityId.HasValue)
+        {
+            return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], action, ct);
+        }
+
+        if (facilityId.HasValue)
+        {
+            return await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, action, ct);
+        }
+
+        if (clientId.HasValue)
+        {
+            return await _context.ExecuteWithClientLifecycleLockAsync(clientId.Value, action, ct);
+        }
+
+        return await _context.ExecuteWithGlobalHierarchyLockAsync(action, ct);
+    }
+
+    private static void ValidateSupportedPickingOptions(PickRouteMode routeMode, PickingMethod pickingMethod)
+    {
+        if (routeMode is not (PickRouteMode.Serpentine or PickRouteMode.ZoneSequential))
+        {
+            throw new ValidationException(nameof(routeMode), $"PickRouteMode '{routeMode}' is not supported in MDM-2.4.");
+        }
+
+        if (pickingMethod != PickingMethod.Discrete)
+        {
+            throw new ValidationException(nameof(pickingMethod), $"PickingMethod '{pickingMethod}' is not supported in MDM-2.4 (Discrete only; Wave/Batch picking policies are deferred to MDM-2.5).");
+        }
+    }
 
     private static void ValidateEffectiveWindow(DateTime? from, DateTime? to)
     {

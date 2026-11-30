@@ -18,7 +18,9 @@ public sealed record WarehouseZoneDto(
     bool IsActive,
     long ConfigRevision,
     DateTime CreatedAt,
-    DateTime? UpdatedAt);
+    DateTime? UpdatedAt,
+    bool IsHazmatApproved = false,
+    string? AllowedHazardClassesCsv = null);
 
 public sealed record LocationStorageProfileDto(
     Guid LocationId,
@@ -28,7 +30,9 @@ public sealed record LocationStorageProfileDto(
     bool AllowMixedSku,
     bool AllowMixedLot,
     bool IsPutawayAllowed,
-    long ConfigRevision);
+    long ConfigRevision,
+    bool IsHazmatApproved = false,
+    string? AllowedHazardClassesCsv = null);
 
 public sealed record LocationOperationalProfileDto(
     Guid LocationId,
@@ -130,7 +134,9 @@ internal static class WarehouseMasterMappers
         z.IsActive,
         z.ConfigRevision,
         z.CreatedAt,
-        z.UpdatedAt);
+        z.UpdatedAt,
+        z.IsHazmatApproved,
+        z.AllowedHazardClassesCsv);
 
     public static LocationStorageProfileDto ToDto(LocationStorageProfile p) => new(
         p.LocationId,
@@ -140,7 +146,9 @@ internal static class WarehouseMasterMappers
         p.AllowMixedSku,
         p.AllowMixedLot,
         p.IsPutawayAllowed,
-        p.ConfigRevision);
+        p.ConfigRevision,
+        p.IsHazmatApproved,
+        p.AllowedHazardClassesCsv);
 
     public static LocationOperationalProfileDto ToDto(LocationOperationalProfile p) => new(
         p.LocationId,

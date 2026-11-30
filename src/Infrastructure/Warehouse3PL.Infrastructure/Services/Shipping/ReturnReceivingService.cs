@@ -618,11 +618,11 @@ public class ReturnReceivingService : IReturnReceivingService
             var clientPref = await Application.Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
                 _context, session.ClientId, session.FacilityId, cancellationToken);
             if (clientPref?.RequireQcInspectionOnReturns == true &&
-                linesToPost.Any(l => string.IsNullOrWhiteSpace(l.InspectionNotes)))
+                linesToPost.Any(l => !l.Disposition.HasValue || string.IsNullOrWhiteSpace(l.InspectionNotes)))
             {
                 throw new ValidationException(
                     "InspectionNotes",
-                    "Client operational preference requires documented QC inspection notes on every return line before posting inventory.");
+                    "Client operational preference requires an authorized QC disposition and documented inspection notes on every return line before posting inventory.");
             }
 
             // 4. Resolve Safe Fallback Location ONLY from eligible active, unlocked, undamaged, client-compatible receiving/staging locations

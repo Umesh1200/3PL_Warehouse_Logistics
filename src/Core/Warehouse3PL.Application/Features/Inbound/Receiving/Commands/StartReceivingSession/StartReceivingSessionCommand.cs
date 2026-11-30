@@ -185,19 +185,6 @@ public class StartReceivingSessionCommandHandler : IRequestHandler<StartReceivin
         var isBlind = request.IsBlindReceiving || (targetAsnId == null && targetPoId == null);
         var requiresSupervisor = isBlind;
 
-        if (targetClientId.HasValue)
-        {
-            var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
-                _context, targetClientId.Value, request.FacilityId, cancellationToken);
-
-            if (clientPref?.RequireAsnBeforeReceiving == true && !targetAsnId.HasValue)
-            {
-                throw new ValidationException(
-                    nameof(request.AsnId),
-                    "Client operational preference requires an Advance Shipping Notice (ASN) before initiating receiving.");
-            }
-        }
-
         if (!_currentUser.IsStaff)
         {
             if (_currentUser.UserType != UserType.Client || !_currentUser.TenantId.HasValue)
@@ -230,6 +217,16 @@ public class StartReceivingSessionCommandHandler : IRequestHandler<StartReceivin
 
                 await _operationalAuth.ValidateClientFacilityAccessAsync(
                     targetClientId.Value, request.FacilityId, cancellationToken);
+
+                var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                    _context, targetClientId.Value, request.FacilityId, cancellationToken);
+
+                if (clientPref?.RequireAsnBeforeReceiving == true && (isBlind || !targetAsnId.HasValue))
+                {
+                    throw new ValidationException(
+                        nameof(request.AsnId),
+                        "Client operational preference requires an Advance Shipping Notice (ASN) before initiating receiving.");
+                }
 
                 return await CreateAndSaveSessionAsync();
             }, cancellationToken);

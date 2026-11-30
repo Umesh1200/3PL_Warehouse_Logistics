@@ -109,13 +109,44 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
             return SafetyFloorEvaluationResult.Safe();
         }
 
-        var zoneApproved = zone?.IsHazmatApproved == true;
-        var profileApproved = storageProfile?.IsHazmatApproved == true;
-        if (!zoneApproved && !profileApproved)
+        if (item.HazardClassification != HazardClassification.None &&
+            !Enum.IsDefined(typeof(HazardClassification), item.HazardClassification))
         {
             return new SafetyFloorEvaluationResult(
                 false,
-                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because neither zone '{zone?.ZoneCode ?? "none"}' nor location storage profile is hazmat-approved.",
+                $"Hazardous SKU '{item.Sku}' has an unknown or unsupported hazard classification '{item.HazardClassification}'.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        var normalizedHazardClass = item.HazardClass?.Trim();
+        if (item.HazardClassification == HazardClassification.None &&
+            (string.IsNullOrWhiteSpace(normalizedHazardClass) ||
+             string.Equals(normalizedHazardClass, "UNKNOWN", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(normalizedHazardClass, "UNSPECIFIED", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(normalizedHazardClass, "N/A", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' has an unknown or unspecified hazard class '{item.HazardClass}'.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        if (zone != null && !zone.IsHazmatApproved)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because zone '{zone.ZoneCode}' is not hazmat-approved.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        if (zone == null && storageProfile?.IsHazmatApproved != true)
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because neither zone 'none' nor location storage profile is hazmat-approved.",
                 TempCompatible: true,
                 HazmatCompatible: false);
         }

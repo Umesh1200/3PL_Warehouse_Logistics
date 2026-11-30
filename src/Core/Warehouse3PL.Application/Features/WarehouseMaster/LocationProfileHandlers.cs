@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Enums;
@@ -19,6 +20,8 @@ public sealed record UpsertLocationStorageProfileCommand : IRequest<LocationStor
     public bool AllowMixedSku { get; init; } = true;
     public bool AllowMixedLot { get; init; } = true;
     public bool IsPutawayAllowed { get; init; } = true;
+    public bool IsHazmatApproved { get; init; }
+    public string? AllowedHazardClassesCsv { get; init; }
 }
 
 public sealed class UpsertLocationStorageProfileCommandValidator : AbstractValidator<UpsertLocationStorageProfileCommand>
@@ -75,28 +78,41 @@ public sealed class UpsertLocationStorageProfileCommandHandler
                 .FirstOrDefaultAsync(l => l.Id == request.LocationId && l.FacilityId == facilityId && !l.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(Location), request.LocationId);
 
-            // MDM21-R03: Zone & location dedication compatibility (explicit lookup avoids composite-FK navigation quirks)
-            if (request.DedicatedClientId.HasValue && location.ZoneId.HasValue)
+            WarehouseZone? locationZone = null;
+            if (location.ZoneId.HasValue)
             {
-                var zone = await _db.WarehouseZones
+                locationZone = await _db.WarehouseZones
                     .AsNoTracking()
                     .FirstOrDefaultAsync(z => z.Id == location.ZoneId.Value && z.FacilityId == facilityId && !z.IsDeleted, cancellationToken);
-                if (zone?.DedicatedClientId is Guid zoneClientId &&
+
+                if (request.DedicatedClientId.HasValue &&
+                    locationZone?.DedicatedClientId is Guid zoneClientId &&
                     zoneClientId != request.DedicatedClientId.Value)
                 {
                     throw new DomainException(
-                        $"Location '{location.LocationCode}' cannot be dedicated to client '{request.DedicatedClientId.Value}' because its zone '{zone.ZoneCode}' is dedicated to client '{zoneClientId}'.",
+                        $"Location '{location.LocationCode}' cannot be dedicated to client '{request.DedicatedClientId.Value}' because its zone '{locationZone.ZoneCode}' is dedicated to client '{zoneClientId}'.",
                         "ZONE_LOCATION_DEDICATION_CONFLICT");
+                }
+
+                if (request.IsHazmatApproved && locationZone != null && !locationZone.IsHazmatApproved)
+                {
+                    throw new DomainException(
+                        $"Location '{location.LocationCode}' cannot be hazmat-approved while its zone '{locationZone.ZoneCode}' is not hazmat-approved.",
+                        "ZONE_LOCATION_HAZMAT_CONFLICT");
                 }
             }
 
-            // MDM21-R03: Reject profile changes contradicting existing stock (all 6 quantity buckets)
+            var proposedHazardCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv)
+                ? null
+                : request.AllowedHazardClassesCsv.Trim();
+
+            // MDM21-R03 & MDM24-R03: Reject profile changes contradicting existing stock (all 6 quantity buckets)
             var existingStocks = await _db.StockOnHand
                 .IgnoreQueryFilters()
                 .AsNoTracking()
+                .Include(s => s.Item)
                 .Where(s => s.FacilityId == facilityId && s.LocationId == location.Id)
                 .Where(WarehouseInventoryDependencyGuard.HasAnyStockExpression)
-                .Select(s => new { s.ClientId, s.ItemId, s.LotId })
                 .ToListAsync(cancellationToken);
 
             if (existingStocks.Count > 0)
@@ -121,6 +137,34 @@ public sealed class UpsertLocationStorageProfileCommandHandler
                     throw new DomainException(
                         $"Cannot disallow mixed lots on location '{location.LocationCode}' while multiple lots currently reside in it.",
                         "STORAGE_PROFILE_STOCK_CONFLICT");
+                }
+
+                var proposedProfile = new LocationStorageProfile
+                {
+                    LocationId = location.Id,
+                    FacilityId = facilityId,
+                    DedicatedClientId = request.DedicatedClientId,
+                    MaxHandlingUnits = request.MaxHandlingUnits,
+                    AllowMixedSku = request.AllowMixedSku,
+                    AllowMixedLot = request.AllowMixedLot,
+                    IsPutawayAllowed = request.IsPutawayAllowed,
+                    IsHazmatApproved = request.IsHazmatApproved,
+                    AllowedHazardClassesCsv = proposedHazardCsv
+                };
+
+                foreach (var s in existingStocks)
+                {
+                    var hazmatCheck = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+                        locationZone,
+                        proposedProfile,
+                        s.Item,
+                        location.LocationCode);
+                    if (!hazmatCheck.IsSafe)
+                    {
+                        throw new DomainException(
+                            hazmatCheck.FailureReason ?? $"Storage profile hazmat change on location '{location.LocationCode}' conflicts with existing stock of SKU '{s.Item.Sku}'.",
+                            "STORAGE_PROFILE_HAZMAT_STOCK_CONFLICT");
+                    }
                 }
             }
 
@@ -155,6 +199,8 @@ public sealed class UpsertLocationStorageProfileCommandHandler
                     AllowMixedSku = request.AllowMixedSku,
                     AllowMixedLot = request.AllowMixedLot,
                     IsPutawayAllowed = request.IsPutawayAllowed,
+                    IsHazmatApproved = request.IsHazmatApproved,
+                    AllowedHazardClassesCsv = proposedHazardCsv,
                     ConfigRevision = 1,
                     CreatedBy = userId
                 };
@@ -167,6 +213,8 @@ public sealed class UpsertLocationStorageProfileCommandHandler
                 profile.AllowMixedSku = request.AllowMixedSku;
                 profile.AllowMixedLot = request.AllowMixedLot;
                 profile.IsPutawayAllowed = request.IsPutawayAllowed;
+                profile.IsHazmatApproved = request.IsHazmatApproved;
+                profile.AllowedHazardClassesCsv = proposedHazardCsv;
                 profile.ConfigRevision++;
                 profile.UpdatedBy = userId;
             }

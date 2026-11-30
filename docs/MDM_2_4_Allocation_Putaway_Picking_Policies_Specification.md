@@ -37,8 +37,10 @@ Tie-breakers: `Priority` ascending, then `Id` ascending, filtered by `IsActive &
   - `TemperatureControlled`: `zone != null && zone.TempMinC >= 15m && zone.TempMaxC <= 25m`
   - `Ambient`: rejects `ColdStorage` or `TempMaxC <= 8m` unless dynamic overflow is explicitly permitted by the effective putaway strategy.
 - **Hazmat Compatibility (Fail-Closed):**
-  - Hazardous items (`HazardClassification != None` or `!string.IsNullOrWhiteSpace(HazardClass)`) require `WarehouseZone.IsHazmatApproved` or `LocationStorageProfile.IsHazmatApproved`.
+  - Hazardous items (`HazardClassification != None` or `!string.IsNullOrWhiteSpace(HazardClass)`) with unknown/unspecified classifications (`!Enum.IsDefined` or `"UNKNOWN"`/`"UNSPECIFIED"`/`"N/A"`) are rejected.
+  - When a `WarehouseZone` is present, `zone.IsHazmatApproved` MUST be `true` (`LocationStorageProfile.IsHazmatApproved` cannot bypass an unapproved zone). When no zone is assigned, `storageProfile.IsHazmatApproved` MUST be `true`.
   - When `AllowedHazardClassesCsv` is configured on the zone or storage profile, the item's `HazardClass` or `HazardClassification` must match an allowed token; otherwise evaluation fails closed.
+  - `WarehouseZonesHandlers` (`CreateWarehouseZoneCommand`, `UpdateWarehouseZoneCommand`) and `LocationProfileHandlers` (`UpsertLocationStorageProfileCommand`) expose `IsHazmatApproved` and `AllowedHazardClassesCsv` and reject safety-narrowing changes that invalidate existing `StockOnHand`.
 
 ---
 
@@ -60,13 +62,13 @@ Authorization rules (`PolicyMasterAuthorization`):
 ## 4. `ClientOperationalPreference` Operational Consumers
 
 All 7 `ClientOperationalPreference` fields are resolved via `ClientOperationalPreferenceResolver` (preferring facility-specific override over client-wide default):
-1. `RequireAsnBeforeReceiving` -> `StartReceivingSessionCommand`
-2. `DefaultReceivingZoneId` -> `StartReceivingSessionCommand` / `PutawayLocationSelector`
-3. `DefaultOrderPriority` -> `CreateOutboundOrderCommand`
-4. `DefaultShippingZoneId` -> `ShipmentConsolidationService.CreateShipmentAsync`
-5. `AllowPartialShipments` -> `ShipmentConsolidationService.ConfirmDispatchCustodyAsync`
-6. `RequireQcInspectionOnReturns` -> `ReturnReceivingService.PostReturnInventoryAsync`
-7. `AllowLotMixingInLocation` -> `PutawaySafetyValidator`
+1. `RequireAsnBeforeReceiving` -> `StartReceivingSessionCommand` (enforced after final `targetClientId` resolution inside `ExecuteWithOperationalCommitmentLockAsync`, including blind-receiving rejection)
+2. `DefaultReceivingZoneId` -> `ScanReceiptLineCommand` / `CompleteReceivingSessionCommand` (preferred active, unlocked, undamaged receiving staging lane in the client's default receiving zone with facility-wide fallback)
+3. `DefaultOrderPriority` -> `CreateOutboundOrderCommand` and `ImportOutboundOrdersBulkCommand`
+4. `DefaultShippingZoneId` -> `ShipmentConsolidationService.CreateShipmentAsync` (active, unlocked, undamaged, client-compatible staging lane or dock door)
+5. `AllowPartialShipments` -> `ShipmentConsolidationService.ConfirmDispatchCustodyAsync` (validates both all packages loaded/dispatched and full ordered-line demand dispatched when `PackageLine`s are present)
+6. `RequireQcInspectionOnReturns` -> `ReturnReceivingService.PostReturnInventoryAsync` (requires authorized `Disposition` and documented `InspectionNotes` on every return line)
+7. `AllowLotMixingInLocation` -> `PutawaySafetyValidator` (`ValidateDestinationAsync` and `ValidateProjectedBatchSafetyAndCapacityAsync`)
 
 ---
 

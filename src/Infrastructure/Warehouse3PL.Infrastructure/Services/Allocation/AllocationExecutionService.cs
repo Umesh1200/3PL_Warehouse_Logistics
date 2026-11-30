@@ -180,6 +180,8 @@ public class AllocationExecutionService : IAllocationExecutionService
                                     .ThenInclude(l => l.Locks)
                                 .Include(s => s.Location)
                                     .ThenInclude(l => l.Zone)
+                                .Include(s => s.Location)
+                                    .ThenInclude(l => l.StorageProfile)
                                 .Include(s => s.Lot)
                                 .Include(s => s.Item)
                                 .Include(s => s.HandlingUnit)
@@ -207,6 +209,23 @@ public class AllocationExecutionService : IAllocationExecutionService
                             }
 
                             if (availableNow <= 0) continue;
+
+                            if (!activePlan.AllowMixedLots && stock.LotId is Guid stockLotId)
+                            {
+                                var committedLotIds = line.Allocations
+                                    .Where(a => !a.IsDeleted &&
+                                                a.Status != AllocationStatus.Released &&
+                                                a.Status != AllocationStatus.Cancelled &&
+                                                a.LotId.HasValue)
+                                    .Select(a => a.LotId!.Value)
+                                    .Distinct()
+                                    .ToList();
+                                if (committedLotIds.Any(id => id != stockLotId))
+                                {
+                                    depletedDuringReservation = true;
+                                    continue;
+                                }
+                            }
 
                             var qtyToReserve = Math.Min(line.RemainingDemand, Math.Min(candidatePlan.QuantityAllocated, availableNow));
                             if (qtyToReserve <= 0) continue;

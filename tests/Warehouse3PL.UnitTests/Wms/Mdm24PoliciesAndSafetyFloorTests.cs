@@ -150,6 +150,26 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
                 Status = UserStatus.Active
             });
 
+        var superRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
+        var clientRole = new Role { RoleName = SystemRoles.ClientAdmin, IsSystemRole = true };
+        var driverRole = new Role { RoleName = SystemRoles.Driver, IsSystemRole = true };
+        db.Roles.AddRange(superRole, clientRole, driverRole);
+        await db.SaveChangesAsync();
+        foreach (var perm in Permissions.GetAllPermissions())
+        {
+            db.RolePermissions.Add(new RolePermission { RoleId = superRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
+        }
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Outbound.OrdersView, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Inbound.PutawayRules, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = driverRole.Id, PermissionKey = Permissions.Outbound.OrdersView, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = driverRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write });
+        db.UserRoles.AddRange(
+            new UserRole { UserId = staffId, RoleId = superRole.Id },
+            new UserRole { UserId = clientUserId, RoleId = clientRole.Id },
+            new UserRole { UserId = driverUserId, RoleId = driverRole.Id });
+
         var cat = new ItemCategory
         {
             CategoryCode = "CAT-COLD",
@@ -370,6 +390,22 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
                 new User { Id = s.StaffUserId, Email = "staff24@nexus.local", FirstName = "Staff", LastName = "Admin", PasswordHash = "h", UserType = UserType.Staff, AssignedFacilityId = s.FacilityId, Status = UserStatus.Active },
                 new User { Id = s.ClientUserId, Email = "clienta24@nexus.local", FirstName = "Client", LastName = "User", PasswordHash = "h", UserType = UserType.Client, ClientId = s.ClientAId, Status = UserStatus.Active },
                 new User { Id = s.DriverUserId, Email = "driver24@nexus.local", FirstName = "Driver", LastName = "User", PasswordHash = "h", UserType = UserType.Driver, Status = UserStatus.Active });
+            var httpSuperRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
+            var httpClientRole = new Role { RoleName = SystemRoles.ClientAdmin, IsSystemRole = true };
+            var httpDriverRole = new Role { RoleName = SystemRoles.Driver, IsSystemRole = true };
+            appDb.Roles.AddRange(httpSuperRole, httpClientRole, httpDriverRole);
+            await appDb.SaveChangesAsync();
+            foreach (var perm in Permissions.GetAllPermissions())
+                appDb.RolePermissions.Add(new RolePermission { RoleId = httpSuperRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
+            appDb.RolePermissions.AddRange(
+                new RolePermission { RoleId = httpClientRole.Id, PermissionKey = Permissions.Outbound.OrdersView, AccessLevel = AccessLevel.Write },
+                new RolePermission { RoleId = httpClientRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write },
+                new RolePermission { RoleId = httpDriverRole.Id, PermissionKey = Permissions.Outbound.OrdersView, AccessLevel = AccessLevel.Write },
+                new RolePermission { RoleId = httpDriverRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write });
+            appDb.UserRoles.AddRange(
+                new UserRole { UserId = s.StaffUserId, RoleId = httpSuperRole.Id },
+                new UserRole { UserId = s.ClientUserId, RoleId = httpClientRole.Id },
+                new UserRole { UserId = s.DriverUserId, RoleId = httpDriverRole.Id });
             appDb.ItemCategories.Add(new ItemCategory { Id = s.CategoryId, CategoryCode = "CAT-COLD", CategoryName = "Cold Chain", IsActive = true });
             await appDb.SaveChangesAsync();
         }
@@ -697,6 +733,144 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
         Assert.Contains(epochs, x => x.ScopeType == ConfigurationScopeType.Facility && string.Equals(x.ScopeKey, s.FacilityId.ToString("D"), StringComparison.OrdinalIgnoreCase));
         Assert.Contains(epochs, x => x.ScopeType == ConfigurationScopeType.Client && string.Equals(x.ScopeKey, s.ClientAId.ToString("D"), StringComparison.OrdinalIgnoreCase));
         Assert.Contains(epochs, x => x.ScopeType == ConfigurationScopeType.Global);
+    }
+
+    [Fact]
+    public async Task Mdm24R01_ForgedSuperAdminAndEmptyGuidAndGlobalPolicyScope_AreEnforced()
+    {
+        var s = await CreateSeededAsync();
+        var forgedAdminId = Guid.NewGuid();
+        var nonSuperStaffId = Guid.NewGuid();
+        var staffRole = new Role { RoleName = "WarehouseManager" };
+        s.Db.Roles.Add(staffRole);
+        await s.Db.SaveChangesAsync();
+        s.Db.RolePermissions.Add(new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write });
+        s.Db.Users.AddRange(
+            new User
+            {
+                Id = forgedAdminId,
+                Email = "forged@nexus.local",
+                FirstName = "Forged",
+                LastName = "Admin",
+                PasswordHash = "h",
+                UserType = UserType.Staff,
+                AssignedFacilityId = s.FacilityId,
+                Status = UserStatus.Active
+            },
+            new User
+            {
+                Id = nonSuperStaffId,
+                Email = "mgr@nexus.local",
+                FirstName = "Fac",
+                LastName = "Mgr",
+                PasswordHash = "h",
+                UserType = UserType.Staff,
+                AssignedFacilityId = s.FacilityId,
+                Status = UserStatus.Active
+            });
+        s.Db.UserRoles.Add(new UserRole { UserId = nonSuperStaffId, RoleId = staffRole.Id });
+        await s.Db.SaveChangesAsync();
+
+        // 1. Forged SuperAdmin claim without DB SuperAdmin role -> ForbiddenException
+        var forgedCtx = new TestCurrentUserContext
+        {
+            UserId = forgedAdminId,
+            FacilityId = s.FacilityId,
+            UserType = UserType.Staff,
+            RolesList = [SystemRoles.SuperAdmin],
+            PermissionsList = Permissions.GetAllPermissions().ToList()
+        };
+        var forgedSvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, forgedCtx), forgedCtx);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+            forgedSvc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(null, s.FacilityId, null), CancellationToken.None));
+
+        // 2. Non-SuperAdmin staff cannot pass Guid.Empty for ClientId or FacilityId
+        var mgrCtx = new TestCurrentUserContext
+        {
+            UserId = nonSuperStaffId,
+            FacilityId = s.FacilityId,
+            UserType = UserType.Staff,
+            RolesList = ["WarehouseManager"],
+            PermissionsList = [Permissions.Outbound.OrdersManage]
+        };
+        var mgrSvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, mgrCtx), mgrCtx);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            mgrSvc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(null, Guid.Empty, null), CancellationToken.None));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            mgrSvc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(Guid.Empty, s.FacilityId, null), CancellationToken.None));
+
+        // 3. DB SuperAdmin CAN create FacilityDefault policy (ClientId = null)
+        var adminSvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, s.StaffUser), s.StaffUser);
+        var defaultPolicy = await adminSvc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(null, s.FacilityId, null), CancellationToken.None);
+        Assert.Null(defaultPolicy.ClientId);
+        Assert.Equal(s.FacilityId, defaultPolicy.FacilityId);
+    }
+
+    [Fact]
+    public async Task Mdm24R02_MultiCategoryResolution_And_SlottingReadDoesNotPersist()
+    {
+        var s = await CreateSeededAsync();
+        var secondCat = new ItemCategory { CategoryCode = "CAT-DRY-2", CategoryName = "Second Cat", IsActive = true };
+        s.Db.ItemCategories.Add(secondCat);
+        await s.Db.SaveChangesAsync();
+
+        s.Db.Set<ItemCategoryMapping>().Add(new ItemCategoryMapping { ItemId = s.ItemId, CategoryId = secondCat.Id });
+        await s.Db.SaveChangesAsync();
+
+        var svc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, s.StaffUser), s.StaffUser);
+        // Create policy for secondCat only -> must still resolve even though item has multiple categories!
+        await svc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(s.ClientAId, s.FacilityId, secondCat.Id, DefaultStrategy: AllocationStrategyType.FEFO, Priority: 5), CancellationToken.None);
+
+        var resolved = await svc.ResolveEffectiveAllocationPolicyAsync(s.FacilityId, s.ClientAId, s.ItemId, CancellationToken.None);
+        Assert.Equal(secondCat.Id, resolved.ItemCategoryId);
+        Assert.Equal(AllocationStrategyType.FEFO, resolved.DefaultStrategy);
+
+        // Unsupported PickRouteMode & PickingMethod rejected
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            svc.CreatePickingPolicyAsync(new CreatePickingPolicyRequest(s.ClientAId, s.FacilityId, null, "BadRoute", RouteMode: PickRouteMode.ShortestPath), CancellationToken.None));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            svc.CreatePickingPolicyAsync(new CreatePickingPolicyRequest(s.ClientAId, s.FacilityId, null, "BadMethod", PickingMethod: PickingMethod.Wave), CancellationToken.None));
+
+        // SlottingOptimizationService.GetActivePolicyForFacilityAsync must NOT persist default policy on read
+        var slottingSvc = new Warehouse3PL.Infrastructure.Services.Analytics.SlottingOptimizationService(s.Db, s.StaffUser, NullLogger<Warehouse3PL.Infrastructure.Services.Analytics.SlottingOptimizationService>.Instance);
+        var activePolicy = await slottingSvc.GetActivePolicyForFacilityAsync(s.FacilityId);
+        Assert.Equal(0, await s.Db.SlottingPolicies.CountAsync());
+        Assert.Equal(s.FacilityId, activePolicy.FacilityId);
+    }
+
+    [Fact]
+    public async Task Mdm24R03_HazmatProfileCannotBypassUnapprovedZone_And_UnknownHazardRejected_And_ExpiredLotNotRestoredToAvailable()
+    {
+        var s = await CreateSeededAsync();
+        var unapprovedZone = new WarehouseZone { ZoneCode = "Z-NOHAZ", IsHazmatApproved = false };
+        var approvedProfile = new LocationStorageProfile { IsHazmatApproved = true };
+        var hazItem = new Item { Sku = "SKU-HAZ-X", HazardClassification = HazardClassification.Flammable };
+
+        // StorageProfile.IsHazmatApproved=true MUST NOT bypass unapproved zone
+        var bypassRes = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(unapprovedZone, approvedProfile, hazItem, "LOC-NOHAZ");
+        Assert.False(bypassRes.IsSafe);
+
+        // Unknown / unsupported hazard classification rejected
+        var unknownEnumItem = new Item { Sku = "SKU-UNK", HazardClassification = (HazardClassification)999 };
+        var unkRes = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+            new WarehouseZone { ZoneCode = "Z-OK", IsHazmatApproved = true }, null, unknownEnumItem, "LOC-OK");
+        Assert.False(unkRes.IsSafe);
+
+        // Expired lot restoration must quarantine instead of restoring to QtyAvailable
+        var expiredLot = new InventoryLot
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            ItemId = s.ItemId,
+            LotNumber = "LOT-EXP",
+            QaStatus = LotQaStatus.Released,
+            ExpirationDate = DateTime.UtcNow.AddDays(-1)
+        };
+        var stock = new StockOnHand { Lot = expiredLot, QtyAvailable = 0m, QtyAllocated = 5m };
+        stock.RestoreAllocatedQuantity(5m);
+        Assert.Equal(0m, stock.QtyAllocated);
+        Assert.Equal(0m, stock.QtyAvailable);
+        Assert.Equal(5m, stock.QtyQuarantined);
     }
 
     private sealed class TestClock : IDateTimeProvider

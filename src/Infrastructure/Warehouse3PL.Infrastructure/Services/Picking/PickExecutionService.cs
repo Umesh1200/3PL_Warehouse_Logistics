@@ -121,6 +121,17 @@ public class PickExecutionService : IPickExecutionService
                 throw new InvalidDomainStateException($"Item '{task.ItemId}' is inactive or deleted and cannot be picked.");
             }
 
+            var effectivePickingPolicy = await ResolveEffectivePickingPolicyAsync(
+                task.FacilityId, task.ClientId, task.ItemId, cancellationToken);
+            if (effectivePickingPolicy != null && (requiresOverrideAudit || request.AllowSupervisorOverride))
+            {
+                if (!effectivePickingPolicy.AllowSupervisorOverride)
+                {
+                    throw new ForbiddenException(
+                        $"Supervisor override is disallowed under picking policy '{effectivePickingPolicy.Name}'.");
+                }
+            }
+
             return await ExecuteConfirmPickCoreAsync(
                 task,
                 request,
@@ -201,22 +212,8 @@ public class PickExecutionService : IPickExecutionService
             }
 
             // Enforce effective PickingPolicy short-pick rules
-            var nowUtc = DateTime.UtcNow;
-            var pickingPolicyCandidates = await _context.PickingPolicies
-                .AsNoTracking()
-                .Where(p => p.FacilityId == task.FacilityId &&
-                            (p.ClientId == task.ClientId || p.ClientId == null) &&
-                            p.IsActive &&
-                            !p.IsDeleted &&
-                            p.EffectiveFromUtc <= nowUtc &&
-                            (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc))
-                .ToListAsync(cancellationToken);
-            var effectivePickingPolicy = pickingPolicyCandidates
-                .OrderBy(p => p.ClientId == task.ClientId ? 0 : 1)
-                .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
-                .ThenBy(p => p.Priority)
-                .ThenBy(p => p.Id)
-                .FirstOrDefault();
+            var effectivePickingPolicy = await ResolveEffectivePickingPolicyAsync(
+                task.FacilityId, task.ClientId, task.ItemId, cancellationToken);
 
             if (effectivePickingPolicy != null)
             {
@@ -225,10 +222,18 @@ public class PickExecutionService : IPickExecutionService
                     throw new InvalidDomainStateException(
                         $"Short-picking is disallowed by picking policy '{effectivePickingPolicy.Name}'.");
                 }
-                if (!effectivePickingPolicy.AllowSupervisorOverride && request.AllowSupervisorOverride)
+                if ((requiresOverrideAudit || request.AllowSupervisorOverride) && !effectivePickingPolicy.AllowSupervisorOverride)
                 {
                     throw new ForbiddenException(
                         $"Supervisor override is disallowed for short-pick under picking policy '{effectivePickingPolicy.Name}'.");
+                }
+                if ((requiresOverrideAudit || request.AllowSupervisorOverride) &&
+                    effectivePickingPolicy.RequireSupervisorOverrideReason &&
+                    string.IsNullOrWhiteSpace(request.Notes))
+                {
+                    throw new ValidationException(
+                        nameof(request.Notes),
+                        $"Supervisor override reason/notes are required by picking policy '{effectivePickingPolicy.Name}'.");
                 }
             }
 
@@ -335,11 +340,12 @@ public class PickExecutionService : IPickExecutionService
             cycleCount.Items.Add(ccItem);
             _context.CycleCounts.Add(cycleCount);
 
-            // 4. Conditional LocationLock based on discrepancy severity
+            // 4. Conditional LocationLock based on discrepancy severity & effective PickingPolicy threshold
+            var autoLockThreshold = effectivePickingPolicy?.ShortPickAutoLockThreshold ?? 10m;
             bool shouldLock = request.Reason == ShortPickReason.BinEmpty ||
                               request.Reason == ShortPickReason.WrongItemInBin ||
                               request.Reason == ShortPickReason.LotExpired ||
-                              discrepancyQty >= 10m;
+                              discrepancyQty >= autoLockThreshold;
 
             if (shouldLock)
             {
@@ -718,6 +724,39 @@ public class PickExecutionService : IPickExecutionService
         }
 
         return true;
+    }
+
+    private async Task<PickingPolicy?> ResolveEffectivePickingPolicyAsync(
+        Guid facilityId,
+        Guid clientId,
+        Guid itemId,
+        CancellationToken cancellationToken)
+    {
+        var itemCategoryIds = await _context.ItemCategories
+            .AsNoTracking()
+            .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == itemId))
+            .Select(c => c.Id)
+            .ToListAsync(cancellationToken);
+
+        var nowUtc = DateTime.UtcNow;
+        var candidates = await _context.PickingPolicies
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId &&
+                        (p.ClientId == clientId || p.ClientId == null) &&
+                        p.IsActive &&
+                        !p.IsDeleted &&
+                        p.EffectiveFromUtc <= nowUtc &&
+                        (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
+                        (!p.ItemCategoryId.HasValue || itemCategoryIds.Contains(p.ItemCategoryId.Value)))
+            .ToListAsync(cancellationToken);
+
+        return candidates
+            .OrderBy(p => p.ClientId == clientId ? 0 : 1)
+            .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
+            .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
+            .ThenBy(p => p.Id)
+            .FirstOrDefault();
     }
 
     private static void ValidateReleasedWaveForExecution(PickTask task)

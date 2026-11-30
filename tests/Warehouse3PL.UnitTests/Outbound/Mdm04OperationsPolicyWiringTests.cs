@@ -432,6 +432,24 @@ public sealed class Mdm04OperationsPolicyWiringTests
                 new ClientFacilityAccess { ClientId = clientA, FacilityId = facA, Status = FacilityAccessStatus.Active },
                 new ClientFacilityAccess { ClientId = foreignClientB, FacilityId = facB, Status = FacilityAccessStatus.Active },
                 new ClientFacilityAccess { ClientId = suspendedClientC, FacilityId = facA, Status = FacilityAccessStatus.Revoked });
+
+            var roleLead = new Role { RoleName = "InboundLead" };
+            db.Roles.Add(roleLead);
+            await db.SaveChangesAsync();
+            db.RolePermissions.Add(new RolePermission { RoleId = roleLead.Id, PermissionKey = Permissions.Inbound.PutawayRules, AccessLevel = AccessLevel.Write });
+            db.Users.Add(new User
+            {
+                Id = staffRulesFacA,
+                Email = "rules-a@nexus.local",
+                FirstName = "Rules",
+                LastName = "Lead",
+                PasswordHash = "h",
+                UserType = UserType.Staff,
+                AssignedFacilityId = facA,
+                Status = UserStatus.Active
+            });
+            db.UserRoles.Add(new UserRole { UserId = staffRulesFacA, RoleId = roleLead.Id });
+
             db.Locations.Add(new Location { Id = binId, FacilityId = facA, LocationCode = "BIN-A", LocationType = LocationType.Bin, IsPickable = true, IsActive = true });
             db.Items.Add(new Item { Id = itemId, ClientId = clientA, Sku = "SKU-AUTH", StorageTempClass = StorageTempClass.Ambient });
             db.StockOnHand.Add(new StockOnHand { ClientId = clientA, FacilityId = facA, ItemId = itemId, LocationId = binId, QtyAvailable = 50m });
@@ -505,13 +523,16 @@ public sealed class Mdm04OperationsPolicyWiringTests
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, new { clientId = suspendedClientIdFromDb, facilityId = facA, sequence = 3, ruleName = "Suspended Link", preferConsolidation = false }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, new { clientId = Guid.NewGuid(), facilityId = facA, sequence = 4, ruleName = "Arbitrary Client", preferConsolidation = false }))).StatusCode);
 
-        // MDM04-R05: FacilityDefault (ClientId = Guid.Empty / null) is now supported for authorized staff & super-admin
-        var staffGlobalResp = await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, new { clientId = Guid.Empty, facilityId = facA, sequence = 5, ruleName = "Staff Facility Default", preferConsolidation = false }));
-        Assert.Equal(HttpStatusCode.Created, staffGlobalResp.StatusCode);
+        // MDM04-R05 / MDM24-R01: Guid.Empty is explicitly rejected (400 BadRequest), while null ClientId creates FacilityDefault (201 Created)
+        var staffGlobalResp = await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, new { clientId = Guid.Empty, facilityId = facA, sequence = 5, ruleName = "Staff GuidEmpty Rejected", preferConsolidation = false }));
+        Assert.Equal(HttpStatusCode.BadRequest, staffGlobalResp.StatusCode);
 
         var jwtSuperAdmin = IssueJwt(Guid.NewGuid(), UserType.Staff, null, null, [SystemRoles.SuperAdmin], []);
-        var superAdminGlobalResp = await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtSuperAdmin, new { clientId = Guid.Empty, facilityId = facA, sequence = 6, ruleName = "SuperAdmin Facility Default", preferConsolidation = true }));
-        Assert.Equal(HttpStatusCode.Created, superAdminGlobalResp.StatusCode);
+        var superAdminGlobalResp = await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtSuperAdmin, new { clientId = Guid.Empty, facilityId = facA, sequence = 6, ruleName = "SuperAdmin GuidEmpty Rejected", preferConsolidation = true }));
+        Assert.Equal(HttpStatusCode.BadRequest, superAdminGlobalResp.StatusCode);
+
+        var staffFacDefaultResp = await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, new { clientId = (Guid?)null, facilityId = facA, sequence = 7, ruleName = "Staff FacilityDefault", preferConsolidation = true }));
+        Assert.Equal(HttpStatusCode.Created, staffFacDefaultResp.StatusCode);
 
         Assert.Equal(HttpStatusCode.Created, (await http.SendAsync(JsonReq(HttpMethod.Post, "/api/v1/putaway/strategies", jwtStaffRulesA, createRulePayload))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(JsonReq(HttpMethod.Get, $"/api/v1/putaway/strategies?facilityId={facB}&clientId={clientA}", jwtStaffRulesA))).StatusCode);

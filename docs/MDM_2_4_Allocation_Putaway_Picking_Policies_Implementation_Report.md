@@ -24,7 +24,7 @@
 - Fixed `AllocationPolicy.AllowMixedLots == false` enforcement across existing active line allocations and multi-bin/fallback planning in `AllocationEngine` and `AllocationExecutionService`.
 
 ### D. `ClientOperationalPreference` Consumers & `MDM23-N01` Carry-Forward
-- Implemented `ClientOperationalPreferenceResolver` and wired all 7 fields into `StartReceivingSessionCommand`, `PutawayLocationSelector`, `CreateOutboundOrderCommand`, `ShipmentConsolidationService`, `ReturnReceivingService`, and `PutawaySafetyValidator`.
+- Implemented `ClientOperationalPreferenceResolver` and wired all 7 fields into `StartReceivingSessionCommand`, `ScanReceiptLineCommand`, `CompleteReceivingSessionCommand`, `CreateOutboundOrderCommand`, `ImportOutboundOrdersBulkCommand`, `ShipmentConsolidationService`, `ReturnReceivingService`, and `PutawaySafetyValidator`.
 - Fixed `MDM23-N01`:
   - `ConfirmPutawayTaskCommand` and `ConfirmPutawayCommand`: acquire `AcquireSharedItemLifecycleLocksAsync` and reload `Item`/`Lot` under lock.
   - `PickExecutionService.ConfirmPickAsync` & `ReportShortPickAsync`: acquire `AcquireSharedItemLifecycleLocksAsync`, reload `Item` (with `Barcodes`/`PackagingUnits`) and `Lot` under lock, enforce `PickingPolicy` short-pick rules, and restore `StockOnHand` via `RestoreAllocatedQuantity`.
@@ -42,6 +42,6 @@
 
 ## 2. Verification Results
 
-- **`.NET` Unit & Integration Tests (`dotnet test --no-restore`):** `1,501 / 1,501` passed (`0` failed, `0` skipped), including `Mdm24PoliciesAndSafetyFloorTests` (`6 / 6`).
+- **`.NET` Unit & Integration Tests (`dotnet test --no-restore`):** `1,504 / 1,504` passed (`0` failed, `0` skipped), including `Mdm24PoliciesAndSafetyFloorTests` and `Mdm04OperationsPolicyWiringTests`.
 - **Frontend (`tsc --noEmit`, `vite build`, `vitest run`):** `tsc` clean, Vite build succeeded, `111 / 111` Vitest tests passed (`13 / 13` files).
-- **Live PostgreSQL 16 (`Mdm24PostgresCheck.cs`, `PG-83`–`PG-88`):** Executed in GitHub Actions CI against PostgreSQL 16 + Redis 7.
+- **Live PostgreSQL 16 (`Mdm24PostgresCheck.cs`, `PG-83`–`PG-90`):** Executed in GitHub Actions CI against PostgreSQL 16 + Redis 7. See `docs/MDM_2_4_Acceptance_Remediation_Report.md` for full R01–R04 closure evidence.

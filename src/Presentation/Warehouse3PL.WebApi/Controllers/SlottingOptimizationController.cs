@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Infrastructure.Authorization;
@@ -15,23 +16,26 @@ public class SlottingOptimizationController : BaseApiController
     private readonly IRelocationRecommendationService _relocationService;
     private readonly ICurrentUserContext _currentUser;
     private readonly IPolicyMasterService? _policyService;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         IRelocationRecommendationService relocationService,
         ICurrentUserContext currentUser,
-        IPolicyMasterService? policyService = null)
+        IPolicyMasterService? policyService = null,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _slottingService = slottingService;
         _relocationService = relocationService;
         _currentUser = currentUser;
         _policyService = policyService;
+        _policyAuth = policyAuth;
     }
 
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         ICurrentUserContext currentUser)
-        : this(slottingService, null!, currentUser, null)
+        : this(slottingService, null!, currentUser, null, null)
     {
     }
 
@@ -49,6 +53,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] CreateSlottingPolicyRequestDto request,
         CancellationToken ct)
     {
+        if (_policyAuth != null)
+        {
+            await _policyAuth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Analytics.SlottingManage, ct);
+        }
         var result = await _slottingService.CreatePolicyAsync(request, ct);
         return CreatedAtAction(nameof(GetPolicy), new { policyId = result.Id }, result);
     }
@@ -66,8 +74,17 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid policyId,
         CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(policyId, nameof(policyId));
+        if (_policyAuth != null)
+        {
+            await _policyAuth.AuthorizeReadAsync(null, null, Permissions.Analytics.SlottingView, ct);
+        }
         var result = await _slottingService.GetPolicyAsync(policyId, ct);
         if (result == null) return NotFound();
+        if (_policyAuth != null)
+        {
+            await _policyAuth.AuthorizeReadAsync(result.ClientId, result.FacilityId, Permissions.Analytics.SlottingView, ct);
+        }
         return Ok(result);
     }
 
@@ -86,6 +103,12 @@ public class SlottingOptimizationController : BaseApiController
         [FromQuery] Guid? zoneId,
         CancellationToken ct)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
+        if (_policyAuth != null)
+        {
+            await _policyAuth.AuthorizeReadAsync(clientId, facilityId, Permissions.Analytics.SlottingView, ct);
+        }
         var result = await _slottingService.GetActivePolicyForFacilityAsync(facilityId, clientId, zoneId, ct);
         return Ok(result);
     }
