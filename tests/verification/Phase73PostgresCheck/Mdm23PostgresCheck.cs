@@ -582,9 +582,12 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                 if (!delBlocked) throw new Exception("PG-71 failed: Base Each packaging deletion allowed.");
 
                 // PG-72: Ambiguous UOM conversion rejected
-                await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem2, ClientId = clientId, UnitLevel = PackagingUnitLevel.InnerPack, UnitName = "Inner", UomCode = "CS", ConversionQty = 6m }, default);
+                var ambigItem72 = (await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, auth)
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "AMBIG-72", Description = "Ambig 72" }, default)).Id;
+                await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand { ItemId = ambigItem72, ClientId = clientId, UnitLevel = PackagingUnitLevel.InnerPack, UnitName = "Inner72", UomCode = "CS", ConversionQty = 6m }, default);
+                await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand { ItemId = ambigItem72, ClientId = clientId, UnitLevel = PackagingUnitLevel.Case, UnitName = "Case72", UomCode = "CS", ConversionQty = 24m }, default);
                 bool ambigBlocked = false;
-                try { await new ConvertPackagingQuantityQueryHandler(db, auth).Handle(new ConvertPackagingQuantityQuery(pkgItem2, null, "CS", 2m, clientId), default); }
+                try { await new ConvertPackagingQuantityQueryHandler(db, auth).Handle(new ConvertPackagingQuantityQuery(ambigItem72, null, "CS", 2m, clientId), default); }
                 catch (DomainException ex) when (ex.Code == "PACKAGING_UOM_AMBIGUOUS") { ambigBlocked = true; }
                 if (!ambigBlocked) throw new Exception("PG-72 failed: Ambiguous UOM conversion was not rejected.");
             }
