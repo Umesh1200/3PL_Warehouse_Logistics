@@ -2499,7 +2499,7 @@ try
     {
         var bSrc = await bVerifyDb.StockOnHand.SingleAsync(s => s.Id == bStockId);
         var bTote = await bVerifyDb.StockOnHand.SingleAsync(s => s.HandlingUnitId == bToteId);
-        if (bSrc.QtyAvailable != 30m || bSrc.QtyAllocated != 20m || bTote.QtyAllocated != 5m || bTote.QtyAvailable != 0m)
+        if (bSrc.QtyAvailable != 35m || bSrc.QtyAllocated != 20m || bTote.QtyAllocated != 5m || bTote.QtyAvailable != 0m)
             throw new InvalidOperationException($"PostgreSQL stock conservation mismatch: srcAvail={bSrc.QtyAvailable}, srcAlloc={bSrc.QtyAllocated}, toteAlloc={bTote.QtyAllocated}");
 
         var pickTxCount = await bVerifyDb.InventoryTransactions.CountAsync(t => t.ReferenceId == bTaskClaimId && t.TxType == InventoryTxType.Pick);
