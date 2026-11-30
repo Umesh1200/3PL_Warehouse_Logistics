@@ -43,6 +43,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryLocationLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryClientLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryItemLifecycleLocks = new();
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryTenantIdentifierLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryClientFacilityAccessLocks = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryScopeEpochLocks = new(StringComparer.Ordinal);
     private bool _isInsideConfigurationOutboxSave;
@@ -3022,6 +3023,58 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                 $"SELECT pg_advisory_xact_lock_shared(hashtextextended({itemLockKey}, 0::bigint))",
                 cancellationToken);
         }
+    }
+
+    public async Task<IAsyncDisposable> AcquireTenantIdentifierLocksAsync(
+        Guid clientId,
+        IReadOnlyCollection<string> normalizedIdentifiers,
+        CancellationToken cancellationToken = default)
+    {
+        var ordered = normalizedIdentifiers
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToList();
+
+        if (ordered.Count == 0)
+        {
+            return NoOpAsyncDisposable.Instance;
+        }
+
+        if (!Database.IsRelational())
+        {
+            var acquired = new List<SemaphoreSlim>(ordered.Count);
+            try
+            {
+                foreach (var id in ordered)
+                {
+                    var gate = InMemoryTenantIdentifierLocks.GetOrAdd($"{clientId:N}:{id}", _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    acquired.Add(gate);
+                }
+                return new MultiSemaphoreReleaser(acquired);
+            }
+            catch
+            {
+                for (int i = acquired.Count - 1; i >= 0; i--)
+                    acquired[i].Release();
+                throw;
+            }
+        }
+
+        if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            foreach (var id in ordered)
+            {
+                var lockKey = $"CLIENT_IDENTIFIER:{clientId:N}:{id}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+        }
+
+        return NoOpAsyncDisposable.Instance;
     }
 
     public async Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(

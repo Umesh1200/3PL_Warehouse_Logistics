@@ -12041,6 +12041,20 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0m)
                         .HasColumnName("qty_on_hold");
 
+                    b.Property<decimal>("QtyQaHeld")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(14, 4)
+                        .HasColumnType("numeric(14,4)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("qty_qa_held");
+
+                    b.Property<decimal>("QtyQaQuarantined")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(14, 4)
+                        .HasColumnType("numeric(14,4)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("qty_qa_quarantined");
+
                     b.Property<decimal>("QtyQuarantined")
                         .ValueGeneratedOnAdd()
                         .HasPrecision(14, 4)

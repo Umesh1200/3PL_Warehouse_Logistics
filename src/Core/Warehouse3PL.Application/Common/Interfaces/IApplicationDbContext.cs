@@ -291,6 +291,10 @@ public interface IApplicationDbContext
     Task AcquireSharedItemLifecycleLocksAsync(
         IReadOnlyCollection<Guid> itemIds,
         CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable> AcquireTenantIdentifierLocksAsync(
+        Guid clientId,
+        IReadOnlyCollection<string> normalizedIdentifiers,
+        CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithItemLifecycleLockAsync<TResult>(
         Guid clientId,
         Guid itemId,

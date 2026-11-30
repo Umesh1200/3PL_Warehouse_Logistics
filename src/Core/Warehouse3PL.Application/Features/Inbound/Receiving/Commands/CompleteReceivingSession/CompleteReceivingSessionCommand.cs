@@ -488,10 +488,12 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
                     if (lot != null && lot.QaStatus == LotQaStatus.Hold)
                     {
                         stock.QtyOnHold += line.QuantityReceived;
+                        stock.QtyQaHeld += line.QuantityReceived;
                     }
                     else if (lot != null && (lot.QaStatus == LotQaStatus.Quarantine || lot.IsExpired))
                     {
                         stock.QtyQuarantined += line.QuantityReceived;
+                        stock.QtyQaQuarantined += line.QuantityReceived;
                     }
                     else
                     {

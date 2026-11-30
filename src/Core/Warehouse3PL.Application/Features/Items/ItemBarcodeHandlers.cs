@@ -187,6 +187,8 @@ public class AddItemBarcodeCommandHandler : IRequestHandler<AddItemBarcodeComman
             var trimmed = request.BarcodeValue.Trim();
             var norm = ItemBarcode.NormalizeValue(trimmed);
 
+            await using var idLock = await _context.AcquireTenantIdentifierLocksAsync(itemClientId, [norm], cancellationToken);
+
             await ItemMasterDependencyGuard.EnsureBarcodeAvailableForItemAsync(
                 _context, itemClientId, request.ItemId, norm, null, null, cancellationToken);
 

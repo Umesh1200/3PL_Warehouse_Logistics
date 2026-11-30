@@ -34,11 +34,12 @@ using Warehouse3PL.Infrastructure.Services.Reference;
 internal static class Mdm23PostgresCheck
 {
     private const string PreMdm23Migration = "20261129071901_MDM2_2_R01_R03_AuthorizationLifecycleAndConstraints";
-    private const string Mdm23Migration = "20261130032932_MDM2_3_R01_R04_IntegrityAndSerialization";
+    private const string R04Migration = "20261130032932_MDM2_3_R01_R04_IntegrityAndSerialization";
+    private const string Mdm23Migration = "20261130070834_MDM2_3_F01_F02_Closure";
 
     public static async Task RunAsync(string baseConnectionString)
     {
-        Console.WriteLine("\n[MDM-2.3] Running Live PostgreSQL 16 Item, Category, Packaging & Tracking Verification (PG-54 to PG-75)...");
+        Console.WriteLine("\n[MDM-2.3] Running Live PostgreSQL 16 Item, Category, Packaging & Tracking Verification (PG-54 to PG-82)...");
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString);
         var dbName = $"nexus_mdm23_pg_{Guid.NewGuid():N}"[..26];
@@ -662,17 +663,172 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
             }
             Console.WriteLine("  [PASS] PG-75: Concurrent direct SQL opposite category reparenting serialized without cycle.");
 
-            // PG-62 & PG-63: Reversible Down() -> re-Up() and --migrate-db service-level ExecuteSafeUpgradeAsync
+            // PG-76: Concurrent ItemBarcode vs PackagingUnit creation for different items using same identifier
+            using (var barrier = new Barrier(2))
+            {
+                var tIb = Task.Run(async () =>
+                {
+                    await using var db1 = CreatePgDb(targetConn, adminUser);
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await new AddItemBarcodeCommandHandler(db1, new PartnerMasterAuthorization(db1, adminUser))
+                            .Handle(new AddItemBarcodeCommand(pkgItem1, "CROSS-RACE-76", BarcodeSymbology.CODE_128, null, false, clientId), default);
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is DomainException or DbUpdateException or PostgresException) { return false; }
+                });
+                var tPu = Task.Run(async () =>
+                {
+                    await using var db2 = CreatePgDb(targetConn, adminUser);
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        await new UpsertPackagingUnitCommandHandler(db2, new PartnerMasterAuthorization(db2, adminUser))
+                            .Handle(new UpsertPackagingUnitCommand { ItemId = pkgItem2, ClientId = clientId, UnitLevel = PackagingUnitLevel.Pallet, UnitName = "Pallet76", UomCode = "CS", ConversionQty = 50m, Barcode = "cross-race-76" }, default);
+                        return true;
+                    }
+                    catch (Exception ex) when (ex is DomainException or DbUpdateException or PostgresException) { return false; }
+                });
+                var crossRes = await Task.WhenAll(tIb, tPu);
+                if (crossRes.Count(x => x) != 1)
+                    throw new Exception($"PG-76 failed: expected exactly 1 success for concurrent ItemBarcode vs PackagingUnit, got {crossRes.Count(x => x)}.");
+            }
+            Console.WriteLine("  [PASS] PG-76: Concurrent cross-item ItemBarcode vs PackagingUnit serialized cleanly.");
+
+            // PG-77 & PG-78: Historical packaging barcode replacement/clearing archival & legitimate same-item Each alias
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                var auth = new PartnerMasterAuthorization(db, adminUser);
+                var aliasItem = await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, auth)
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "ALIAS-78", Description = "Alias Item", PrimaryBarcode = "ALIAS-EACH-78" }, default);
+                var lookedUp = await new LookupItemByBarcodeQueryHandler(db, auth).Handle(new LookupItemByBarcodeQuery("ALIAS-EACH-78", clientId), default);
+                if (lookedUp.Id != aliasItem.Id) throw new Exception("PG-78 failed: same-item Each alias did not resolve.");
+
+                var casePkg = await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+                {
+                    ItemId = aliasItem.Id, ClientId = clientId, UnitLevel = PackagingUnitLevel.Case, UnitName = "Case77", UomCode = "CS", ConversionQty = 12m, Barcode = "OLD-PKG-77"
+                }, default);
+                await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+                {
+                    Id = casePkg.Id, ItemId = aliasItem.Id, ClientId = clientId, UnitLevel = PackagingUnitLevel.Case, UnitName = "Case77", UomCode = "CS", ConversionQty = 12m, Barcode = "NEW-PKG-77"
+                }, default);
+                bool oldReuseBlocked = false;
+                try { await new AddItemBarcodeCommandHandler(db, auth).Handle(new AddItemBarcodeCommand(pkgItem1, "OLD-PKG-77", BarcodeSymbology.CODE_128, null, false, clientId), default); }
+                catch (DomainException) { oldReuseBlocked = true; }
+                if (!oldReuseBlocked) throw new Exception("PG-77 failed: replaced packaging barcode was reused.");
+            }
+            Console.WriteLine("  [PASS] PG-77 & PG-78: Replaced packaging barcode archived & same-item Each alias preserved.");
+
+            // PG-80, PG-81, PG-82: Lot QA Hold->Release provenance, partial allocation reconciliation + reallocation, & cross-facility Staff rejection
+            Guid f02ItemId, f02Lot1Id, f02Lot2Id, f02Stock1Id, f02OrderId, f02AllocId;
+            var facB = Guid.NewGuid();
+            var facStaffId = Guid.NewGuid();
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                db.Facilities.Add(new Facility { Id = facB, FacilityCode = "FAC-M23-B", Name = "Hub B", CountryCode = "US", Timezone = "UTC", IsActive = true });
+                var qaRole = new Role { RoleName = "PgQaStaff" };
+                qaRole.RolePermissions.Add(new RolePermission { Role = qaRole, PermissionKey = Permissions.Inbound.QualityInspect });
+                db.Roles.Add(qaRole);
+                var facStaff = new User { Id = facStaffId, Email = "pg-qa@m23.test", PasswordHash = "h", FirstName = "Q", LastName = "A", UserType = UserType.Staff, AssignedFacilityId = facId, Status = UserStatus.Active };
+                db.Users.Add(facStaff);
+                db.UserRoles.Add(new UserRole { User = facStaff, Role = qaRole });
+
+                f02ItemId = (await new CreateItemCommandHandler(db, new PgTenantProvider(), adminUser, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new CreateItemCommand { ClientId = clientId, Sku = "F02-PG-81", Description = "F02 PG", IsLotTracked = true }, default)).Id;
+                var zone = await db.WarehouseZones.FirstAsync(z => z.FacilityId == facId);
+                var binA = new Location { Id = Guid.NewGuid(), FacilityId = facId, ZoneId = zone.Id, LocationCode = "BIN-81A", Barcode = "BIN-81A", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true };
+                var binB = new Location { Id = Guid.NewGuid(), FacilityId = facB, LocationCode = "BIN-81B", Barcode = "BIN-81B", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true };
+                var lot1 = new InventoryLot { Id = Guid.NewGuid(), ClientId = clientId, ItemId = f02ItemId, LotNumber = "F02-LOT-1", QaStatus = LotQaStatus.Released };
+                var lot2 = new InventoryLot { Id = Guid.NewGuid(), ClientId = clientId, ItemId = f02ItemId, LotNumber = "F02-LOT-2", QaStatus = LotQaStatus.Released };
+                var soh1 = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, ItemId = f02ItemId, LocationId = binA.Id, LotId = lot1.Id, QtyAvailable = 4m, QtyAllocated = 6m, QtyOnHold = 3m, QtyQuarantined = 2m };
+                var soh2 = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, ItemId = f02ItemId, LocationId = binA.Id, LotId = lot2.Id, QtyAvailable = 10m };
+                var sohB = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facB, ItemId = f02ItemId, LocationId = binB.Id, LotId = lot1.Id, QtyAvailable = 5m };
+                var ob = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OrderNumber = "OB-F02-81", OrderType = OutboundOrderType.B2BSalesOrder, Status = OutboundOrderStatus.Allocated, CustomerName = "C81" };
+                var obLine = new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ob.Id, LineNumber = 1, ItemId = f02ItemId, QuantityOrdered = 10m, QuantityAllocated = 10m };
+                ob.Lines.Add(obLine);
+                var alloc = new InventoryAllocation { Id = Guid.NewGuid(), ClientId = clientId, OutboundOrderId = ob.Id, OutboundOrderLineId = obLine.Id, ItemId = f02ItemId, LocationId = binA.Id, LotId = lot1.Id, StockOnHandId = soh1.Id, QuantityAllocated = 10m, QuantityPicked = 4m, Status = AllocationStatus.PartiallyPicked };
+                db.Locations.AddRange(binA, binB);
+                db.InventoryLots.AddRange(lot1, lot2);
+                db.StockOnHand.AddRange(soh1, soh2, sohB);
+                db.OutboundOrders.Add(ob);
+                db.InventoryAllocations.Add(alloc);
+                await db.SaveChangesAsync();
+                f02Lot1Id = lot1.Id; f02Lot2Id = lot2.Id; f02Stock1Id = soh1.Id; f02OrderId = ob.Id; f02AllocId = alloc.Id;
+            }
+            await using (var db = CreatePgDb(targetConn, adminUser))
+            {
+                // SuperAdmin holds lot1 -> releases RemainingToPickQuantity (6), preserves pre-existing Hold (3) & Quarantine (2), reconciles Order to PartiallyAllocated (4/10)
+                await new SetInventoryLotQaStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new SetInventoryLotQaStatusCommand(f02Lot1Id, LotQaStatus.Hold, "PG-81 Hold", clientId), default);
+
+                var s1 = await db.StockOnHand.AsNoTracking().FirstAsync(x => x.Id == f02Stock1Id);
+                var a1 = await db.InventoryAllocations.AsNoTracking().FirstAsync(x => x.Id == f02AllocId);
+                var o1 = await db.OutboundOrders.Include(o => o.Lines).AsNoTracking().FirstAsync(o => o.Id == f02OrderId);
+                if (s1.QtyAvailable != 0m || s1.QtyAllocated != 0m || s1.QtyOnHold != 13m || s1.QtyQaHeld != 10m || s1.QtyQuarantined != 2m || a1.IsDeleted || a1.QuantityReleased != 6m || o1.Lines.Single().QuantityAllocated != 4m || o1.Status != OutboundOrderStatus.PartiallyAllocated)
+                    throw new Exception($"PG-81 hold reconciliation failed: Avail={s1.QtyAvailable}, Hold={s1.QtyOnHold}, QaHeld={s1.QtyQaHeld}, Rel={a1.QuantityReleased}, LineAlloc={o1.Lines.Single().QuantityAllocated}, OrderStatus={o1.Status}.");
+
+                // Reallocate remaining demand (6) to lot2!
+                var filter = new AllocationCandidateFilter();
+                var engine = new AllocationEngine(db, new AllocationStrategyResolver([new FifoAllocationStrategy(db, filter)]), filter);
+                await new AllocationExecutionService(db, engine, filter, new PgTenantProvider()).ExecuteOrderAllocationAsync(f02OrderId, cancellationToken: default);
+                var o2 = await db.OutboundOrders.Include(o => o.Lines).AsNoTracking().FirstAsync(o => o.Id == f02OrderId);
+                if (o2.Lines.Single().QuantityAllocated != 10m || o2.Status != OutboundOrderStatus.Allocated)
+                    throw new Exception($"PG-81 reallocation failed: LineAlloc={o2.Lines.Single().QuantityAllocated}, Status={o2.Status}.");
+
+                // Release lot1 -> preserves pre-existing Hold (3) & Quarantine (2)!
+                await new SetInventoryLotQaStatusCommandHandler(db, new PartnerMasterAuthorization(db, adminUser))
+                    .Handle(new SetInventoryLotQaStatusCommand(f02Lot1Id, LotQaStatus.Released, "PG-80 Release", clientId), default);
+                var s1Rel = await db.StockOnHand.AsNoTracking().FirstAsync(x => x.Id == f02Stock1Id);
+                if (s1Rel.QtyAvailable != 10m || s1Rel.QtyOnHold != 3m || s1Rel.QtyQaHeld != 0m || s1Rel.QtyQuarantined != 2m)
+                    throw new Exception($"PG-80 release provenance failed: Avail={s1Rel.QtyAvailable}, Hold={s1Rel.QtyOnHold}, QaHeld={s1Rel.QtyQaHeld}, Quar={s1Rel.QtyQuarantined}.");
+
+                // PG-82: Facility-scoped Staff in facId cannot mutate lot1 when stock exists in facB
+                var facStaffUser = new PgFacilityStaffUser(facStaffId, facId);
+                bool crossFacBlocked = false;
+                try
+                {
+                    await new SetInventoryLotQaStatusCommandHandler(db, new PartnerMasterAuthorization(db, facStaffUser))
+                        .Handle(new SetInventoryLotQaStatusCommand(f02Lot1Id, LotQaStatus.Hold, "Cross-fac", clientId), default);
+                }
+                catch (ForbiddenException) { crossFacBlocked = true; }
+                if (!crossFacBlocked) throw new Exception("PG-82 failed: facility-scoped Staff mutated lot across facilities.");
+            }
+            Console.WriteLine("  [PASS] PG-80, PG-81, PG-82: Lot QA provenance, partial allocation reconciliation/reallocation, & cross-facility auth verified.");
+
+            // PG-79 & PG-62/PG-63: Migration preflight rejection of cross-table legacy ItemBarcode vs PackagingUnit collision, remediation, Down() -> re-Up()
             await using (var migDb = CreatePgDb(targetConn))
             {
                 var migrator = migDb.GetService<IMigrator>();
+                await migrator.MigrateAsync(R04Migration);
+                await using (var c = new NpgsqlConnection(targetConn))
+                {
+                    await c.OpenAsync();
+                    await using var badCmd = new NpgsqlCommand($@"
+INSERT INTO item_barcodes (barcode_id, client_id, item_id, barcode_value, normalized_barcode_value, barcode_symbology, is_primary, is_active, created_at)
+VALUES ('99999999-9999-9999-9999-999999999991', '{clientId}', '{pkgItem1}', 'LEG-CROSS-79', 'LEG-CROSS-79', 'CODE_128', FALSE, FALSE, NOW());
+INSERT INTO packaging_units (packaging_unit_id, client_id, item_id, unit_level, unit_name, uom_code, conversion_qty, weight_kg, length_cm, width_cm, height_cm, volume_cm3, barcode, normalized_barcode, is_active, config_revision, created_at)
+VALUES ('99999999-9999-9999-9999-999999999992', '{clientId}', '{pkgItem2}', 4, 'LegPal', 'CS', 50, 1, 1, 1, 1, 1, 'LEG-CROSS-79', 'LEG-CROSS-79', FALSE, 1, NOW());", c);
+                    await badCmd.ExecuteNonQueryAsync();
+                }
+                bool preflight79Blocked = false;
+                try { await migrator.MigrateAsync(Mdm23Migration); }
+                catch (PostgresException ex) when (ex.MessageText.Contains("MDM-2.3 F01 preflight failed", StringComparison.Ordinal)) { preflight79Blocked = true; }
+                if (!preflight79Blocked) throw new Exception("PG-79 failed: F01 migration did not reject cross-item ItemBarcode vs PackagingUnit collision.");
+
+                await using (var c = new NpgsqlConnection(targetConn))
+                {
+                    await c.OpenAsync();
+                    await using var fixCmd = new NpgsqlCommand("DELETE FROM packaging_units WHERE packaging_unit_id = '99999999-9999-9999-9999-999999999992';", c);
+                    await fixCmd.ExecuteNonQueryAsync();
+                }
                 await migrator.MigrateAsync(PreMdm23Migration);
                 await Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync(migDb);
                 var applied = (await migDb.Database.GetAppliedMigrationsAsync()).ToHashSet(StringComparer.Ordinal);
                 if (!applied.Contains(Mdm23Migration))
-                    throw new Exception("PG-63 failed: ExecuteSafeUpgradeAsync did not apply MDM-2.3 migration.");
+                    throw new Exception("PG-63 failed: ExecuteSafeUpgradeAsync did not apply MDM-2.3 closure migration.");
             }
-            Console.WriteLine("  [PASS] PG-62 & PG-63: Reversible Down() -> re-Up() and --migrate-db service-level upgrade verified.");
+            Console.WriteLine("  [PASS] PG-79, PG-62 & PG-63: F01 preflight collision rollback/remediation, Down() -> re-Up() & --migrate-db verified.");
         }
         finally
         {
@@ -745,5 +901,23 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
         public bool IsSuperAdmin => true;
         public bool HasPermission(string permission) => true;
         public bool IsInRole(string role) => string.Equals(role, SystemRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class PgFacilityStaffUser(Guid userId, Guid facilityId) : ICurrentUserContext
+    {
+        public Guid? UserId => userId;
+        public string? Email => "pg-qa@m23.test";
+        public Guid? TenantId => null;
+        public Guid? RequestedTenantId => null;
+        public Guid? FacilityId => facilityId;
+        public Guid? RequestedFacilityId => null;
+        public UserType? UserType => Warehouse3PL.Domain.Enums.UserType.Staff;
+        public IReadOnlyList<string> Roles => ["PgQaStaff"];
+        public IReadOnlyList<string> Permissions => [Warehouse3PL.Domain.Constants.Permissions.Inbound.QualityInspect];
+        public bool IsAuthenticated => true;
+        public bool IsStaff => true;
+        public bool IsSuperAdmin => false;
+        public bool HasPermission(string permission) => permission == Warehouse3PL.Domain.Constants.Permissions.Inbound.QualityInspect;
+        public bool IsInRole(string role) => string.Equals(role, "PgQaStaff", StringComparison.OrdinalIgnoreCase);
     }
 }

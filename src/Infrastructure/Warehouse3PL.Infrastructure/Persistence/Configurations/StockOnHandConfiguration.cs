@@ -71,6 +71,16 @@ public class StockOnHandConfiguration : IEntityTypeConfiguration<StockOnHand>
             .HasPrecision(14, 4)
             .HasDefaultValue(0m);
 
+        builder.Property(s => s.QtyQaHeld)
+            .HasColumnName("qty_qa_held")
+            .HasPrecision(14, 4)
+            .HasDefaultValue(0m);
+
+        builder.Property(s => s.QtyQaQuarantined)
+            .HasColumnName("qty_qa_quarantined")
+            .HasPrecision(14, 4)
+            .HasDefaultValue(0m);
+
         builder.Property(s => s.LastCountedAt)
             .HasColumnName("last_counted_at");
 

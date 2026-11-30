@@ -133,7 +133,8 @@ public static class ItemMasterDependencyGuard
         string normalizedBarcode,
         Guid? excludeBarcodeId,
         Guid? excludePackagingUnitId,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowSameItemEachAlias = false)
     {
         var skuConflict = await db.Items
             .IgnoreQueryFilters()
@@ -153,7 +154,8 @@ public static class ItemMasterDependencyGuard
             .AsNoTracking()
             .AnyAsync(b => b.ClientId == clientId &&
                            b.NormalizedBarcodeValue == normalizedBarcode &&
-                           (!excludeBarcodeId.HasValue || b.Id != excludeBarcodeId.Value),
+                           (!excludeBarcodeId.HasValue || b.Id != excludeBarcodeId.Value) &&
+                           (!allowSameItemEachAlias || !targetItemId.HasValue || b.ItemId != targetItemId.Value || !b.IsActive),
                 ct);
         if (barcodeConflict)
         {
@@ -166,7 +168,8 @@ public static class ItemMasterDependencyGuard
             .AsNoTracking()
             .AnyAsync(p => p.ClientId == clientId &&
                            p.NormalizedBarcode == normalizedBarcode &&
-                           (!excludePackagingUnitId.HasValue || p.Id != excludePackagingUnitId.Value),
+                           (!excludePackagingUnitId.HasValue || p.Id != excludePackagingUnitId.Value) &&
+                           (!allowSameItemEachAlias || !targetItemId.HasValue || p.ItemId != targetItemId.Value || !p.IsActive || p.UnitLevel != PackagingUnitLevel.Each),
                 ct);
         if (pkgConflict)
         {

@@ -688,6 +688,122 @@ public sealed class Mdm23ItemCategoryPackagingTrackingTests
             new ConvertPackagingQuantityQueryHandler(db, auth).Handle(
                 new ConvertPackagingQuantityQuery(created.Id, null, "CS", 2m, clientA), CancellationToken.None));
         Assert.Equal("PACKAGING_UOM_AMBIGUOUS", ambigEx.Code);
+
+        // F01: Replacing or clearing a packaging barcode permanently archives the old barcode
+        var innerPkg = await db.PackagingUnits.AsNoTracking().FirstAsync(p => p.ItemId == created.Id && p.UnitLevel == PackagingUnitLevel.InnerPack);
+        await new UpsertPackagingUnitCommandHandler(db, auth).Handle(new UpsertPackagingUnitCommand
+        {
+            Id = innerPkg.Id,
+            ItemId = created.Id,
+            ClientId = clientA,
+            UnitLevel = PackagingUnitLevel.InnerPack,
+            UnitName = "Inner",
+            UomCode = "CS",
+            ConversionQty = 6m,
+            Barcode = null
+        }, CancellationToken.None);
+
+        var reuseCleared = await Assert.ThrowsAsync<DomainException>(() =>
+            new CreateItemCommandHandler(db, tenant, admin, auth).Handle(new CreateItemCommand
+            {
+                ClientId = clientA,
+                Sku = "REUSE-CLEARED-1",
+                Description = "Reuse",
+                PrimaryBarcode = "CS-INNER"
+            }, CancellationToken.None));
+        Assert.Equal("ITEM_BARCODE_ALREADY_EXISTS", reuseCleared.Code);
+
+        // F01: Legitimate same-item Each alias resolves unambiguously via LookupItemByBarcodeQuery
+        var lookup = await new LookupItemByBarcodeQueryHandler(db, auth).Handle(
+            new LookupItemByBarcodeQuery("BASE-BAR-1", clientA), CancellationToken.None);
+        Assert.Equal(created.Id, lookup.Id);
+    }
+
+    [Fact]
+    public async Task Mdm23_F02_LotQaProvenance_PartialAllocationReconciliation_And_FacilityAuth_Enforced()
+    {
+        var (db, admin, facA, clientA, _) = await CreateSeededContextAsync();
+        var facB = Guid.NewGuid();
+        db.Facilities.Add(new Facility { Id = facB, FacilityCode = "FAC-M23-B", Name = "Hub B", IsActive = true });
+
+        var auth = new PartnerMasterAuthorization(db, admin);
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var item = await new CreateItemCommandHandler(db, tenant, admin, auth).Handle(new CreateItemCommand
+        {
+            ClientId = clientA,
+            Sku = "F02-LOT-ITEM",
+            Description = "F02 Lot",
+            IsLotTracked = true
+        }, CancellationToken.None);
+
+        var binA = new Location { Id = Guid.NewGuid(), FacilityId = facA, LocationCode = "BIN-F02-A", Barcode = "BIN-F02-A", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true };
+        var binB = new Location { Id = Guid.NewGuid(), FacilityId = facB, LocationCode = "BIN-F02-B", Barcode = "BIN-F02-B", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true };
+        var lot = new InventoryLot { Id = Guid.NewGuid(), ClientId = clientA, ItemId = item.Id, LotNumber = "F02-LOT", QaStatus = LotQaStatus.Released };
+        var sohA = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientA, FacilityId = facA, ItemId = item.Id, LocationId = binA.Id, LotId = lot.Id, QtyAvailable = 5m, QtyAllocated = 5m, QtyOnHold = 3m, QtyQuarantined = 2m };
+        var order = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientA, FacilityId = facA, OrderNumber = "OB-F02-1", OrderType = OutboundOrderType.B2BSalesOrder, Status = OutboundOrderStatus.Allocated, CustomerName = "Cust" };
+        var line = new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = order.Id, LineNumber = 1, ItemId = item.Id, QuantityOrdered = 8m, QuantityAllocated = 8m };
+        order.Lines.Add(line);
+        // Partially picked allocation: 8 allocated, 3 already picked -> RemainingToPickQuantity = 5
+        var alloc = new InventoryAllocation { Id = Guid.NewGuid(), ClientId = clientA, OutboundOrderId = order.Id, OutboundOrderLineId = line.Id, ItemId = item.Id, LocationId = binA.Id, LotId = lot.Id, StockOnHandId = sohA.Id, QuantityAllocated = 8m, QuantityPicked = 3m, Status = AllocationStatus.PartiallyPicked };
+
+        db.Locations.AddRange(binA, binB);
+        db.InventoryLots.Add(lot);
+        db.StockOnHand.Add(sohA);
+        db.OutboundOrders.Add(order);
+        db.InventoryAllocations.Add(alloc);
+
+        // Facility-scoped Staff (non-SuperAdmin) in facA
+        var facStaffId = Guid.NewGuid();
+        var qaRole = new Role { RoleName = "QaStaff" };
+        qaRole.RolePermissions.Add(new RolePermission { Role = qaRole, PermissionKey = Permissions.Inbound.QualityInspect });
+        db.Roles.Add(qaRole);
+        var facStaff = new User { Id = facStaffId, Email = "qa@m23.test", PasswordHash = "h", FirstName = "Q", LastName = "A", UserType = UserType.Staff, AssignedFacilityId = facA, Status = UserStatus.Active };
+        db.Users.Add(facStaff);
+        db.UserRoles.Add(new UserRole { User = facStaff, Role = qaRole });
+        await db.SaveChangesAsync();
+
+        // Hold -> reconciles RemainingToPickQuantity (5) + QtyAvailable (5) -> QtyQaHeld = 10, QtyOnHold = 13 (3 pre-existing preserved!)
+        await new SetInventoryLotQaStatusCommandHandler(db, auth).Handle(
+            new SetInventoryLotQaStatusCommand(lot.Id, LotQaStatus.Hold, "F02 Hold", clientA), CancellationToken.None);
+
+        var heldStock = await db.StockOnHand.AsNoTracking().FirstAsync(s => s.Id == sohA.Id);
+        var heldAlloc = await db.InventoryAllocations.AsNoTracking().FirstAsync(a => a.Id == alloc.Id);
+        var heldOrder = await db.OutboundOrders.Include(o => o.Lines).AsNoTracking().FirstAsync(o => o.Id == order.Id);
+        Assert.Equal(0m, heldStock.QtyAvailable);
+        Assert.Equal(0m, heldStock.QtyAllocated);
+        Assert.Equal(13m, heldStock.QtyOnHold);
+        Assert.Equal(10m, heldStock.QtyQaHeld);
+        Assert.Equal(2m, heldStock.QtyQuarantined);
+        Assert.False(heldAlloc.IsDeleted);
+        Assert.Equal(5m, heldAlloc.QuantityReleased);
+        Assert.Equal(3m, heldOrder.Lines.Single().QuantityAllocated);
+        Assert.Equal(OutboundOrderStatus.PartiallyAllocated, heldOrder.Status);
+
+        // Release -> ONLY releases QtyQaHeld (10), preserving pre-existing QtyOnHold (3) and QtyQuarantined (2)!
+        await new SetInventoryLotQaStatusCommandHandler(db, auth).Handle(
+            new SetInventoryLotQaStatusCommand(lot.Id, LotQaStatus.Released, "F02 Release", clientA), CancellationToken.None);
+
+        var relStock = await db.StockOnHand.AsNoTracking().FirstAsync(s => s.Id == sohA.Id);
+        Assert.Equal(10m, relStock.QtyAvailable);
+        Assert.Equal(3m, relStock.QtyOnHold);
+        Assert.Equal(0m, relStock.QtyQaHeld);
+        Assert.Equal(2m, relStock.QtyQuarantined);
+
+        // Facility-scoped Staff in facA cannot mutate lot if stock exists in facB
+        db.StockOnHand.Add(new StockOnHand { Id = Guid.NewGuid(), ClientId = clientA, FacilityId = facB, ItemId = item.Id, LocationId = binB.Id, LotId = lot.Id, QtyAvailable = 4m });
+        await db.SaveChangesAsync();
+
+        var facStaffCtx = new TestCurrentUserContext
+        {
+            UserId = facStaffId,
+            FacilityId = facA,
+            UserType = UserType.Staff,
+            RolesList = ["QaStaff"],
+            PermissionsList = [Permissions.Inbound.QualityInspect]
+        };
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            new SetInventoryLotQaStatusCommandHandler(db, new PartnerMasterAuthorization(db, facStaffCtx)).Handle(
+                new SetInventoryLotQaStatusCommand(lot.Id, LotQaStatus.Hold, "Cross-fac attempt", clientA), CancellationToken.None));
     }
 
     private static string IssueJwt(Guid userId, UserType userType, Guid? tenantId, Guid? facilityId, IEnumerable<string> roles, IEnumerable<string> permissions)

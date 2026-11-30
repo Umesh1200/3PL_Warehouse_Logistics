@@ -387,6 +387,13 @@ public class AllocationExecutionService : IAllocationExecutionService
                             (a.Status == AllocationStatus.Allocated || a.Status == AllocationStatus.PartiallyPicked))
                 .ToList();
 
+            if (activeAllocations.Count > 0)
+            {
+                await _context.AcquireSharedItemLifecycleLocksAsync(
+                    activeAllocations.Select(a => a.ItemId).Distinct().ToList(),
+                    cancellationToken);
+            }
+
             decimal totalDeallocated = 0m;
 
             foreach (var allocation in activeAllocations)
@@ -395,14 +402,10 @@ public class AllocationExecutionService : IAllocationExecutionService
                 if (activeQty <= 0) continue;
 
                 var stock = await _context.StockOnHand
+                    .Include(s => s.Lot)
                     .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
 
-                if (stock != null)
-                {
-                    stock.QtyAllocated = Math.Max(0m, stock.QtyAllocated - activeQty);
-                    stock.QtyAvailable += activeQty;
-                    stock.Version++;
-                }
+                stock?.RestoreAllocatedQuantity(activeQty);
 
                 allocation.Release(activeQty, userId ?? Guid.Empty, reason);
 
@@ -486,15 +489,13 @@ public class AllocationExecutionService : IAllocationExecutionService
                     $"Cannot release {toRelease} units. Active allocated quantity is only {allocation.ActiveAllocatedQuantity} units.");
             }
 
+            await _context.AcquireSharedItemLifecycleLocksAsync([allocation.ItemId], cancellationToken);
+
             var stock = await _context.StockOnHand
+                .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
 
-            if (stock != null)
-            {
-                stock.QtyAllocated = Math.Max(0m, stock.QtyAllocated - toRelease);
-                stock.QtyAvailable += toRelease;
-                stock.Version++;
-            }
+            stock?.RestoreAllocatedQuantity(toRelease);
 
             allocation.Release(toRelease, userId ?? Guid.Empty, reason);
             allocation.OutboundOrderLine.Deallocate(toRelease);

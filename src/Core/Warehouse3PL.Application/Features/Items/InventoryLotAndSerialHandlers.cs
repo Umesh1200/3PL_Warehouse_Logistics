@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 using ValidationException = Warehouse3PL.Domain.Exceptions.ValidationException;
@@ -209,20 +210,43 @@ public class SetInventoryLotQaStatusCommandHandler : IRequestHandler<SetInventor
                 throw new DomainException($"Expired lot '{lot.LotNumber}' cannot be released.", "LOT_EXPIRED_CANNOT_RELEASE");
             }
 
+            var lotStocks = await _context.StockOnHand
+                .Where(s => s.ClientId == lotClientId && s.LotId == lot.Id)
+                .ToListAsync(cancellationToken);
+
+            if (!caller.IsSuperAdmin)
+            {
+                if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+                {
+                    throw new ForbiddenException("Facility-scoped Staff user has no assigned facility for Lot QA mutation.");
+                }
+                if (lotStocks.Any(s => s.FacilityId != caller.AssignedFacilityId.Value))
+                {
+                    throw new ForbiddenException("Facility-scoped Staff cannot perform Lot QA stock mutations affecting other facilities.");
+                }
+            }
+
             if (request.QaStatus != LotQaStatus.Released)
             {
-                // Release any active unpicked allocations for this lot before moving physical stock to Hold/Quarantine
+                // Reconcile active unpicked allocations using RemainingToPickQuantity (including partially picked allocations)
                 var activeAllocs = await _context.InventoryAllocations
+                    .Include(a => a.OutboundOrderLine)
+                    .Include(a => a.OutboundOrder)
+                        .ThenInclude(o => o.Lines)
                     .Where(a => a.ClientId == lotClientId &&
                                 a.LotId == lot.Id &&
                                 !a.IsDeleted &&
-                                a.Status != AllocationStatus.Picked &&
-                                a.Status != AllocationStatus.Released &&
-                                a.Status != AllocationStatus.Cancelled)
+                                (a.Status == AllocationStatus.Allocated || a.Status == AllocationStatus.PartiallyPicked))
                     .ToListAsync(cancellationToken);
 
                 if (activeAllocs.Count > 0)
                 {
+                    if (!caller.IsSuperAdmin &&
+                        activeAllocs.Any(a => a.OutboundOrder.FacilityId != caller.AssignedFacilityId!.Value))
+                    {
+                        throw new ForbiddenException("Facility-scoped Staff cannot release allocations in other facilities during Lot QA transition.");
+                    }
+
                     var allocIds = activeAllocs.Select(a => a.Id).ToList();
                     var pendingPicks = await _context.PickTasks
                         .Where(p => allocIds.Contains(p.InventoryAllocationId) &&
@@ -231,33 +255,57 @@ public class SetInventoryLotQaStatusCommandHandler : IRequestHandler<SetInventor
                                     p.Status != PickTaskStatus.Cancelled)
                         .ToListAsync(cancellationToken);
 
+                    var touchedWaveIds = new HashSet<Guid>();
                     foreach (var p in pendingPicks)
                     {
                         p.Status = PickTaskStatus.Cancelled;
+                        if (p.PickWaveId != Guid.Empty)
+                            touchedWaveIds.Add(p.PickWaveId);
                     }
 
-                    var allocStockIds = activeAllocs.Select(a => a.StockOnHandId).Distinct().ToList();
-                    var allocStocks = await _context.StockOnHand
-                        .Where(s => allocStockIds.Contains(s.Id))
-                        .ToDictionaryAsync(s => s.Id, cancellationToken);
+                    if (touchedWaveIds.Count > 0)
+                    {
+                        var waves = await _context.PickWaves
+                            .Include(w => w.Tasks)
+                            .Where(w => touchedWaveIds.Contains(w.Id))
+                            .ToListAsync(cancellationToken);
+                        foreach (var w in waves)
+                        {
+                            if (w.Tasks.All(t => t.Status == PickTaskStatus.Cancelled))
+                                w.Status = PickWaveStatus.Cancelled;
+                            else if (w.Tasks.All(t => t.Status is PickTaskStatus.Completed or PickTaskStatus.ShortPicked or PickTaskStatus.Cancelled))
+                                w.Status = PickWaveStatus.Completed;
+                        }
+                    }
+
+                    var allocStocks = lotStocks.ToDictionary(s => s.Id);
+                    var touchedOrders = new Dictionary<Guid, OutboundOrder>();
 
                     foreach (var alloc in activeAllocs)
                     {
+                        var releaseQty = alloc.RemainingToPickQuantity;
+                        if (releaseQty <= 0m) continue;
+
                         if (allocStocks.TryGetValue(alloc.StockOnHandId, out var allocStock))
                         {
-                            var releaseQty = Math.Min(alloc.QuantityAllocated, allocStock.QtyAllocated);
-                            allocStock.QtyAllocated -= releaseQty;
-                            allocStock.QtyAvailable += releaseQty;
+                            var binRelease = Math.Min(releaseQty, allocStock.QtyAllocated);
+                            allocStock.QtyAllocated = Math.Max(0m, allocStock.QtyAllocated - binRelease);
+                            allocStock.QtyAvailable += binRelease;
                             allocStock.Version++;
                         }
-                        alloc.Status = AllocationStatus.Released;
-                        alloc.IsDeleted = true;
+
+                        var reason = $"Lot QA {request.QaStatus}";
+                        alloc.Release(releaseQty, caller.UserId, reason);
+                        alloc.OutboundOrderLine?.Deallocate(releaseQty);
+                        touchedOrders[alloc.OutboundOrderId] = alloc.OutboundOrder;
+                    }
+
+                    foreach (var order in touchedOrders.Values)
+                    {
+                        order.RecalculateAllocationStatus(caller.UserId, $"Lot QA {request.QaStatus}");
+                        order.Version++;
                     }
                 }
-
-                var lotStocks = await _context.StockOnHand
-                    .Where(s => s.ClientId == lotClientId && s.LotId == lot.Id)
-                    .ToListAsync(cancellationToken);
 
                 foreach (var stock in lotStocks)
                 {
@@ -267,14 +315,21 @@ public class SetInventoryLotQaStatusCommandHandler : IRequestHandler<SetInventor
                         moved = stock.QtyAvailable;
                         stock.QtyAvailable = 0m;
                         stock.QtyOnHold += moved;
+                        stock.QtyQaHeld += moved;
                     }
-                    else if (request.QaStatus is LotQaStatus.Quarantine or LotQaStatus.Rejected &&
-                             (stock.QtyAvailable > 0 || stock.QtyOnHold > 0))
+                    else if (request.QaStatus is LotQaStatus.Quarantine or LotQaStatus.Rejected)
                     {
-                        moved = stock.QtyAvailable + stock.QtyOnHold;
-                        stock.QtyAvailable = 0m;
-                        stock.QtyOnHold = 0m;
-                        stock.QtyQuarantined += moved;
+                        var fromAvail = stock.QtyAvailable;
+                        var fromQaHold = Math.Min(stock.QtyOnHold, stock.QtyQaHeld);
+                        moved = fromAvail + fromQaHold;
+                        if (moved > 0)
+                        {
+                            stock.QtyAvailable = 0m;
+                            stock.QtyOnHold -= fromQaHold;
+                            stock.QtyQaHeld -= fromQaHold;
+                            stock.QtyQuarantined += moved;
+                            stock.QtyQaQuarantined += moved;
+                        }
                     }
 
                     if (moved > 0)
@@ -299,15 +354,17 @@ public class SetInventoryLotQaStatusCommandHandler : IRequestHandler<SetInventor
             }
             else
             {
-                var lotStocks = await _context.StockOnHand
-                    .Where(s => s.ClientId == lotClientId && s.LotId == lot.Id && (s.QtyOnHold > 0 || s.QtyQuarantined > 0))
-                    .ToListAsync(cancellationToken);
-
                 foreach (var stock in lotStocks)
                 {
-                    var releasedQty = stock.QtyOnHold + stock.QtyQuarantined;
-                    stock.QtyOnHold = 0m;
-                    stock.QtyQuarantined = 0m;
+                    var releaseHold = Math.Min(stock.QtyOnHold, stock.QtyQaHeld);
+                    var releaseQuar = Math.Min(stock.QtyQuarantined, stock.QtyQaQuarantined);
+                    var releasedQty = releaseHold + releaseQuar;
+                    if (releasedQty <= 0) continue;
+
+                    stock.QtyOnHold -= releaseHold;
+                    stock.QtyQaHeld -= releaseHold;
+                    stock.QtyQuarantined -= releaseQuar;
+                    stock.QtyQaQuarantined -= releaseQuar;
                     stock.QtyAvailable += releasedQty;
                     stock.Version++;
                     _context.InventoryTransactions.Add(new InventoryTransaction

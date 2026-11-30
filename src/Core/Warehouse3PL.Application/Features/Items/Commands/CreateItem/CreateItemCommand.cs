@@ -155,6 +155,14 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
                 throw new DomainException($"Client '{client.AccountCode}' is '{client.Status}' and cannot create new items.", "CLIENT_INACTIVE");
             }
 
+            var trimmedBarcode = string.IsNullOrWhiteSpace(request.PrimaryBarcode) ? null : request.PrimaryBarcode.Trim();
+            var idLockList = new List<string> { normalizedSku };
+            if (trimmedBarcode != null)
+            {
+                idLockList.Add(ItemBarcode.NormalizeValue(trimmedBarcode));
+            }
+            await using var idLock = await _context.AcquireTenantIdentifierLocksAsync(targetClientId, idLockList, cancellationToken);
+
             // Permanent normalized SKU uniqueness across all rows including soft-deleted records
             var skuExists = await _context.Items
                 .IgnoreQueryFilters()
@@ -170,7 +178,6 @@ public class CreateItemCommandHandler : IRequestHandler<CreateItemCommand, ItemD
             await ItemMasterDependencyGuard.EnsureSkuDoesNotCollideWithBarcodesAsync(
                 _context, targetClientId, null, normalizedSku, cancellationToken);
 
-            var trimmedBarcode = string.IsNullOrWhiteSpace(request.PrimaryBarcode) ? null : request.PrimaryBarcode.Trim();
             if (trimmedBarcode != null)
             {
                 var normBarcode = ItemBarcode.NormalizeValue(trimmedBarcode);

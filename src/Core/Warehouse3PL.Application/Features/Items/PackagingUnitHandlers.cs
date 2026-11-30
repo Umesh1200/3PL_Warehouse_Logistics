@@ -275,10 +275,21 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
             var trimmedBarcode = string.IsNullOrWhiteSpace(request.Barcode) ? null : request.Barcode.Trim();
             var normBarcode = PackagingUnit.NormalizeBarcodeValue(trimmedBarcode);
 
+            await using var idLock = normBarcode != null
+                ? await _context.AcquireTenantIdentifierLocksAsync(itemClientId, [normBarcode], cancellationToken)
+                : null;
+
             if (normBarcode != null)
             {
                 await ItemMasterDependencyGuard.EnsureBarcodeAvailableForItemAsync(
-                    _context, itemClientId, request.ItemId, normBarcode, null, request.Id, cancellationToken);
+                    _context,
+                    itemClientId,
+                    request.ItemId,
+                    normBarcode,
+                    null,
+                    request.Id,
+                    cancellationToken,
+                    allowSameItemEachAlias: request.UnitLevel == PackagingUnitLevel.Each);
             }
 
             PackagingUnit entity;
@@ -315,6 +326,30 @@ public class UpsertPackagingUnitCommandHandler : IRequestHandler<UpsertPackaging
                 {
                     await ItemMasterDependencyGuard.EnsurePackagingUnitCanChangeOrDeleteAsync(
                         _context, itemClientId, request.ItemId, entity.Id, entity.UnitName, cancellationToken);
+                }
+
+                // F01: Preserve historically reserved packaging barcode when replaced or cleared
+                if (!string.IsNullOrWhiteSpace(entity.NormalizedBarcode) &&
+                    !string.Equals(entity.NormalizedBarcode, normBarcode, StringComparison.Ordinal))
+                {
+                    var oldNorm = entity.NormalizedBarcode;
+                    var alreadyReserved = await _context.ItemBarcodes
+                        .AsNoTracking()
+                        .AnyAsync(b => b.ClientId == itemClientId && b.NormalizedBarcodeValue == oldNorm, cancellationToken);
+                    if (!alreadyReserved)
+                    {
+                        _context.ItemBarcodes.Add(new ItemBarcode
+                        {
+                            ClientId = itemClientId,
+                            ItemId = entity.ItemId,
+                            BarcodeValue = entity.Barcode ?? oldNorm,
+                            NormalizedBarcodeValue = oldNorm,
+                            Symbology = BarcodeSymbology.CODE_128,
+                            PackagingUnitId = entity.Id,
+                            IsPrimary = false,
+                            IsActive = false
+                        });
+                    }
                 }
 
                 entity.ClientId = itemClientId;
