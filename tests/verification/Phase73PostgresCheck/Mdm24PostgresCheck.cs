@@ -270,6 +270,7 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
     {
         var opts = new DbContextOptionsBuilder<ApplicationDbContext>()
             .UseNpgsql(connStr)
+            .UseSnakeCaseNamingConvention()
             .Options;
         var t = new FakeTenant { BypassTenantFilter = bypassTenant, TenantId = tenantId };
         var u = new FakeUserCtx { UserId = userId, FacilityId = facilityId, TenantId = tenantId, UserType = bypassTenant ? UserType.Staff : UserType.Client, IsSuperAdmin = bypassTenant };
