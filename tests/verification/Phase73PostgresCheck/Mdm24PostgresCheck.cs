@@ -62,14 +62,14 @@ internal static class Mdm24PostgresCheck
                 await conn.OpenAsync();
 
                 await ExecSqlAsync(conn, @"
-INSERT INTO facilities (facility_id, facility_code, name, is_active, created_at, version, is_deleted)
-VALUES (@f, 'FAC-24', 'MDM24 PG Hub', TRUE, NOW(), 1, FALSE);", ("@f", facId));
+INSERT INTO facilities (facility_id, facility_code, name, timezone, country_code, dock_door_count, is_active, is_deleted, created_at)
+VALUES (@f, 'FAC-24', 'MDM24 PG Hub', 'UTC', 'US', 2, TRUE, FALSE, NOW());", ("@f", facId));
 
                 await ExecSqlAsync(conn, @"
-INSERT INTO clients (client_id, account_code, normalized_account_code, company_name, currency, status, created_at, version, is_deleted)
+INSERT INTO clients (client_id, account_code, normalized_account_code, company_name, sla_tier, currency, status, is_deleted, config_revision, created_at)
 VALUES
- (@ca, 'CLIA24', 'CLIA24', 'Client Alpha 24', 'USD', 'Active', NOW(), 1, FALSE),
- (@cb, 'CLIB24', 'CLIB24', 'Client Beta 24', 'USD', 'Active', NOW(), 1, FALSE);",
+ (@ca, 'CLIA24', 'CLIA24', 'Client Alpha 24', 'Standard', 'USD', 'Active', FALSE, 1, NOW()),
+ (@cb, 'CLIB24', 'CLIB24', 'Client Beta 24', 'Standard', 'USD', 'Active', FALSE, 1, NOW());",
                     ("@ca", clientAId), ("@cb", clientBId));
 
                 await ExecSqlAsync(conn, @"
@@ -230,8 +230,8 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
                 await migrator.MigrateAsync(PreMdm24Migration);
                 await using var pfConn = new NpgsqlConnection(pfBuilder.ConnectionString);
                 await pfConn.OpenAsync();
-                await ExecSqlAsync(pfConn, "INSERT INTO facilities (facility_id, facility_code, name, is_active, created_at, version, is_deleted) VALUES (@f, 'PF-FAC', 'PF', TRUE, NOW(), 1, FALSE);", ("@f", facId));
-                await ExecSqlAsync(pfConn, "INSERT INTO clients (client_id, account_code, normalized_account_code, company_name, currency, status, created_at, version, is_deleted) VALUES (@ca, 'PF-CLI', 'PF-CLI', 'PF', 'USD', 'Active', NOW(), 1, FALSE);", ("@ca", clientAId));
+                await ExecSqlAsync(pfConn, "INSERT INTO facilities (facility_id, facility_code, name, timezone, country_code, dock_door_count, is_active, is_deleted, created_at) VALUES (@f, 'PF-FAC', 'PF', 'UTC', 'US', 2, TRUE, FALSE, NOW());", ("@f", facId));
+                await ExecSqlAsync(pfConn, "INSERT INTO clients (client_id, account_code, normalized_account_code, company_name, sla_tier, currency, status, is_deleted, config_revision, created_at) VALUES (@ca, 'PF-CLI', 'PF-CLI', 'PF', 'Standard', 'USD', 'Active', FALSE, 1, NOW());", ("@ca", clientAId));
                 await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, is_active, created_at, version) VALUES (@p1, @ca, @f, 'FIFO', TRUE, TRUE, 0, TRUE, NOW(), 1);", ("@p1", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
                 await ExecSqlAsync(pfConn, "INSERT INTO allocation_policies (policy_id, client_id, facility_id, default_strategy, allow_partial_allocation, allow_mixed_lots, min_days_before_expiry, is_active, created_at, version) VALUES (@p2, @ca, @f, 'FEFO', TRUE, TRUE, 0, TRUE, NOW(), 1);", ("@p2", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
 
