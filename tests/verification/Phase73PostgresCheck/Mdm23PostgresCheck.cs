@@ -133,10 +133,12 @@ VALUES
             // Seed UomDefinitions & Currencies for handler tests
             await using (var seedRefDb = CreatePgDb(targetConn, adminUser))
             {
-                seedRefDb.UomDefinitions.AddRange(
-                    new UomDefinition { UomCode = "EA", UneceRec20Code = "EA", Name = "Each", Dimension = UomDimension.Count, SystemOfMeasure = UomSystemOfMeasure.Packaging, IsCanonicalBase = true, IsActive = true },
-                    new UomDefinition { UomCode = "CS", UneceRec20Code = "CS", Name = "Case", Dimension = UomDimension.Count, SystemOfMeasure = UomSystemOfMeasure.Packaging, IsCanonicalBase = false, IsActive = true });
-                seedRefDb.Currencies.Add(CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, true));
+                if (!await seedRefDb.UomDefinitions.AnyAsync(u => u.UomCode == "EA"))
+                    seedRefDb.UomDefinitions.Add(new UomDefinition { UomCode = "EA", UneceRec20Code = "EA", Name = "Each", Dimension = UomDimension.Count, SystemOfMeasure = UomSystemOfMeasure.Packaging, IsCanonicalBase = true, IsActive = true });
+                if (!await seedRefDb.UomDefinitions.AnyAsync(u => u.UomCode == "CS"))
+                    seedRefDb.UomDefinitions.Add(new UomDefinition { UomCode = "CS", UneceRec20Code = "CS", Name = "Case", Dimension = UomDimension.Count, SystemOfMeasure = UomSystemOfMeasure.Packaging, IsCanonicalBase = false, IsActive = true });
+                if (!await seedRefDb.Currencies.AnyAsync(c => c.CurrencyCode == "USD"))
+                    seedRefDb.Currencies.Add(CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, true));
                 await seedRefDb.SaveChangesAsync();
             }
 
