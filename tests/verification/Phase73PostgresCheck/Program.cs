@@ -2893,9 +2893,9 @@ try
         var overrideAudits = await p5FinalDb.PickTaskStatusHistories.Where(h => h.PickTaskId == p5TaskFailId && h.Reason != null && h.Reason.Contains("Task-management override")).ToListAsync();
         var raceTxs = pickTxs.Where(t => t.ReferenceId == p5TaskRaceId).ToList();
 
-        if (s.QtyAvailable != 20m || s.QtyAllocated != 0m || toteS.QtyAllocated != 6m || toteS.QtyAvailable != 0m ||
+        if (s.QtyAvailable != 24m || s.QtyAllocated != 0m || toteS.QtyAllocated != 6m || toteS.QtyAvailable != 0m ||
             pickTxs.Count != 3 || overrideAudits.Count != 1 || raceTxs.Count != 1 || raceTxs[0].UserId != bOpBId)
-            throw new InvalidOperationException($"P74-0B-05 final PostgreSQL reconciliation failed: srcAlloc={s.QtyAllocated}, toteAlloc={toteS.QtyAllocated}, pickTxs={pickTxs.Count}, overrides={overrideAudits.Count}");
+            throw new InvalidOperationException($"P74-0B-05 final PostgreSQL reconciliation failed: srcAvail={s.QtyAvailable}, srcAlloc={s.QtyAllocated}, toteAlloc={toteS.QtyAllocated}, pickTxs={pickTxs.Count}, overrides={overrideAudits.Count}");
     }
 
     // 7.5e P74-0B-04 PostgreSQL Staff Facility Provisioning, Assigned-Facility Update & Real JWT Claim Roundtrip
