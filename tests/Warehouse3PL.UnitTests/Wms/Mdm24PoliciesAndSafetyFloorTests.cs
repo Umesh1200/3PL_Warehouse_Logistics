@@ -873,6 +873,242 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
         Assert.Equal(5m, stock.QtyQuarantined);
     }
 
+    [Fact]
+    public async Task Mdm24F01_RevokedDbFacilityCannotUseTokenClaim_And_DeactivatedCategoryOrZoneRejectedOnActivation()
+    {
+        var s = await CreateSeededAsync();
+        var revokedFacStaffId = Guid.NewGuid();
+        var mgrRole = new Role { RoleName = "MgrF01" };
+        s.Db.Roles.Add(mgrRole);
+        await s.Db.SaveChangesAsync();
+        s.Db.RolePermissions.AddRange(
+            new RolePermission { RoleId = mgrRole.Id, PermissionKey = Permissions.Outbound.OrdersManage, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = mgrRole.Id, PermissionKey = Permissions.Inbound.PutawayRules, AccessLevel = AccessLevel.Write });
+        s.Db.Users.Add(new User
+        {
+            Id = revokedFacStaffId,
+            Email = "revokedfac@nexus.local",
+            FirstName = "Revoked",
+            LastName = "Fac",
+            PasswordHash = "h",
+            UserType = UserType.Staff,
+            AssignedFacilityId = null, // Revoked / missing in DB!
+            Status = UserStatus.Active
+        });
+        s.Db.UserRoles.Add(new UserRole { UserId = revokedFacStaffId, RoleId = mgrRole.Id });
+        await s.Db.SaveChangesAsync();
+
+        // Token claims FacilityId = s.FacilityId, but DB AssignedFacilityId is null -> ForbiddenException
+        var staleTokenCtx = new TestCurrentUserContext
+        {
+            UserId = revokedFacStaffId,
+            FacilityId = s.FacilityId,
+            UserType = UserType.Staff,
+            RolesList = ["MgrF01"],
+            PermissionsList = [Permissions.Outbound.OrdersManage, Permissions.Inbound.PutawayRules]
+        };
+        var staleSvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, staleTokenCtx), staleTokenCtx);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+            staleSvc.CreateAllocationPolicyAsync(new CreateAllocationPolicyRequest(s.ClientAId, s.FacilityId, null), CancellationToken.None));
+
+        // Category/zone invalidation blocks reactivation of policy referencing deactivated category/zone
+        var adminSvc = new PolicyMasterService(s.Db, new PolicyMasterAuthorization(s.Db, s.StaffUser), s.StaffUser);
+        var tempCat = new ItemCategory { CategoryCode = "CAT-F01", CategoryName = "F01 Cat", IsActive = true };
+        s.Db.ItemCategories.Add(tempCat);
+        await s.Db.SaveChangesAsync();
+
+        var createPutawayHandler = new Warehouse3PL.Application.Features.Putaway.Strategies.Commands.CreatePutawayStrategy.CreatePutawayStrategyCommandHandler(
+            s.Db, s.StaffUser, new PolicyMasterAuthorization(s.Db, s.StaffUser));
+        var rule = await createPutawayHandler.Handle(new Warehouse3PL.Application.Features.Putaway.Strategies.Commands.CreatePutawayStrategy.CreatePutawayStrategyCommand
+        {
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            ItemCategoryId = tempCat.Id,
+            PreferredZoneId = s.AmbientZoneId,
+            Sequence = 1,
+            RuleName = "F01-Rule"
+        }, CancellationToken.None);
+        await adminSvc.SetPutawayStrategyStatusAsync(rule.Id, false, CancellationToken.None);
+
+        var zone = await s.Db.WarehouseZones.FirstAsync(z => z.Id == s.AmbientZoneId);
+        zone.IsActive = false;
+        await s.Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.EntityNotFoundException>(() =>
+            adminSvc.SetPutawayStrategyStatusAsync(rule.Id, true, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Mdm24F02_EmptyHazmatAllowlistAndFreeTextRejected_And_CompatibleAccepted()
+    {
+        var s = await CreateSeededAsync();
+
+        // 1. Approved zone with empty AllowedHazardClassesCsv must fail closed
+        var emptyCsvZone = new WarehouseZone { ZoneCode = "Z-EMPTY", IsHazmatApproved = true, AllowedHazardClassesCsv = null };
+        var flamItem = new Item { Sku = "SKU-FLAM-F02", HazardClassification = HazardClassification.Flammable, HazardClass = "Flammable" };
+        Assert.False(OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(emptyCsvZone, null, flamItem, "LOC-E").IsSafe);
+
+        // 2. Arbitrary unrecognized free-text hazard classification rejected
+        var customItem = new Item { Sku = "SKU-CUSTOM-F02", HazardClassification = HazardClassification.None, HazardClass = "FOOBAR_CUSTOM_99" };
+        var validZone = new WarehouseZone { ZoneCode = "Z-VALID", IsHazmatApproved = true, AllowedHazardClassesCsv = "Flammable,FOOBAR_CUSTOM_99" };
+        Assert.False(OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(validZone, null, customItem, "LOC-V").IsSafe);
+
+        // 3. Known compatible hazardous stock accepted
+        var compatZone = new WarehouseZone { ZoneCode = "Z-COMPAT", IsHazmatApproved = true, AllowedHazardClassesCsv = "Flammable,Class3" };
+        Assert.True(OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(compatZone, null, flamItem, "LOC-C").IsSafe);
+
+        // 4. Zone creation handler rejects unrecognized hazard token or empty allowlist when IsHazmatApproved=true
+        var zoneHandler = new Warehouse3PL.Application.Features.WarehouseMaster.CreateWarehouseZoneCommandHandler(
+            s.Db, new WarehouseMasterAuthorization(s.Db, s.StaffUser));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            zoneHandler.Handle(new Warehouse3PL.Application.Features.WarehouseMaster.CreateWarehouseZoneCommand
+            {
+                FacilityId = s.FacilityId,
+                ZoneCode = "Z-BAD-1",
+                Name = "Bad Hazmat 1",
+                IsHazmatApproved = true,
+                AllowedHazardClassesCsv = null
+            }, CancellationToken.None));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            zoneHandler.Handle(new Warehouse3PL.Application.Features.WarehouseMaster.CreateWarehouseZoneCommand
+            {
+                FacilityId = s.FacilityId,
+                ZoneCode = "Z-BAD-2",
+                Name = "Bad Hazmat 2",
+                IsHazmatApproved = true,
+                AllowedHazardClassesCsv = "UNRECOGNIZED_TOKEN"
+            }, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Mdm24F03_ZeroShippedOrderBlockedUnderNoPartialShipments_And_UnscopedBlindReceivingEnforcesAsn()
+    {
+        var s = await CreateSeededAsync();
+
+        // 1. ClientOperationalPreference: RequireAsnBeforeReceiving=true & AllowPartialShipments=false
+        s.Db.ClientOperationalPreferences.Add(new ClientOperationalPreference
+        {
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            RequireAsnBeforeReceiving = true,
+            AllowPartialShipments = false,
+            IsActive = true
+        });
+
+        // 2. Initially unscoped blind-receiving session (ClientId = null, AsnId = null)
+        var blindSession = new Warehouse3PL.Domain.Entities.Inbound.ReceivingSession
+        {
+            Id = Guid.NewGuid(),
+            FacilityId = s.FacilityId,
+            ClientId = null,
+            AsnId = null,
+            SessionNumber = "RCV-BLIND-F03",
+            Status = ReceivingStatus.Started,
+            IsBlindReceiving = true,
+            IsSupervisorApproved = true,
+            StartedAtUtc = DateTime.UtcNow
+        };
+        s.Db.ReceivingSessions.Add(blindSession);
+        await s.Db.SaveChangesAsync();
+
+        var scanHandler = new Warehouse3PL.Application.Features.Inbound.Receiving.Commands.ScanReceiptLine.ScanReceiptLineCommandHandler(
+            s.Db,
+            new WarehouseOperationalAuthorization(s.Db, s.StaffUser));
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            scanHandler.Handle(new Warehouse3PL.Application.Features.Inbound.Receiving.Commands.ScanReceiptLine.ScanReceiptLineCommand
+            {
+                ReceivingSessionId = blindSession.Id,
+                ItemId = s.ItemId,
+                QuantityReceived = 5m,
+                LotNumber = "LOT-BLIND-1",
+                ExpirationDate = DateTime.UtcNow.AddDays(60)
+            }, CancellationToken.None));
+
+        // 3. Positive-demand order with zero shipped quantity cannot be dispatched under AllowPartialShipments=false
+        var order = new OutboundOrder
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            OrderNumber = "SO-F03-NOPARTIAL",
+            Status = OutboundOrderStatus.Allocated
+        };
+        order.Lines.Add(new OutboundOrderLine
+        {
+            Id = Guid.NewGuid(),
+            OutboundOrderId = order.Id,
+            LineNumber = 1,
+            ItemId = s.ItemId,
+            QuantityOrdered = 10m,
+            QuantityShipped = 0m,
+            Status = OutboundOrderLineStatus.Allocated
+        });
+        var hu = new HandlingUnit
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            LpnCode = "LPN-F03-1"
+        };
+        var shipment = new Shipment
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            ShipmentNumber = "SHP-F03-1",
+            CarrierCode = "SIM-FEDEX",
+            Status = ShipmentStatus.ReadyForDispatch
+        };
+        var pkg = new Package
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            OutboundOrderId = order.Id,
+            ShipmentId = shipment.Id,
+            HandlingUnitId = hu.Id,
+            PackageNumber = "PKG-F03-1",
+            Status = PackageStatus.Loaded
+        };
+        order.Packages.Add(pkg);
+        shipment.Packages.Add(pkg);
+        var bol = new BillOfLading
+        {
+            Id = Guid.NewGuid(),
+            ClientId = s.ClientAId,
+            FacilityId = s.FacilityId,
+            ShipmentId = shipment.Id,
+            BolNumber = "BOL-F03-1",
+            TrailerNumber = "TRL1",
+            SealNumber = "SL1",
+            ShipperName = "Nexus",
+            ConsigneeName = "Consignee",
+            CarrierCode = "SIM-FEDEX",
+            IssuedAtUtc = DateTime.UtcNow
+        };
+        s.Db.HandlingUnits.Add(hu);
+        s.Db.OutboundOrders.Add(order);
+        s.Db.Shipments.Add(shipment);
+        s.Db.BillsOfLading.Add(bol);
+        await s.Db.SaveChangesAsync();
+
+        var shipSvc = new Warehouse3PL.Infrastructure.Services.Shipping.ShipmentConsolidationService(
+            s.Db, NullLogger<Warehouse3PL.Infrastructure.Services.Shipping.ShipmentConsolidationService>.Instance);
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            shipSvc.ConfirmDispatchAsync(new ConfirmDispatchCustodyRequest
+            {
+                ShipmentId = shipment.Id,
+                DriverName = "Dan",
+                DriverLicenseNumber = "DL1",
+                DriverSignature = "SIG1",
+                TrailerNumber = "TRL1",
+                SealNumber = "SL1",
+                AuthorizedUserId = s.StaffUserId
+            }));
+    }
+
     private sealed class TestClock : IDateTimeProvider
     {
         public DateTime UtcNow => DateTime.UtcNow;

@@ -36,3 +36,31 @@
 - **Frontend (`tsc --noEmit`, `vite build`, `vitest run`):** TypeScript check clean, Vite production build succeeded, `111 / 111` Vitest tests passed (`13 / 13` files).
 - **Playwright Chromium E2E (`npx playwright test --project=chromium`):** Verified in CI/local run.
 - **PostgreSQL 16 Verification (`Phase73PostgresCheck`, `PG-83`–`PG-90`):** Verified in GitHub Actions `rollback-retry` job against live PostgreSQL 16 + Redis 7.
+
+---
+
+## 4. Targeted Final Closure Addendum (F01–F03)
+
+**Baseline:** `4aff83c435f5b0bed7412d7942754910e6de2877`  
+**Schema Migrations:** None added; `20261130092442_MDM2_4_AllocationPutawayMdm04R05AndPickingPolicies` preserved unchanged.
+
+### F01 — Authorization & Lifecycle Lock Ordering
+- **Lock Ordering (`PolicyMasterService.ExecuteWithPolicyLockAsync`):** Corrected lock acquisition so `ExecuteWithOperationalCommitmentLockAsync` (client-scoped) or `ExecuteWithFacilityHierarchyLockAsync` (facility-default) is acquired **before** `ExecuteWithZoneLifecycleLockAsync(facilityId, zoneId)`.
+- **Legacy Putaway Strategy (`CreatePutawayStrategyCommandHandler`):** Added inner `ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value)` when `PreferredZoneId` is specified, and revalidated active `ItemCategory` and `WarehouseZone` inside the lock.
+- **Activation Revalidation:** `SetAllocationPolicyStatusAsync`, `SetPutawayStrategyStatusAsync`, `SetPickingPolicyStatusAsync`, and `SetSlottingPolicyStatusAsync` now revalidate referenced `ItemCategoryId` and `ZoneId`/`PreferredZoneId` inside their protected locks before activating.
+- **DB-Authoritative Facility Scope & Header Validation (`PolicyMasterAuthorization`):** Removed the non-SuperAdmin fallback from missing DB `AssignedFacilityId` to token `_currentUser.FacilityId`. Extended `ValidateHeaderConsistencyAsync` to validate `X-Facility-Id` and `X-Tenant-Id` headers even when request scope identifiers are omitted (`null`).
+
+### F02 — Fail-Closed Hazmat Compatibility
+- **Explicit Allowlist Required (`OperationalSafetyFloorValidator`):** Approved hazmat zones and storage profiles with empty/null `AllowedHazardClassesCsv` now fail closed instead of implicitly accepting all hazardous items. Optional `LocationStorageProfile.AllowedHazardClassesCsv` may further restrict a zone's allowlist, or inherit it when unset, without weakening it.
+- **Recognized Hazard Tokens (`IsRecognizedHazardToken` / `ValidateAllowedHazardClassesCsv`):** Rejects unknown or arbitrary unrecognized free-text hazard classifications (both on items during evaluation and on zone/profile `AllowedHazardClassesCsv` management endpoints).
+- **Management Handlers (`WarehouseZonesHandlers`, `LocationProfileHandlers`):** Enforce `ValidateAllowedHazardClassesCsv` on create/update/upsert alongside pre-change existing-stock safety conflict checks.
+
+### F03 — Preference Enforcement Bypasses
+- **Dispatch Fulfillment Evidence (`ShipmentConsolidationService.ConfirmDispatchAsync`):** Removed the `l.QuantityShipped == 0` fallback. Orders with `PackageLine`s validate exact dispatched quantities per line; legacy packages without `PackageLine`s require `l.QuantityShipped >= l.QuantityOrdered` before marking `Completed` or allowing dispatch under `AllowPartialShipments == false`.
+- **Unscoped Blind Receiving (`ScanReceiptLineCommandHandler`):** Resolves `ClientOperationalPreference` using `session.ClientId ?? item.ClientId` when `!session.AsnId.HasValue` and rejects the scan if `RequireAsnBeforeReceiving == true`.
+
+### Closure Verification Evidence
+- **`.NET` Unit & Integration Tests (`dotnet test Warehouse3PL.slnx --no-restore`):** `1,507 / 1,507` passed (`0` failed, `0` skipped), including `Mdm24F01_*`, `Mdm24F02_*`, and `Mdm24F03_*` in `Mdm24PoliciesAndSafetyFloorTests`.
+- **Frontend & E2E:** `tsc --noEmit` + `vite build`, `111 / 111` Vitest, and `34 / 34` Playwright Chromium E2E verified (no frontend source files modified in F01–F03).
+- **Live PostgreSQL 16 & Redis 7 (`Phase73PostgresCheck`, `PG-1`–`PG-90`):** Verified in GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`).
+- **Deferred (Noncritical):** Standalone `AllocationPolicy` / `PickingPolicy` UI management screens remain deferred to UI backlog; all backend policy & safety floor enforcement is active.

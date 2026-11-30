@@ -1184,7 +1184,7 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     var hasPackageLines = dispatchedPackages.Any(p => p.Lines.Count > 0);
                     var allDemandDispatched = activeLines.Count == 0 || (hasPackageLines
                         ? activeLines.All(l => dispatchedQtyByLine.TryGetValue(l.Id, out var dispatchedQty) && dispatchedQty >= l.QuantityOrdered)
-                        : activeLines.All(l => l.QuantityShipped >= l.QuantityOrdered || l.QuantityShipped == 0));
+                        : activeLines.All(l => l.QuantityShipped >= l.QuantityOrdered));
 
                     if (allPackagesDispatched && allDemandDispatched)
                     {

@@ -171,6 +171,11 @@ public sealed class CreateWarehouseZoneCommandHandler : IRequestHandler<CreateWa
                     $"Zone code '{request.ZoneCode.Trim()}' already exists (including soft-deleted records) in this facility.");
             }
 
+            var normalizedHazardCsv = OperationalSafetyFloorValidator.ValidateAllowedHazardClassesCsv(
+                request.IsHazmatApproved,
+                request.AllowedHazardClassesCsv,
+                nameof(request.AllowedHazardClassesCsv));
+
             var zone = new WarehouseZone
             {
                 FacilityId = facilityId,
@@ -182,7 +187,7 @@ public sealed class CreateWarehouseZoneCommandHandler : IRequestHandler<CreateWa
                 TempMaxC = request.TempMaxC,
                 DedicatedClientId = request.DedicatedClientId,
                 IsHazmatApproved = request.IsHazmatApproved,
-                AllowedHazardClassesCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv) ? null : request.AllowedHazardClassesCsv.Trim(),
+                AllowedHazardClassesCsv = normalizedHazardCsv,
                 Remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim(),
                 IsActive = true,
                 ConfigRevision = 1,
@@ -376,9 +381,10 @@ public sealed class UpdateWarehouseZoneCommandHandler : IRequestHandler<UpdateWa
                     }
                 }
 
-                var proposedNormalizedHazardCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv)
-                    ? null
-                    : request.AllowedHazardClassesCsv.Trim();
+                var proposedNormalizedHazardCsv = OperationalSafetyFloorValidator.ValidateAllowedHazardClassesCsv(
+                    request.IsHazmatApproved,
+                    request.AllowedHazardClassesCsv,
+                    nameof(request.AllowedHazardClassesCsv));
 
                 // MDM24-R03: Reject thermal or hazmat zone changes that invalidate existing stock in the zone
                 var zoneStocks = await _db.StockOnHand

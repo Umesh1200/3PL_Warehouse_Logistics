@@ -159,13 +159,17 @@ public class CreatePutawayStrategyCommandHandler : IRequestHandler<CreatePutaway
             return await _context.ExecuteWithOperationalCommitmentLockAsync(
                 request.ClientId.Value,
                 [request.FacilityId],
-                ExecuteCreateAsync,
+                () => request.PreferredZoneId.HasValue
+                    ? _context.ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value, ExecuteCreateAsync, cancellationToken)
+                    : ExecuteCreateAsync(),
                 cancellationToken);
         }
 
         return await _context.ExecuteWithFacilityHierarchyLockAsync(
             request.FacilityId,
-            ExecuteCreateAsync,
+            () => request.PreferredZoneId.HasValue
+                ? _context.ExecuteWithZoneLifecycleLockAsync(request.FacilityId, request.PreferredZoneId.Value, ExecuteCreateAsync, cancellationToken)
+                : ExecuteCreateAsync(),
             cancellationToken);
     }
 }

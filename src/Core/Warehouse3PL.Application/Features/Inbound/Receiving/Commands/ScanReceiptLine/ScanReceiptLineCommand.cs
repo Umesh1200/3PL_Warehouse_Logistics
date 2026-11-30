@@ -118,6 +118,19 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
             throw new DomainException($"Item '{item.Sku}' is '{(item.IsDeleted ? "Deleted" : item.Status.ToString())}' and cannot be received.", "ITEM_INACTIVE");
         }
 
+        var effectiveClientId = session.ClientId ?? item.ClientId;
+        if (!session.AsnId.HasValue)
+        {
+            var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, effectiveClientId, session.FacilityId, cancellationToken);
+            if (clientPref?.RequireAsnBeforeReceiving == true)
+            {
+                throw new ValidationException(
+                    nameof(request.ItemId),
+                    $"Client operational preference requires an Advance Shipping Notice (ASN) before receiving item '{item.Sku}'.");
+            }
+        }
+
         if (item.IsLotTracked && string.IsNullOrWhiteSpace(request.LotNumber))
         {
             throw new ValidationException(nameof(request.LotNumber), $"Item '{item.Sku}' is lot-tracked and requires a LotNumber.");
@@ -251,7 +264,6 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
         }
         else
         {
-            var effectiveClientId = session.ClientId ?? item.ClientId;
             var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
                 _context, effectiveClientId, session.FacilityId, cancellationToken);
 

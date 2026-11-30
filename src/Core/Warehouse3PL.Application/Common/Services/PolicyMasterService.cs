@@ -289,6 +289,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             if (isActive && !existing.IsActive)
             {
+                await ValidateCategoryExistsAsync(existing.ItemCategoryId, ct);
                 var duplicate = await _context.AllocationPolicies
                     .AsNoTracking()
                     .AnyAsync(p => p.Id != existing.Id &&
@@ -455,17 +456,23 @@ public sealed class PolicyMasterService : IPolicyMasterService
         var scopeInfo = await _context.PutawayStrategyRules
             .AsNoTracking()
             .Where(r => r.Id == id && !r.IsDeleted)
-            .Select(r => new { r.ClientId, r.FacilityId })
+            .Select(r => new { r.ClientId, r.FacilityId, r.PreferredZoneId })
             .FirstOrDefaultAsync(ct)
             ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
 
         await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
 
-        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, null, async () =>
+        return await ExecuteWithPolicyLockAsync(scopeInfo.ClientId, scopeInfo.FacilityId, scopeInfo.PreferredZoneId, async () =>
         {
             await _auth.AuthorizeWriteAsync(scopeInfo.ClientId, scopeInfo.FacilityId, Permissions.Inbound.PutawayRules, ct);
             var existing = await _context.PutawayStrategyRules.FirstOrDefaultAsync(r => r.Id == id && !r.IsDeleted, ct)
                 ?? throw new EntityNotFoundException(nameof(PutawayStrategyRule), id);
+
+            if (isActive && !existing.IsActive)
+            {
+                await ValidateCategoryExistsAsync(existing.ItemCategoryId, ct);
+                await ValidateZoneExistsAsync(existing.FacilityId, existing.PreferredZoneId, ct);
+            }
 
             existing.IsActive = isActive;
             existing.ConfigRevision++;
@@ -798,6 +805,7 @@ public sealed class PolicyMasterService : IPolicyMasterService
 
             if (isActive && !existing.IsActive)
             {
+                await ValidateCategoryExistsAsync(existing.ItemCategoryId, ct);
                 var duplicate = await _context.PickingPolicies
                     .AsNoTracking()
                     .AnyAsync(p => p.Id != existing.Id &&
@@ -1154,6 +1162,11 @@ public sealed class PolicyMasterService : IPolicyMasterService
             var existing = await _context.SlottingPolicies.FirstOrDefaultAsync(p => p.Id == id, ct)
                 ?? throw new EntityNotFoundException(nameof(SlottingPolicy), id);
 
+            if (isActive && !existing.IsActive && existing.FacilityId.HasValue)
+            {
+                await ValidateZoneExistsAsync(existing.FacilityId.Value, existing.ZoneId, ct);
+            }
+
             existing.IsActive = isActive;
             existing.Version++;
 
@@ -1202,13 +1215,12 @@ public sealed class PolicyMasterService : IPolicyMasterService
     {
         if (facilityId.HasValue && zoneId.HasValue)
         {
-            return await _context.ExecuteWithZoneLifecycleLockAsync(
-                facilityId.Value,
-                zoneId.Value,
-                () => clientId.HasValue
-                    ? _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], action, ct)
-                    : _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, action, ct),
-                ct);
+            Func<Task<T>> lockedWithZone = () =>
+                _context.ExecuteWithZoneLifecycleLockAsync(facilityId.Value, zoneId.Value, action, ct);
+
+            return clientId.HasValue
+                ? await _context.ExecuteWithOperationalCommitmentLockAsync(clientId.Value, [facilityId.Value], lockedWithZone, ct)
+                : await _context.ExecuteWithFacilityHierarchyLockAsync(facilityId.Value, lockedWithZone, ct);
         }
 
         if (clientId.HasValue && facilityId.HasValue)
@@ -1259,6 +1271,21 @@ public sealed class PolicyMasterService : IPolicyMasterService
         if (!exists)
         {
             throw new EntityNotFoundException(nameof(ItemCategory), categoryId.Value);
+        }
+    }
+
+    private async Task ValidateZoneExistsAsync(Guid? facilityId, Guid? zoneId, CancellationToken ct)
+    {
+        if (!zoneId.HasValue) return;
+        var exists = await _context.WarehouseZones
+            .AsNoTracking()
+            .AnyAsync(z => z.Id == zoneId.Value &&
+                           (!facilityId.HasValue || z.FacilityId == facilityId.Value) &&
+                           !z.IsDeleted &&
+                           z.IsActive, ct);
+        if (!exists)
+        {
+            throw new EntityNotFoundException(nameof(WarehouseZone), zoneId.Value);
         }
     }
 

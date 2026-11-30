@@ -120,15 +120,20 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         }
 
         var normalizedHazardClass = item.HazardClass?.Trim();
-        if (item.HazardClassification == HazardClassification.None &&
-            (string.IsNullOrWhiteSpace(normalizedHazardClass) ||
-             string.Equals(normalizedHazardClass, "UNKNOWN", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(normalizedHazardClass, "UNSPECIFIED", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(normalizedHazardClass, "N/A", StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(normalizedHazardClass) && !IsRecognizedHazardToken(normalizedHazardClass))
         {
             return new SafetyFloorEvaluationResult(
                 false,
-                $"Hazardous SKU '{item.Sku}' has an unknown or unspecified hazard class '{item.HazardClass}'.",
+                $"Hazardous SKU '{item.Sku}' has an unknown or unsupported hazard class '{item.HazardClass}'.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        if (item.HazardClassification == HazardClassification.None && string.IsNullOrWhiteSpace(normalizedHazardClass))
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' has an unknown or unspecified hazard classification.",
                 TempCompatible: true,
                 HazmatCompatible: false);
         }
@@ -151,31 +156,52 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
                 HazmatCompatible: false);
         }
 
-        var itemTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(item.HazardClass))
+        // F02: Approved hazardous storage without an explicit compatibility list must fail closed
+        if (zone != null && string.IsNullOrWhiteSpace(zone.AllowedHazardClassesCsv))
         {
-            itemTokens.Add(item.HazardClass.Trim());
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because hazmat-approved zone '{zone.ZoneCode}' has no AllowedHazardClassesCsv allowlist.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        if (zone == null && string.IsNullOrWhiteSpace(storageProfile?.AllowedHazardClassesCsv))
+        {
+            return new SafetyFloorEvaluationResult(
+                false,
+                $"Hazardous SKU '{item.Sku}' cannot be placed/allocated in location '{locationCode}' because hazmat-approved storage profile has no AllowedHazardClassesCsv allowlist.",
+                TempCompatible: true,
+                HazmatCompatible: false);
+        }
+
+        var itemTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(normalizedHazardClass))
+        {
+            itemTokens.Add(normalizedHazardClass);
         }
         if (item.HazardClassification != HazardClassification.None)
         {
             itemTokens.Add(item.HazardClassification.ToString());
         }
 
-        // Fail-closed if zone or profile restricts allowed hazard classes and item does not match
-        if (!MatchesAllowedCsv(zone?.AllowedHazardClassesCsv, itemTokens))
+        // Fail-closed against zone allowlist; optional storageProfile may inherit zone allowlist when unset,
+        // or further restrict it, but must never weaken the zone allowlist.
+        if (zone != null && !MatchesAllowedCsv(zone.AllowedHazardClassesCsv, itemTokens))
         {
             return new SafetyFloorEvaluationResult(
                 false,
-                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone!.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
+                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
                 TempCompatible: true,
                 HazmatCompatible: false);
         }
 
-        if (!MatchesAllowedCsv(storageProfile?.AllowedHazardClassesCsv, itemTokens))
+        if (!string.IsNullOrWhiteSpace(storageProfile?.AllowedHazardClassesCsv) &&
+            !MatchesAllowedCsv(storageProfile.AllowedHazardClassesCsv, itemTokens))
         {
             return new SafetyFloorEvaluationResult(
                 false,
-                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile!.AllowedHazardClassesCsv}' on location '{locationCode}'.",
+                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile.AllowedHazardClassesCsv}' on location '{locationCode}'.",
                 TempCompatible: true,
                 HazmatCompatible: false);
         }
@@ -259,14 +285,84 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         return SafetyFloorEvaluationResult.Safe();
     }
 
-    private static bool MatchesAllowedCsv(string? allowedCsv, HashSet<string> itemTokens)
+    private static readonly string[] RecognizedHazardKeywords =
+    [
+        "Flammable",
+        "Corrosive",
+        "Toxic",
+        "Oxidizer",
+        "Explosive",
+        "Radioactive",
+        "CompressedGas",
+        "Compressed Gas",
+        "Biohazard",
+        "LithiumBattery",
+        "Lithium",
+        "EnvironmentalHazard",
+        "Environmental"
+    ];
+
+    public static bool IsRecognizedHazardToken(string? token)
     {
-        if (string.IsNullOrWhiteSpace(allowedCsv))
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return false;
+        }
+
+        var trimmed = token.Trim();
+        if (Enum.TryParse<HazardClassification>(trimmed, ignoreCase: true, out var parsed) &&
+            parsed != HazardClassification.None &&
+            Enum.IsDefined(typeof(HazardClassification), parsed))
         {
             return true;
         }
 
-        if (itemTokens.Count == 0)
+        if (System.Text.RegularExpressions.Regex.IsMatch(
+                trimmed,
+                @"^Class[\s\-]?[1-9](\b|-|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            return true;
+        }
+
+        return RecognizedHazardKeywords.Any(k => trimmed.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static string? ValidateAllowedHazardClassesCsv(bool isHazmatApproved, string? allowedCsv, string paramName)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(allowedCsv) ? null : allowedCsv.Trim();
+        if (isHazmatApproved && string.IsNullOrWhiteSpace(trimmed))
+        {
+            throw new Domain.Exceptions.ValidationException(
+                paramName,
+                "Hazmat-approved zone or storage profile must specify at least one valid hazard class in AllowedHazardClassesCsv.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(trimmed))
+        {
+            var tokens = trimmed.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (tokens.Length == 0)
+            {
+                throw new Domain.Exceptions.ValidationException(paramName, "AllowedHazardClassesCsv cannot be empty.");
+            }
+
+            foreach (var token in tokens)
+            {
+                if (!IsRecognizedHazardToken(token))
+                {
+                    throw new Domain.Exceptions.ValidationException(
+                        paramName,
+                        $"Unsupported or unknown hazard classification '{token}' in AllowedHazardClassesCsv.");
+                }
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static bool MatchesAllowedCsv(string? allowedCsv, HashSet<string> itemTokens)
+    {
+        if (string.IsNullOrWhiteSpace(allowedCsv) || itemTokens.Count == 0)
         {
             return false;
         }

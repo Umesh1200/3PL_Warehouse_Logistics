@@ -102,9 +102,10 @@ public sealed class UpsertLocationStorageProfileCommandHandler
                 }
             }
 
-            var proposedHazardCsv = string.IsNullOrWhiteSpace(request.AllowedHazardClassesCsv)
-                ? null
-                : request.AllowedHazardClassesCsv.Trim();
+            var proposedHazardCsv = OperationalSafetyFloorValidator.ValidateAllowedHazardClassesCsv(
+                request.IsHazmatApproved,
+                request.AllowedHazardClassesCsv,
+                nameof(request.AllowedHazardClassesCsv));
 
             // MDM21-R03 & MDM24-R03: Reject profile changes contradicting existing stock (all 6 quantity buckets)
             var existingStocks = await _db.StockOnHand
