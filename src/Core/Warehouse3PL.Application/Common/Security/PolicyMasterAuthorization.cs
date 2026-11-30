@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
@@ -80,21 +81,25 @@ public sealed class PolicyMasterAuthorization
         }
 
         // Staff path
-        var targetFacilityId = requestedFacilityId ?? caller.AssignedFacilityId;
-        if (!caller.IsSuperAdmin)
+        var isEffectiveSuperAdmin = caller.IsSuperAdmin && _currentUser.IsInRole(SystemRoles.SuperAdmin);
+        var targetFacilityId = requestedFacilityId ?? caller.AssignedFacilityId ?? _currentUser.FacilityId;
+        if (!isEffectiveSuperAdmin)
         {
-            if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+            var effectiveStaffFacility = caller.AssignedFacilityId ?? _currentUser.FacilityId;
+            if (!effectiveStaffFacility.HasValue || effectiveStaffFacility.Value == Guid.Empty)
             {
                 throw new ForbiddenException("Staff user has no assigned facility.");
             }
 
-            if (requestedFacilityId.HasValue && requestedFacilityId.Value != caller.AssignedFacilityId.Value)
+            if (requestedFacilityId.HasValue &&
+                (requestedFacilityId.Value != effectiveStaffFacility.Value ||
+                 (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != requestedFacilityId.Value)))
             {
                 throw new ForbiddenException($"Staff member is not authorized for facility '{requestedFacilityId}'.");
             }
         }
 
-        return (true, caller.IsSuperAdmin, requestedClientId, targetFacilityId);
+        return (true, isEffectiveSuperAdmin, requestedClientId, targetFacilityId);
     }
 
     public async Task AuthorizeWriteAsync(
@@ -109,7 +114,9 @@ public sealed class PolicyMasterAuthorization
         var caller = await _partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
         ValidateHeaderConsistency(clientId, facilityId);
 
-        if (!caller.IsSuperAdmin &&
+        var isEffectiveSuperAdmin = caller.IsSuperAdmin && _currentUser.IsInRole(SystemRoles.SuperAdmin);
+
+        if (!isEffectiveSuperAdmin &&
             (!caller.Permissions.Contains(requiredPermission) || !_currentUser.HasPermission(requiredPermission)))
         {
             throw new ForbiddenException($"Permission '{requiredPermission}' is required.");
@@ -122,7 +129,7 @@ public sealed class PolicyMasterAuthorization
         {
             if (!clientId.HasValue)
             {
-                if (!caller.IsSuperAdmin)
+                if (!isEffectiveSuperAdmin)
                 {
                     throw new ForbiddenException("Only a database-verified SuperAdmin can manage global facility-less policies.");
                 }
@@ -136,7 +143,7 @@ public sealed class PolicyMasterAuthorization
                         throw new ForbiddenException("Client users can only manage their own client-wide policies.");
                     }
                 }
-                else if (!caller.IsSuperAdmin)
+                else if (!isEffectiveSuperAdmin)
                 {
                     throw new ForbiddenException("Facility-scoped staff cannot manage facility-less or client-wide policies.");
                 }
@@ -150,8 +157,10 @@ public sealed class PolicyMasterAuthorization
                 throw new ForbiddenException("Only authorized warehouse staff can manage facility-default policies.");
             }
 
-            if (!caller.IsSuperAdmin &&
-                (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value != facilityId.Value))
+            var effectiveStaffFacility = caller.AssignedFacilityId ?? _currentUser.FacilityId;
+            if (!isEffectiveSuperAdmin &&
+                (!effectiveStaffFacility.HasValue || effectiveStaffFacility.Value != facilityId.Value ||
+                 (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != facilityId.Value)))
             {
                 throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
             }
@@ -168,8 +177,10 @@ public sealed class PolicyMasterAuthorization
             }
             else if (caller.UserType == UserType.Staff)
             {
-                if (!caller.IsSuperAdmin &&
-                    (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value != facilityId.Value))
+                var effectiveStaffFacility = caller.AssignedFacilityId ?? _currentUser.FacilityId;
+                if (!isEffectiveSuperAdmin &&
+                    (!effectiveStaffFacility.HasValue || effectiveStaffFacility.Value != facilityId.Value ||
+                     (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != facilityId.Value)))
                 {
                     throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
                 }
