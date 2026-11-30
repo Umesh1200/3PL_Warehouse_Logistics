@@ -112,11 +112,9 @@ public class PutawayStrategyRuleConfiguration : IEntityTypeConfiguration<Putaway
         // Indexes
         builder.HasIndex(r => new { r.FacilityId, r.Sequence })
             .HasDatabaseName("ux_putaway_rules_facility_default_seq")
-            .IsUnique()
             .HasFilter("client_id IS NULL AND is_deleted = FALSE AND is_active = TRUE");
         builder.HasIndex(r => new { r.FacilityId, r.ClientId, r.Sequence })
             .HasDatabaseName("ux_putaway_rules_client_override_seq")
-            .IsUnique()
             .HasFilter("client_id IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE");
         builder.HasIndex(r => new { r.ClientId, r.FacilityId });
 

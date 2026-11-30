@@ -258,14 +258,14 @@ END $$;");
                 name: "ux_putaway_rules_client_override_seq",
                 table: "putaway_strategy_rules",
                 columns: new[] { "facility_id", "client_id", "sequence" },
-                unique: true,
+                unique: false,
                 filter: "client_id IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE");
 
             migrationBuilder.CreateIndex(
                 name: "ux_putaway_rules_facility_default_seq",
                 table: "putaway_strategy_rules",
                 columns: new[] { "facility_id", "sequence" },
-                unique: true,
+                unique: false,
                 filter: "client_id IS NULL AND is_deleted = FALSE AND is_active = TRUE");
 
             migrationBuilder.Sql(@"
