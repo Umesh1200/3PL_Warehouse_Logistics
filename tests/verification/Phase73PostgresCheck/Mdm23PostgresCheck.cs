@@ -611,7 +611,7 @@ VALUES (gen_random_uuid(), gen_random_uuid(), '11111111-1111-1111-1111-111111111
                 await new AssignItemCategoryCommandHandler(db, auth).Handle(new AssignItemCategoryCommand(pkgItem1, cat74.Id, clientId), default);
                 bool catBlocked = false;
                 try { await new SetItemCategoryStatusCommandHandler(db, auth).Handle(new SetItemCategoryStatusCommand(cat74.Id, false), default); }
-                catch (DomainException ex) when (ex.Code == "CATEGORY_HAS_DEPENDENCIES") { catBlocked = true; }
+                catch (DomainException ex) when (ex.Code == "CATEGORY_HAS_MAPPED_ITEMS") { catBlocked = true; }
                 if (!catBlocked) throw new Exception("PG-74 failed: Category deactivation allowed while item mapping exists.");
             }
             Console.WriteLine("  [PASS] PG-74: Category assignment vs deactivation dependency verified.");
