@@ -119,7 +119,7 @@ VALUES (@p2, NULL, 'FacilityDefault', @f, 'FEFO', TRUE, TRUE, 0, FALSE, 100, NOW
                 try
                 {
                     await ExecSqlAsync(conn, @"
-INSERT INTO picking_policies (picking_policy_id, client_id, policy_scope, facility_id, name, route_mode, picking_method, require_item_scan_verification, require_location_scan_verification, require_lot_scan_verification, enforce_fefo_for_expiring_lots, allow_short_pick, short_pick_auto_lock_threshold, allow_supervisor_override, require_supervisor_override_reason, priority, effective_from_utc, config_revision, is_active, is_deleted, created_at, version)
+INSERT INTO picking_policies (policy_id, client_id, policy_scope, facility_id, name, route_mode, picking_method, require_item_scan_verification, require_location_scan_verification, require_lot_scan_verification, enforce_fefo_for_expiring_lots, allow_short_pick, short_pick_auto_lock_threshold, allow_supervisor_override, require_supervisor_override_reason, priority, effective_from_utc, config_revision, is_active, is_deleted, created_at, version)
 VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TRUE, TRUE, TRUE, TRUE, TRUE, 10, TRUE, TRUE, 100, NOW(), 1, TRUE, FALSE, NOW(), 1);",
                         ("@pp", Guid.NewGuid()), ("@ca", clientAId), ("@f", facId));
                 }
