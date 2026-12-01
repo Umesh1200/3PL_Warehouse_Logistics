@@ -59,8 +59,14 @@ internal static class Mdm25PostgresCheck
             NpgsqlConnection.ClearAllPools();
             await using var adminConn = new NpgsqlConnection(adminBuilder.ConnectionString);
             await adminConn.OpenAsync();
-            await using var term = new NpgsqlCommand($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid(); DROP DATABASE IF EXISTS ""{dbName}"";", adminConn);
-            await term.ExecuteNonQueryAsync();
+            await using (var term = new NpgsqlCommand($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid();", adminConn))
+            {
+                await term.ExecuteNonQueryAsync();
+            }
+            await using (var drop = new NpgsqlCommand($@"DROP DATABASE IF EXISTS ""{dbName}"";", adminConn))
+            {
+                await drop.ExecuteNonQueryAsync();
+            }
         }
     }
 
