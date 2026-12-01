@@ -106,33 +106,10 @@ public class ReconcileCycleCountCommandHandler : IRequestHandler<ReconcileCycleC
                 throw new InvalidDomainStateException("One or more cycle count items require a recount before reconciliation.");
             }
 
-            var fallbackPolicyIds = unreconciledItems
-                .Where(i => !i.HasPolicySnapshot)
-                .Select(i => i.AppliedPolicyId ?? count.AppliedPolicyId)
-                .Where(id => id.HasValue)
-                .Select(id => id!.Value)
-                .Distinct()
-                .ToList();
-
-            var fallbackPolicies = fallbackPolicyIds.Count == 0
-                ? new Dictionary<Guid, CycleCountPolicy>()
-                : await _context.CycleCountPolicies
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(p => fallbackPolicyIds.Contains(p.Id))
-                    .ToDictionaryAsync(p => p.Id, cancellationToken);
-
             // Validate supervisor separation of duties for ALL callers (no SuperAdmin self-approval bypass)
             foreach (var countItem in unreconciledItems)
             {
-                CycleCountPolicy? fallbackPolicy = null;
-                if (!countItem.HasPolicySnapshot)
-                {
-                    var pid = countItem.AppliedPolicyId ?? count.AppliedPolicyId;
-                    if (pid.HasValue) fallbackPolicies.TryGetValue(pid.Value, out fallbackPolicy);
-                }
-
-                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(countItem, fallbackPolicy);
+                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(countItem, count);
                 if (rules.RequireSupervisorApproval)
                 {
                     if (!_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
@@ -152,20 +129,21 @@ public class ReconcileCycleCountCommandHandler : IRequestHandler<ReconcileCycleC
                 unreconciledItems.Select(i => i.ItemId).Distinct().ToList(),
                 cancellationToken);
 
-            var stockPairs = new List<(CycleCountItem Item, StockOnHand Stock)>();
-            foreach (var countItem in unreconciledItems)
-            {
-                var stock = await RecordCycleCountItemsCommandHandler.ResolveAuthoritativeStockAsync(
-                    _context, count.FacilityId, countItem, cancellationToken);
-                stockPairs.Add((countItem, stock));
-            }
-
-            var sortedStockIds = stockPairs.Select(p => p.Stock.Id).Distinct().OrderBy(id => id).ToList();
+            var stockIdMap = await RecordCycleCountItemsCommandHandler.ResolveStockIdsForLockingAsync(
+                _context, count.FacilityId, unreconciledItems, cancellationToken);
+            var sortedStockIds = stockIdMap.Values.Distinct().OrderBy(id => id).ToList();
             await using var stockLock = await _context.AcquireStockAllocationLocksAsync(sortedStockIds, cancellationToken);
 
+            // Authoritatively load tracked StockOnHand rows AFTER acquiring stock locks
+            var authoritativeStocks = await RecordCycleCountItemsCommandHandler.LoadAuthoritativeStocksAfterLockAsync(
+                _context, count.FacilityId, sortedStockIds, cancellationToken);
+
             var discrepancies = 0;
-            foreach (var (countItem, stock) in stockPairs)
+            foreach (var countItem in unreconciledItems)
             {
+                var stock = RecordCycleCountItemsCommandHandler.ValidateAuthoritativeStockMatch(
+                    count, countItem, stockIdMap[countItem.Id], authoritativeStocks);
+
                 if (countItem.CountedQty!.Value != countItem.ExpectedQty)
                 {
                     discrepancies++;

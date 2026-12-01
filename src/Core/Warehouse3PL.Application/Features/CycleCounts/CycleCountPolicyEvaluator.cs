@@ -69,7 +69,16 @@ public static class CycleCountPolicyEvaluator
         }
     }
 
-    public static EffectiveCycleCountItemRules GetEffectiveRules(CycleCountItem item, CycleCountPolicy? fallbackPolicy)
+    /// <summary>
+    /// Resolves effective rules for a cycle-count item.
+    /// - New counts with <see cref="CycleCountItem.HasPolicySnapshot"/> use their immutable snapshot.
+    /// - Legacy open counts that reference a policy (<see cref="CycleCountItem.AppliedPolicyId"/> or
+    ///   <see cref="CycleCount.AppliedPolicyId"/>) without a trustworthy snapshot FAIL CLOSED:
+    ///   they never reconstruct historical approval/tolerance rules from mutable current policy rows,
+    ///   instead enforcing mandatory supervisor approval, zero tolerance, and no auto-reconciliation.
+    /// - Counts opened with no governing policy preserve default un-policied behavior.
+    /// </summary>
+    public static EffectiveCycleCountItemRules GetEffectiveRules(CycleCountItem item, CycleCount count)
     {
         if (item.HasPolicySnapshot)
         {
@@ -84,21 +93,22 @@ public static class CycleCountPolicyEvaluator
                 AllowAutoReconcileWithinTolerance: !item.SnapshotRequireSupervisorApproval && item.SnapshotAllowAutoReconcileWithinTolerance);
         }
 
-        if (fallbackPolicy != null)
+        if (item.AppliedPolicyId.HasValue || count.AppliedPolicyId.HasValue)
         {
+            // Fail-closed legacy strategy: never read mutable current CycleCountPolicy rows.
             return new EffectiveCycleCountItemRules(
-                fallbackPolicy.RequireBlindCount,
-                fallbackPolicy.AbsoluteQtyTolerance,
-                fallbackPolicy.PercentageTolerance,
-                fallbackPolicy.ToleranceCombinationMode,
-                fallbackPolicy.RecountThresholdQty,
-                fallbackPolicy.MaxRecountAttempts,
-                fallbackPolicy.RequireSupervisorApproval,
-                AllowAutoReconcileWithinTolerance: !fallbackPolicy.RequireSupervisorApproval && fallbackPolicy.AllowAutoReconcileWithinTolerance);
+                RequireBlindCount: count.IsBlindCount,
+                AbsoluteQtyTolerance: 0m,
+                PercentageTolerance: 0m,
+                ToleranceCombinationMode: CycleCountToleranceMode.BothWithinTolerance,
+                RecountThresholdQty: null,
+                MaxRecountAttempts: 0,
+                RequireSupervisorApproval: true,
+                AllowAutoReconcileWithinTolerance: false);
         }
 
         return new EffectiveCycleCountItemRules(
-            RequireBlindCount: false,
+            RequireBlindCount: count.IsBlindCount,
             AbsoluteQtyTolerance: 0m,
             PercentageTolerance: 0m,
             ToleranceCombinationMode: CycleCountToleranceMode.EitherWithinTolerance,

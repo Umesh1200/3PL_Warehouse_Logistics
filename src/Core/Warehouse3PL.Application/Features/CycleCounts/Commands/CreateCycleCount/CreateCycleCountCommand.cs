@@ -214,6 +214,7 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                     ItemId = s.ItemId,
                     LotId = s.LotId,
                     StockOnHandId = s.Id,
+                    ExpectedStockVersion = s.Version,
                     ExpectedQty = s.TotalQuantity,
                     CountedQty = null,
                     IsReconciled = false,

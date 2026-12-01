@@ -60,6 +60,8 @@ public class CycleCountItemConfiguration : IEntityTypeConfiguration<CycleCountIt
             .IsRequired();
         builder.Property(cci => cci.StockOnHandId)
             .HasColumnName("stock_on_hand_id");
+        builder.Property(cci => cci.ExpectedStockVersion)
+            .HasColumnName("expected_stock_version");
         builder.Property(cci => cci.AppliedPolicyConfigRevision)
             .HasColumnName("applied_policy_config_revision");
         builder.Property(cci => cci.HasPolicySnapshot)

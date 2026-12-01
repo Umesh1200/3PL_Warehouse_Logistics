@@ -113,3 +113,29 @@ flowchart TB
 - **`.NET` Unit & Real HTTP Auth Suite (`dotnet test Warehouse3PL.slnx`):** Executed and verified (1,520 tests including `Mdm25WaveReplenishmentCycleCountTests` and `Mdm25RemediationR01ToR04Tests`).
 - **Live PostgreSQL 16 + Redis 7 (`Phase73PostgresCheck`, `PG-1`–`PG-105`):** Verified via GitHub Actions `Phase 7.3 PostgreSQL verification` (`rollback-retry` + `.NET Unit & Security Regression Tests`) including `PG-92`–`PG-105` multi-context concurrency, rollback/retry, authorization, snapshot immutability, and epoch/outbox propagation.
 - **Frontend (`src/UI/Nexus3PLFrontend`):** `tsc --noEmit`, `npm run build`, Vitest (`111/111`), and Playwright Chromium (`34/34`).
+
+---
+
+## 9. Targeted Final Closure Addendum (F01–F04)
+
+**Additive Closure Migration:** `20261201103302_MDM2_5_F01_F04_Closure` (adds `cycle_count_items.expected_stock_version`; preserves `20261201051731_MDM2_5_WaveReplenishmentAndCycleCountPolicies` and `20261201080251_MDM2_5_R01_R04_Remediation`).
+
+### F01 — Operational Authorization
+- **Replenishment Staff-Only Enforcement:** Added `ReplenishmentService.AuthorizeStaffReplenishmentMutationAsync`, combining DB-authoritative `PartnerMasterAuthorization.VerifyAuthenticatedCallerAsync` (`caller.UserType == UserType.Staff`) with `PolicyMasterAuthorization.AuthorizeWriteAsync(..., Permissions.Inventory.Transfer)`. A `UserType.Client` holding `inventory:transfer` and active `ClientFacilityAccess` is explicitly blocked (`403 Forbidden`) from `EvaluateAndCreateTasksAsync`, `ApproveTaskAsync`, `CompleteTaskAsync`, and `CancelTaskAsync` via both HTTP and direct service calls.
+- **Wave Header Consistency:** Updated `GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync` (shared by `GeneratePickWaveCommandHandler` and `ReleasePickWaveCommandHandler`) to reject conflicting `X-Facility-Id` (`RequestedFacilityId != facilityId`) and `X-Tenant-Id` (`RequestedTenantId != clientId`) headers as well as mismatched token facility claims.
+
+### F02 — Cycle-Count Stock & Snapshot Consistency
+- **Lock-Then-Reload Stock Consistency:** Both `RecordCycleCountItemsCommandHandler` (auto-reconcile) and `ReconcileCycleCountCommandHandler` (manual reconcile) now resolve stock IDs with `AsNoTracking()`, acquire `AcquireStockAllocationLocksAsync` in deterministic sorted `Guid` order, and authoritatively load tracked `StockOnHand` + `Lot` rows **after** acquiring the stock locks.
+- **Overlapping Count & Stock Drift Prevention:** Captured `ExpectedStockVersion = s.Version` on `CycleCountItem` at count creation. At reconciliation time (under stock lock), `ValidateAuthoritativeStockMatch` verifies exact `(FacilityId, ItemId, LocationId, LotId)` identity, `stock.Version == ExpectedStockVersion`, and `stock.TotalQuantity == ExpectedQty`. If another overlapping count or inventory movement modified the stock record, stale reconciliation fails closed with `InvalidDomainStateException` requiring a fresh count.
+- **Fail-Closed Legacy Open Counts:** Removed all fallback reads of mutable live `CycleCountPolicy` rows. Legacy open counts with `HasPolicySnapshot == false` and a non-null `AppliedPolicyId` fail closed (`RequireSupervisorApproval = true`, `AllowAutoReconcileWithinTolerance = false`, `AbsoluteQtyTolerance = 0`, `PercentageTolerance = 0`, `MaxRecountAttempts = 0`).
+
+### F03 — Replenishment Commitment Consistency
+- **Shared Coordination Lock:** Unified `EvaluateAndCreateTasksAsync`, `ApproveTaskAsync`, `CancelTaskAsync`, and `CompleteTaskAsync` under the shared client-facility lock `REPLENISH_COORD` (`AcquireScopedIdempotencyLockAsync("REPLENISH_COORD", facilityId, clientId)`), plus deterministic sorted reserve/destination `StockOnHand` locks and post-lock authoritative reload so evaluation can never combine stale reserve balances with newer open-task states.
+- **Full In-Lock Revalidation:** `CompleteTaskAsync` revalidates source & destination location/zone eligibility, client dedication, lot QA/expiry, serial/HU restrictions, policy effective window & scope (`EffectiveFromUtc`/`EffectiveToUtc`, `FacilityId`, `ClientId`, `SourceZoneId`, `DestinationZoneId`), remaining destination need (`currentDestQty + RequestedQty <= MaxForwardPickQty`), and `PutawaySafetyValidator.ValidateDestinationSafetyAndCapacityAsync` after acquiring locks.
+
+### F04 — Wave Release Contract
+- **Authoritative Manual Release:** `ReleasePickWaveCommandHandler` now pre-reads scope with `AsNoTracking()`, acquires `ExecuteWithOperationalCommitmentLockAsync` + `WAVE_RELEASE`, authoritatively loads `PickWave` + `WaveOrders` + `Tasks` inside the lock, revalidates operational eligibility (non-empty tasks, no cancelled/on-hold/completed orders), enforces the effective release-time `WavePolicy` (`PickingMethod.Discrete`, `AllowedWaveType`, `AllowPartialAllocatedOrders`, `ShippingCutoffTimeUtc`, `MaxOrdersPerWave`, `MaxOrderLinesPerWave`, `MaxUnitsPerWave`) consistently with automatic release, and attributes `ReleasedByUserId` to the authenticated actor.
+
+### Remaining Explicitly Deferred Limitations
+- **UI Workflows:** Standalone Cycle-Count execution UI, Replenishment execution UI, and MDM-2.5 policy administration UI remain deferred to the frontend backlog (no ADR-007 v2 or parallel admin framework introduced; existing `PickWavesPage.tsx` verified unchanged and green).
+- **Multi-Node & High-Contention Stress Testing:** Exhaustive multi-node distributed lock-contention stress testing and fault-injection soak testing remain deferred to **MDM-2.7** (single-host live PostgreSQL 16 + Redis 7 deterministic interleavings `PG-1`–`PG-109` verified in CI).

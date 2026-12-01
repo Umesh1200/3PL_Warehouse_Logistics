@@ -30,10 +30,11 @@ internal static class Mdm25PostgresCheck
     private const string PreMdm25Migration = "20261130092442_MDM2_4_AllocationPutawayMdm04R05AndPickingPolicies";
     private const string Mdm25Migration = "20261201051731_MDM2_5_WaveReplenishmentAndCycleCountPolicies";
     private const string Mdm25RemediationMigration = "20261201080251_MDM2_5_R01_R04_Remediation";
+    private const string Mdm25ClosureMigration = "20261201103302_MDM2_5_F01_F04_Closure";
 
     public static async Task RunAsync(string baseConnectionString)
     {
-        Console.WriteLine("\n[MDM-2.5] Running Live PostgreSQL 16 Verification (PG-92 to PG-105)...");
+        Console.WriteLine("\n[MDM-2.5] Running Live PostgreSQL 16 Verification (PG-92 to PG-109)...");
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString);
         var dbName = $"nexus_mdm25_pg_{Guid.NewGuid():N}"[..26];
@@ -84,15 +85,16 @@ internal static class Mdm25PostgresCheck
         var facBId = Guid.NewGuid();
         var clientAId = Guid.NewGuid();
 
-        // PG-92: Migrate pre-MDM2.5 -> MDM-2.5 -> R01-R04 Remediation -> Rollback -> Re-upgrade
+        // PG-92: Migrate pre-MDM2.5 -> MDM-2.5 -> R01-R04 -> F01-F04 Closure -> Rollback -> Re-upgrade
         await using (var db = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId))
         {
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(PreMdm25Migration);
             await migrator.MigrateAsync(Mdm25Migration);
             await migrator.MigrateAsync(Mdm25RemediationMigration);
+            await migrator.MigrateAsync(Mdm25ClosureMigration);
             await migrator.MigrateAsync(PreMdm25Migration);
-            await migrator.MigrateAsync(Mdm25RemediationMigration);
+            await migrator.MigrateAsync(Mdm25ClosureMigration);
         }
         Console.WriteLine("  [PASS] PG-92: MDM-2.5 + R01-R04 migration upgrade, clean rollback, and re-upgrade succeeded");
 
@@ -139,7 +141,8 @@ internal static class Mdm25PostgresCheck
                 new RolePermission { RoleId = supRole.Id, PermissionKey = Permissions.Inventory.Adjust, AccessLevel = AccessLevel.Write },
                 new RolePermission { RoleId = staffBRole.Id, PermissionKey = Permissions.Inventory.View, AccessLevel = AccessLevel.Read },
                 new RolePermission { RoleId = staffBRole.Id, PermissionKey = Permissions.Inventory.Count, AccessLevel = AccessLevel.Write },
-                new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Inventory.View, AccessLevel = AccessLevel.Read });
+                new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Inventory.View, AccessLevel = AccessLevel.Read },
+                new RolePermission { RoleId = clientRole.Id, PermissionKey = Permissions.Inventory.Transfer, AccessLevel = AccessLevel.Write });
 
             db.UserRoles.AddRange(
                 new UserRole { UserId = adminId, RoleId = superRole.Id },
@@ -589,6 +592,181 @@ VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'Approved', 100, FALSE, 1, NOW());",
                 throw new InvalidOperationException($"PG-105 failed: epoch {epochBefore}->{epochAfter}, outbox {outboxBefore}->{outboxAfter}, resolved={resolved?.Id}.");
         }
         Console.WriteLine("  [PASS] PG-105: ConfigurationEpoch & Outbox propagation verified across two contexts on PostgreSQL");
+
+        // PG-106 (F01): Client with inventory:transfer + active ClientFacilityAccess blocked from replenishment mutations
+        await using (var db = CreateDbContext(targetConn, bypassTenant: true, userId: clientUserId, facilityId: facId))
+        {
+            var clientCtx = new FakeUserCtx
+            {
+                UserId = clientUserId,
+                TenantId = clientAId,
+                UserType = UserType.Client,
+                IsSuperAdmin = false,
+                CustomPermissions = [Permissions.Inventory.View, Permissions.Inventory.Transfer]
+            };
+            var clientReplSvc = new ReplenishmentService(db, clientCtx, new PolicyMasterAuthorization(db, clientCtx));
+            var clientBlocked = false;
+            try { await clientReplSvc.EvaluateAndCreateTasksAsync(new EvaluateReplenishmentRequest(clientAId, facId, itemId), CancellationToken.None); }
+            catch (ForbiddenException) { clientBlocked = true; }
+            if (!clientBlocked) throw new InvalidOperationException("PG-106 failed: Client with inventory:transfer was not blocked from replenishment evaluation.");
+        }
+        Console.WriteLine("  [PASS] PG-106: DB-authoritative Staff-only replenishment authorization enforced on PostgreSQL");
+
+        // PG-107 (F02): Overlapping CycleCount reconciliation race (2 separate DbContexts + Barrier(2)) -> exactly 1 succeeds, no double discrepancy
+        Guid overlapC1, overlapC2, overlapStockId;
+        await using (var seedDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId))
+        {
+            var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+            var st = await seedDb.StockOnHand.SingleAsync(s => s.LocationId == locBId && s.ItemId == itemId);
+            st.QtyAvailable = 20m;
+            st.Version++;
+            await seedDb.SaveChangesAsync();
+            overlapStockId = st.Id;
+
+            var c1 = await new CreateCycleCountCommandHandler(seedDb, currentUser: adminCtx).Handle(
+                new CreateCycleCountCommand { FacilityId = facBId, ZoneId = zoneBId, CountType = CycleCountType.AdHoc }, CancellationToken.None);
+            var c2 = await new CreateCycleCountCommandHandler(seedDb, currentUser: adminCtx).Handle(
+                new CreateCycleCountCommand { FacilityId = facBId, ZoneId = zoneBId, CountType = CycleCountType.AdHoc }, CancellationToken.None);
+
+            var c1Item = c1.Items.Single(i => i.ItemId == itemId);
+            var c2Item = c2.Items.Single(i => i.ItemId == itemId);
+            await new RecordCycleCountItemsCommandHandler(seedDb, adminCtx).Handle(
+                new RecordCycleCountItemsCommand(c1.Id, c1.Items.Select(i => new CountObservationDto(i.Id, i.ItemId == itemId ? 18m : i.ExpectedQty!.Value)).ToList()), CancellationToken.None);
+            await new RecordCycleCountItemsCommandHandler(seedDb, adminCtx).Handle(
+                new RecordCycleCountItemsCommand(c2.Id, c2.Items.Select(i => new CountObservationDto(i.Id, i.ItemId == itemId ? 18m : i.ExpectedQty!.Value)).ToList()), CancellationToken.None);
+            overlapC1 = c1.Id;
+            overlapC2 = c2.Id;
+        }
+        {
+            var barrier = new Barrier(2);
+            var successes = 0;
+            var t1 = Task.Run(async () =>
+            {
+                await using var db1 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId);
+                var ctx1 = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+                barrier.SignalAndWait();
+                try { await new ReconcileCycleCountCommandHandler(db1, ctx1).Handle(new ReconcileCycleCountCommand(overlapC1), CancellationToken.None); Interlocked.Increment(ref successes); }
+                catch (InvalidDomainStateException) { }
+            });
+            var t2 = Task.Run(async () =>
+            {
+                await using var db2 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId);
+                var ctx2 = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+                barrier.SignalAndWait();
+                try { await new ReconcileCycleCountCommandHandler(db2, ctx2).Handle(new ReconcileCycleCountCommand(overlapC2), CancellationToken.None); Interlocked.Increment(ref successes); }
+                catch (InvalidDomainStateException) { }
+            });
+            await Task.WhenAll(t1, t2);
+
+            await using var vDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId);
+            var stAfter = await vDb.StockOnHand.SingleAsync(s => s.Id == overlapStockId);
+            if (successes != 1 || stAfter.QtyAvailable != 18m)
+                throw new InvalidOperationException($"PG-107 failed: overlapping count race successes={successes}, avail={stAfter.QtyAvailable} (expected 1 & 18).");
+        }
+        Console.WriteLine("  [PASS] PG-107: Overlapping CycleCount reconciliation race blocked double-application on PostgreSQL");
+
+        // PG-108 (F03): Concurrent Replenishment Evaluate vs Complete interleaving (2 separate DbContexts + Barrier(2))
+        {
+            Guid approvedTaskId;
+            decimal totalBefore;
+            await using (var sDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId))
+            {
+                var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var policySvc = new Mdm25PolicyMasterService(sDb, new PolicyMasterAuthorization(sDb, adminCtx));
+                await policySvc.SetReplenishmentPolicyStatusAsync(replPolicyId, true, CancellationToken.None);
+
+                // Cancel any leftover open tasks, reset reserve=20, fwdLoc=4, fwdLoc2=4
+                var leftovers = await sDb.ReplenishmentTasks.Where(t => t.FacilityId == facId && (t.Status == ReplenishmentTaskStatus.PendingApproval || t.Status == ReplenishmentTaskStatus.Approved)).ToListAsync();
+                foreach (var lt in leftovers) lt.Status = ReplenishmentTaskStatus.Cancelled;
+                var resSt = await sDb.StockOnHand.SingleAsync(s => s.LocationId == resLocId && s.ItemId == itemId);
+                var fwdSt1 = await sDb.StockOnHand.SingleAsync(s => s.LocationId == fwdLocId && s.ItemId == itemId);
+                resSt.QtyAvailable = 20m;
+                fwdSt1.QtyAvailable = 4m;
+                await sDb.SaveChangesAsync();
+
+                var replSvc = new ReplenishmentService(sDb, adminCtx, new PolicyMasterAuthorization(sDb, adminCtx));
+                var t1 = await replSvc.EvaluateAndCreateTasksAsync(new EvaluateReplenishmentRequest(clientAId, facId, itemId, fwdLocId), CancellationToken.None);
+                approvedTaskId = t1[0].Id; // 16 units reserved out of 20
+                await replSvc.ApproveTaskAsync(approvedTaskId, CancellationToken.None);
+                totalBefore = await sDb.StockOnHand.Where(s => s.FacilityId == facId && s.ItemId == itemId).SumAsync(s => s.QtyAvailable);
+            }
+
+            var barrier = new Barrier(2);
+            var tComplete = Task.Run(async () =>
+            {
+                await using var db1 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId);
+                var ctx1 = new FakeUserCtx { UserId = adminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var svc1 = new ReplenishmentService(db1, ctx1, new PolicyMasterAuthorization(db1, ctx1));
+                barrier.SignalAndWait();
+                await svc1.CompleteTaskAsync(approvedTaskId, CancellationToken.None);
+            });
+            var tEval = Task.Run(async () =>
+            {
+                await using var db2 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId);
+                var ctx2 = new FakeUserCtx { UserId = adminId, FacilityId = facId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var svc2 = new ReplenishmentService(db2, ctx2, new PolicyMasterAuthorization(db2, ctx2));
+                barrier.SignalAndWait();
+                await svc2.EvaluateAndCreateTasksAsync(new EvaluateReplenishmentRequest(clientAId, facId, itemId, fwdLoc2Id), CancellationToken.None);
+            });
+            await Task.WhenAll(tComplete, tEval);
+
+            await using var vDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId);
+            var resAfter = await vDb.StockOnHand.SingleAsync(s => s.LocationId == resLocId && s.ItemId == itemId);
+            var totalAfter = await vDb.StockOnHand.Where(s => s.FacilityId == facId && s.ItemId == itemId).SumAsync(s => s.QtyAvailable);
+            var openCommitted = await vDb.ReplenishmentTasks
+                .Where(t => t.FacilityId == facId && t.ItemId == itemId && (t.Status == ReplenishmentTaskStatus.PendingApproval || t.Status == ReplenishmentTaskStatus.Approved))
+                .SumAsync(t => t.RequestedQty);
+            if (totalAfter != totalBefore || resAfter.QtyAvailable < 0m || openCommitted > resAfter.QtyAvailable)
+                throw new InvalidOperationException($"PG-108 failed: total {totalBefore}->{totalAfter}, resAfter={resAfter.QtyAvailable}, openCommitted={openCommitted}.");
+        }
+        Console.WriteLine("  [PASS] PG-108: Concurrent Replenishment Evaluate vs Complete conserved reserve stock under REPLENISH_COORD");
+
+        // PG-109 (F04): Concurrent manual ReleasePickWaveCommand race (2 separate DbContexts + Barrier(2)) -> exactly 1 succeeds
+        Guid raceWaveId;
+        await using (var sDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId))
+        {
+            var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+            var stB = await sDb.StockOnHand.SingleAsync(s => s.LocationId == locBId && s.ItemId == itemId);
+            stB.QtyAllocated = 5m;
+            var ordId = Guid.NewGuid();
+            var lnId = Guid.NewGuid();
+            var ord = new OutboundOrder { Id = ordId, ClientId = clientAId, FacilityId = facBId, OrderNumber = "PG109-ORD", CustomerName = "Cust", Status = OutboundOrderStatus.Allocated };
+            ord.Lines.Add(new OutboundOrderLine { Id = lnId, OutboundOrderId = ordId, ItemId = itemId, LineNumber = 1, QuantityOrdered = 5m, QuantityAllocated = 5m, Status = OutboundOrderLineStatus.Allocated });
+            ord.Allocations.Add(new InventoryAllocation { ClientId = clientAId, FacilityId = facBId, OutboundOrderId = ordId, OutboundOrderLineId = lnId, StockOnHandId = stB.Id, LocationId = locBId, ItemId = itemId, QuantityRequested = 5m, QuantityAllocated = 5m, Status = AllocationStatus.Allocated });
+            sDb.OutboundOrders.Add(ord);
+            await sDb.SaveChangesAsync();
+
+            var genHandler = new GeneratePickWaveCommandHandler(
+                new PickWaveGenerator(sDb, new PickTaskGenerator(sDb, NullLogger<PickTaskGenerator>.Instance), new SerpentineRouteOptimizer(NullLogger<SerpentineRouteOptimizer>.Instance), NullLogger<PickWaveGenerator>.Instance),
+                sDb, adminCtx, new OutboundOperationalAuthorization(sDb, adminCtx, new FakeTenant { BypassTenantFilter = true }));
+            var w = await genHandler.Handle(new GeneratePickWaveCommand(new PickWaveGenerationRequest { ClientId = clientAId, FacilityId = facBId, WaveType = PickWaveType.BatchPick }), CancellationToken.None);
+            raceWaveId = w.Id;
+        }
+        {
+            var barrier = new Barrier(2);
+            var relSuccesses = 0;
+            var w1 = Task.Run(async () =>
+            {
+                await using var db1 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId);
+                var ctx1 = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var h1 = new ReleasePickWaveCommandHandler(db1, ctx1, new OutboundOperationalAuthorization(db1, ctx1, new FakeTenant { BypassTenantFilter = true }));
+                barrier.SignalAndWait();
+                try { await h1.Handle(new ReleasePickWaveCommand(raceWaveId), CancellationToken.None); Interlocked.Increment(ref relSuccesses); }
+                catch (InvalidDomainStateException) { }
+            });
+            var w2 = Task.Run(async () =>
+            {
+                await using var db2 = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facBId);
+                var ctx2 = new FakeUserCtx { UserId = adminId, FacilityId = facBId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var h2 = new ReleasePickWaveCommandHandler(db2, ctx2, new OutboundOperationalAuthorization(db2, ctx2, new FakeTenant { BypassTenantFilter = true }));
+                barrier.SignalAndWait();
+                try { await h2.Handle(new ReleasePickWaveCommand(raceWaveId), CancellationToken.None); Interlocked.Increment(ref relSuccesses); }
+                catch (InvalidDomainStateException) { }
+            });
+            await Task.WhenAll(w1, w2);
+            if (relSuccesses != 1) throw new InvalidOperationException($"PG-109 failed: concurrent wave release successes={relSuccesses} (expected 1).");
+        }
+        Console.WriteLine("  [PASS] PG-109: Concurrent manual ReleasePickWaveCommand race allowed exactly 1 release on PostgreSQL");
     }
 
     private static ApplicationDbContext CreateDbContext(string connectionString, bool bypassTenant, Guid userId, Guid facilityId)

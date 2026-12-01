@@ -28,6 +28,7 @@ public class CycleCountItem : BaseEntity<Guid>
     public bool RequiresRecount { get; set; }
     public Guid? AppliedPolicyId { get; set; }
     public Guid? StockOnHandId { get; set; }
+    public uint? ExpectedStockVersion { get; set; }
     public int? AppliedPolicyConfigRevision { get; set; }
     public bool HasPolicySnapshot { get; set; }
     public bool SnapshotRequireBlindCount { get; set; }

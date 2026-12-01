@@ -89,22 +89,6 @@ public class RequestCycleCountRecountCommandHandler : IRequestHandler<RequestCyc
                 throw new InvalidDomainStateException($"Cannot request recount for cycle count in status '{count.Status}'.");
             }
 
-            var fallbackPolicyIds = count.Items
-                .Where(i => !i.HasPolicySnapshot)
-                .Select(i => i.AppliedPolicyId ?? count.AppliedPolicyId)
-                .Where(id => id.HasValue)
-                .Select(id => id!.Value)
-                .Distinct()
-                .ToList();
-
-            var fallbackPolicies = fallbackPolicyIds.Count == 0
-                ? new Dictionary<Guid, CycleCountPolicy>()
-                : await _context.CycleCountPolicies
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(p => fallbackPolicyIds.Contains(p.Id))
-                    .ToDictionaryAsync(p => p.Id, cancellationToken);
-
             var targets = request.ItemIds is { Count: > 0 }
                 ? count.Items.Where(i => request.ItemIds.Contains(i.Id)).ToList()
                 : count.Items.Where(i => !i.IsReconciled).ToList();
@@ -121,14 +105,7 @@ public class RequestCycleCountRecountCommandHandler : IRequestHandler<RequestCyc
                     throw new InvalidDomainStateException($"Cycle count item '{item.Id}' is already reconciled.");
                 }
 
-                CycleCountPolicy? fallbackPolicy = null;
-                if (!item.HasPolicySnapshot)
-                {
-                    var pid = item.AppliedPolicyId ?? count.AppliedPolicyId;
-                    if (pid.HasValue) fallbackPolicies.TryGetValue(pid.Value, out fallbackPolicy);
-                }
-
-                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(item, fallbackPolicy);
+                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(item, count);
                 if (item.RecountCount >= rules.MaxRecountAttempts)
                 {
                     throw new InvalidDomainStateException(

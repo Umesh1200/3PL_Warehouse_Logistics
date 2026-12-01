@@ -106,23 +106,6 @@ public class RecordCycleCountItemsCommandHandler : IRequestHandler<RecordCycleCo
                 count.StartedAt ??= DateTime.UtcNow;
             }
 
-            // Load fallback policies only for legacy items created before immutable snapshot columns
-            var fallbackPolicyIds = count.Items
-                .Where(i => !i.HasPolicySnapshot)
-                .Select(i => i.AppliedPolicyId ?? count.AppliedPolicyId)
-                .Where(id => id.HasValue)
-                .Select(id => id!.Value)
-                .Distinct()
-                .ToList();
-
-            var fallbackPolicies = fallbackPolicyIds.Count == 0
-                ? new Dictionary<Guid, CycleCountPolicy>()
-                : await _context.CycleCountPolicies
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(p => fallbackPolicyIds.Contains(p.Id))
-                    .ToDictionaryAsync(p => p.Id, cancellationToken);
-
             var itemMap = count.Items.ToDictionary(i => i.Id);
             var autoReconcileItems = new List<CycleCountItem>();
 
@@ -148,14 +131,7 @@ public class RecordCycleCountItemsCommandHandler : IRequestHandler<RecordCycleCo
                     throw new InvalidDomainStateException($"Cycle count item '{item.Id}' has already been counted and does not require a recount.");
                 }
 
-                CycleCountPolicy? fallbackPolicy = null;
-                if (!item.HasPolicySnapshot)
-                {
-                    var pid = item.AppliedPolicyId ?? count.AppliedPolicyId;
-                    if (pid.HasValue) fallbackPolicies.TryGetValue(pid.Value, out fallbackPolicy);
-                }
-
-                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(item, fallbackPolicy);
+                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(item, count);
 
                 if (item.RequiresRecount)
                 {
@@ -185,19 +161,16 @@ public class RecordCycleCountItemsCommandHandler : IRequestHandler<RecordCycleCo
                     autoReconcileItems.Select(i => i.ItemId).Distinct().ToList(),
                     cancellationToken);
 
-                // Resolve stock rows and acquire stock locks in deterministic sorted order
-                var stockPairs = new List<(CycleCountItem Item, StockOnHand Stock)>();
-                foreach (var countItem in autoReconcileItems)
-                {
-                    var stock = await ResolveAuthoritativeStockAsync(_context, count.FacilityId, countItem, cancellationToken);
-                    stockPairs.Add((countItem, stock));
-                }
-
-                var sortedStockIds = stockPairs.Select(p => p.Stock.Id).Distinct().OrderBy(id => id).ToList();
+                var stockIdMap = await ResolveStockIdsForLockingAsync(_context, count.FacilityId, autoReconcileItems, cancellationToken);
+                var sortedStockIds = stockIdMap.Values.Distinct().OrderBy(id => id).ToList();
                 await using var stockLock = await _context.AcquireStockAllocationLocksAsync(sortedStockIds, cancellationToken);
 
-                foreach (var (countItem, stock) in stockPairs)
+                // Authoritatively load tracked StockOnHand rows AFTER acquiring stock locks
+                var authoritativeStocks = await LoadAuthoritativeStocksAfterLockAsync(_context, count.FacilityId, sortedStockIds, cancellationToken);
+
+                foreach (var countItem in autoReconcileItems)
                 {
+                    var stock = ValidateAuthoritativeStockMatch(count, countItem, stockIdMap[countItem.Id], authoritativeStocks);
                     ApplyReconciledStockMutation(
                         _context,
                         count,
@@ -224,41 +197,93 @@ public class RecordCycleCountItemsCommandHandler : IRequestHandler<RecordCycleCo
         }, cancellationToken);
     }
 
-    internal static async Task<StockOnHand> ResolveAuthoritativeStockAsync(
+    internal static async Task<Dictionary<Guid, Guid>> ResolveStockIdsForLockingAsync(
         IApplicationDbContext context,
         Guid facilityId,
-        CycleCountItem countItem,
+        IReadOnlyList<CycleCountItem> items,
         CancellationToken ct)
     {
-        StockOnHand? stock = null;
-        if (countItem.StockOnHandId.HasValue)
+        var result = new Dictionary<Guid, Guid>(items.Count);
+        foreach (var countItem in items)
         {
-            stock = await context.StockOnHand
-                .Include(s => s.Lot)
-                .FirstOrDefaultAsync(s => s.Id == countItem.StockOnHandId.Value && s.FacilityId == facilityId, ct);
-        }
-        else
-        {
-            var matches = await context.StockOnHand
-                .Include(s => s.Lot)
+            if (countItem.StockOnHandId.HasValue)
+            {
+                result[countItem.Id] = countItem.StockOnHandId.Value;
+                continue;
+            }
+
+            var matchIds = await context.StockOnHand
+                .AsNoTracking()
                 .Where(s => s.FacilityId == facilityId &&
                             s.LocationId == countItem.LocationId &&
                             s.ItemId == countItem.ItemId &&
                             s.LotId == countItem.LotId &&
                             s.HandlingUnitId == null)
+                .Select(s => s.Id)
                 .ToListAsync(ct);
 
-            if (matches.Count > 1)
+            if (matchIds.Count > 1)
             {
                 throw new InvalidDomainStateException($"Ambiguous stock identity for cycle count item '{countItem.Id}'.");
             }
-            stock = matches.FirstOrDefault();
+
+            if (matchIds.Count == 0)
+            {
+                throw new InvalidDomainStateException(
+                    $"Authoritative stock record not found for cycle count item '{countItem.Id}' (Item '{countItem.ItemId}' at Location '{countItem.LocationId}'). Reconciliation cannot proceed.");
+            }
+
+            result[countItem.Id] = matchIds[0];
         }
 
-        if (stock == null)
+        return result;
+    }
+
+    internal static async Task<Dictionary<Guid, StockOnHand>> LoadAuthoritativeStocksAfterLockAsync(
+        IApplicationDbContext context,
+        Guid facilityId,
+        IReadOnlyCollection<Guid> lockedStockIds,
+        CancellationToken ct)
+    {
+        var rows = await context.StockOnHand
+            .Include(s => s.Lot)
+            .Where(s => s.FacilityId == facilityId && lockedStockIds.Contains(s.Id))
+            .ToListAsync(ct);
+
+        return rows.ToDictionary(s => s.Id);
+    }
+
+    internal static StockOnHand ValidateAuthoritativeStockMatch(
+        CycleCount count,
+        CycleCountItem countItem,
+        Guid expectedStockId,
+        IReadOnlyDictionary<Guid, StockOnHand> authoritativeStocks)
+    {
+        if (!authoritativeStocks.TryGetValue(expectedStockId, out var stock))
         {
             throw new InvalidDomainStateException(
-                $"Authoritative stock record not found for cycle count item '{countItem.Id}' (Item '{countItem.ItemId}' at Location '{countItem.LocationId}'). Reconciliation cannot proceed.");
+                $"Authoritative stock record '{expectedStockId}' not found for cycle count item '{countItem.Id}'. Reconciliation cannot proceed.");
+        }
+
+        if (stock.FacilityId != count.FacilityId ||
+            stock.ItemId != countItem.ItemId ||
+            stock.LocationId != countItem.LocationId ||
+            stock.LotId != countItem.LotId)
+        {
+            throw new InvalidDomainStateException(
+                $"Authoritative stock record '{stock.Id}' identity no longer matches cycle count item '{countItem.Id}'. A fresh count is required.");
+        }
+
+        if (countItem.ExpectedStockVersion.HasValue && stock.Version != countItem.ExpectedStockVersion.Value)
+        {
+            throw new InvalidDomainStateException(
+                $"Stock record '{stock.Id}' was modified since cycle count '{count.CountNumber}' was created (expected version {countItem.ExpectedStockVersion.Value}, current version {stock.Version}). A fresh count is required.");
+        }
+
+        if (stock.TotalQuantity != countItem.ExpectedQty)
+        {
+            throw new InvalidDomainStateException(
+                $"Stock record '{stock.Id}' balance changed since cycle count '{count.CountNumber}' was created (expected {countItem.ExpectedQty}, current {stock.TotalQuantity}). A fresh count is required.");
         }
 
         return stock;

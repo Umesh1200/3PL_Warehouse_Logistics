@@ -11382,6 +11382,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(14,4)")
                         .HasColumnName("expected_qty");
 
+                    b.Property<long?>("ExpectedStockVersion")
+                        .HasColumnType("bigint")
+                        .HasColumnName("expected_stock_version");
+
                     b.Property<bool>("HasPolicySnapshot")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")

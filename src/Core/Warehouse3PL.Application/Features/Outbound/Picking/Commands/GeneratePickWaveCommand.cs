@@ -158,6 +158,16 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
             throw new ForbiddenException("Wave management is restricted to authorized warehouse staff.");
         }
 
+        if (currentUser.RequestedFacilityId.HasValue && currentUser.RequestedFacilityId.Value != facilityId)
+        {
+            throw new ForbiddenException($"Requested facility header '{currentUser.RequestedFacilityId.Value}' conflicts with wave facility '{facilityId}'.");
+        }
+
+        if (currentUser.RequestedTenantId.HasValue && currentUser.RequestedTenantId.Value != clientId)
+        {
+            throw new ForbiddenException($"Requested tenant header '{currentUser.RequestedTenantId.Value}' conflicts with wave client '{clientId}'.");
+        }
+
         if (!caller.IsSuperAdmin &&
             (!caller.Permissions.Contains(Permissions.Outbound.WavesManage) || !currentUser.HasPermission(Permissions.Outbound.WavesManage)))
         {
@@ -171,7 +181,8 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
                 throw new ForbiddenException("Staff user has no assigned facility in database.");
             }
 
-            if (caller.AssignedFacilityId.Value != facilityId)
+            if (caller.AssignedFacilityId.Value != facilityId ||
+                (currentUser.FacilityId.HasValue && currentUser.FacilityId.Value != facilityId))
             {
                 throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
             }

@@ -37,47 +37,131 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
         PolicyMasterAuthorization.RejectEmptyScopeGuid(command.PickWaveId, nameof(command.PickWaveId));
         _outboundAuth.EnsureStaffOperationalIdentity(nameof(ReleasePickWaveCommand));
 
-        var wave = await _context.PickWaves
-            .Include(w => w.WaveOrders)
-                .ThenInclude(wo => wo.OutboundOrder)
-            .Include(w => w.Tasks)
-                .ThenInclude(t => t.Item)
-            .Include(w => w.Tasks)
-                .ThenInclude(t => t.SourceLocation)
-            .FirstOrDefaultAsync(w => w.Id == command.PickWaveId, cancellationToken);
+        var preRead = await _context.PickWaves
+            .AsNoTracking()
+            .Where(w => w.Id == command.PickWaveId && !w.IsDeleted)
+            .Select(w => new { w.ClientId, w.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Domain.Entities.Outbound.PickWave), command.PickWaveId);
 
-        if (wave == null)
-        {
-            throw new EntityNotFoundException(nameof(wave), command.PickWaveId);
-        }
+        _outboundAuth.ValidateStaffMutationFacilityAccess(preRead.FacilityId, nameof(ReleasePickWaveCommand));
+        await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, preRead.ClientId, preRead.FacilityId, cancellationToken);
 
-        _outboundAuth.ValidateStaffMutationFacilityAccess(wave.FacilityId, nameof(ReleasePickWaveCommand));
-        await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, wave.ClientId, wave.FacilityId, cancellationToken);
+        Domain.Entities.Outbound.PickWave wave = null!;
 
         await _context.ExecuteWithOperationalCommitmentLockAsync(
-            wave.ClientId,
-            [wave.FacilityId],
+            preRead.ClientId,
+            [preRead.FacilityId],
             async () =>
             {
                 await using var releaseLock = await _context.AcquireScopedIdempotencyLockAsync(
                     "WAVE_RELEASE",
-                    wave.FacilityId,
+                    preRead.FacilityId,
                     command.PickWaveId.ToString("N"),
                     cancellationToken);
 
-                await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, wave.ClientId, wave.FacilityId, cancellationToken);
-                await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, wave.FacilityId, cancellationToken);
+                await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, preRead.ClientId, preRead.FacilityId, cancellationToken);
+                await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, preRead.FacilityId, cancellationToken);
 
+                // F04: Authoritatively load wave state INSIDE the lifecycle lock
                 var lockedWave = await _context.PickWaves
                     .Include(w => w.WaveOrders)
                         .ThenInclude(wo => wo.OutboundOrder)
                     .Include(w => w.Tasks)
-                    .FirstOrDefaultAsync(w => w.Id == command.PickWaveId, cancellationToken)
-                    ?? throw new EntityNotFoundException(nameof(wave), command.PickWaveId);
+                        .ThenInclude(t => t.Item)
+                    .Include(w => w.Tasks)
+                        .ThenInclude(t => t.SourceLocation)
+                    .FirstOrDefaultAsync(w => w.Id == command.PickWaveId && !w.IsDeleted, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Domain.Entities.Outbound.PickWave), command.PickWaveId);
 
                 if (!_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
                 {
                     throw new ForbiddenException("Wave release requires an authenticated actor identity.");
+                }
+
+                // Revalidate operational release eligibility
+                if (lockedWave.Tasks.Count == 0)
+                {
+                    throw new InvalidDomainStateException($"Pick wave '{lockedWave.WaveNumber}' has no pick tasks and cannot be released.");
+                }
+
+                var invalidOrder = lockedWave.WaveOrders
+                    .Select(wo => wo.OutboundOrder)
+                    .FirstOrDefault(o => o == null || o.IsDeleted || o.Status is Domain.Enums.OutboundOrderStatus.Cancelled or Domain.Enums.OutboundOrderStatus.OnHold or Domain.Enums.OutboundOrderStatus.Completed);
+                if (invalidOrder != null)
+                {
+                    throw new InvalidDomainStateException($"Pick wave '{lockedWave.WaveNumber}' contains order '{invalidOrder.OrderNumber}' in non-releasable status '{invalidOrder.Status}'.");
+                }
+
+                // F04: Enforce effective release-time WavePolicy consistently with automatic release
+                var nowUtc = DateTime.UtcNow;
+                var effectivePolicy = await _context.WavePolicies
+                    .AsNoTracking()
+                    .Where(p => p.FacilityId == lockedWave.FacilityId &&
+                                !p.IsDeleted &&
+                                p.IsActive &&
+                                p.EffectiveFromUtc <= nowUtc &&
+                                (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
+                                (p.ClientId == lockedWave.ClientId || p.ClientId == null))
+                    .OrderBy(p => p.ClientId.HasValue ? 0 : 1)
+                    .ThenBy(p => p.Priority)
+                    .ThenBy(p => p.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (effectivePolicy != null)
+                {
+                    if (effectivePolicy.PickingMethod != Domain.Enums.PickingMethod.Discrete)
+                    {
+                        throw new ValidationException(nameof(effectivePolicy.PickingMethod),
+                            $"WavePolicy '{effectivePolicy.Name}' specifies unsupported PickingMethod '{effectivePolicy.PickingMethod}'.");
+                    }
+
+                    if (effectivePolicy.AllowedWaveType.HasValue && lockedWave.WaveType != effectivePolicy.AllowedWaveType.Value)
+                    {
+                        throw new ValidationException(nameof(lockedWave.WaveType),
+                            $"Wave type '{lockedWave.WaveType}' is disallowed by effective WavePolicy '{effectivePolicy.Name}'. Only '{effectivePolicy.AllowedWaveType.Value}' is permitted.");
+                    }
+
+                    if (!effectivePolicy.AllowPartialAllocatedOrders &&
+                        lockedWave.WaveOrders.Any(wo => wo.OutboundOrder?.Status == Domain.Enums.OutboundOrderStatus.PartiallyAllocated))
+                    {
+                        throw new ValidationException(nameof(effectivePolicy.AllowPartialAllocatedOrders),
+                            $"Pick wave '{lockedWave.WaveNumber}' contains a partially allocated order disallowed by effective WavePolicy '{effectivePolicy.Name}'.");
+                    }
+
+                    if (effectivePolicy.ShippingCutoffTimeUtc.HasValue)
+                    {
+                        var cutoffUtc = nowUtc.Date + effectivePolicy.ShippingCutoffTimeUtc.Value;
+                        if (cutoffUtc < nowUtc) cutoffUtc = cutoffUtc.AddDays(1);
+                        var lateOrder = lockedWave.WaveOrders
+                            .Select(wo => wo.OutboundOrder)
+                            .FirstOrDefault(o => o?.RequiredShipDateUtc.HasValue == true && o.RequiredShipDateUtc.Value > cutoffUtc);
+                        if (lateOrder != null)
+                        {
+                            throw new ValidationException(nameof(effectivePolicy.ShippingCutoffTimeUtc),
+                                $"Order '{lateOrder.OrderNumber}' exceeds effective WavePolicy '{effectivePolicy.Name}' shipping cutoff ({cutoffUtc:O}).");
+                        }
+                    }
+
+                    if (lockedWave.WaveOrders.Count > effectivePolicy.MaxOrdersPerWave)
+                    {
+                        throw new ValidationException(nameof(effectivePolicy.MaxOrdersPerWave),
+                            $"Pick wave '{lockedWave.WaveNumber}' ({lockedWave.WaveOrders.Count} orders) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxOrdersPerWave ({effectivePolicy.MaxOrdersPerWave}).");
+                    }
+
+                    var distinctLines = lockedWave.Tasks.Select(t => t.OutboundOrderLineId).Distinct().Count();
+                    if (effectivePolicy.MaxOrderLinesPerWave.HasValue && distinctLines > effectivePolicy.MaxOrderLinesPerWave.Value)
+                    {
+                        throw new ValidationException(nameof(effectivePolicy.MaxOrderLinesPerWave),
+                            $"Pick wave '{lockedWave.WaveNumber}' ({distinctLines} lines) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxOrderLinesPerWave ({effectivePolicy.MaxOrderLinesPerWave.Value}).");
+                    }
+
+                    var totalUnits = lockedWave.Tasks.Sum(t => t.QuantityToPick);
+                    if (effectivePolicy.MaxUnitsPerWave.HasValue && totalUnits > effectivePolicy.MaxUnitsPerWave.Value)
+                    {
+                        throw new ValidationException(nameof(effectivePolicy.MaxUnitsPerWave),
+                            $"Pick wave '{lockedWave.WaveNumber}' ({totalUnits} units) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxUnitsPerWave ({effectivePolicy.MaxUnitsPerWave.Value}).");
+                    }
                 }
 
                 lockedWave.Release(_currentUser.UserId.Value);
