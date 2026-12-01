@@ -576,6 +576,51 @@ public static class WarehouseInventoryDependencyGuard
                 $"Cannot deactivate zone '{zoneCode}' while active SlottingPolicy policies reference it.",
                 "ZONE_DEACTIVATION_BLOCKED_POLICY");
         }
+
+        var hasActiveReplenishmentPolicies = await db.ReplenishmentPolicies
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(p => p.FacilityId == facilityId &&
+                           !p.IsDeleted &&
+                           p.IsActive &&
+                           (p.SourceZoneId == zoneId || p.DestinationZoneId == zoneId),
+                ct);
+        if (hasActiveReplenishmentPolicies)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while active ReplenishmentPolicy rules reference it.",
+                "ZONE_DEACTIVATION_BLOCKED_POLICY");
+        }
+
+        var hasActiveCycleCountPolicies = await db.CycleCountPolicies
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(p => p.FacilityId == facilityId &&
+                           !p.IsDeleted &&
+                           p.IsActive &&
+                           p.ZoneId == zoneId,
+                ct);
+        if (hasActiveCycleCountPolicies)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while active CycleCountPolicy rules reference it.",
+                "ZONE_DEACTIVATION_BLOCKED_POLICY");
+        }
+
+        var hasOpenReplenishment = await db.ReplenishmentTasks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(t => t.FacilityId == facilityId &&
+                           !t.IsDeleted &&
+                           (zoneLocationIds.Contains(t.SourceLocationId) || zoneLocationIds.Contains(t.DestinationLocationId)) &&
+                           (t.Status == ReplenishmentTaskStatus.PendingApproval || t.Status == ReplenishmentTaskStatus.Approved),
+                ct);
+        if (hasOpenReplenishment)
+        {
+            throw new DomainException(
+                $"Cannot deactivate zone '{zoneCode}' while open replenishment tasks reference its locations.",
+                "ZONE_DEACTIVATION_BLOCKED_REPLENISHMENT");
+        }
     }
 
     public static async Task EnsureFacilityCanBeDeactivatedAsync(

@@ -324,6 +324,13 @@ public static class ItemMasterDependencyGuard
                             pl.Package.Status != PackageStatus.Cancelled, ct))
             return true;
 
+        if (await db.ReplenishmentTasks.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(rt => rt.ItemId == itemId &&
+                            rt.ClientId == clientId &&
+                            !rt.IsDeleted &&
+                            (rt.Status == ReplenishmentTaskStatus.PendingApproval || rt.Status == ReplenishmentTaskStatus.Approved), ct))
+            return true;
+
         return false;
     }
 
@@ -339,6 +346,16 @@ public static class ItemMasterDependencyGuard
             throw new DomainException(
                 $"Cannot deactivate or delete item '{sku}' while physical stock or open inbound/outbound/task commitments exist.",
                 "ITEM_HAS_ACTIVE_DEPENDENCIES");
+        }
+
+        if (await db.ReplenishmentPolicies.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(p => p.ItemId == itemId && !p.IsDeleted && p.IsActive, ct) ||
+            await db.CycleCountPolicies.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(p => p.ItemId == itemId && !p.IsDeleted && p.IsActive, ct))
+        {
+            throw new DomainException(
+                $"Cannot deactivate or delete item '{sku}' while active replenishment or cycle-count policies reference it.",
+                "ITEM_USED_BY_POLICY");
         }
     }
 
@@ -447,6 +464,22 @@ public static class ItemMasterDependencyGuard
         {
             throw new DomainException(
                 $"Cannot deactivate or delete category '{categoryCode}' while active PutawayStrategyRule rules reference it.",
+                "CATEGORY_USED_BY_POLICY");
+        }
+
+        if (await db.ReplenishmentPolicies.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(p => p.ItemCategoryId == categoryId && !p.IsDeleted && p.IsActive, ct))
+        {
+            throw new DomainException(
+                $"Cannot deactivate or delete category '{categoryCode}' while active ReplenishmentPolicy rules reference it.",
+                "CATEGORY_USED_BY_POLICY");
+        }
+
+        if (await db.CycleCountPolicies.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(p => p.ItemCategoryId == categoryId && !p.IsDeleted && p.IsActive, ct))
+        {
+            throw new DomainException(
+                $"Cannot deactivate or delete category '{categoryCode}' while active CycleCountPolicy rules reference it.",
                 "CATEGORY_USED_BY_POLICY");
         }
 

@@ -31,10 +31,17 @@ public class CreateCycleCountCommandValidator : AbstractValidator<CreateCycleCou
 public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCommand, CycleCountDto>
 {
     private readonly IApplicationDbContext _context;
+    private readonly IMdm25PolicyMasterService? _policyService;
+    private readonly ICurrentUserContext? _currentUser;
 
-    public CreateCycleCountCommandHandler(IApplicationDbContext context)
+    public CreateCycleCountCommandHandler(
+        IApplicationDbContext context,
+        IMdm25PolicyMasterService? policyService = null,
+        ICurrentUserContext? currentUser = null)
     {
         _context = context;
+        _policyService = policyService;
+        _currentUser = currentUser;
     }
 
     public async Task<CycleCountDto> Handle(CreateCycleCountCommand request, CancellationToken cancellationToken)
@@ -66,6 +73,15 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 }
             }
 
+            var countPolicy = _policyService != null
+                ? await _policyService.ResolveEffectiveCycleCountPolicyAsync(
+                    request.FacilityId,
+                    clientId: null,
+                    zoneId: request.ZoneId,
+                    itemId: null,
+                    cancellationToken)
+                : null;
+
             // Query active stock records to populate count items
             var stockQuery = _context.StockOnHand
                 .AsNoTracking()
@@ -88,6 +104,42 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
 
             var targetStock = await stockQuery.Take(100).ToListAsync(cancellationToken);
 
+            var itemPolicyCache = new Dictionary<(Guid ClientId, Guid? ZoneId, Guid ItemId), CycleCountPolicyDto?>();
+            foreach (var s in targetStock)
+            {
+                var key = (s.ClientId, s.Location.ZoneId, s.ItemId);
+                if (!itemPolicyCache.ContainsKey(key))
+                {
+                    itemPolicyCache[key] = _policyService != null
+                        ? await _policyService.ResolveEffectiveCycleCountPolicyAsync(
+                            request.FacilityId,
+                            s.ClientId,
+                            s.Location.ZoneId,
+                            s.ItemId,
+                            cancellationToken)
+                        : null;
+                }
+            }
+
+            if (request.CountType == CycleCountType.AbcVelocity)
+            {
+                var nowUtc = DateTime.UtcNow;
+                targetStock = targetStock.Where(s =>
+                {
+                    if (!s.LastCountedAt.HasValue)
+                    {
+                        return true;
+                    }
+
+                    var policy = itemPolicyCache[(s.ClientId, s.Location.ZoneId, s.ItemId)] ?? countPolicy;
+                    var intervalDays = policy?.AbcClassACountIntervalDays ?? 0;
+                    return intervalDays <= 0 || s.LastCountedAt.Value <= nowUtc.AddDays(-intervalDays);
+                }).ToList();
+            }
+
+            var isBlindCount = (countPolicy?.RequireBlindCount == true)
+                || itemPolicyCache.Values.Any(p => p?.RequireBlindCount == true);
+
             var countNumber = $"CC-{facility.FacilityCode}-{DateTime.UtcNow:yyyyMMddHHmmss}";
             var cycleCount = new CycleCount
             {
@@ -96,6 +148,8 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 CountNumber = countNumber,
                 CountType = request.CountType,
                 Status = CycleCountStatus.InProgress,
+                IsBlindCount = isBlindCount,
+                AppliedPolicyId = countPolicy?.Id,
                 ScheduledDate = request.ScheduledDate ?? DateTime.UtcNow,
                 StartedAt = DateTime.UtcNow,
                 Notes = request.Notes
@@ -103,6 +157,7 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
 
             foreach (var s in targetStock)
             {
+                var itemPolicy = itemPolicyCache[(s.ClientId, s.Location.ZoneId, s.ItemId)] ?? countPolicy;
                 cycleCount.Items.Add(new CycleCountItem
                 {
                     LocationId = s.LocationId,
@@ -110,7 +165,8 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                     LotId = s.LotId,
                     ExpectedQty = s.TotalQuantity,
                     CountedQty = null,
-                    IsReconciled = false
+                    IsReconciled = false,
+                    AppliedPolicyId = itemPolicy?.Id
                 });
             }
 
@@ -118,6 +174,7 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
             await _context.SaveChangesAsync(cancellationToken);
 
             var stockLookup = targetStock.ToDictionary(s => (s.LocationId, s.ItemId, s.LotId));
+            var canSeeExpected = _currentUser == null || CycleCountPolicyEvaluator.CanSeeExpectedQty(cycleCount.IsBlindCount, _currentUser);
 
             return new CycleCountDto
             {
@@ -127,6 +184,8 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 CountNumber = cycleCount.CountNumber,
                 CountType = cycleCount.CountType,
                 Status = cycleCount.Status,
+                IsBlindCount = cycleCount.IsBlindCount,
+                AppliedPolicyId = cycleCount.AppliedPolicyId,
                 ScheduledDate = cycleCount.ScheduledDate,
                 StartedAt = cycleCount.StartedAt,
                 Notes = cycleCount.Notes,
@@ -144,10 +203,13 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                         Sku = st?.Item?.Sku ?? string.Empty,
                         LotId = ci.LotId,
                         LotNumber = st?.Lot?.LotNumber,
-                        ExpectedQty = ci.ExpectedQty,
+                        ExpectedQty = canSeeExpected ? ci.ExpectedQty : null,
                         CountedQty = ci.CountedQty,
-                        VarianceQty = ci.VarianceQty,
+                        VarianceQty = canSeeExpected ? ci.VarianceQty : null,
                         IsReconciled = ci.IsReconciled,
+                        RecountCount = ci.RecountCount,
+                        RequiresRecount = ci.RequiresRecount,
+                        AppliedPolicyId = ci.AppliedPolicyId,
                         CountedAt = ci.CountedAt
                     };
                 }).ToList()

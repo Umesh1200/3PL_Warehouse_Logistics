@@ -24,6 +24,9 @@ public class CycleCountItem : BaseEntity<Guid>
     public Guid? ApprovedByUserId { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public bool IsReconciled { get; set; } = false;
+    public int RecountCount { get; set; }
+    public bool RequiresRecount { get; set; }
+    public Guid? AppliedPolicyId { get; set; }
 
     // Navigations
     public CycleCount CycleCount { get; set; } = null!;

@@ -256,6 +256,15 @@ internal static class ConfigurationScopeMapper
                 case Warehouse3PL.Domain.Entities.Analytics.ProductAffinityPolicy affinityPolicy:
                     RegisterPolicyScopes(entry, affinityPolicy.ClientId, affinityPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Analytics.ProductAffinityPolicy), affinityPolicy.Id.ToString("D"));
                     break;
+                case Warehouse3PL.Domain.Entities.Outbound.WavePolicy wavePolicy:
+                    RegisterPolicyScopes(entry, wavePolicy.ClientId, wavePolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Outbound.WavePolicy), wavePolicy.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Inventory.ReplenishmentPolicy replenishmentPolicy:
+                    RegisterPolicyScopes(entry, replenishmentPolicy.ClientId, replenishmentPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Inventory.ReplenishmentPolicy), replenishmentPolicy.Id.ToString("D"));
+                    break;
+                case Warehouse3PL.Domain.Entities.Inventory.CycleCountPolicy cycleCountPolicy:
+                    RegisterPolicyScopes(entry, cycleCountPolicy.ClientId, cycleCountPolicy.FacilityId, nameof(Warehouse3PL.Domain.Entities.Inventory.CycleCountPolicy), cycleCountPolicy.Id.ToString("D"));
+                    break;
 
                 case Customer customer:
                     RegisterGuidBothStates(entry, ConfigurationScopeType.Client, nameof(Customer.ClientId), customer.ClientId, nameof(Customer), customer.Id.ToString("D"));

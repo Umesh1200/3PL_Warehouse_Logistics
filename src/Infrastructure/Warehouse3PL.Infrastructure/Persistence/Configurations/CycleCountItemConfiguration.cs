@@ -54,6 +54,16 @@ public class CycleCountItemConfiguration : IEntityTypeConfiguration<CycleCountIt
         builder.Property(cci => cci.IsReconciled)
             .HasColumnName("is_reconciled")
             .HasDefaultValue(false);
+        builder.Property(cci => cci.RecountCount)
+            .HasColumnName("recount_count")
+            .HasDefaultValue(0)
+            .IsRequired();
+        builder.Property(cci => cci.RequiresRecount)
+            .HasColumnName("requires_recount")
+            .HasDefaultValue(false)
+            .IsRequired();
+        builder.Property(cci => cci.AppliedPolicyId)
+            .HasColumnName("applied_policy_id");
 
         // Indexes
         builder.HasIndex(cci => cci.CycleCountId);

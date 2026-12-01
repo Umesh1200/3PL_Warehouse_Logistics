@@ -81,6 +81,10 @@ public interface IApplicationDbContext
     DbSet<AllocationShortage> AllocationShortages { get; }
     DbSet<AllocationPolicy> AllocationPolicies { get; }
     DbSet<PickingPolicy> PickingPolicies { get; }
+    DbSet<WavePolicy> WavePolicies { get; }
+    DbSet<ReplenishmentPolicy> ReplenishmentPolicies { get; }
+    DbSet<ReplenishmentTask> ReplenishmentTasks { get; }
+    DbSet<CycleCountPolicy> CycleCountPolicies { get; }
 
     DbSet<HandlingUnit> HandlingUnits { get; }
     DbSet<PickWave> PickWaves { get; }

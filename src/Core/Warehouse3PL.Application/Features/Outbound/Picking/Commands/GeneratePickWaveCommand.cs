@@ -36,28 +36,38 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
         var request = command.Request;
         _outboundAuth.ValidateStaffMutationFacilityAccess(request.FacilityId, nameof(GeneratePickWaveCommand));
 
-        // Execute wave planning and task generation (read-only calculation & graph construction)
-        var result = await _waveGenerator.GenerateWaveAsync(request, cancellationToken);
-        var wave = result.Wave;
-
-        // Transactionally persist wave, wave orders, and tasks
-        await _context.ExecuteInTransactionAsync(async () =>
-        {
-            _context.PickWaves.Add(wave);
-
-            foreach (var wo in wave.WaveOrders)
+        // MDM25-W01: Serialize wave planning & persistence under client/facility operational lock
+        // so concurrent wave generation cannot assign the same order or allocation twice.
+        var (wave, estimatedTravelMeters) = await _context.ExecuteWithOperationalCommitmentLockAsync(
+            request.ClientId,
+            [request.FacilityId],
+            async () =>
             {
-                _context.PickWaveOrders.Add(wo);
-            }
+                await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
+                    "WAVE_GEN",
+                    request.FacilityId,
+                    request.ClientId.ToString("N"),
+                    cancellationToken);
 
-            foreach (var task in result.Tasks)
-            {
-                _context.PickTasks.Add(task);
-            }
+                var result = await _waveGenerator.GenerateWaveAsync(request, cancellationToken);
+                var generatedWave = result.Wave;
 
-            await _context.SaveChangesAsync(cancellationToken);
-            return wave.Id;
-        }, cancellationToken);
+                _context.PickWaves.Add(generatedWave);
+
+                foreach (var wo in generatedWave.WaveOrders)
+                {
+                    _context.PickWaveOrders.Add(wo);
+                }
+
+                foreach (var task in result.Tasks)
+                {
+                    _context.PickTasks.Add(task);
+                }
+
+                await _context.SaveChangesAsync(cancellationToken);
+                return (generatedWave, result.Route.EstimatedTravelMeters);
+            },
+            cancellationToken);
 
         // Map to DTO
         return new PickWaveDto
@@ -80,7 +90,7 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
             TasksCount = wave.Tasks.Count,
             TotalQuantityToPick = wave.Tasks.Sum(t => t.QuantityToPick),
             TotalQuantityPicked = wave.Tasks.Sum(t => t.QuantityPicked),
-            EstimatedTravelMeters = result.Route.EstimatedTravelMeters,
+            EstimatedTravelMeters = estimatedTravelMeters,
             WaveOrders = wave.WaveOrders.Select(wo => new PickWaveOrderDto
             {
                 Id = wo.Id,

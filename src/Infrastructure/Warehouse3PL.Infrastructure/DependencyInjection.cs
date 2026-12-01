@@ -67,6 +67,7 @@ public static class DependencyInjection
         services.AddScoped<IPickTaskGenerator, PickTaskGenerator>();
         services.AddScoped<IPickWaveGenerator, PickWaveGenerator>();
         services.AddScoped<IPickExecutionService, PickExecutionService>();
+        services.AddScoped<IReplenishmentService, Warehouse3PL.Infrastructure.Services.Inventory.ReplenishmentService>();
         services.AddScoped<ICartonizationService, CartonizationService>();
         services.AddScoped<IPackingExecutionService, PackingExecutionService>();
         services.AddScoped<IShippingCarrierService, SimulatedCarrierService>();

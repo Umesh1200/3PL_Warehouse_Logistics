@@ -48,6 +48,8 @@ public class CycleCountConfiguration : IEntityTypeConfiguration<CycleCount>
         builder.Property(cc => cc.StartedAt).HasColumnName("started_at");
         builder.Property(cc => cc.CompletedAt).HasColumnName("completed_at");
         builder.Property(cc => cc.Notes).HasColumnName("notes").HasMaxLength(500);
+        builder.Property(cc => cc.IsBlindCount).HasColumnName("is_blind_count").HasDefaultValue(false).IsRequired();
+        builder.Property(cc => cc.AppliedPolicyId).HasColumnName("applied_policy_id");
 
         // Auditing
         builder.Property(cc => cc.CreatedAt).HasColumnName("created_at").IsRequired();

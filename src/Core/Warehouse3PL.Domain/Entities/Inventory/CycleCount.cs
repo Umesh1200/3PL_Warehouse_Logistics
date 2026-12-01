@@ -19,6 +19,8 @@ public class CycleCount : AuditableEntity<Guid>
     public DateTime? StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public string? Notes { get; set; }
+    public bool IsBlindCount { get; set; }
+    public Guid? AppliedPolicyId { get; set; }
 
     // Navigations
     public Facility Facility { get; set; } = null!;

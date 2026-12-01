@@ -30,6 +30,7 @@ public static class DependencyInjection
         services.AddScoped<PartnerMasterAuthorization>();
         services.AddScoped<PolicyMasterAuthorization>();
         services.AddScoped<IPolicyMasterService, PolicyMasterService>();
+        services.AddScoped<IMdm25PolicyMasterService, Mdm25PolicyMasterService>();
         services.AddSingleton<IOperationalSafetyFloorValidator, OperationalSafetyFloorValidator>();
 
         // Register MediatR & Pipeline Behaviors

@@ -1195,6 +1195,10 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<AllocationShortage> AllocationShortages => Set<AllocationShortage>();
     public DbSet<AllocationPolicy> AllocationPolicies => Set<AllocationPolicy>();
     public DbSet<PickingPolicy> PickingPolicies => Set<PickingPolicy>();
+    public DbSet<WavePolicy> WavePolicies => Set<WavePolicy>();
+    public DbSet<ReplenishmentPolicy> ReplenishmentPolicies => Set<ReplenishmentPolicy>();
+    public DbSet<ReplenishmentTask> ReplenishmentTasks => Set<ReplenishmentTask>();
+    public DbSet<CycleCountPolicy> CycleCountPolicies => Set<CycleCountPolicy>();
 
     public DbSet<HandlingUnit> HandlingUnits => Set<HandlingUnit>();
     public DbSet<PickWave> PickWaves => Set<PickWave>();
@@ -3277,6 +3281,21 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                     break;
                 case ProductAffinityPolicy affinityPolicy:
                     affinityPolicy.PolicyScope = affinityPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case WavePolicy wavePolicy:
+                    wavePolicy.PolicyScope = wavePolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case ReplenishmentPolicy replenishmentPolicy:
+                    replenishmentPolicy.PolicyScope = replenishmentPolicy.ClientId.HasValue
+                        ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
+                        : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
+                    break;
+                case CycleCountPolicy cycleCountPolicy:
+                    cycleCountPolicy.PolicyScope = cycleCountPolicy.ClientId.HasValue
                         ? Warehouse3PL.Domain.Enums.PolicyScope.ClientOverride
                         : Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault;
                     break;

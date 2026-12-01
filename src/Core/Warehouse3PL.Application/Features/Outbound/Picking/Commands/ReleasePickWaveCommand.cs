@@ -47,8 +47,25 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
 
         _outboundAuth.ValidateStaffMutationFacilityAccess(wave.FacilityId, nameof(ReleasePickWaveCommand));
 
-        wave.Release(_currentUser.UserId ?? Guid.Empty);
-        await _context.SaveChangesAsync(cancellationToken);
+        await _context.ExecuteWithOperationalCommitmentLockAsync(
+            wave.ClientId,
+            [wave.FacilityId],
+            async () =>
+            {
+                var lockedWave = await _context.PickWaves
+                    .Include(w => w.WaveOrders)
+                        .ThenInclude(wo => wo.OutboundOrder)
+                    .Include(w => w.Tasks)
+                    .FirstOrDefaultAsync(w => w.Id == command.PickWaveId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(wave), command.PickWaveId);
+
+                lockedWave.Release(_currentUser.UserId ?? Guid.Empty);
+                lockedWave.Version++;
+                await _context.SaveChangesAsync(cancellationToken);
+                wave = lockedWave;
+                return lockedWave.Id;
+            },
+            cancellationToken);
 
         return new PickWaveDto
         {
