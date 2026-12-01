@@ -1247,6 +1247,40 @@ public sealed class Mdm24PoliciesAndSafetyFloorTests
         };
         Assert.False(OperationalSafetyFloorValidator.Instance
             .EvaluateHazmatCompatibility(flamOnlyZone, null, unknownItem, "LOC-4").IsSafe);
+
+        // 5. Ambiguous legacy-only Class9 fails closed unless EVERY mapped classification is allowed
+        var class9AmbiguousItem = new Item
+        {
+            Sku = "SKU-C9-AMB",
+            HazardClassification = HazardClassification.None,
+            HazardClass = "Class9"
+        };
+        var lithiumOnlyZone = new WarehouseZone { ZoneCode = "Z-LI", IsHazmatApproved = true, AllowedHazardClassesCsv = "LithiumBattery" };
+        var class9FullZone = new WarehouseZone { ZoneCode = "Z-C9", IsHazmatApproved = true, AllowedHazardClassesCsv = "LithiumBattery,EnvironmentalHazard" };
+        var envOnlyProfile = new LocationStorageProfile { IsHazmatApproved = true, AllowedHazardClassesCsv = "EnvironmentalHazard" };
+
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(lithiumOnlyZone, null, class9AmbiguousItem, "LOC-5").IsSafe);
+        Assert.True(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(class9FullZone, null, class9AmbiguousItem, "LOC-6").IsSafe);
+
+        // 6. Contradictory zone/profile restrictions cannot approve Class9 via independent Any() matches
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(lithiumOnlyZone, envOnlyProfile, class9AmbiguousItem, "LOC-7").IsSafe);
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(class9FullZone, envOnlyProfile, class9AmbiguousItem, "LOC-8").IsSafe);
+
+        // 7. Compatible explicit structured classification resolves Class9 ambiguity
+        var resolvedLithiumItem = new Item
+        {
+            Sku = "SKU-C9-LI",
+            HazardClassification = HazardClassification.LithiumBattery,
+            HazardClass = "Class9"
+        };
+        Assert.True(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(lithiumOnlyZone, null, resolvedLithiumItem, "LOC-9").IsSafe);
+        Assert.False(OperationalSafetyFloorValidator.Instance
+            .EvaluateHazmatCompatibility(lithiumOnlyZone, envOnlyProfile, resolvedLithiumItem, "LOC-10").IsSafe);
     }
 
     private sealed class TestClock : IDateTimeProvider

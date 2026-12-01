@@ -188,37 +188,72 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
                 HazmatCompatible: false);
         }
 
-        var itemTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(normalizedHazardClass))
-        {
-            itemTokens.Add(normalizedHazardClass);
-        }
-        if (item.HazardClassification != HazardClassification.None)
-        {
-            itemTokens.Add(item.HazardClassification.ToString());
-        }
-
         var itemCanonicalClasses = item.HazardClassification != HazardClassification.None
             ? [item.HazardClassification]
             : freeTextCanonicalClasses!;
 
-        // Fail-closed against zone allowlist; optional storageProfile may inherit zone allowlist when unset,
-        // or further restrict it, but must never weaken the zone allowlist.
-        if (zone != null && !MatchesAllowedCsv(zone.AllowedHazardClassesCsv, itemTokens, itemCanonicalClasses))
+        // Resolve canonical allowed classes for zone and optional storage profile.
+        // Profile inherits zone allowlist when unset, or intersects with it when set (never weakens it).
+        HashSet<HazardClassification>? zoneAllowedClasses = null;
+        if (zone != null)
         {
-            return new SafetyFloorEvaluationResult(
-                false,
-                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
-                TempCompatible: true,
-                HazmatCompatible: false);
+            zoneAllowedClasses = ResolveAllowedCanonicalClasses(zone.AllowedHazardClassesCsv);
+            if (zoneAllowedClasses.Count == 0)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
+                    TempCompatible: true,
+                    HazmatCompatible: false);
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(storageProfile?.AllowedHazardClassesCsv) &&
-            !MatchesAllowedCsv(storageProfile.AllowedHazardClassesCsv, itemTokens, itemCanonicalClasses))
+        HashSet<HazardClassification>? profileAllowedClasses = null;
+        if (!string.IsNullOrWhiteSpace(storageProfile?.AllowedHazardClassesCsv))
         {
+            profileAllowedClasses = ResolveAllowedCanonicalClasses(storageProfile.AllowedHazardClassesCsv);
+            if (profileAllowedClasses.Count == 0)
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile.AllowedHazardClassesCsv}' on location '{locationCode}'.",
+                    TempCompatible: true,
+                    HazmatCompatible: false);
+            }
+        }
+
+        var effectiveAllowedClasses = (zoneAllowedClasses, profileAllowedClasses) switch
+        {
+            (not null, not null) => new HashSet<HazardClassification>(zoneAllowedClasses.Intersect(profileAllowedClasses)),
+            (not null, null) => zoneAllowedClasses,
+            (null, not null) => profileAllowedClasses,
+            _ => new HashSet<HazardClassification>()
+        };
+
+        // Fail closed unless EVERY possible mapped classification of the item is allowed by the combined restriction.
+        if (!itemCanonicalClasses.All(c => effectiveAllowedClasses.Contains(c)))
+        {
+            if (zone != null && !itemCanonicalClasses.All(c => zoneAllowedClasses!.Contains(c)))
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{zone.AllowedHazardClassesCsv}' on zone '{zone.ZoneCode}'.",
+                    TempCompatible: true,
+                    HazmatCompatible: false);
+            }
+
+            if (profileAllowedClasses != null && !itemCanonicalClasses.All(c => profileAllowedClasses.Contains(c)))
+            {
+                return new SafetyFloorEvaluationResult(
+                    false,
+                    $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile!.AllowedHazardClassesCsv}' on location '{locationCode}'.",
+                    TempCompatible: true,
+                    HazmatCompatible: false);
+            }
+
             return new SafetyFloorEvaluationResult(
                 false,
-                $"Hazardous SKU '{item.Sku}' does not match allowed hazard classes '{storageProfile.AllowedHazardClassesCsv}' on location '{locationCode}'.",
+                $"Hazardous SKU '{item.Sku}' cannot be placed in location '{locationCode}' due to incompatible combined zone '{zone?.ZoneCode}' and storage-profile hazard restrictions.",
                 TempCompatible: true,
                 HazmatCompatible: false);
         }
@@ -402,14 +437,12 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
         return trimmed;
     }
 
-    private static bool MatchesAllowedCsv(
-        string? allowedCsv,
-        HashSet<string> itemTokens,
-        IReadOnlyCollection<HazardClassification> itemCanonicalClasses)
+    private static HashSet<HazardClassification> ResolveAllowedCanonicalClasses(string? allowedCsv)
     {
-        if (string.IsNullOrWhiteSpace(allowedCsv) || itemTokens.Count == 0)
+        var result = new HashSet<HazardClassification>();
+        if (string.IsNullOrWhiteSpace(allowedCsv))
         {
-            return false;
+            return result;
         }
 
         var allowed = allowedCsv
@@ -417,18 +450,15 @@ public sealed class OperationalSafetyFloorValidator : IOperationalSafetyFloorVal
 
         foreach (var token in allowed)
         {
-            if (itemTokens.Contains(token))
+            if (CanonicalHazardTokenMap.TryGetValue(token, out var classes))
             {
-                return true;
-            }
-
-            if (CanonicalHazardTokenMap.TryGetValue(token, out var allowedClasses) &&
-                allowedClasses.Any(c => itemCanonicalClasses.Contains(c)))
-            {
-                return true;
+                foreach (var c in classes)
+                {
+                    result.Add(c);
+                }
             }
         }
 
-        return false;
+        return result;
     }
 }

@@ -98,3 +98,15 @@
 - **Frontend & E2E:** `tsc --noEmit` + `vite build`, `111 / 111` Vitest, and `34 / 34` Playwright Chromium E2E.
 - **Live PostgreSQL 16 & Redis 7 (`Phase73PostgresCheck`, `PG-1`–`PG-91`):** Verified in GitHub Actions CI (`rollback-retry` + `.NET Unit & Security Regression Tests`).
 - **Remaining Limitations:** Exhaustive multi-node/stress concurrency testing is deferred to `MDM-2.7`; standalone `AllocationPolicy` / `PickingPolicy` UI screens remain deferred to UI backlog.
+
+---
+
+## 7. C01 Final Micro-Patch Addendum
+
+**Baseline:** `925782a8065d3be9d7ac7cd86dd6bdf6b328b066`  
+**Schema Migrations:** None added.
+
+- **Ambiguous Canonical Hazard Matching (`OperationalSafetyFloorValidator`):** Replaced independent `Any()` allowlist matching with canonical set intersection (`effectiveAllowedClasses = zoneAllowedClasses ∩ profileAllowedClasses`, or `zoneAllowedClasses` when profile allowlist is unset) and `All()` enforcement (`itemCanonicalClasses.All(c => effectiveAllowedClasses.Contains(c))`).
+- **Behavior:** Legacy-only ambiguous classifications such as `Class9` (`{ LithiumBattery, EnvironmentalHazard }`) fail closed unless every mapped classification is permitted by the combined zone and storage-profile restrictions; an explicit compatible structured `HazardClassification` (e.g., `LithiumBattery`) resolves the ambiguity; contradictory zone/profile restrictions cannot approve an item via independent `Any()` matches; existing unambiguous legacy aliases remain supported.
+- **Verification:** `1,509 / 1,509` `.NET` unit & integration tests passed (including expanded `Mdm24C01_*` assertions in `Mdm24PoliciesAndSafetyFloorTests.cs`) and `PG-1`–`PG-91` verified in GitHub Actions CI.
+- **Deferred Concurrency Limitation (`PG-91`):** `PG-91` exercises deterministic `Barrier(2)` two-party races for policy activation vs category/zone deactivation on live PostgreSQL 16; exhaustive multi-party interleaving, lock-contention stress, and cross-endpoint race matrices remain deferred to `MDM-2.7`.
