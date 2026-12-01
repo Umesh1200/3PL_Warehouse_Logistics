@@ -121,7 +121,7 @@ internal static class Mdm25PostgresCheck
             {
                 await conn.OpenAsync();
                 await ExecSqlAsync(conn, @"
-INSERT INTO wave_policies (id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
+INSERT INTO wave_policies (policy_id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
 VALUES (@id, NULL, 'FacilityDefault', @f, 'PG25 Default Wave', 'BatchPick', 10, 'None', TRUE, FALSE, 'Discrete', 100, NOW(), 1, TRUE, 1, FALSE, NOW());",
                     ("@id", Guid.NewGuid()), ("@f", facId));
 
@@ -129,7 +129,7 @@ VALUES (@id, NULL, 'FacilityDefault', @f, 'PG25 Default Wave', 'BatchPick', 10, 
                 try
                 {
                     await ExecSqlAsync(conn, @"
-INSERT INTO wave_policies (id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
+INSERT INTO wave_policies (policy_id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
 VALUES (@id, NULL, 'FacilityDefault', @f, 'PG25 Dup Wave', 'BatchPick', 10, 'None', TRUE, FALSE, 'Discrete', 100, NOW(), 1, TRUE, 1, FALSE, NOW());",
                         ("@id", Guid.NewGuid()), ("@f", facId));
                 }
@@ -143,7 +143,7 @@ VALUES (@id, NULL, 'FacilityDefault', @f, 'PG25 Dup Wave', 'BatchPick', 10, 'Non
                 try
                 {
                     await ExecSqlAsync(conn, @"
-INSERT INTO wave_policies (id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
+INSERT INTO wave_policies (policy_id, client_id, policy_scope, facility_id, name, default_wave_type, max_orders_per_wave, grouping_criteria, allow_partial_allocated_orders, auto_release_on_create, picking_method, priority, effective_from_utc, config_revision, is_active, version, is_deleted, created_at)
 VALUES (@id, @c, 'FacilityDefault', @f, 'PG25 Bad Scope', 'BatchPick', 10, 'None', TRUE, FALSE, 'Discrete', 100, NOW(), 1, TRUE, 1, FALSE, NOW());",
                         ("@id", Guid.NewGuid()), ("@c", clientAId), ("@f", facId));
                 }
@@ -160,16 +160,16 @@ VALUES (@id, @c, 'FacilityDefault', @f, 'PG25 Bad Scope', 'BatchPick', 10, 'None
             {
                 await conn.OpenAsync();
                 await ExecSqlAsync(conn, @"
-INSERT INTO replenishment_tasks (id, facility_id, client_id, item_id, source_location_id, destination_location_id, requested_qty, moved_qty, status, is_deleted, version, created_at)
-VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'PendingApproval', FALSE, 1, NOW());",
+INSERT INTO replenishment_tasks (task_id, facility_id, client_id, item_id, source_location_id, destination_location_id, requested_qty, executed_qty, status, priority, is_deleted, version, created_at)
+VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'PendingApproval', 100, FALSE, 1, NOW());",
                     ("@id", Guid.NewGuid()), ("@f", facId), ("@c", clientAId), ("@i", itemId), ("@src", resLocId), ("@dst", fwdLocId));
 
                 var dupTaskBlocked = false;
                 try
                 {
                     await ExecSqlAsync(conn, @"
-INSERT INTO replenishment_tasks (id, facility_id, client_id, item_id, source_location_id, destination_location_id, requested_qty, moved_qty, status, is_deleted, version, created_at)
-VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'Approved', FALSE, 1, NOW());",
+INSERT INTO replenishment_tasks (task_id, facility_id, client_id, item_id, source_location_id, destination_location_id, requested_qty, executed_qty, status, priority, is_deleted, version, created_at)
+VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'Approved', 100, FALSE, 1, NOW());",
                         ("@id", Guid.NewGuid()), ("@f", facId), ("@c", clientAId), ("@i", itemId), ("@src", resLocId), ("@dst", fwdLocId));
                 }
                 catch (PostgresException ex) when (ex.SqlState == "23505")
