@@ -45,6 +45,27 @@ internal static class Mdm25PostgresCheck
         var targetConn = targetBuilder.ConnectionString;
         try
         {
+            await RunCoreAsync(targetConn);
+        }
+        catch (Exception ex)
+        {
+            var msg = $"{ex.GetType().Name}: {ex.Message} | Inner: {ex.InnerException?.Message} | Stack: {ex.StackTrace}"
+                .Replace("\r", " ").Replace("\n", " ");
+            Console.WriteLine($"::error title=Mdm25PostgresCheck Failure::{msg}");
+            throw;
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var adminConn = new NpgsqlConnection(adminBuilder.ConnectionString);
+            await adminConn.OpenAsync();
+            await using var term = new NpgsqlCommand($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid(); DROP DATABASE IF EXISTS ""{dbName}"";", adminConn);
+            await term.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task RunCoreAsync(string targetConn)
+    {
             var adminId = Guid.NewGuid();
             var supervisorId = Guid.NewGuid();
             var facId = Guid.NewGuid();
@@ -291,15 +312,6 @@ VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'Approved', 100, FALSE, 1, NOW());",
                     throw new InvalidOperationException("PG-97 failed: supervisor reconciliation did not complete count.");
             }
             Console.WriteLine("  [PASS] PG-97: Live PostgreSQL CycleCountPolicy blind count, recount & supervisor reconciliation enforced");
-        }
-        finally
-        {
-            NpgsqlConnection.ClearAllPools();
-            await using var adminConn = new NpgsqlConnection(adminBuilder.ConnectionString);
-            await adminConn.OpenAsync();
-            await using var term = new NpgsqlCommand($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbName}' AND pid <> pg_backend_pid(); DROP DATABASE IF EXISTS ""{dbName}"";", adminConn);
-            await term.ExecuteNonQueryAsync();
-        }
     }
 
     private static ApplicationDbContext CreateDbContext(string connectionString, bool bypassTenant, Guid userId, Guid facilityId)
