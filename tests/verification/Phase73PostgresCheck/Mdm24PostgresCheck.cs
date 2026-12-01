@@ -304,6 +304,7 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
 
                 await using (var seedDb = CreateDbContext(targetConn, bypassTenant: true, userId: pgAdminId, facilityId: facId))
                 {
+                    await seedDb.Database.MigrateAsync();
                     var cat = new ItemCategory { CategoryCode = "PG91-CAT", CategoryName = "PG91 Cat", IsActive = true };
                     seedDb.ItemCategories.Add(cat);
                     await seedDb.SaveChangesAsync();
