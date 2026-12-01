@@ -186,7 +186,7 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 || (countPolicy?.RequireBlindCount == true)
                 || itemPolicyCache.Values.Any(p => p?.RequireBlindCount == true);
 
-            var countNumber = $"CC-{facility.FacilityCode}-{DateTime.UtcNow:yyyyMMddHHmmss}";
+            var countNumber = $"CC-{facility.FacilityCode}-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
             var cycleCount = new CycleCount
             {
                 FacilityId = request.FacilityId,
