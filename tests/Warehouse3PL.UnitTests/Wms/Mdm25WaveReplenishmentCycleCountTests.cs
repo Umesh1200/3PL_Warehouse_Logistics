@@ -117,13 +117,23 @@ public sealed class Mdm25WaveReplenishmentCycleCountTests
             new User { Id = driverUserId, Email = "driver25@nexus.local", FirstName = "Driver", LastName = "User", PasswordHash = "h", UserType = UserType.Driver, Status = UserStatus.Active });
 
         var superRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
-        db.Roles.Add(superRole);
+        var counterRole = new Role { RoleName = "Counter", IsSystemRole = true };
+        var supervisorRole = new Role { RoleName = "Supervisor", IsSystemRole = true };
+        db.Roles.AddRange(superRole, counterRole, supervisorRole);
         await db.SaveChangesAsync();
         foreach (var perm in Permissions.GetAllPermissions())
         {
             db.RolePermissions.Add(new RolePermission { RoleId = superRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
         }
-        db.UserRoles.Add(new UserRole { UserId = staffId, RoleId = superRole.Id });
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = counterRole.Id, PermissionKey = Permissions.Inventory.View, AccessLevel = AccessLevel.Read },
+            new RolePermission { RoleId = counterRole.Id, PermissionKey = Permissions.Inventory.Count, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = supervisorRole.Id, PermissionKey = Permissions.Inventory.View, AccessLevel = AccessLevel.Read },
+            new RolePermission { RoleId = supervisorRole.Id, PermissionKey = Permissions.Inventory.Count, AccessLevel = AccessLevel.Write },
+            new RolePermission { RoleId = supervisorRole.Id, PermissionKey = Permissions.Inventory.Adjust, AccessLevel = AccessLevel.Write });
+        db.UserRoles.AddRange(
+            new UserRole { UserId = staffId, RoleId = superRole.Id },
+            new UserRole { UserId = supervisorId, RoleId = supervisorRole.Id });
 
         var fwdZoneId = Guid.NewGuid();
         var resZoneId = Guid.NewGuid();
@@ -371,7 +381,7 @@ public sealed class Mdm25WaveReplenishmentCycleCountTests
 
         var task = Assert.Single(created);
         Assert.Equal(ReplenishmentTaskStatus.PendingApproval, task.Status);
-        Assert.Equal(25m, task.RequestedQty);
+        Assert.Equal(20m, task.RequestedQty);
 
         var duplicateCheck = await replSvc.EvaluateAndCreateTasksAsync(
             new EvaluateReplenishmentRequest(s.ClientAId, s.FacilityId, s.ItemId), CancellationToken.None);
@@ -385,8 +395,8 @@ public sealed class Mdm25WaveReplenishmentCycleCountTests
 
         var fwdStock = await s.Db.StockOnHand.FirstAsync(st => st.LocationId == s.ForwardLocId);
         var resStock = await s.Db.StockOnHand.FirstAsync(st => st.LocationId == s.ReserveLocId);
-        Assert.Equal(29m, fwdStock.QtyAvailable);
-        Assert.Equal(25m, resStock.QtyAvailable);
+        Assert.Equal(24m, fwdStock.QtyAvailable);
+        Assert.Equal(30m, resStock.QtyAvailable);
         Assert.True(await s.Db.InventoryTransactions.AnyAsync(tx => tx.ReferenceType == "REPLENISHMENT_TASK" && tx.ReferenceId == task.Id));
     }
 
@@ -467,7 +477,7 @@ public sealed class Mdm25WaveReplenishmentCycleCountTests
             PermissionsList = [Permissions.Inventory.View, Permissions.Inventory.Count, Permissions.Inventory.Adjust]
         };
         var reconcileHandlerSup = new ReconcileCycleCountCommandHandler(s.Db, supervisorCtx);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
             reconcileHandlerSup.Handle(new ReconcileCycleCountCommand(created.Id), CancellationToken.None));
 
         await recordHandler.Handle(new RecordCycleCountItemsCommand(
@@ -491,7 +501,7 @@ public sealed class Mdm25WaveReplenishmentCycleCountTests
         Assert.Equal(10m, reconciled.Items[0].ExpectedQty);
         Assert.Equal(-3m, reconciled.Items[0].VarianceQty);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
             reconcileHandlerSup.Handle(new ReconcileCycleCountCommand(created.Id), CancellationToken.None));
     }
 

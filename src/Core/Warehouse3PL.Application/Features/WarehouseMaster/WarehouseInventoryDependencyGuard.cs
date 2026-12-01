@@ -274,6 +274,21 @@ public static class WarehouseInventoryDependencyGuard
                 "LOCATION_DEACTIVATION_BLOCKED_CYCLE_COUNT");
         }
 
+        var hasOpenReplenishment = await db.ReplenishmentTasks
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(t => t.FacilityId == facilityId &&
+                           !t.IsDeleted &&
+                           (t.SourceLocationId == locationId || t.DestinationLocationId == locationId) &&
+                           (t.Status == ReplenishmentTaskStatus.PendingApproval || t.Status == ReplenishmentTaskStatus.Approved),
+                ct);
+        if (hasOpenReplenishment)
+        {
+            throw new DomainException(
+                $"Cannot transition location '{locationCode}' to '{targetStatus}' while open replenishment tasks reference it.",
+                "LOCATION_DEACTIVATION_BLOCKED_REPLENISHMENT");
+        }
+
         var hasActiveAllocations = await db.InventoryAllocations
             .IgnoreQueryFilters()
             .AsNoTracking()

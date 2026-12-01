@@ -56,29 +56,32 @@ flowchart TB
 
 ### 3.1 `MDM25-W01` — Wave Planning & Release
 - `WavePolicy` enforces `PickingMethod == PickingMethod.Discrete` (Batch/Zone/Wave picking execution remains explicitly deferred and rejected).
-- `PickWaveGenerator` resolves the active `WavePolicy` (`ClientOverride` > `FacilityDefault`), enforces `AllowedWaveType`, `AllowPartialAllocatedOrders`, `ShippingCutoffTimeUtc`, `GroupingCriteria` (`ByZone`, `ByPriority`, `ByTempClass`, `ByZoneAndTempClass`), `MaxOrdersPerWave` (`Math.Min`), `MaxOrderLinesPerWave`, and `MaxUnitsPerWave`, and honors `AutoReleaseOnCreate`.
-- `GeneratePickWaveCommand` and `ReleasePickWaveCommand` serialize under `ExecuteWithOperationalCommitmentLockAsync` + `AcquireScopedIdempotencyLockAsync("WAVE_GEN", ...)` and increment `PickWave.Version`.
+- `PickWaveGenerator` resolves the active `WavePolicy` (`ClientOverride` > `FacilityDefault`), enforces `AllowedWaveType`, `AllowPartialAllocatedOrders`, `ShippingCutoffTimeUtc` (for both explicit `OrderIds` and auto-selected orders), `GroupingCriteria` (`ByPriority` prioritization; `ByZone`, `ByTempClass`, `ByZoneAndTempClass` strict segregation), `MaxOrdersPerWave` (`Math.Min`), `MaxOrderLinesPerWave`, and `MaxUnitsPerWave` (verified against generated tasks), and honors `AutoReleaseOnCreate` using the authenticated actor identity.
+- `GeneratePickWaveCommand` and `ReleasePickWaveCommand` serialize under `ExecuteWithOperationalCommitmentLockAsync` + scoped locks, revalidate DB-authoritative `Permissions.Outbound.WavesManage` + active `ClientFacilityAccess` inside the lock, and increment `PickWave.Version`.
 
 ### 3.2 `MDM25-R01` — Forward-Pick Replenishment
 - Implemented `ReplenishmentService` + `ReplenishmentController` (`/api/v1/inventory/replenishment`) with explicit `POST /evaluate` trigger (no background cron scheduler exists in the codebase).
-- Evaluates forward-pick `StockOnHand` below `TriggerThresholdQty`, computes replenishment quantity using `ExactToMax`, `RoundUpToMultiple`, or `FixedQty`, excludes non-released/expired lots (`LotQaStatus.Released`), validates destination safety via `PutawaySafetyValidator.ValidateDestinationSafetyAndCapacityAsync`, and prevents duplicate open tasks.
-- Task completion (`POST /tasks/{id}/complete`) atomically moves `StockOnHand.QtyAvailable` from reserve to forward-pick under `AcquireMultiLocationExecutionLocksAsync`, `AcquireSharedItemLifecycleLocksAsync`, and `AcquireStockAllocationLocksAsync`, recording an `InventoryTransaction` (`TxType = Move`, `ReferenceType = "REPLENISHMENT_TASK"`).
+- Evaluates forward-pick `StockOnHand` below `TriggerThresholdQty`, tracks open reserve & destination commitments to prevent reserve overcommitment, bounds `ExactToMax`, `FixedQty`, and `RoundUpToMultiple` strictly to `<= MaxForwardPickQty`, excludes non-released/expired lots (`LotQaStatus.Released`), excludes/rejects serial-tracked and handling-unit-bound inventory, validates destination safety via `PutawaySafetyValidator.ValidateDestinationSafetyAndCapacityAsync`, and prevents duplicate open tasks.
+- Task approval, cancellation, and completion serialize under `REPLENISH_TASK` lock; completion revalidates source/destination/item/lot/policy invariants, moves `StockOnHand.QtyAvailable` atomically under sorted stock locks, and records `InventoryTransaction` (`TxType = Move`, `ReferenceType = "REPLENISHMENT_TASK"`).
 
 ### 3.3 `MDM25-C01` — Cycle-Count Policy Enforcement
 
 ```mermaid
 stateDiagram-v2
-    [*] --> InProgress: CreateCycleCountCommand (resolves per-item/client CycleCountPolicy, sets IsBlindCount)
+    [*] --> InProgress: CreateCycleCountCommand (resolves per-item/client/CountType CycleCountPolicy, captures immutable snapshot)
     InProgress --> InProgress: RecordCycleCountItemsCommand (variance >= RecountThresholdQty -> RequiresRecount = true)
     InProgress --> PendingApproval: All items counted & no recounts pending
-    PendingApproval --> InProgress: RequestCycleCountRecountCommand (checks MaxRecountAttempts)
-    InProgress --> Completed: Auto-reconcile within tolerance (AllowAutoReconcileWithinTolerance)
-    PendingApproval --> Completed: ReconcileCycleCountCommand (Supervisor != Counter, updates StockOnHand)
+    PendingApproval --> InProgress: RequestCycleCountRecountCommand (checks snapshot MaxRecountAttempts)
+    InProgress --> Completed: Auto-reconcile within tolerance (only when RequireSupervisorApproval == false)
+    PendingApproval --> Completed: ReconcileCycleCountCommand (Supervisor != Counter, exact StockOnHand delta, no silent clamping)
 ```
 
+- **Staff-only DB-authoritative authorization:** All cycle-count endpoints and handlers enforce Staff-only access scoped to DB `AssignedFacilityId` even when `facilityId` filters are omitted; `UserType.Client` and `UserType.Driver` are explicitly prohibited (`403`).
 - **Blind-count redaction:** `CycleCountPolicyEvaluator` redacts `ExpectedQty` and `VarianceQty` (`null`) for callers without `Permissions.Inventory.Adjust` / `SuperAdmin`.
-- **Zero-expected-quantity tolerance:** When `ExpectedQty == 0m`, percentage variance is undefined; `BothWithinTolerance` fails closed on non-zero counts while `EitherWithinTolerance` evaluates `AbsoluteQtyTolerance`.
-- **Recount & Supervisor Separation of Duties:** `RequiresRecount` blocks reconciliation until recounted or `MaxRecountAttempts` is reached; `RequireSupervisorApproval` blocks self-approval (`CounterUserId == CurrentUserId` -> `ForbiddenException`); `ReconcileCycleCountCommand` acquires `AcquireScopedIdempotencyLockAsync("CYCLE_COUNT_RECONCILE", ...)` + item lifecycle + stock locks using `await using` disposal.
+- **Immutable policy snapshots & supervisor precedence:** Contradictory `RequireSupervisorApproval && AllowAutoReconcileWithinTolerance` is rejected; open counts evaluate against immutable per-item snapshots; `RequireSupervisorApproval` enforces `CounterUserId != ApproverUserId` for all callers (including SuperAdmin).
+- **Exact reconciliation & zero silent clamping:** `ReconcileCycleCountCommand` and `RecordCycleCountItemsCommand` share the `CYCLE_COUNT_LIFECYCLE` lock + sorted stock locks, reject missing stock and negative available balances (protecting allocated/reserved/held/damaged/quarantined stock), and update `StockOnHand.LastCountedAt` on zero-variance counts.
+
+> See [MDM_2_5_Acceptance_Remediation_Report.md](MDM_2_5_Acceptance_Remediation_Report.md) for the full R01–R04 consolidated remediation details, authorization matrix, additive migration `20261201080251_MDM2_5_R01_R04_Remediation`, and `PG-98`–`PG-105` concurrency verification.
 
 ---
 
@@ -86,8 +89,8 @@ stateDiagram-v2
 
 | Suite | Scope | Result |
 |---|---|---|
-| `.NET Unit & HTTP Auth` (`dotnet test Warehouse3PL.slnx`) | Full backend regression + `Mdm25WaveReplenishmentCycleCountTests` | **1,515 / 1,515 passed** |
-| `Phase73PostgresCheck` (`Mdm25PostgresCheck.cs`) | Build verified locally; `PG-92`–`PG-97` executed in CI (`rollback-retry` job) | Built cleanly (0 warnings, 0 errors); verified in CI |
+| `.NET Unit & HTTP Auth` (`dotnet test Warehouse3PL.slnx`) | Full backend regression + `Mdm25WaveReplenishmentCycleCountTests` + `Mdm25RemediationR01ToR04Tests` | **1,520 / 1,520 passed** |
+| `Phase73PostgresCheck` (`Mdm25PostgresCheck.cs`) | Built cleanly locally; `PG-1`–`PG-105` executed in CI (`rollback-retry` job) | Built cleanly (0 warnings, 0 errors); verified in CI |
 | Frontend TypeScript & Vite (`tsc --noEmit`, `npm run build`) | `src/UI/Nexus3PLFrontend` | **Passed** |
 | Frontend Vitest (`npx vitest run`) | 13 test files | **111 / 111 passed** |
 | Playwright Chromium (`npx playwright test --project=chromium`) | 34 E2E specs | **34 / 34 passed** |

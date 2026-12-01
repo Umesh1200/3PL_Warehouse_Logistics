@@ -750,7 +750,7 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
     }
 
     public async Task<CycleCountPolicyDto?> ResolveEffectiveCycleCountPolicyAsync(
-        Guid facilityId, Guid? clientId, Guid? zoneId, Guid? itemId, CancellationToken ct)
+        Guid facilityId, Guid? clientId, Guid? zoneId, Guid? itemId, CancellationToken ct, CycleCountType? countType = null)
     {
         PolicyMasterAuthorization.RejectEmptyScopeGuid(facilityId, nameof(facilityId));
         PolicyMasterAuthorization.RejectEmptyScopeGuid(clientId, nameof(clientId));
@@ -782,7 +782,8 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
                         (targetClientId.HasValue ? (p.ClientId == targetClientId.Value || p.ClientId == null) : p.ClientId == null) &&
                         (!p.ZoneId.HasValue || p.ZoneId == zoneId) &&
                         (!p.ItemId.HasValue || p.ItemId == itemId) &&
-                        (!p.ItemCategoryId.HasValue || categoryIds.Contains(p.ItemCategoryId.Value)))
+                        (!p.ItemCategoryId.HasValue || categoryIds.Contains(p.ItemCategoryId.Value)) &&
+                        (!p.CountType.HasValue || !countType.HasValue || p.CountType == countType))
             .ToListAsync(ct);
 
         var winner = candidates
@@ -790,6 +791,7 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
             .ThenBy(p => p.ItemId.HasValue ? 0 : 1)
             .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
             .ThenBy(p => p.ZoneId.HasValue ? 0 : 1)
+            .ThenBy(p => countType.HasValue && p.CountType == countType ? 0 : 1)
             .ThenBy(p => p.Priority)
             .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
             .ThenBy(p => p.Id)
@@ -816,6 +818,8 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
             request.ToleranceCombinationMode,
             request.RecountThresholdQty,
             request.MaxRecountAttempts,
+            request.RequireSupervisorApproval,
+            request.AllowAutoReconcileWithinTolerance,
             request.EffectiveFromUtc,
             request.EffectiveToUtc);
 
@@ -902,6 +906,8 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
             request.ToleranceCombinationMode,
             request.RecountThresholdQty,
             request.MaxRecountAttempts,
+            request.RequireSupervisorApproval,
+            request.AllowAutoReconcileWithinTolerance,
             request.EffectiveFromUtc,
             request.EffectiveToUtc);
 
@@ -1153,13 +1159,18 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
     private async Task ValidateItemExistsAsync(Guid? itemId, Guid? policyClientId, CancellationToken ct)
     {
         if (!itemId.HasValue) return;
+        if (!policyClientId.HasValue)
+        {
+            throw new ValidationException(nameof(itemId), "FacilityDefault policies cannot reference a client-owned ItemId. Specify ClientId for ClientOverride scope.");
+        }
+
         var item = await _context.Items
             .IgnoreQueryFilters()
             .AsNoTracking()
             .FirstOrDefaultAsync(i => i.Id == itemId.Value && !i.IsDeleted && i.Status == ItemStatus.Active, ct)
             ?? throw new EntityNotFoundException(nameof(Item), itemId.Value);
 
-        if (policyClientId.HasValue && item.ClientId != policyClientId.Value)
+        if (item.ClientId != policyClientId.Value)
         {
             throw new ForbiddenException($"Item '{item.Sku}' does not belong to client '{policyClientId.Value}'.");
         }
@@ -1245,6 +1256,12 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
             throw new ValidationException(nameof(replenishQty), "ReplenishmentQty must be greater than zero.");
         if (roundingStrategy == ReplenishmentRoundingStrategy.FixedQty && (!replenishQty.HasValue || replenishQty.Value <= 0m))
             throw new ValidationException(nameof(replenishQty), "ReplenishmentQty is required when RoundingStrategy is FixedQty.");
+        if (roundingStrategy == ReplenishmentRoundingStrategy.FixedQty && replenishQty!.Value > maxQty)
+            throw new ValidationException(nameof(replenishQty), "Fixed ReplenishmentQty cannot exceed MaxForwardPickQty.");
+        if (roundingStrategy == ReplenishmentRoundingStrategy.RoundUpToMultiple && (!replenishQty.HasValue || replenishQty.Value <= 0m))
+            throw new ValidationException(nameof(replenishQty), "ReplenishmentQty (rounding multiple) must be greater than zero when RoundingStrategy is RoundUpToMultiple.");
+        if (roundingStrategy == ReplenishmentRoundingStrategy.RoundUpToMultiple && replenishQty!.Value > maxQty)
+            throw new ValidationException(nameof(replenishQty), "Rounding multiple cannot exceed MaxForwardPickQty.");
         if (!Enum.IsDefined(typeof(ReplenishmentRoundingStrategy), roundingStrategy))
             throw new ValidationException(nameof(roundingStrategy), $"Invalid ReplenishmentRoundingStrategy '{roundingStrategy}'.");
         if (!Enum.IsDefined(typeof(ReplenishmentExecutionMode), executionMode))
@@ -1263,6 +1280,8 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
         CycleCountToleranceMode tolMode,
         decimal? recountThreshold,
         int maxRecounts,
+        bool requireSupervisorApproval,
+        bool allowAutoReconcileWithinTolerance,
         DateTime? effectiveFrom,
         DateTime? effectiveTo)
     {
@@ -1282,6 +1301,8 @@ public sealed class Mdm25PolicyMasterService : IMdm25PolicyMasterService
             throw new ValidationException(nameof(recountThreshold), "RecountThresholdQty cannot be negative.");
         if (maxRecounts < 0)
             throw new ValidationException(nameof(maxRecounts), "MaxRecountAttempts cannot be negative.");
+        if (requireSupervisorApproval && allowAutoReconcileWithinTolerance)
+            throw new ValidationException(nameof(allowAutoReconcileWithinTolerance), "AllowAutoReconcileWithinTolerance cannot be enabled when RequireSupervisorApproval is true.");
         ValidateEffectiveWindow(effectiveFrom, effectiveTo);
     }
 

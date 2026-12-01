@@ -11344,6 +11344,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("count_item_id");
 
+                    b.Property<int?>("AppliedPolicyConfigRevision")
+                        .HasColumnType("integer")
+                        .HasColumnName("applied_policy_config_revision");
+
                     b.Property<Guid?>("AppliedPolicyId")
                         .HasColumnType("uuid")
                         .HasColumnName("applied_policy_id");
@@ -11378,6 +11382,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(14,4)")
                         .HasColumnName("expected_qty");
 
+                    b.Property<bool>("HasPolicySnapshot")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("has_policy_snapshot");
+
                     b.Property<bool>("IsReconciled")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -11407,6 +11417,61 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("requires_recount");
+
+                    b.Property<decimal>("SnapshotAbsoluteQtyTolerance")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("snapshot_absolute_qty_tolerance");
+
+                    b.Property<bool>("SnapshotAllowAutoReconcileWithinTolerance")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("snapshot_allow_auto_reconcile_within_tolerance");
+
+                    b.Property<int>("SnapshotMaxRecountAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(2)
+                        .HasColumnName("snapshot_max_recount_attempts");
+
+                    b.Property<decimal>("SnapshotPercentageTolerance")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("snapshot_percentage_tolerance");
+
+                    b.Property<decimal?>("SnapshotRecountThresholdQty")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("snapshot_recount_threshold_qty");
+
+                    b.Property<bool>("SnapshotRequireBlindCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("snapshot_require_blind_count");
+
+                    b.Property<bool>("SnapshotRequireSupervisorApproval")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("snapshot_require_supervisor_approval");
+
+                    b.Property<string>("SnapshotToleranceCombinationMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("EitherWithinTolerance")
+                        .HasColumnName("snapshot_tolerance_combination_mode");
+
+                    b.Property<Guid?>("StockOnHandId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("stock_on_hand_id");
 
                     b.HasKey("Id")
                         .HasName("pk_cycle_count_items");
@@ -12538,6 +12603,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("SourceLocationId")
                         .HasColumnType("uuid")
                         .HasColumnName("source_location_id");
+
+                    b.Property<Guid?>("SourceStockOnHandId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("source_stock_on_hand_id");
 
                     b.Property<string>("Status")
                         .IsRequired()

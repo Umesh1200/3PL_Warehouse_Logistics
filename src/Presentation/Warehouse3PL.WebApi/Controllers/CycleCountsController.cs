@@ -66,6 +66,11 @@ public class CycleCountsController : BaseApiController
     [ProducesResponseType(typeof(CycleCountDto), StatusCodes.Status200OK)]
     public async Task<IActionResult> Reconcile(Guid id, [FromBody] ReconcileCycleCountCommand command, CancellationToken ct)
     {
+        if (command.CycleCountId != Guid.Empty && command.CycleCountId != id)
+        {
+            throw new Domain.Exceptions.ValidationException(nameof(command.CycleCountId), "Route cycle count ID does not match request body CycleCountId.");
+        }
+
         var cmd = command with { CycleCountId = id };
         var result = await Mediator.Send(cmd, ct);
         return Ok(result);

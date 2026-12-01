@@ -13,8 +13,9 @@ using Warehouse3PL.Domain.Exceptions;
 namespace Warehouse3PL.Infrastructure.Services.Inventory;
 
 /// <summary>
-/// Forward-pick replenishment evaluation and execution service (MDM25-R01).
-/// Reuses PutawaySafetyValidator, OperationalSafetyFloorValidator, StockOnHand, and InventoryTransaction.
+/// Forward-pick replenishment evaluation and execution service (MDM25-R01 / R03).
+/// Enforces reserve commitment accounting, max forward-pick bounds, task lifecycle serialization,
+/// and PutawaySafetyValidator destination safety checks.
 /// </summary>
 public sealed class ReplenishmentService : IReplenishmentService
 {
@@ -48,11 +49,24 @@ public sealed class ReplenishmentService : IReplenishmentService
             await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Inventory.Transfer, ct);
             await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, request.FacilityId, ct);
 
-            await using var _ = await _context.AcquireScopedIdempotencyLockAsync(
+            await using var evalLock = await _context.AcquireScopedIdempotencyLockAsync(
                 "REPLENISH_EVAL",
                 request.FacilityId,
                 request.ClientId.ToString("N"),
                 ct);
+
+            if (request.ItemId.HasValue)
+            {
+                var explicitItem = await _context.Items
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(i => i.Id == request.ItemId.Value && i.ClientId == request.ClientId && !i.IsDeleted, ct);
+                if (explicitItem?.IsSerialized == true)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Item '{explicitItem.Sku}' is serial-tracked; loose aggregate replenishment is not supported for serial-tracked inventory.");
+                }
+            }
 
             var destLocationsQuery = _context.Locations
                 .AsNoTracking()
@@ -87,6 +101,7 @@ public sealed class ReplenishmentService : IReplenishmentService
 
             var destLocIds = destLocations.Select(l => l.Id).ToList();
 
+            // Loose, non-serial, active reserve stock only (HU-bound and serial-tracked inventory excluded)
             var reserveStocks = await _context.StockOnHand
                 .Include(s => s.Item)
                 .Include(s => s.Lot)
@@ -95,8 +110,10 @@ public sealed class ReplenishmentService : IReplenishmentService
                 .Where(s => s.ClientId == request.ClientId &&
                             s.FacilityId == request.FacilityId &&
                             s.QtyAvailable > 0m &&
+                            s.HandlingUnitId == null &&
                             !s.Item.IsDeleted &&
                             s.Item.Status == ItemStatus.Active &&
+                            !s.Item.IsSerialized &&
                             (!request.ItemId.HasValue || s.ItemId == request.ItemId.Value) &&
                             !s.Location.IsDeleted &&
                             s.Location.IsActive &&
@@ -161,6 +178,35 @@ public sealed class ReplenishmentService : IReplenishmentService
                             (t.Status == ReplenishmentTaskStatus.PendingApproval || t.Status == ReplenishmentTaskStatus.Approved))
                 .ToListAsync(ct);
 
+            // Track open reserve commitments per authoritative source stock ID (and legacy tuple fallback)
+            var committedByStockId = new Dictionary<Guid, decimal>();
+            var committedByLegacyKey = new Dictionary<(Guid SourceLocId, Guid ItemId, Guid? LotId), decimal>();
+            var committedByDestKey = new Dictionary<(Guid DestLocId, Guid ItemId), decimal>();
+
+            foreach (var ot in openTasks)
+            {
+                if (ot.SourceStockOnHandId.HasValue)
+                {
+                    committedByStockId[ot.SourceStockOnHandId.Value] =
+                        committedByStockId.GetValueOrDefault(ot.SourceStockOnHandId.Value) + ot.RequestedQty;
+                }
+                else
+                {
+                    var lkey = (ot.SourceLocationId, ot.ItemId, ot.LotId);
+                    committedByLegacyKey[lkey] = committedByLegacyKey.GetValueOrDefault(lkey) + ot.RequestedQty;
+                }
+
+                var dkey = (ot.DestinationLocationId, ot.ItemId);
+                committedByDestKey[dkey] = committedByDestKey.GetValueOrDefault(dkey) + ot.RequestedQty;
+            }
+
+            decimal GetEffectiveReserveAvailable(StockOnHand s)
+            {
+                var committed = committedByStockId.GetValueOrDefault(s.Id)
+                    + committedByLegacyKey.GetValueOrDefault((s.LocationId, s.ItemId, s.LotId));
+                return Math.Max(0m, s.QtyAvailable - committed);
+            }
+
             var createdTasks = new List<ReplenishmentTask>();
             var userId = _currentUser.UserId ?? Guid.Empty;
 
@@ -200,7 +246,7 @@ public sealed class ReplenishmentService : IReplenishmentService
                         continue;
                     }
 
-                    // Prevent duplicate open replenishment commitments
+                    // Preserve open-destination uniqueness constraint
                     if (openTasks.Any(t => t.ItemId == itemId && t.DestinationLocationId == dest.Id) ||
                         createdTasks.Any(t => t.ItemId == itemId && t.DestinationLocationId == dest.Id))
                     {
@@ -210,29 +256,30 @@ public sealed class ReplenishmentService : IReplenishmentService
                     var currentDestQty = existingDestStocks
                         .Where(s => s.LocationId == dest.Id && s.ItemId == itemId)
                         .Sum(s => s.QtyAvailable);
+                    var outstandingDestCommitted = committedByDestKey.GetValueOrDefault((dest.Id, itemId));
+                    var projectedDestQty = currentDestQty + outstandingDestCommitted;
 
-                    if (currentDestQty > policy.TriggerThresholdQty)
+                    if (projectedDestQty > policy.TriggerThresholdQty)
                     {
                         continue;
                     }
 
-                    var rawNeeded = Math.Max(0m, policy.MaxForwardPickQty - currentDestQty);
+                    var rawNeeded = Math.Max(0m, policy.MaxForwardPickQty - projectedDestQty);
                     if (rawNeeded <= 0m)
                     {
                         continue;
                     }
 
-                    var targetQty = policy.RoundingStrategy switch
+                    var targetQty = ComputeBoundedReplenishmentQuantity(policy, rawNeeded);
+                    if (targetQty <= 0m)
                     {
-                        ReplenishmentRoundingStrategy.FixedQty => policy.ReplenishmentQty ?? rawNeeded,
-                        ReplenishmentRoundingStrategy.RoundUpToMultiple when policy.ReplenishmentQty is > 0m =>
-                            Math.Ceiling(rawNeeded / policy.ReplenishmentQty.Value) * policy.ReplenishmentQty.Value,
-                        _ => rawNeeded
-                    };
+                        continue;
+                    }
 
                     var candidateSource = itemGroup
                         .Where(s => s.LocationId != dest.Id &&
-                                    (!policy.SourceZoneId.HasValue || s.Location.ZoneId == policy.SourceZoneId.Value))
+                                    (!policy.SourceZoneId.HasValue || s.Location.ZoneId == policy.SourceZoneId.Value) &&
+                                    GetEffectiveReserveAvailable(s) > 0m)
                         .FirstOrDefault();
 
                     if (candidateSource == null)
@@ -240,7 +287,8 @@ public sealed class ReplenishmentService : IReplenishmentService
                         continue;
                     }
 
-                    var qtyToRequest = Math.Min(targetQty, candidateSource.QtyAvailable);
+                    var effectiveAvailable = GetEffectiveReserveAvailable(candidateSource);
+                    var qtyToRequest = Math.Min(targetQty, effectiveAvailable);
                     if (qtyToRequest <= 0m)
                     {
                         continue;
@@ -269,6 +317,7 @@ public sealed class ReplenishmentService : IReplenishmentService
                         ItemId = itemId,
                         SourceLocationId = candidateSource.LocationId,
                         DestinationLocationId = dest.Id,
+                        SourceStockOnHandId = candidateSource.Id,
                         LotId = candidateSource.LotId,
                         RequestedQty = qtyToRequest,
                         ExecutedQty = 0m,
@@ -284,6 +333,10 @@ public sealed class ReplenishmentService : IReplenishmentService
 
                     _context.ReplenishmentTasks.Add(task);
                     createdTasks.Add(task);
+
+                    // Deduct newly committed quantity immediately so subsequent destinations cannot overcommit reserve stock
+                    committedByStockId[candidateSource.Id] = committedByStockId.GetValueOrDefault(candidateSource.Id) + qtyToRequest;
+                    committedByDestKey[(dest.Id, itemId)] = outstandingDestCommitted + qtyToRequest;
                 }
             }
 
@@ -297,6 +350,33 @@ public sealed class ReplenishmentService : IReplenishmentService
                 eligibleReserve.FirstOrDefault(s => s.LocationId == t.SourceLocationId)?.Location.LocationCode,
                 destLocations.FirstOrDefault(l => l.Id == t.DestinationLocationId)?.LocationCode)).ToList();
         }, ct);
+    }
+
+    internal static decimal ComputeBoundedReplenishmentQuantity(ReplenishmentPolicy policy, decimal rawNeeded)
+    {
+        if (rawNeeded <= 0m) return 0m;
+
+        return policy.RoundingStrategy switch
+        {
+            ReplenishmentRoundingStrategy.ExactToMax => rawNeeded,
+            ReplenishmentRoundingStrategy.FixedQty when policy.ReplenishmentQty is > 0m =>
+                Math.Min(policy.ReplenishmentQty.Value, rawNeeded),
+            ReplenishmentRoundingStrategy.RoundUpToMultiple when policy.ReplenishmentQty is > 0m =>
+                ComputeBoundedMultiple(rawNeeded, policy.ReplenishmentQty.Value),
+            _ => throw new ValidationException(nameof(policy.RoundingStrategy), $"Unsupported replenishment rounding configuration for policy '{policy.Name}'.")
+        };
+    }
+
+    private static decimal ComputeBoundedMultiple(decimal rawNeeded, decimal multiple)
+    {
+        var roundedUp = Math.Ceiling(rawNeeded / multiple) * multiple;
+        if (roundedUp <= rawNeeded)
+        {
+            return roundedUp;
+        }
+
+        var floored = Math.Floor(rawNeeded / multiple) * multiple;
+        return floored > 0m ? floored : rawNeeded;
     }
 
     public async Task<IReadOnlyList<ReplenishmentTaskDto>> ListTasksAsync(
@@ -374,7 +454,15 @@ public sealed class ReplenishmentService : IReplenishmentService
 
         return await _context.ExecuteWithOperationalCommitmentLockAsync(preRead.ClientId, [preRead.FacilityId], async () =>
         {
+            await using var taskLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "REPLENISH_TASK",
+                preRead.FacilityId,
+                id.ToString("N"),
+                ct);
+
             await _auth.AuthorizeWriteAsync(preRead.ClientId, preRead.FacilityId, Permissions.Inventory.Transfer, ct);
+            await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, preRead.FacilityId, ct);
+
             var task = await _context.ReplenishmentTasks
                 .Include(t => t.Item)
                 .Include(t => t.SourceLocation)
@@ -416,6 +504,12 @@ public sealed class ReplenishmentService : IReplenishmentService
 
         return await _context.ExecuteWithOperationalCommitmentLockAsync(preRead.ClientId, [preRead.FacilityId], async () =>
         {
+            await using var taskLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "REPLENISH_TASK",
+                preRead.FacilityId,
+                id.ToString("N"),
+                ct);
+
             await _auth.AuthorizeWriteAsync(preRead.ClientId, preRead.FacilityId, Permissions.Inventory.Transfer, ct);
             await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, preRead.FacilityId, ct);
 
@@ -448,23 +542,112 @@ public sealed class ReplenishmentService : IReplenishmentService
                 .FirstOrDefaultAsync(i => i.Id == task.ItemId && !i.IsDeleted && i.Status == ItemStatus.Active, ct)
                 ?? throw new DomainException("Item is inactive or deleted.", "ITEM_INACTIVE");
 
+            if (item.IsSerialized)
+            {
+                throw new InvalidDomainStateException($"Serial-tracked item '{item.Sku}' cannot be replenished via loose aggregate movement.");
+            }
+
+            var sourceLoc = await _context.Locations
+                .Include(l => l.Zone)
+                .FirstOrDefaultAsync(l => l.Id == task.SourceLocationId && l.FacilityId == task.FacilityId && !l.IsDeleted, ct)
+                ?? throw new EntityNotFoundException(nameof(Location), task.SourceLocationId);
+
+            if (!sourceLoc.IsActive || sourceLoc.Status != LocationStatus.Active || sourceLoc.IsLocked || sourceLoc.IsDamaged)
+            {
+                throw new InvalidDomainStateException($"Source location '{sourceLoc.LocationCode}' is inactive, locked, or damaged.");
+            }
+
             var destLoc = await _context.Locations
                 .Include(l => l.Zone)
                 .Include(l => l.StorageProfile)
                 .FirstOrDefaultAsync(l => l.Id == task.DestinationLocationId && l.FacilityId == task.FacilityId && !l.IsDeleted, ct)
                 ?? throw new EntityNotFoundException(nameof(Location), task.DestinationLocationId);
 
-            var sourceStock = await _context.StockOnHand
-                .Include(s => s.Lot)
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == task.ClientId &&
-                    s.FacilityId == task.FacilityId &&
-                    s.LocationId == task.SourceLocationId &&
-                    s.ItemId == task.ItemId &&
-                    s.LotId == task.LotId, ct)
-                ?? throw new InvalidDomainStateException("Source reserve stock record not found for replenishment.");
+            if (!destLoc.IsActive || destLoc.Status != LocationStatus.Active || destLoc.IsLocked || destLoc.IsDamaged || !destLoc.IsStorable || !destLoc.IsPickable)
+            {
+                throw new InvalidDomainStateException($"Destination location '{destLoc.LocationCode}' is not eligible for forward-pick replenishment.");
+            }
 
-            await using var stockLock = await _context.AcquireStockAllocationLocksAsync([sourceStock.Id], ct);
+            if (destLoc.Zone != null && (!destLoc.Zone.IsActive || destLoc.Zone.IsDeleted ||
+                (destLoc.Zone.DedicatedClientId.HasValue && destLoc.Zone.DedicatedClientId.Value != task.ClientId)))
+            {
+                throw new InvalidDomainStateException($"Destination zone '{destLoc.Zone.ZoneCode}' is inactive or dedicated to another client.");
+            }
+
+            if (destLoc.StorageProfile != null && (!destLoc.StorageProfile.IsPutawayAllowed ||
+                (destLoc.StorageProfile.DedicatedClientId.HasValue && destLoc.StorageProfile.DedicatedClientId.Value != task.ClientId)))
+            {
+                throw new InvalidDomainStateException($"Destination storage profile does not permit replenishment for client '{task.ClientId}'.");
+            }
+
+            if (task.ReplenishmentPolicyId.HasValue)
+            {
+                var policy = await _context.ReplenishmentPolicies
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id == task.ReplenishmentPolicyId.Value && !p.IsDeleted && p.IsActive, ct)
+                    ?? throw new InvalidDomainStateException("Referenced replenishment policy is inactive or deleted.");
+
+                var currentDestQty = await _context.StockOnHand
+                    .AsNoTracking()
+                    .Where(s => s.ClientId == task.ClientId &&
+                                s.FacilityId == task.FacilityId &&
+                                s.LocationId == task.DestinationLocationId &&
+                                s.ItemId == task.ItemId)
+                    .SumAsync(s => s.QtyAvailable, ct);
+
+                if (currentDestQty + task.RequestedQty > policy.MaxForwardPickQty)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Completing replenishment of {task.RequestedQty} units would exceed policy '{policy.Name}' MaxForwardPickQty ({policy.MaxForwardPickQty}) given current destination balance ({currentDestQty}).");
+                }
+            }
+
+            StockOnHand? sourceStock;
+            if (task.SourceStockOnHandId.HasValue)
+            {
+                sourceStock = await _context.StockOnHand
+                    .Include(s => s.Lot)
+                    .FirstOrDefaultAsync(s =>
+                        s.Id == task.SourceStockOnHandId.Value &&
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId, ct);
+            }
+            else
+            {
+                sourceStock = await _context.StockOnHand
+                    .Include(s => s.Lot)
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.LocationId == task.SourceLocationId &&
+                        s.ItemId == task.ItemId &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, ct);
+            }
+
+            if (sourceStock == null)
+            {
+                throw new InvalidDomainStateException("Authoritative source reserve stock record not found for replenishment.");
+            }
+
+            if (sourceStock.HandlingUnitId.HasValue)
+            {
+                throw new InvalidDomainStateException("Handling-unit-bound stock cannot be replenished via loose aggregate movement.");
+            }
+
+            var destStock = await _context.StockOnHand.FirstOrDefaultAsync(s =>
+                s.ClientId == task.ClientId &&
+                s.FacilityId == task.FacilityId &&
+                s.LocationId == task.DestinationLocationId &&
+                s.ItemId == task.ItemId &&
+                s.LotId == task.LotId &&
+                s.HandlingUnitId == null, ct);
+
+            var stockIdsToLock = destStock != null
+                ? new[] { sourceStock.Id, destStock.Id }.Distinct().OrderBy(x => x).ToList()
+                : new List<Guid> { sourceStock.Id };
+
+            await using var stockLock = await _context.AcquireStockAllocationLocksAsync(stockIdsToLock, ct);
 
             if (sourceStock.Lot != null && (sourceStock.Lot.QaStatus != LotQaStatus.Released || sourceStock.Lot.IsExpired))
             {
@@ -487,14 +670,6 @@ public sealed class ReplenishmentService : IReplenishmentService
 
             sourceStock.QtyAvailable -= task.RequestedQty;
             sourceStock.Version++;
-
-            var destStock = await _context.StockOnHand.FirstOrDefaultAsync(s =>
-                s.ClientId == task.ClientId &&
-                s.FacilityId == task.FacilityId &&
-                s.LocationId == task.DestinationLocationId &&
-                s.ItemId == task.ItemId &&
-                s.LotId == task.LotId &&
-                s.HandlingUnitId == null, ct);
 
             if (destStock == null)
             {
@@ -529,7 +704,7 @@ public sealed class ReplenishmentService : IReplenishmentService
                 ReferenceType = "REPLENISHMENT_TASK",
                 ReferenceId = task.Id,
                 UserId = _currentUser.UserId,
-                Notes = $"Forward-pick replenishment completed ({task.SourceLocation?.LocationCode} -> {destLoc.LocationCode})."
+                Notes = $"Forward-pick replenishment completed ({sourceLoc.LocationCode} -> {destLoc.LocationCode})."
             });
 
             task.ExecutedQty = task.RequestedQty;
@@ -539,7 +714,7 @@ public sealed class ReplenishmentService : IReplenishmentService
             task.Version++;
 
             await _context.SaveChangesAsync(ct);
-            return MapDto(task, item.Sku, task.SourceLocation?.LocationCode, destLoc.LocationCode);
+            return MapDto(task, item.Sku, sourceLoc.LocationCode, destLoc.LocationCode);
         }, ct);
     }
 
@@ -557,7 +732,15 @@ public sealed class ReplenishmentService : IReplenishmentService
 
         return await _context.ExecuteWithOperationalCommitmentLockAsync(preRead.ClientId, [preRead.FacilityId], async () =>
         {
+            await using var taskLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "REPLENISH_TASK",
+                preRead.FacilityId,
+                id.ToString("N"),
+                ct);
+
             await _auth.AuthorizeWriteAsync(preRead.ClientId, preRead.FacilityId, Permissions.Inventory.Transfer, ct);
+            await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, preRead.FacilityId, ct);
+
             var task = await _context.ReplenishmentTasks
                 .Include(t => t.Item)
                 .Include(t => t.SourceLocation)

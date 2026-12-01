@@ -952,7 +952,7 @@ public sealed class Mdm22ClientCustomerSupplierTests
 
         // Cycle count against inactive zone is rejected
         await Assert.ThrowsAsync<ForbiddenException>(() =>
-            new CreateCycleCountCommandHandler(db).Handle(new CreateCycleCountCommand
+            new CreateCycleCountCommandHandler(db, currentUser: adminCtx).Handle(new CreateCycleCountCommand
             {
                 FacilityId = facilityId,
                 ZoneId = rcvZoneId

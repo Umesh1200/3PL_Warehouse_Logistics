@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Features.Outbound.Picking.DTOs;
+using Warehouse3PL.Application.Features.WarehouseMaster;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Exceptions;
 
 namespace Warehouse3PL.Application.Features.Outbound.Picking.Commands;
@@ -14,21 +16,25 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
     private readonly OutboundOperationalAuthorization _outboundAuth;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
     public ReleasePickWaveCommandHandler(
         IApplicationDbContext context,
         ICurrentUserContext currentUser,
-        OutboundOperationalAuthorization outboundAuth)
+        OutboundOperationalAuthorization outboundAuth,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _currentUser = currentUser;
         _outboundAuth = outboundAuth;
+        _policyAuth = policyAuth;
     }
 
     public async Task<PickWaveDto> Handle(
         ReleasePickWaveCommand command,
         CancellationToken cancellationToken)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(command.PickWaveId, nameof(command.PickWaveId));
         _outboundAuth.EnsureStaffOperationalIdentity(nameof(ReleasePickWaveCommand));
 
         var wave = await _context.PickWaves
@@ -46,12 +52,23 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
         }
 
         _outboundAuth.ValidateStaffMutationFacilityAccess(wave.FacilityId, nameof(ReleasePickWaveCommand));
+        var auth = _policyAuth ?? new PolicyMasterAuthorization(_context, _currentUser);
+        await auth.AuthorizeWriteAsync(wave.ClientId, wave.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
 
         await _context.ExecuteWithOperationalCommitmentLockAsync(
             wave.ClientId,
             [wave.FacilityId],
             async () =>
             {
+                await using var releaseLock = await _context.AcquireScopedIdempotencyLockAsync(
+                    "WAVE_RELEASE",
+                    wave.FacilityId,
+                    command.PickWaveId.ToString("N"),
+                    cancellationToken);
+
+                await auth.AuthorizeWriteAsync(wave.ClientId, wave.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+                await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, wave.FacilityId, cancellationToken);
+
                 var lockedWave = await _context.PickWaves
                     .Include(w => w.WaveOrders)
                         .ThenInclude(wo => wo.OutboundOrder)
@@ -59,7 +76,12 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
                     .FirstOrDefaultAsync(w => w.Id == command.PickWaveId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(wave), command.PickWaveId);
 
-                lockedWave.Release(_currentUser.UserId ?? Guid.Empty);
+                if (!_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+                {
+                    throw new ForbiddenException("Wave release requires an authenticated actor identity.");
+                }
+
+                lockedWave.Release(_currentUser.UserId.Value);
                 lockedWave.Version++;
                 await _context.SaveChangesAsync(cancellationToken);
                 wave = lockedWave;

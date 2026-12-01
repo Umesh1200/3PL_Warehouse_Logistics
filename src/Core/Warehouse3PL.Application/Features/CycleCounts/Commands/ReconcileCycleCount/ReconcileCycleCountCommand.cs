@@ -3,6 +3,9 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Features.CycleCounts.Commands.RecordCycleCountItems;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -26,19 +29,55 @@ public class ReconcileCycleCountCommandHandler : IRequestHandler<ReconcileCycleC
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
     public ReconcileCycleCountCommandHandler(
         IApplicationDbContext context,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _currentUser = currentUser;
+        _policyAuth = policyAuth;
     }
 
     public async Task<CycleCountDto> Handle(ReconcileCycleCountCommand request, CancellationToken cancellationToken)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.CycleCountId, nameof(request.CycleCountId));
+
+        var preFacility = await _context.CycleCounts
+            .AsNoTracking()
+            .Where(cc => cc.Id == request.CycleCountId)
+            .Select(cc => new { cc.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CycleCount), request.CycleCountId);
+
+        await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+            _context,
+            _currentUser,
+            _policyAuth,
+            preFacility.FacilityId,
+            Permissions.Inventory.Adjust,
+            isWrite: true,
+            cancellationToken);
+
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            await using var countLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "CYCLE_COUNT_LIFECYCLE",
+                preFacility.FacilityId,
+                request.CycleCountId.ToString("N"),
+                cancellationToken);
+
+            await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+                _context,
+                _currentUser,
+                _policyAuth,
+                preFacility.FacilityId,
+                Permissions.Inventory.Adjust,
+                isWrite: true,
+                cancellationToken);
+
             var count = await _context.CycleCounts
                 .Include(cc => cc.Items).ThenInclude(cci => cci.Item)
                 .Include(cc => cc.Items).ThenInclude(cci => cci.Location)
@@ -48,135 +87,98 @@ public class ReconcileCycleCountCommandHandler : IRequestHandler<ReconcileCycleC
 
             if (count.Status is CycleCountStatus.Completed or CycleCountStatus.Cancelled)
             {
-                throw new InvalidOperationException($"Cycle count '{count.CountNumber}' is already '{count.Status}' and cannot be reconciled again.");
+                throw new InvalidDomainStateException($"Cycle count '{count.CountNumber}' is already '{count.Status}' and cannot be reconciled again.");
             }
 
-            await using var idempotencyLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "CYCLE_COUNT_RECONCILE",
-                count.FacilityId,
-                count.Id.ToString("N"),
-                cancellationToken);
-
-            // Re-read status inside lock in case a concurrent transaction completed it
             var unreconciledItems = count.Items.Where(i => !i.IsReconciled).ToList();
             if (unreconciledItems.Count == 0)
             {
-                throw new InvalidOperationException($"Cycle count '{count.CountNumber}' has no unreconciled items.");
+                throw new InvalidDomainStateException($"Cycle count '{count.CountNumber}' has no unreconciled items.");
             }
 
             if (unreconciledItems.Any(i => !i.CountedQty.HasValue))
             {
-                throw new InvalidOperationException("All cycle count items must be counted before reconciliation.");
+                throw new InvalidDomainStateException("All cycle count items must be counted before reconciliation.");
             }
 
             if (unreconciledItems.Any(i => i.RequiresRecount))
             {
-                throw new InvalidOperationException("One or more cycle count items require a recount before reconciliation.");
+                throw new InvalidDomainStateException("One or more cycle count items require a recount before reconciliation.");
             }
 
-            var policyIds = count.Items
-                .Select(i => i.AppliedPolicyId)
+            var fallbackPolicyIds = unreconciledItems
+                .Where(i => !i.HasPolicySnapshot)
+                .Select(i => i.AppliedPolicyId ?? count.AppliedPolicyId)
                 .Where(id => id.HasValue)
                 .Select(id => id!.Value)
-                .Concat(count.AppliedPolicyId.HasValue ? new[] { count.AppliedPolicyId.Value } : Array.Empty<Guid>())
                 .Distinct()
                 .ToList();
 
-            var policies = policyIds.Count == 0
+            var fallbackPolicies = fallbackPolicyIds.Count == 0
                 ? new Dictionary<Guid, CycleCountPolicy>()
                 : await _context.CycleCountPolicies
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(p => policyIds.Contains(p.Id))
+                    .Where(p => fallbackPolicyIds.Contains(p.Id))
                     .ToDictionaryAsync(p => p.Id, cancellationToken);
+
+            // Validate supervisor separation of duties for ALL callers (no SuperAdmin self-approval bypass)
+            foreach (var countItem in unreconciledItems)
+            {
+                CycleCountPolicy? fallbackPolicy = null;
+                if (!countItem.HasPolicySnapshot)
+                {
+                    var pid = countItem.AppliedPolicyId ?? count.AppliedPolicyId;
+                    if (pid.HasValue) fallbackPolicies.TryGetValue(pid.Value, out fallbackPolicy);
+                }
+
+                var rules = CycleCountPolicyEvaluator.GetEffectiveRules(countItem, fallbackPolicy);
+                if (rules.RequireSupervisorApproval)
+                {
+                    if (!_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+                    {
+                        throw new ForbiddenException("Supervisor approval requires an authenticated approver identity.");
+                    }
+
+                    if (countItem.CounterUserId.HasValue && countItem.CounterUserId.Value == _currentUser.UserId.Value)
+                    {
+                        throw new ForbiddenException(
+                            $"Supervisor approval requires a different user than the counter who recorded item '{countItem.Item?.Sku ?? countItem.ItemId.ToString()}'.");
+                    }
+                }
+            }
 
             await _context.AcquireSharedItemLifecycleLocksAsync(
                 unreconciledItems.Select(i => i.ItemId).Distinct().ToList(),
                 cancellationToken);
 
-            var discrepancies = 0;
-
+            var stockPairs = new List<(CycleCountItem Item, StockOnHand Stock)>();
             foreach (var countItem in unreconciledItems)
             {
-                CycleCountPolicy? policy = null;
-                if (countItem.AppliedPolicyId.HasValue)
-                {
-                    policies.TryGetValue(countItem.AppliedPolicyId.Value, out policy);
-                }
-                else if (count.AppliedPolicyId.HasValue)
-                {
-                    policies.TryGetValue(count.AppliedPolicyId.Value, out policy);
-                }
+                var stock = await RecordCycleCountItemsCommandHandler.ResolveAuthoritativeStockAsync(
+                    _context, count.FacilityId, countItem, cancellationToken);
+                stockPairs.Add((countItem, stock));
+            }
 
-                if (policy?.RequireSupervisorApproval == true
-                    && countItem.CounterUserId.HasValue
-                    && _currentUser.UserId.HasValue
-                    && countItem.CounterUserId.Value == _currentUser.UserId.Value
-                    && !_currentUser.IsSuperAdmin)
-                {
-                    throw new ForbiddenException(
-                        $"Supervisor approval requires a different user than the counter who recorded item '{countItem.Item?.Sku ?? countItem.ItemId.ToString()}'.");
-                }
+            var sortedStockIds = stockPairs.Select(p => p.Stock.Id).Distinct().OrderBy(id => id).ToList();
+            await using var stockLock = await _context.AcquireStockAllocationLocksAsync(sortedStockIds, cancellationToken);
 
-                var variance = countItem.CountedQty!.Value - countItem.ExpectedQty;
-                if (variance != 0m)
+            var discrepancies = 0;
+            foreach (var (countItem, stock) in stockPairs)
+            {
+                if (countItem.CountedQty!.Value != countItem.ExpectedQty)
                 {
                     discrepancies++;
-
-                    var stock = await _context.StockOnHand
-                        .FirstOrDefaultAsync(s =>
-                            s.FacilityId == count.FacilityId &&
-                            s.LocationId == countItem.LocationId &&
-                            s.ItemId == countItem.ItemId &&
-                            s.LotId == countItem.LotId, cancellationToken);
-
-                    if (stock != null)
-                    {
-                        await using var stockLock = await _context.AcquireStockAllocationLocksAsync(new[] { stock.Id }, cancellationToken);
-
-                        stock.QtyAvailable = Math.Max(0, stock.QtyAvailable + variance);
-                        stock.LastCountedAt = DateTime.UtcNow;
-                        stock.Version++;
-
-                        var reason = variance > 0 ? AdjustmentReasonCode.FoundStock : request.DefaultReasonCode;
-                        _context.InventoryAdjustments.Add(new InventoryAdjustment
-                        {
-                            ClientId = stock.ClientId,
-                            FacilityId = count.FacilityId,
-                            StockId = stock.Id,
-                            ItemId = countItem.ItemId,
-                            LocationId = countItem.LocationId,
-                            LotId = countItem.LotId,
-                            QtyAdjusted = variance,
-                            ReasonCode = reason,
-                            ReasonNotes = request.Notes ?? $"Cycle count reconciliation for count {count.CountNumber}",
-                            ApprovedByUserId = _currentUser.UserId,
-                            AccountingImpactAmount = variance * (countItem.Item?.UnitPrice ?? 0m),
-                            CreatedAt = DateTime.UtcNow
-                        });
-
-                        _context.InventoryTransactions.Add(new InventoryTransaction
-                        {
-                            ClientId = stock.ClientId,
-                            FacilityId = count.FacilityId,
-                            ItemId = countItem.ItemId,
-                            LotId = countItem.LotId,
-                            FromLocationId = countItem.LocationId,
-                            ToLocationId = countItem.LocationId,
-                            TxType = InventoryTxType.CycleCount,
-                            Quantity = Math.Abs(variance),
-                            ReferenceType = "CYCLE_COUNT",
-                            ReferenceId = count.Id,
-                            UserId = _currentUser.UserId,
-                            Notes = $"Variance adjustment of {variance:+#.##;-#.##;0} units",
-                            TxTimestamp = DateTime.UtcNow
-                        });
-                    }
                 }
 
-                countItem.IsReconciled = true;
-                countItem.ApprovedByUserId = _currentUser.UserId;
-                countItem.ApprovedAt = DateTime.UtcNow;
+                RecordCycleCountItemsCommandHandler.ApplyReconciledStockMutation(
+                    _context,
+                    count,
+                    countItem,
+                    stock,
+                    request.DefaultReasonCode,
+                    request.Notes ?? $"Cycle count reconciliation for count {count.CountNumber}",
+                    _currentUser.UserId);
             }
 
             if (count.Items.All(i => i.IsReconciled))

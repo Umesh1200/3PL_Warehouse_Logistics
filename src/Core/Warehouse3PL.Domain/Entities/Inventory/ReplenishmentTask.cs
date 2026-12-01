@@ -17,6 +17,7 @@ public class ReplenishmentTask : AuditableEntity<Guid>, ITenantEntity, ISoftDele
     public Guid ItemId { get; set; }
     public Guid SourceLocationId { get; set; }
     public Guid DestinationLocationId { get; set; }
+    public Guid? SourceStockOnHandId { get; set; }
     public Guid? LotId { get; set; }
 
     public decimal RequestedQty { get; set; }

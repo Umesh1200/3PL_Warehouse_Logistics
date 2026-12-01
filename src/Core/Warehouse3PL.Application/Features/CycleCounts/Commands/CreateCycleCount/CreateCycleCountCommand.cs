@@ -3,6 +3,8 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
@@ -33,21 +35,45 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
     private readonly IApplicationDbContext _context;
     private readonly IMdm25PolicyMasterService? _policyService;
     private readonly ICurrentUserContext? _currentUser;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
     public CreateCycleCountCommandHandler(
         IApplicationDbContext context,
         IMdm25PolicyMasterService? policyService = null,
-        ICurrentUserContext? currentUser = null)
+        ICurrentUserContext? currentUser = null,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _policyService = policyService;
         _currentUser = currentUser;
+        _policyAuth = policyAuth;
     }
 
     public async Task<CycleCountDto> Handle(CreateCycleCountCommand request, CancellationToken cancellationToken)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ZoneId, nameof(request.ZoneId));
+
+        await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+            _context,
+            _currentUser,
+            _policyAuth,
+            request.FacilityId,
+            Permissions.Inventory.Count,
+            isWrite: true,
+            cancellationToken);
+
         async Task<CycleCountDto> ExecuteAsync()
         {
+            await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+                _context,
+                _currentUser,
+                _policyAuth,
+                request.FacilityId,
+                Permissions.Inventory.Count,
+                isWrite: true,
+                cancellationToken);
+
             var facility = await _context.Facilities
                 .IgnoreQueryFilters()
                 .AsNoTracking()
@@ -79,10 +105,21 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                     clientId: null,
                     zoneId: request.ZoneId,
                     itemId: null,
-                    cancellationToken)
+                    cancellationToken,
+                    request.CountType)
                 : null;
 
-            // Query active stock records to populate count items
+            var nowUtc = DateTime.UtcNow;
+            var hasAnyActiveFacilityPolicy = countPolicy != null || await _context.CycleCountPolicies
+                .AsNoTracking()
+                .AnyAsync(p => p.FacilityId == request.FacilityId &&
+                               !p.IsDeleted &&
+                               p.IsActive &&
+                               p.EffectiveFromUtc <= nowUtc &&
+                               (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
+                               (!p.CountType.HasValue || p.CountType == request.CountType),
+                    cancellationToken);
+
             var stockQuery = _context.StockOnHand
                 .AsNoTracking()
                 .Include(s => s.Item)
@@ -96,9 +133,10 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 stockQuery = stockQuery.Where(s => s.Location.ZoneId == request.ZoneId.Value);
             }
 
-            if (request.CountType == CycleCountType.AbcVelocity)
+            // Preserve legacy A-item filter when no CycleCountPolicy governs ABC intervals;
+            // when a CycleCountPolicy is active, evaluate A, B, and C items against configured intervals.
+            if (request.CountType == CycleCountType.AbcVelocity && !hasAnyActiveFacilityPolicy)
             {
-                // Focus on high velocity A-items
                 stockQuery = stockQuery.Where(s => s.Item.AbcVelocity == AbcVelocity.A);
             }
 
@@ -116,28 +154,36 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                             s.ClientId,
                             s.Location.ZoneId,
                             s.ItemId,
-                            cancellationToken)
+                            cancellationToken,
+                            request.CountType)
                         : null;
                 }
             }
 
-            if (request.CountType == CycleCountType.AbcVelocity)
+            if (request.CountType == CycleCountType.AbcVelocity && hasAnyActiveFacilityPolicy)
             {
-                var nowUtc = DateTime.UtcNow;
                 targetStock = targetStock.Where(s =>
                 {
-                    if (!s.LastCountedAt.HasValue)
+                    var policy = itemPolicyCache[(s.ClientId, s.Location.ZoneId, s.ItemId)] ?? countPolicy;
+                    if (policy == null)
                     {
-                        return true;
+                        return s.Item.AbcVelocity == AbcVelocity.A;
                     }
 
-                    var policy = itemPolicyCache[(s.ClientId, s.Location.ZoneId, s.ItemId)] ?? countPolicy;
-                    var intervalDays = policy?.AbcClassACountIntervalDays ?? 0;
-                    return intervalDays <= 0 || s.LastCountedAt.Value <= nowUtc.AddDays(-intervalDays);
+                    var intervalDays = s.Item.AbcVelocity switch
+                    {
+                        AbcVelocity.A => policy.AbcClassACountIntervalDays,
+                        AbcVelocity.B => policy.AbcClassBCountIntervalDays,
+                        AbcVelocity.C => policy.AbcClassCCountIntervalDays,
+                        _ => policy.AbcClassCCountIntervalDays
+                    };
+
+                    return !s.LastCountedAt.HasValue || s.LastCountedAt.Value <= nowUtc.AddDays(-intervalDays);
                 }).ToList();
             }
 
-            var isBlindCount = (countPolicy?.RequireBlindCount == true)
+            var isBlindCount = request.CountType == CycleCountType.Blind
+                || (countPolicy?.RequireBlindCount == true)
                 || itemPolicyCache.Values.Any(p => p?.RequireBlindCount == true);
 
             var countNumber = $"CC-{facility.FacilityCode}-{DateTime.UtcNow:yyyyMMddHHmmss}";
@@ -158,22 +204,37 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
             foreach (var s in targetStock)
             {
                 var itemPolicy = itemPolicyCache[(s.ClientId, s.Location.ZoneId, s.ItemId)] ?? countPolicy;
+                var hasPolicy = itemPolicy != null;
+                var reqSup = hasPolicy && itemPolicy!.RequireSupervisorApproval;
+                var allowAuto = hasPolicy && !reqSup && itemPolicy!.AllowAutoReconcileWithinTolerance;
+
                 cycleCount.Items.Add(new CycleCountItem
                 {
                     LocationId = s.LocationId,
                     ItemId = s.ItemId,
                     LotId = s.LotId,
+                    StockOnHandId = s.Id,
                     ExpectedQty = s.TotalQuantity,
                     CountedQty = null,
                     IsReconciled = false,
-                    AppliedPolicyId = itemPolicy?.Id
+                    AppliedPolicyId = itemPolicy?.Id,
+                    AppliedPolicyConfigRevision = itemPolicy?.ConfigRevision,
+                    HasPolicySnapshot = hasPolicy,
+                    SnapshotRequireBlindCount = isBlindCount || (itemPolicy?.RequireBlindCount ?? false),
+                    SnapshotAbsoluteQtyTolerance = itemPolicy?.AbsoluteQtyTolerance ?? 0m,
+                    SnapshotPercentageTolerance = itemPolicy?.PercentageTolerance ?? 0m,
+                    SnapshotToleranceCombinationMode = itemPolicy?.ToleranceCombinationMode ?? CycleCountToleranceMode.EitherWithinTolerance,
+                    SnapshotRecountThresholdQty = itemPolicy?.RecountThresholdQty,
+                    SnapshotMaxRecountAttempts = itemPolicy?.MaxRecountAttempts ?? 2,
+                    SnapshotRequireSupervisorApproval = reqSup,
+                    SnapshotAllowAutoReconcileWithinTolerance = allowAuto
                 });
             }
 
             _context.CycleCounts.Add(cycleCount);
             await _context.SaveChangesAsync(cancellationToken);
 
-            var stockLookup = targetStock.ToDictionary(s => (s.LocationId, s.ItemId, s.LotId));
+            var stockLookup = targetStock.ToDictionary(s => s.Id);
             var canSeeExpected = _currentUser == null || CycleCountPolicyEvaluator.CanSeeExpectedQty(cycleCount.IsBlindCount, _currentUser);
 
             return new CycleCountDto
@@ -193,7 +254,11 @@ public class CreateCycleCountCommandHandler : IRequestHandler<CreateCycleCountCo
                 DiscrepancyCount = 0,
                 Items = cycleCount.Items.Select(ci =>
                 {
-                    stockLookup.TryGetValue((ci.LocationId, ci.ItemId, ci.LotId), out var st);
+                    StockOnHand? st = null;
+                    if (ci.StockOnHandId.HasValue)
+                    {
+                        stockLookup.TryGetValue(ci.StockOnHandId.Value, out st);
+                    }
                     return new CycleCountItemDto
                     {
                         Id = ci.Id,

@@ -211,7 +211,7 @@ public interface IMdm25PolicyMasterService
     // CycleCountPolicy
     Task<IReadOnlyList<CycleCountPolicyDto>> ListCycleCountPoliciesAsync(Guid? facilityId, Guid? clientId, Guid? zoneId, int? itemCategoryId, Guid? itemId, bool? isActive, CancellationToken ct);
     Task<CycleCountPolicyDto> GetCycleCountPolicyAsync(Guid id, CancellationToken ct);
-    Task<CycleCountPolicyDto?> ResolveEffectiveCycleCountPolicyAsync(Guid facilityId, Guid? clientId, Guid? zoneId, Guid? itemId, CancellationToken ct);
+    Task<CycleCountPolicyDto?> ResolveEffectiveCycleCountPolicyAsync(Guid facilityId, Guid? clientId, Guid? zoneId, Guid? itemId, CancellationToken ct, CycleCountType? countType = null);
     Task<CycleCountPolicyDto> CreateCycleCountPolicyAsync(CreateCycleCountPolicyRequest request, CancellationToken ct);
     Task<CycleCountPolicyDto> UpdateCycleCountPolicyAsync(Guid id, UpdateCycleCountPolicyRequest request, CancellationToken ct);
     Task<CycleCountPolicyDto> SetCycleCountPolicyStatusAsync(Guid id, bool isActive, CancellationToken ct);

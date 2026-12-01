@@ -22,6 +22,7 @@ public class ReplenishmentTaskConfiguration : IEntityTypeConfiguration<Replenish
         builder.Property(t => t.ItemId).HasColumnName("item_id").IsRequired();
         builder.Property(t => t.SourceLocationId).HasColumnName("source_location_id").IsRequired();
         builder.Property(t => t.DestinationLocationId).HasColumnName("destination_location_id").IsRequired();
+        builder.Property(t => t.SourceStockOnHandId).HasColumnName("source_stock_on_hand_id");
         builder.Property(t => t.LotId).HasColumnName("lot_id");
         builder.Property(t => t.RequestedQty).HasColumnName("requested_qty").HasPrecision(18, 4).IsRequired();
         builder.Property(t => t.ExecutedQty).HasColumnName("executed_qty").HasPrecision(18, 4).IsRequired();

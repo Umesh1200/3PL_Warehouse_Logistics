@@ -58,6 +58,49 @@ public class CycleCountItemConfiguration : IEntityTypeConfiguration<CycleCountIt
             .HasColumnName("recount_count")
             .HasDefaultValue(0)
             .IsRequired();
+        builder.Property(cci => cci.StockOnHandId)
+            .HasColumnName("stock_on_hand_id");
+        builder.Property(cci => cci.AppliedPolicyConfigRevision)
+            .HasColumnName("applied_policy_config_revision");
+        builder.Property(cci => cci.HasPolicySnapshot)
+            .HasColumnName("has_policy_snapshot")
+            .HasDefaultValue(false)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotRequireBlindCount)
+            .HasColumnName("snapshot_require_blind_count")
+            .HasDefaultValue(false)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotAbsoluteQtyTolerance)
+            .HasColumnName("snapshot_absolute_qty_tolerance")
+            .HasPrecision(18, 4)
+            .HasDefaultValue(0m)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotPercentageTolerance)
+            .HasColumnName("snapshot_percentage_tolerance")
+            .HasPrecision(9, 4)
+            .HasDefaultValue(0m)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotToleranceCombinationMode)
+            .HasColumnName("snapshot_tolerance_combination_mode")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(Domain.Enums.CycleCountToleranceMode.EitherWithinTolerance)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotRecountThresholdQty)
+            .HasColumnName("snapshot_recount_threshold_qty")
+            .HasPrecision(18, 4);
+        builder.Property(cci => cci.SnapshotMaxRecountAttempts)
+            .HasColumnName("snapshot_max_recount_attempts")
+            .HasDefaultValue(2)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotRequireSupervisorApproval)
+            .HasColumnName("snapshot_require_supervisor_approval")
+            .HasDefaultValue(true)
+            .IsRequired();
+        builder.Property(cci => cci.SnapshotAllowAutoReconcileWithinTolerance)
+            .HasColumnName("snapshot_allow_auto_reconcile_within_tolerance")
+            .HasDefaultValue(false)
+            .IsRequired();
         builder.Property(cci => cci.RequiresRecount)
             .HasColumnName("requires_recount")
             .HasDefaultValue(false)

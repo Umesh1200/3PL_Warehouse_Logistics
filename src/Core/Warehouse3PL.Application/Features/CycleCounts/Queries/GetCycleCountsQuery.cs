@@ -2,6 +2,8 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -16,15 +18,29 @@ public class GetCycleCountsQueryHandler : IRequestHandler<GetCycleCountsQuery, I
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
-    public GetCycleCountsQueryHandler(IApplicationDbContext context, ICurrentUserContext currentUser)
+    public GetCycleCountsQueryHandler(
+        IApplicationDbContext context,
+        ICurrentUserContext currentUser,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _currentUser = currentUser;
+        _policyAuth = policyAuth;
     }
 
     public async Task<IReadOnlyList<CycleCountDto>> Handle(GetCycleCountsQuery request, CancellationToken cancellationToken)
     {
+        var (isSuperAdmin, scopedFacilityId) = await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+            _context,
+            _currentUser,
+            _policyAuth,
+            request.FacilityId,
+            Permissions.Inventory.View,
+            isWrite: false,
+            cancellationToken);
+
         var query = _context.CycleCounts
             .AsNoTracking()
             .Include(cc => cc.Items).ThenInclude(i => i.Item)
@@ -32,7 +48,15 @@ public class GetCycleCountsQueryHandler : IRequestHandler<GetCycleCountsQuery, I
             .Include(cc => cc.Items).ThenInclude(i => i.Lot)
             .AsQueryable();
 
-        if (request.FacilityId.HasValue)
+        if (!isSuperAdmin)
+        {
+            if (!scopedFacilityId.HasValue)
+            {
+                throw new ForbiddenException("Staff user must have an assigned facility to view cycle counts.");
+            }
+            query = query.Where(cc => cc.FacilityId == scopedFacilityId.Value);
+        }
+        else if (request.FacilityId.HasValue)
         {
             query = query.Where(cc => cc.FacilityId == request.FacilityId.Value);
         }
@@ -57,15 +81,22 @@ public class GetCycleCountByIdQueryHandler : IRequestHandler<GetCycleCountByIdQu
 {
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
-    public GetCycleCountByIdQueryHandler(IApplicationDbContext context, ICurrentUserContext currentUser)
+    public GetCycleCountByIdQueryHandler(
+        IApplicationDbContext context,
+        ICurrentUserContext currentUser,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _context = context;
         _currentUser = currentUser;
+        _policyAuth = policyAuth;
     }
 
     public async Task<CycleCountDto> Handle(GetCycleCountByIdQuery request, CancellationToken cancellationToken)
     {
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.Id, nameof(request.Id));
+
         var count = await _context.CycleCounts
             .AsNoTracking()
             .Include(cc => cc.Items).ThenInclude(i => i.Item)
@@ -73,6 +104,15 @@ public class GetCycleCountByIdQueryHandler : IRequestHandler<GetCycleCountByIdQu
             .Include(cc => cc.Items).ThenInclude(i => i.Lot)
             .FirstOrDefaultAsync(cc => cc.Id == request.Id, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(CycleCount), request.Id);
+
+        await CycleCountPolicyEvaluator.AuthorizeStaffCycleCountAsync(
+            _context,
+            _currentUser,
+            _policyAuth,
+            count.FacilityId,
+            Permissions.Inventory.View,
+            isWrite: false,
+            cancellationToken);
 
         return CycleCountPolicyEvaluator.MapToDto(count, _currentUser);
     }

@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Features.Outbound.Picking.DTOs;
+using Warehouse3PL.Application.Features.WarehouseMaster;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -16,17 +18,20 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
     private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
     private readonly OutboundOperationalAuthorization _outboundAuth;
+    private readonly PolicyMasterAuthorization? _policyAuth;
 
     public GeneratePickWaveCommandHandler(
         IPickWaveGenerator waveGenerator,
         IApplicationDbContext context,
         ICurrentUserContext currentUser,
-        OutboundOperationalAuthorization outboundAuth)
+        OutboundOperationalAuthorization outboundAuth,
+        PolicyMasterAuthorization? policyAuth = null)
     {
         _waveGenerator = waveGenerator;
         _context = context;
         _currentUser = currentUser;
         _outboundAuth = outboundAuth;
+        _policyAuth = policyAuth;
     }
 
     public async Task<PickWaveDto> Handle(
@@ -34,10 +39,17 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
         CancellationToken cancellationToken)
     {
         var request = command.Request;
-        _outboundAuth.ValidateStaffMutationFacilityAccess(request.FacilityId, nameof(GeneratePickWaveCommand));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.ClientId, nameof(request.ClientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
 
-        // MDM25-W01: Serialize wave planning & persistence under client/facility operational lock
-        // so concurrent wave generation cannot assign the same order or allocation twice.
+        _outboundAuth.ValidateStaffMutationFacilityAccess(request.FacilityId, nameof(GeneratePickWaveCommand));
+        var auth = _policyAuth ?? new PolicyMasterAuthorization(_context, _currentUser);
+        await auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+
+        request.ActorUserId = _currentUser.UserId;
+
+        // MDM25-W01 / R01: Serialize wave planning & persistence under client/facility operational lock
+        // and revalidate DB-authoritative authorization + active client/facility access inside the lock.
         var (wave, estimatedTravelMeters) = await _context.ExecuteWithOperationalCommitmentLockAsync(
             request.ClientId,
             [request.FacilityId],
@@ -48,6 +60,9 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
                     request.FacilityId,
                     request.ClientId.ToString("N"),
                     cancellationToken);
+
+                await auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+                await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, request.FacilityId, cancellationToken);
 
                 var result = await _waveGenerator.GenerateWaveAsync(request, cancellationToken);
                 var generatedWave = result.Wave;

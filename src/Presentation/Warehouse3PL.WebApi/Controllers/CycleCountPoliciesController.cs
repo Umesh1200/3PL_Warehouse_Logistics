@@ -47,9 +47,10 @@ public class CycleCountPoliciesController : BaseApiController
         [FromQuery] Guid? clientId = null,
         [FromQuery] Guid? zoneId = null,
         [FromQuery] Guid? itemId = null,
+        [FromQuery] Domain.Enums.CycleCountType? countType = null,
         CancellationToken ct = default)
     {
-        return Ok(await _policyService.ResolveEffectiveCycleCountPolicyAsync(facilityId, clientId, zoneId, itemId, ct));
+        return Ok(await _policyService.ResolveEffectiveCycleCountPolicyAsync(facilityId, clientId, zoneId, itemId, ct, countType));
     }
 
     [HttpPost]
