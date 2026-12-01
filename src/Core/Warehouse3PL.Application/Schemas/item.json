@@ -1,0 +1,136 @@
+{
+  "name": "Item",
+  "version": "2.0.0",
+  "title": "Catalog Item (SKU)",
+  "pluralTitle": "Items & SKU Master",
+  "description": "SKU master catalog, UN/ECE base UOM, physical dimensions, thermal/hazmat classifications, and lot/expiry tracking.",
+  "icon": "Package",
+  "primaryKey": "id",
+  "module": "Item & Catalog Master",
+  "moduleOrder": 4,
+  "displayOrder": 10,
+  "route": "/app/admin/items",
+  "listResponseMode": "paged",
+  "searchParamName": "searchTerm",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"] },
+  "endpoints": {
+    "list": "/api/v1/items",
+    "get": "/api/v1/items/{id}",
+    "create": "/api/v1/items",
+    "update": "/api/v1/items/{id}",
+    "delete": "/api/v1/items/{id}"
+  },
+  "permissions": {
+    "view": "items:view",
+    "create": "items:create",
+    "edit": "items:edit",
+    "delete": "items:delete"
+  },
+  "filters": [
+    { "name": "status", "label": "Status", "queryParam": "status", "type": "select", "fieldRef": "status", "options": [
+      { "value": "Active", "label": "Active" },
+      { "value": "Inactive", "label": "Inactive" },
+      { "value": "Discontinued", "label": "Discontinued" },
+      { "value": "PendingReview", "label": "Pending Review" }
+    ]},
+    { "name": "categoryId", "label": "Category", "queryParam": "categoryId", "type": "lookup", "lookup": { "endpoint": "/api/v1/item-categories?includeInactive=false", "valueField": "id", "labelField": "categoryName", "secondaryLabelField": "categoryCode", "responseMode": "array" } }
+  ],
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "clientId", "label": "Client Owner", "type": "lookup", "required": true, "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "sku", "label": "SKU Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. SKU-AMB-1001", "validation": { "min": 2, "max": 80 } },
+    { "name": "description", "label": "Item Description", "type": "string", "required": true, "validation": { "min": 2, "max": 300 } },
+    { "name": "shortName", "label": "Short Label", "type": "string" },
+    { "name": "baseUomCode", "label": "Base UOM", "type": "lookup", "required": true, "defaultValue": "EA", "lookup": { "endpoint": "/api/v1/uom/definitions?activeOnly=true", "valueField": "uomCode", "labelField": "name", "secondaryLabelField": "uomCode", "responseMode": "array" } },
+    { "name": "unitPrice", "label": "Unit Valuation", "type": "decimal", "required": true, "defaultValue": 10, "scale": 4, "step": 0.01, "validation": { "min": 0 } },
+    { "name": "unitPriceCurrencyCode", "label": "Valuation Currency", "type": "lookup", "required": true, "defaultValue": "USD", "lookup": { "endpoint": "/api/v1/currencies?activeOnly=true", "valueField": "currencyCode", "labelField": "name", "secondaryLabelField": "currencyCode", "responseMode": "array" } },
+    { "name": "countryOfOrigin", "label": "Country of Origin", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "hsTariffCode", "label": "HS Tariff Code", "type": "code" },
+    { "name": "weightKg", "label": "Unit Weight", "type": "decimal", "required": true, "defaultValue": 1, "scale": 4, "step": 0.01, "unitSuffix": "kg", "validation": { "min": 0.0001 } },
+    { "name": "lengthCm", "label": "Length", "type": "decimal", "required": true, "defaultValue": 10, "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "widthCm", "label": "Width", "type": "decimal", "required": true, "defaultValue": 10, "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "heightCm", "label": "Height", "type": "decimal", "required": true, "defaultValue": 10, "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "abcVelocity", "label": "ABC Velocity Class", "type": "select", "required": true, "defaultValue": "B", "options": [
+      { "value": "A", "label": "Class A (Fast)", "variant": "success" },
+      { "value": "B", "label": "Class B (Medium)", "variant": "info" },
+      { "value": "C", "label": "Class C (Slow)", "variant": "secondary" }
+    ]},
+    { "name": "storageTempClass", "label": "Thermal Storage Class", "type": "select", "required": true, "defaultValue": "Ambient", "options": [
+      { "value": "Ambient", "label": "Ambient", "variant": "secondary" },
+      { "value": "TemperatureControlled", "label": "Temp Controlled (15..25°C)", "variant": "info" },
+      { "value": "Refrigerated", "label": "Refrigerated (2..8°C)", "variant": "primary" },
+      { "value": "Frozen", "label": "Frozen (<= -18°C)", "variant": "warning" }
+    ]},
+    { "name": "hazardClassification", "label": "Hazard Classification", "type": "select", "required": true, "defaultValue": "None", "options": [
+      { "value": "None", "label": "None (Non-Hazardous)", "variant": "secondary" },
+      { "value": "Flammable", "label": "Flammable", "variant": "danger" },
+      { "value": "Corrosive", "label": "Corrosive", "variant": "danger" },
+      { "value": "Toxic", "label": "Toxic", "variant": "danger" },
+      { "value": "Explosive", "label": "Explosive", "variant": "danger" },
+      { "value": "Oxidizer", "label": "Oxidizer", "variant": "warning" },
+      { "value": "CompressedGas", "label": "Compressed Gas", "variant": "warning" },
+      { "value": "Radioactive", "label": "Radioactive", "variant": "danger" },
+      { "value": "Biohazard", "label": "Biohazard", "variant": "danger" },
+      { "value": "LithiumBattery", "label": "Lithium Battery", "variant": "warning" },
+      { "value": "EnvironmentalHazard", "label": "Environmental Hazard", "variant": "warning" }
+    ]},
+    { "name": "stackabilityFactor", "label": "Stackability Factor", "type": "integer", "required": true, "defaultValue": 3, "validation": { "min": 1, "max": 50 } },
+    { "name": "allowPlanarRotation", "label": "Allow Planar Rotation", "type": "boolean", "defaultValue": true },
+    { "name": "isLotTracked", "label": "Lot / Batch Tracked", "type": "boolean", "defaultValue": false },
+    { "name": "requiresExpiryDate", "label": "Requires Expiry Date", "type": "boolean", "defaultValue": false, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
+    { "name": "shelfLifeDays", "label": "Total Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
+    { "name": "minReceivingShelfLifeDays", "label": "Min Receiving Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
+    { "name": "minShippingShelfLifeDays", "label": "Min Shipping Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
+    { "name": "isSerialized", "label": "Serial Tracked (Deferred)", "type": "boolean", "defaultValue": false, "readOnly": true, "helperText": "Serial-level operational tracking is disabled in the current baseline." },
+    { "name": "primaryBarcode", "label": "Initial Primary Barcode", "type": "code", "createOnly": true },
+    { "name": "primaryBarcodeSymbology", "label": "Barcode Symbology", "type": "select", "createOnly": true, "defaultValue": "EAN_13", "options": [
+      { "value": "EAN_13", "label": "EAN-13" },
+      { "value": "UPC_A", "label": "UPC-A" },
+      { "value": "CODE_128", "label": "Code 128" },
+      { "value": "GS1_128", "label": "GS1-128" },
+      { "value": "QR_CODE", "label": "QR Code" },
+      { "value": "ITF_14", "label": "ITF-14" }
+    ]},
+    { "name": "status", "label": "Status", "type": "badge", "readOnly": true, "options": [
+      { "value": "Active", "label": "Active", "variant": "success" },
+      { "value": "Inactive", "label": "Inactive", "variant": "warning" },
+      { "value": "Discontinued", "label": "Discontinued", "variant": "danger" },
+      { "value": "PendingReview", "label": "Pending Review", "variant": "info" }
+    ]}
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "sku", "label": "SKU", "width": "150px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "description", "label": "Description", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "baseUomCode", "label": "UOM", "width": "85px", "align": "center", "sortable": false, "format": "code", "priority": "medium" },
+        { "field": "storageTempClass", "label": "Thermal Class", "width": "150px", "sortable": false, "format": "badge", "priority": "medium" },
+        { "field": "abcVelocity", "label": "ABC", "width": "95px", "align": "center", "sortable": false, "format": "badge", "priority": "low" },
+        { "field": "status", "label": "Status", "width": "125px", "align": "center", "sortable": true, "format": "badge", "priority": "high" }
+      ],
+      "defaultSort": { "field": "sku", "direction": "asc" },
+      "searchFields": ["sku", "description", "shortName"],
+      "emptyState": { "icon": "Package", "title": "No Catalog Items", "description": "Create SKUs with physical dimensions, base UOM, and thermal/hazmat classifications.", "actionLabel": "+ New SKU" }
+    },
+    "form": {
+      "sections": [
+        { "id": "identity", "title": "SKU Identity, UOM & Valuation", "icon": "Package", "columns": 2, "fields": ["clientId", "sku", "description", "shortName", "baseUomCode", "unitPrice", "unitPriceCurrencyCode", "countryOfOrigin", "hsTariffCode", "primaryBarcode", "primaryBarcodeSymbology"] },
+        { "id": "physical", "title": "Physical Dimensions, Thermal & Hazmat Profile", "icon": "Boxes", "columns": 3, "fields": ["weightKg", "lengthCm", "widthCm", "heightCm", "abcVelocity", "storageTempClass", "hazardClassification", "stackabilityFactor", "allowPlanarRotation"] },
+        { "id": "tracking", "title": "Lot & Shelf-Life Tracking", "icon": "Barcode", "columns": 3, "fields": ["isLotTracked", "requiresExpiryDate", "shelfLifeDays", "minReceivingShelfLifeDays", "minShippingShelfLifeDays", "isSerialized"] },
+        { "id": "subresources", "title": "Barcodes, Packaging Hierarchy & Category Mappings", "icon": "Layers", "columns": 1, "fields": [], "editOnlyCustomWidget": "ItemSubResourcesEditor" }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New SKU", "icon": "Plus", "variant": "primary", "target": "header", "permission": "items:create" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "items:edit" },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "items:edit", "endpoint": "/api/v1/items/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "status": "Inactive" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" }, "confirmPrompt": "Deactivate this SKU? Active inventory or open orders will block deactivation." },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "items:edit", "endpoint": "/api/v1/items/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "status": "Active" }, "workflowCondition": { "field": "status", "operator": "in", "values": ["Inactive", "PendingReview"] } },
+    { "id": "delete", "label": "Discontinue", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "items:delete", "endpoint": "/api/v1/items/{id}", "httpMethod": "DELETE", "confirmPrompt": "Discontinue and retire this SKU?" }
+  ]
+}

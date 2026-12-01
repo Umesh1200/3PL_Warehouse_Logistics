@@ -3,9 +3,20 @@
   "version": "1.0.0",
   "title": "Client Tenant",
   "pluralTitle": "Client Tenants",
-  "description": "Multi-tenant accounts, billing currencies, and service level agreements.",
+  "description": "Multi-tenant 3PL client accounts, billing currencies, corporate addresses, and SLA governance.",
   "icon": "Building",
   "primaryKey": "id",
+  "module": "Client & Partner Master",
+  "moduleOrder": 3,
+  "displayOrder": 10,
+  "route": "/app/admin/clients",
+  "listResponseMode": "paged",
+  "searchParamName": "searchTerm",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "createSuperAdminOnly": true, "deleteSuperAdminOnly": true },
   "endpoints": {
     "list": "/api/v1/clients",
     "get": "/api/v1/clients/{id}",
@@ -19,28 +30,27 @@
     "edit": "clients:edit",
     "delete": "clients:delete"
   },
+  "filters": [
+    { "name": "status", "label": "Status", "queryParam": "status", "type": "select", "fieldRef": "status", "options": [
+      { "value": "Onboarding", "label": "Onboarding" },
+      { "value": "Active", "label": "Active" },
+      { "value": "Suspended", "label": "Suspended" },
+      { "value": "Terminated", "label": "Terminated" }
+    ]}
+  ],
   "fields": [
-    {
-      "name": "id",
-      "label": "Client ID",
-      "type": "string",
-      "readOnly": true,
-      "hidden": true
-    },
+    { "name": "id", "label": "Client ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
     {
       "name": "accountCode",
       "label": "Client Code",
       "type": "code",
       "required": true,
+      "immutableOnEdit": true,
       "placeholder": "e.g. APEX_LOGISTICS",
       "icon": "Barcode",
-      "helperText": "Uppercase alphanumeric partition code (min 3 chars).",
-      "validation": {
-        "min": 3,
-        "max": 50,
-        "pattern": "^[A-Z0-9_\\-]+$",
-        "message": "Account code must contain uppercase letters, numbers, hyphens or underscores."
-      }
+      "helperText": "Uppercase alphanumeric partition code (immutable once created).",
+      "validation": { "min": 3, "max": 50, "pattern": "^[A-Z0-9_\\-]+$", "message": "Account code must contain uppercase letters, numbers, hyphens or underscores." }
     },
     {
       "name": "companyName",
@@ -49,96 +59,97 @@
       "required": true,
       "placeholder": "Legal corporate name",
       "icon": "Building",
-      "validation": {
-        "min": 2,
-        "max": 200,
-        "message": "Company name is required (max 200 characters)."
-      }
+      "validation": { "min": 2, "max": 200, "message": "Company name is required (max 200 characters)." }
     },
     {
       "name": "slaTier",
       "label": "SLA Tier",
       "type": "select",
       "required": true,
-      "defaultValue": 1,
+      "defaultValue": "Standard",
+      "superAdminOnlyWrite": true,
       "icon": "Sparkles",
       "options": [
-        { "value": 1, "label": "Standard", "variant": "info" },
-        { "value": 2, "label": "Silver", "variant": "info" },
-        { "value": 3, "label": "Gold", "variant": "warning" },
-        { "value": 4, "label": "Platinum", "variant": "success" },
         { "value": "Standard", "label": "Standard", "variant": "info" },
         { "value": "Silver", "label": "Silver", "variant": "info" },
         { "value": "Gold", "label": "Gold", "variant": "warning" },
-        { "value": "Platinum", "label": "Platinum", "variant": "success" }
+        { "value": "Platinum", "label": "Platinum", "variant": "success" },
+        { "value": "Enterprise", "label": "Enterprise", "variant": "primary" }
       ]
     },
     {
       "name": "currency",
       "label": "Billing Currency",
-      "type": "currency",
+      "type": "lookup",
       "required": true,
       "defaultValue": "USD",
-      "placeholder": "USD",
+      "superAdminOnlyWrite": true,
       "icon": "DollarSign",
-      "validation": {
-        "min": 3,
-        "max": 3,
-        "message": "Currency must be a 3-character ISO code."
-      }
+      "lookup": { "endpoint": "/api/v1/currencies?activeOnly=true", "valueField": "currencyCode", "labelField": "name", "secondaryLabelField": "currencyCode", "responseMode": "array" }
     },
     {
       "name": "status",
       "label": "Status",
       "type": "select",
       "required": true,
-      "defaultValue": 2,
+      "defaultValue": "Active",
+      "superAdminOnlyWrite": true,
       "icon": "CheckCircle2",
       "options": [
-        { "value": 1, "label": "Onboarding", "variant": "info" },
-        { "value": 2, "label": "Active", "variant": "success" },
-        { "value": 3, "label": "Suspended", "variant": "warning" },
-        { "value": 4, "label": "Terminated", "variant": "danger" },
         { "value": "Onboarding", "label": "Onboarding", "variant": "info" },
         { "value": "Active", "label": "Active", "variant": "success" },
         { "value": "Suspended", "label": "Suspended", "variant": "warning" },
         { "value": "Terminated", "label": "Terminated", "variant": "danger" }
       ]
     },
+    { "name": "businessClassification", "label": "Business Classification", "type": "string", "superAdminOnlyWrite": true },
+    { "name": "taxRegistrationNumber", "label": "Tax Registration Number", "type": "string", "superAdminOnlyWrite": true },
+    { "name": "billingCountryCode", "label": "Billing Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "billingStateOrProvince", "label": "Billing State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{billingCountryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "billingCountryCode", "responseMode": "array" } },
+    { "name": "billingAddressLine1", "label": "Billing Address Line 1", "type": "string", "span": 12 },
+    { "name": "billingAddressLine2", "label": "Billing Address Line 2", "type": "string", "span": 12 },
+    { "name": "billingCity", "label": "Billing City", "type": "string" },
+    { "name": "billingPostalCode", "label": "Billing Postal Code", "type": "string" },
     {
-      "name": "createdAt",
-      "label": "Created At",
-      "type": "date",
-      "readOnly": true,
-      "icon": "Calendar"
+      "name": "contacts",
+      "label": "Initial Contacts",
+      "type": "repeater",
+      "createOnly": true,
+      "span": 12,
+      "repeater": {
+        "addLabel": "+ Add Contact",
+        "itemTitle": "Contact",
+        "maxItems": 5,
+        "fields": [
+          { "name": "firstName", "label": "First Name", "type": "string", "required": true },
+          { "name": "lastName", "label": "Last Name", "type": "string", "required": true },
+          { "name": "email", "label": "Email", "type": "email", "required": true },
+          { "name": "phone", "label": "Phone", "type": "phone" },
+          { "name": "roleTitle", "label": "Role Title", "type": "string" },
+          { "name": "isBillingContact", "label": "Billing Contact", "type": "boolean", "defaultValue": true },
+          { "name": "isPrimary", "label": "Primary Contact", "type": "boolean", "defaultValue": true }
+        ]
+      }
     },
-    {
-      "name": "activeUsersCount",
-      "label": "Active Users",
-      "type": "integer",
-      "readOnly": true,
-      "icon": "Users"
-    }
+    { "name": "createdAt", "label": "Created At", "type": "date", "readOnly": true, "icon": "Calendar" },
+    { "name": "activeUsersCount", "label": "Active Users", "type": "integer", "readOnly": true, "icon": "Users" }
   ],
   "views": {
     "list": {
       "columns": [
-        { "field": "accountCode", "label": "Client Code", "width": "150px", "sortable": true, "format": "code" },
-        { "field": "companyName", "label": "Company Name", "sortable": true, "format": "text" },
-        { "field": "slaTier", "label": "SLA Tier", "width": "130px", "sortable": true, "format": "badge" },
-        { "field": "currency", "label": "Currency", "width": "110px", "align": "center", "sortable": true, "format": "currency" },
-        { "field": "status", "label": "Status", "width": "120px", "align": "center", "sortable": true, "format": "badge" },
-        { "field": "createdAt", "label": "Created", "width": "130px", "align": "right", "sortable": true, "format": "date" }
+        { "field": "accountCode", "label": "Client Code", "width": "150px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "companyName", "label": "Company Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "slaTier", "label": "SLA Tier", "width": "130px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "currency", "label": "Currency", "width": "110px", "align": "center", "sortable": true, "format": "currency", "priority": "medium" },
+        { "field": "status", "label": "Status", "width": "120px", "align": "center", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "createdAt", "label": "Created", "width": "145px", "align": "right", "sortable": true, "format": "date", "priority": "low" }
       ],
-      "defaultSort": {
-        "field": "createdAt",
-        "direction": "desc"
-      },
+      "defaultSort": { "field": "createdAt", "direction": "desc" },
       "searchFields": ["companyName", "accountCode"],
       "emptyState": {
         "icon": "Building",
         "title": "No Client Tenants Found",
-        "description": "No client records match the query criteria. Create a new client to get started.",
+        "description": "No client records match the query criteria.",
         "actionLabel": "+ New Client"
       }
     },
@@ -150,36 +161,30 @@
           "description": "Primary organization details, account partition identifier, and billing settings.",
           "icon": "Building",
           "columns": 2,
-          "fields": ["companyName", "accountCode", "slaTier", "currency", "status"]
+          "fields": ["companyName", "accountCode", "slaTier", "currency", "status", "businessClassification", "taxRegistrationNumber"]
+        },
+        {
+          "id": "billing",
+          "title": "Corporate Billing Address",
+          "icon": "MapPin",
+          "columns": 2,
+          "fields": ["billingCountryCode", "billingStateOrProvince", "billingAddressLine1", "billingAddressLine2", "billingCity", "billingPostalCode"]
+        },
+        {
+          "id": "initialContacts",
+          "title": "Initial Tenant Contacts",
+          "icon": "Users",
+          "columns": 1,
+          "fields": ["contacts"]
         }
       ]
     }
   },
   "actions": [
-    {
-      "id": "create",
-      "label": "New Client",
-      "icon": "Plus",
-      "variant": "primary",
-      "target": "header",
-      "permission": "clients:create"
-    },
-    {
-      "id": "edit",
-      "label": "Edit Details",
-      "icon": "Edit2",
-      "variant": "secondary",
-      "target": "row",
-      "permission": "clients:edit"
-    },
-    {
-      "id": "deactivate",
-      "label": "Deactivate",
-      "icon": "Trash2",
-      "variant": "danger",
-      "target": "row",
-      "permission": "clients:delete",
-      "confirmPrompt": "Are you sure you want to deactivate this client tenant? Operational intake will be paused."
-    }
+    { "id": "create", "label": "New Client", "icon": "Plus", "variant": "primary", "target": "header", "permission": "clients:create", "superAdminOnly": true },
+    { "id": "edit", "label": "Edit Details", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "clients:edit" },
+    { "id": "suspend", "label": "Suspend", "icon": "AlertTriangle", "variant": "outline", "target": "row", "permission": "clients:edit", "superAdminOnly": true, "endpoint": "/api/v1/clients/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "targetStatus": "Suspended" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" }, "confirmPrompt": "Suspend this client account?" },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "clients:edit", "superAdminOnly": true, "endpoint": "/api/v1/clients/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "targetStatus": "Active" }, "workflowCondition": { "field": "status", "operator": "in", "values": ["Onboarding", "Suspended"] } },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "clients:delete", "superAdminOnly": true, "confirmPrompt": "Are you sure you want to deactivate this client tenant? Active stock or open orders will block deactivation." }
   ]
 }

@@ -1,10 +1,10 @@
-import { EntitySchema } from '../types/schema';
-import { apiClient } from './apiClient';
+import { EntitySchema, SchemaRegistryEntry } from '../types/schema';
+import { ApiError, AuthExpiredError, executeSingleFlightRefresh, requestManager, tokenManager } from './apiClient';
 
 /**
  * Isolated test fixture schema for Client entity.
  * Intended ONLY for isolated component unit testing and mock fixtures.
- * In production runtime, schema resolution must always resolve authoritatively from the backend.
+ * In production runtime, schema resolution always resolves authoritatively from the backend.
  */
 export const TEST_CLIENT_SCHEMA_FIXTURE: EntitySchema = {
   name: 'Client',
@@ -40,6 +40,7 @@ export const TEST_CLIENT_SCHEMA_FIXTURE: EntitySchema = {
       label: 'Client Code',
       type: 'code',
       required: true,
+      immutableOnEdit: true,
       placeholder: 'e.g. APEX_LOGISTICS',
       icon: 'Barcode',
       helperText: 'Uppercase alphanumeric partition code (min 3 chars).',
@@ -197,51 +198,303 @@ export const DEFAULT_CLIENT_SCHEMA = TEST_CLIENT_SCHEMA_FIXTURE;
 
 export interface AuthSchemaScope {
   userId?: string | null;
+  userType?: string | number | null;
+  tenantId?: string | null;
+  facilityId?: string | null;
+  countryCode?: string | null;
   roles?: string[];
   permissions?: string[];
 }
 
-const schemaCache = new Map<string, EntitySchema>();
+export interface GetSchemaOptions {
+  revalidate?: boolean;
+}
+
+interface CachedSchemaEntry {
+  schema: EntitySchema;
+  etag: string | null;
+}
+
+interface CachedRegistryEntry {
+  entries: SchemaRegistryEntry[];
+  etag: string | null;
+}
+
+// Strictly in-memory cache — NEVER stored in localStorage or sessionStorage
+const schemaCache = new Map<string, CachedSchemaEntry>();
+const registryCache = new Map<string, CachedRegistryEntry>();
+const inFlightSchemaRequests = new Map<string, Promise<EntitySchema>>();
+const inFlightRegistryRequests = new Map<string, Promise<SchemaRegistryEntry[]>>();
+let cacheGeneration = 0;
+
+// Automatically wipe schema cache on passive 401 session expiry
+tokenManager.subscribeAuth((isAuthenticated) => {
+  if (!isAuthenticated) {
+    cacheGeneration += 1;
+    schemaCache.clear();
+    registryCache.clear();
+    inFlightSchemaRequests.clear();
+    inFlightRegistryRequests.clear();
+  }
+});
+
+export function buildSchemaScopeKey(authScope?: AuthSchemaScope): string {
+  if (!authScope?.userId) {
+    return 'anonymous';
+  }
+  const userTypePart = authScope.userType != null ? String(authScope.userType) : 'unknown';
+  const tenantPart = authScope.tenantId || 'none';
+  const facilityPart = authScope.facilityId ?? tokenManager.getActiveFacilityId() ?? 'none';
+  const countryPart = (authScope.countryCode || 'none').toUpperCase();
+  const rolesKey = (authScope.roles || []).slice().sort().join(',');
+  const permsKey = (authScope.permissions || []).slice().sort().join(',');
+  return `${authScope.userId}:${userTypePart}:${tenantPart}:${facilityPart}:${countryPart}:${rolesKey}:${permsKey}`;
+}
+
+async function fetchWithConditionalETag<T>(
+  url: string,
+  previousEtag: string | null,
+  signal?: AbortSignal
+): Promise<{ status: number; data: T | null; etag: string | null }> {
+  const internalCtrl = new AbortController();
+  const unregister = requestManager.register('facility', internalCtrl);
+
+  let onExternalAbort: (() => void) | null = null;
+  if (signal) {
+    if (signal.aborted) {
+      unregister();
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    onExternalAbort = () => internalCtrl.abort();
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const startFacilityId = tokenManager.getActiveFacilityId();
+  const startSessionGen = tokenManager.getSessionGeneration();
+
+  const buildHeaders = (token: string | null): Record<string, string> => {
+    const h: Record<string, string> = { Accept: 'application/json' };
+    if (token) h['Authorization'] = `Bearer ${token}`;
+    if (startFacilityId) h['X-Facility-Id'] = startFacilityId;
+    if (previousEtag) h['If-None-Match'] = previousEtag;
+    return h;
+  };
+
+  try {
+    const initialToken = tokenManager.getAccessToken();
+    let response = await fetch(url, {
+      method: 'GET',
+      headers: buildHeaders(initialToken),
+      signal: internalCtrl.signal,
+    });
+
+    if (response.status === 401) {
+      if (tokenManager.getSessionGeneration() !== startSessionGen) {
+        throw new AuthExpiredError();
+      }
+      const newToken = await executeSingleFlightRefresh(initialToken);
+      response = await fetch(url, {
+        method: 'GET',
+        headers: buildHeaders(newToken),
+        signal: internalCtrl.signal,
+      });
+      if (response.status === 401) {
+        tokenManager.clearSession();
+        throw new AuthExpiredError();
+      }
+    }
+
+    if ((tokenManager.getActiveFacilityId() || null) !== (startFacilityId || null)) {
+      throw new DOMException('Facility context changed during schema request', 'AbortError');
+    }
+
+    const etag = response.headers?.get ? response.headers.get('ETag') : null;
+
+    if (response.status === 304) {
+      return { status: 304, data: null, etag: etag || previousEtag };
+    }
+
+    if (!response.ok) {
+      let errBody: any = null;
+      try {
+        errBody = await response.json();
+      } catch {
+        errBody = null;
+      }
+      throw new ApiError(
+        response.status,
+        errBody?.detail || errBody?.message || errBody?.title || `HTTP ${response.status}: Schema request failed`,
+        errBody
+      );
+    }
+
+    const payload = (await response.json()) as T;
+    return { status: 200, data: payload, etag };
+  } finally {
+    if (signal && onExternalAbort) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+    unregister();
+  }
+}
 
 export const schemaService = {
   /**
    * Retrieve authoritative, permission-resolved schema for an entity from backend.
-   * Fails closed on HTTP 401, 403, 404, network failure, or malformed schema response.
-   * Production requests strictly require server resolution without unrestricted local fallback.
+   * Supports scope-aware caching, in-flight deduplication, ETag/If-None-Match 304 handling,
+   * and fail-closed eviction on authorization errors.
    */
   getSchema: async (
     entityName: string,
     authScope?: AuthSchemaScope,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: GetSchemaOptions
   ): Promise<EntitySchema> => {
-    const rolesKey = (authScope?.roles || []).slice().sort().join(',');
-    const permsKey = (authScope?.permissions || []).slice().sort().join(',');
-    const scopeKey = authScope?.userId
-      ? `${authScope.userId}:${rolesKey}:${permsKey}`
-      : 'anonymous';
-    const cacheKey = `${scopeKey}::${entityName.toLowerCase()}`;
+    const scopeKey = buildSchemaScopeKey(authScope);
+    const normalizedEntity = entityName.trim().toLowerCase();
+    const cacheKey = `${scopeKey}::${normalizedEntity}`;
+    const existing = schemaCache.get(cacheKey);
 
-    if (schemaCache.has(cacheKey)) {
-      return schemaCache.get(cacheKey)!;
+    if (existing && !options?.revalidate) {
+      return existing.schema;
     }
 
-    const remote = await apiClient<EntitySchema>(`/api/v1/schemas/${entityName}`, {
-      method: 'GET',
-      signal,
-    });
-
-    if (!remote || !remote.name || !Array.isArray(remote.fields)) {
-      throw new Error(`Malformed schema payload received for entity '${entityName}'.`);
+    const dedupeKey = `${cacheKey}::reval=${Boolean(options?.revalidate)}`;
+    if (!signal && inFlightSchemaRequests.has(dedupeKey)) {
+      return inFlightSchemaRequests.get(dedupeKey)!;
     }
 
-    schemaCache.set(cacheKey, remote);
-    return remote;
+    const requestGen = cacheGeneration;
+    const queryParams = new URLSearchParams();
+    const effectiveFacilityId = authScope?.facilityId ?? tokenManager.getActiveFacilityId();
+    if (effectiveFacilityId) queryParams.set('facilityId', effectiveFacilityId);
+    if (authScope?.tenantId) queryParams.set('clientId', authScope.tenantId);
+    const qs = queryParams.toString();
+    const url = `/api/v1/schemas/${encodeURIComponent(entityName)}${qs ? `?${qs}` : ''}`;
+
+    const promise = (async () => {
+      try {
+        const res = await fetchWithConditionalETag<EntitySchema>(
+          url,
+          existing?.etag ?? null,
+          signal
+        );
+
+        if (res.status === 304 && existing) {
+          if (requestGen === cacheGeneration) {
+            schemaCache.set(cacheKey, { schema: existing.schema, etag: res.etag });
+          }
+          return existing.schema;
+        }
+
+        const remote = res.data;
+        if (!remote || !remote.name || !Array.isArray(remote.fields)) {
+          throw new Error(`Malformed schema payload received for entity '${entityName}'.`);
+        }
+
+        if (requestGen === cacheGeneration) {
+          schemaCache.set(cacheKey, { schema: remote, etag: res.etag });
+        }
+        return remote;
+      } catch (err: any) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          schemaCache.delete(cacheKey);
+        }
+        throw err;
+      } finally {
+        inFlightSchemaRequests.delete(dedupeKey);
+      }
+    })();
+
+    if (!signal) {
+      inFlightSchemaRequests.set(dedupeKey, promise);
+    }
+
+    return promise;
   },
 
   /**
-   * Clear schema cache (e.g. upon user role change, login, logout, or session expiry).
+   * Retrieve the caller's authorized administration schema registry (`GET /api/v1/schemas`).
+   */
+  getRegistry: async (
+    authScope?: AuthSchemaScope,
+    signal?: AbortSignal,
+    options?: GetSchemaOptions
+  ): Promise<SchemaRegistryEntry[]> => {
+    const scopeKey = buildSchemaScopeKey(authScope);
+    const cacheKey = `${scopeKey}::__registry__`;
+    const existing = registryCache.get(cacheKey);
+
+    if (existing && !options?.revalidate) {
+      return existing.entries;
+    }
+
+    const dedupeKey = `${cacheKey}::reval=${Boolean(options?.revalidate)}`;
+    if (!signal && inFlightRegistryRequests.has(dedupeKey)) {
+      return inFlightRegistryRequests.get(dedupeKey)!;
+    }
+
+    const requestGen = cacheGeneration;
+    const queryParams = new URLSearchParams();
+    const effectiveFacilityId = authScope?.facilityId ?? tokenManager.getActiveFacilityId();
+    if (effectiveFacilityId) queryParams.set('facilityId', effectiveFacilityId);
+    if (authScope?.tenantId) queryParams.set('clientId', authScope.tenantId);
+    const qs = queryParams.toString();
+    const url = `/api/v1/schemas${qs ? `?${qs}` : ''}`;
+
+    const promise = (async () => {
+      try {
+        const res = await fetchWithConditionalETag<SchemaRegistryEntry[]>(
+          url,
+          existing?.etag ?? null,
+          signal
+        );
+
+        if (res.status === 304 && existing) {
+          if (requestGen === cacheGeneration) {
+            registryCache.set(cacheKey, { entries: existing.entries, etag: res.etag });
+          }
+          return existing.entries;
+        }
+
+        if (!Array.isArray(res.data)) {
+          throw new Error('Malformed schema registry payload received from server.');
+        }
+
+        if (requestGen === cacheGeneration) {
+          registryCache.set(cacheKey, { entries: res.data, etag: res.etag });
+        }
+        return res.data;
+      } catch (err: any) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          registryCache.delete(cacheKey);
+        }
+        throw err;
+      } finally {
+        inFlightRegistryRequests.delete(dedupeKey);
+      }
+    })();
+
+    if (!signal) {
+      inFlightRegistryRequests.set(dedupeKey, promise);
+    }
+
+    return promise;
+  },
+
+  getCachedEtag: (entityName: string, authScope?: AuthSchemaScope): string | null => {
+    const key = `${buildSchemaScopeKey(authScope)}::${entityName.trim().toLowerCase()}`;
+    return schemaCache.get(key)?.etag ?? null;
+  },
+
+  /**
+   * Clear schema and registry caches upon login, logout, facility/tenant switch, or role change.
    */
   clearCache: () => {
+    cacheGeneration += 1;
     schemaCache.clear();
+    registryCache.clear();
+    inFlightSchemaRequests.clear();
+    inFlightRegistryRequests.clear();
   },
 };

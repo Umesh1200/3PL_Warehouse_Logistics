@@ -1,0 +1,100 @@
+{
+  "name": "WarehouseZone",
+  "version": "2.0.0",
+  "title": "Warehouse Zone",
+  "pluralTitle": "Warehouse Zones",
+  "description": "Thermal, functional, hazmat, and client-dedicated warehouse zones within a facility.",
+  "icon": "Layers",
+  "primaryKey": "id",
+  "module": "Warehouse Master",
+  "moduleOrder": 2,
+  "displayOrder": 20,
+  "route": "/app/admin/zones",
+  "listResponseMode": "paged",
+  "searchParamName": "search",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
+  "endpoints": {
+    "list": "/api/v1/warehouse-zones",
+    "get": "/api/v1/warehouse-zones/{id}",
+    "create": "/api/v1/warehouse-zones",
+    "update": "/api/v1/warehouse-zones/{id}"
+  },
+  "permissions": {
+    "view": "facilities:zones:view",
+    "alternateViewPermissions": ["facilities:view"],
+    "create": "facilities:zones:manage",
+    "alternateCreatePermissions": ["facilities:manage"],
+    "edit": "facilities:zones:manage",
+    "alternateEditPermissions": ["facilities:manage"]
+  },
+  "filters": [
+    { "name": "zoneType", "label": "Zone Type", "queryParam": "zoneType", "type": "select", "fieldRef": "zoneType", "options": [
+      { "value": "Receiving", "label": "Receiving" },
+      { "value": "BulkStorage", "label": "Bulk Storage" },
+      { "value": "PickForward", "label": "Pick Forward" },
+      { "value": "ColdStorage", "label": "Cold Storage" },
+      { "value": "Hazmat", "label": "Hazmat" },
+      { "value": "Quarantine", "label": "Quarantine" },
+      { "value": "Packing", "label": "Packing" },
+      { "value": "Staging", "label": "Staging" },
+      { "value": "ShippingDock", "label": "Shipping Dock" }
+    ]}
+  ],
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "zoneCode", "label": "Zone Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. ZN-COLD-01", "validation": { "min": 2, "max": 40, "pattern": "^[A-Z0-9_\\-]+$" } },
+    { "name": "name", "label": "Zone Name", "type": "string", "required": true, "validation": { "min": 2, "max": 120 } },
+    { "name": "zoneType", "label": "Zone Type", "type": "select", "required": true, "defaultValue": "BulkStorage", "options": [
+      { "value": "Receiving", "label": "Receiving", "variant": "info" },
+      { "value": "BulkStorage", "label": "Bulk Storage", "variant": "primary" },
+      { "value": "PickForward", "label": "Pick Forward", "variant": "success" },
+      { "value": "ColdStorage", "label": "Cold Storage", "variant": "info" },
+      { "value": "Hazmat", "label": "Hazmat", "variant": "danger" },
+      { "value": "Quarantine", "label": "Quarantine", "variant": "warning" },
+      { "value": "Packing", "label": "Packing", "variant": "secondary" },
+      { "value": "Staging", "label": "Staging", "variant": "secondary" },
+      { "value": "ShippingDock", "label": "Shipping Dock", "variant": "info" },
+      { "value": "CrossDock", "label": "Cross-Dock", "variant": "warning" },
+      { "value": "Returns", "label": "Returns", "variant": "secondary" }
+    ]},
+    { "name": "tempMinC", "label": "Min Temperature", "type": "decimal", "scale": 1, "step": 0.5, "unitSuffix": "°C", "validation": { "min": -60, "max": 60 } },
+    { "name": "tempMaxC", "label": "Max Temperature", "type": "decimal", "scale": 1, "step": 0.5, "unitSuffix": "°C", "validation": { "min": -60, "max": 60 } },
+    { "name": "dedicatedClientId", "label": "Dedicated Client", "type": "lookup", "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "isHazmatApproved", "label": "Hazmat Approved Zone", "type": "boolean", "defaultValue": false },
+    { "name": "allowedHazardClassesCsv", "label": "Allowed Hazard Classes (CSV)", "type": "string", "placeholder": "e.g. Flammable,Corrosive,LithiumBattery", "helperText": "Required when Hazmat Approved is enabled.", "visibleWhen": { "field": "isHazmatApproved", "operator": "eq", "value": true }, "span": 12 },
+    { "name": "remarks", "label": "Remarks", "type": "text", "span": 12 },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "zoneCode", "label": "Zone Code", "width": "140px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "name", "label": "Zone Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "zoneType", "label": "Type", "width": "145px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "tempMinC", "label": "Min °C", "width": "95px", "align": "right", "sortable": false, "format": "text", "priority": "medium" },
+        { "field": "tempMaxC", "label": "Max °C", "width": "95px", "align": "right", "sortable": false, "format": "text", "priority": "medium" },
+        { "field": "isHazmatApproved", "label": "Hazmat", "width": "100px", "align": "center", "sortable": false, "format": "boolean", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "zoneCode", "direction": "asc" },
+      "searchFields": ["zoneCode", "name"],
+      "emptyState": { "icon": "Layers", "title": "No Warehouse Zones", "description": "Configure storage, pick-forward, staging, and thermal zones for this facility.", "actionLabel": "+ New Zone" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Zone Identity & Environmental Controls", "icon": "Layers", "columns": 2, "fields": ["facilityId", "zoneCode", "name", "zoneType", "tempMinC", "tempMaxC", "dedicatedClientId", "isHazmatApproved", "allowedHazardClassesCsv", "remarks"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Zone", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:zones:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "facilities:zones:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "danger", "target": "row", "permission": "facilities:zones:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/warehouse-zones/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Deactivate this zone? Active stock, open tasks, or active policies referencing this zone will block deactivation." },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "facilities:zones:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/warehouse-zones/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "name": "Customer",
+  "version": "2.0.0",
+  "title": "Consignee Customer",
+  "pluralTitle": "Customers & Consignees",
+  "description": "Outbound consignee master records, normalized delivery jurisdictions, and multi-site address books.",
+  "icon": "Users",
+  "primaryKey": "id",
+  "module": "Client & Partner Master",
+  "moduleOrder": 3,
+  "displayOrder": 50,
+  "route": "/app/admin/customers",
+  "listResponseMode": "paged",
+  "searchParamName": "searchTerm",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresClient": true },
+  "endpoints": {
+    "list": "/api/v1/customers",
+    "get": "/api/v1/customers/{id}",
+    "create": "/api/v1/customers",
+    "update": "/api/v1/customers/{id}"
+  },
+  "permissions": {
+    "view": "customers:view",
+    "alternateViewPermissions": ["outbound:orders:view", "clients:view"],
+    "create": "customers:create",
+    "alternateCreatePermissions": ["outbound:orders:manage", "clients:edit"],
+    "edit": "customers:edit",
+    "alternateEditPermissions": ["outbound:orders:manage", "clients:edit"]
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "clientId", "label": "Client", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "customerCode", "label": "Customer Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. CUST-NP-001", "validation": { "min": 2, "max": 50, "pattern": "^[A-Za-z0-9_\\-]+$" } },
+    { "name": "customerName", "label": "Customer / Consignee Name", "type": "string", "required": true, "validation": { "min": 2, "max": 200 } },
+    { "name": "customerType", "label": "Customer Segment", "type": "select", "required": true, "defaultValue": "RetailCustomer", "options": [
+      { "value": "RetailCustomer", "label": "Retail Customer", "variant": "info" },
+      { "value": "WholesaleDistributor", "label": "Wholesale Distributor", "variant": "primary" },
+      { "value": "MarketplaceAggregator", "label": "Marketplace Aggregator", "variant": "warning" },
+      { "value": "InternalTransferHub", "label": "Internal Transfer Hub", "variant": "secondary" },
+      { "value": "CorporateB2B", "label": "Corporate B2B", "variant": "success" }
+    ]},
+    { "name": "taxRegistrationNumber", "label": "Tax ID / PAN / VAT", "type": "string" },
+    { "name": "contactName", "label": "Primary Contact Name", "type": "string" },
+    { "name": "email", "label": "Email", "type": "email" },
+    { "name": "phone", "label": "Phone", "type": "phone" },
+    { "name": "defaultCountryCode", "label": "Delivery Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "defaultStateOrProvince", "label": "Delivery State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{defaultCountryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "defaultCountryCode", "responseMode": "array" } },
+    { "name": "defaultAddressLine1", "label": "Delivery Address Line 1", "type": "string", "span": 12 },
+    { "name": "defaultCity", "label": "Delivery City", "type": "string" },
+    { "name": "defaultPostalCode", "label": "Delivery Postal Code", "type": "string" },
+    {
+      "name": "addresses",
+      "label": "Initial Delivery/Billing Addresses",
+      "type": "repeater",
+      "createOnly": true,
+      "span": 12,
+      "repeater": {
+        "addLabel": "+ Add Address",
+        "itemTitle": "Address",
+        "maxItems": 5,
+        "fields": [
+          { "name": "addressType", "label": "Type", "type": "select", "defaultValue": "Delivery", "options": [{ "value": "Delivery", "label": "Delivery" }, { "value": "Billing", "label": "Billing" }, { "value": "Both", "label": "Both" }] },
+          { "name": "label", "label": "Site Label", "type": "string" },
+          { "name": "addressLine1", "label": "Address Line 1", "type": "string", "required": true },
+          { "name": "city", "label": "City", "type": "string", "required": true },
+          { "name": "countryCode", "label": "Country ISO-2", "type": "code", "defaultValue": "US" },
+          { "name": "postalCode", "label": "Postal Code", "type": "string" },
+          { "name": "isDefault", "label": "Default", "type": "boolean", "defaultValue": true }
+        ]
+      }
+    },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "customerCode", "label": "Code", "width": "145px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "customerName", "label": "Customer Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "customerType", "label": "Segment", "width": "165px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "defaultCountryCode", "label": "Country", "width": "95px", "align": "center", "sortable": false, "format": "code", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "customerCode", "direction": "asc" },
+      "searchFields": ["customerCode", "customerName", "email"],
+      "emptyState": { "icon": "Users", "title": "No Customers Found", "description": "Select a client and register consignee customer records.", "actionLabel": "+ New Customer" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Customer Identity & Contact", "icon": "Users", "columns": 2, "fields": ["clientId", "customerCode", "customerName", "customerType", "taxRegistrationNumber", "contactName", "email", "phone"] },
+        { "id": "address", "title": "Default Delivery Jurisdiction", "icon": "MapPin", "columns": 2, "fields": ["defaultCountryCode", "defaultStateOrProvince", "defaultAddressLine1", "defaultCity", "defaultPostalCode", "addresses"] },
+        { "id": "addressBook", "title": "Managed Multi-Site Address Book", "icon": "MapPin", "columns": 1, "fields": [], "editOnlyCustomWidget": "CustomerAddressesEditor" }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Customer", "icon": "Plus", "variant": "primary", "target": "header", "permission": "customers:create", "alternatePermissions": ["outbound:orders:manage", "clients:edit"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "customers:edit", "alternatePermissions": ["outbound:orders:manage", "clients:edit"] },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "danger", "target": "row", "permission": "customers:edit", "alternatePermissions": ["customers:delete", "outbound:orders:manage", "clients:edit"], "endpoint": "/api/v1/customers/{id}/status?clientId={clientId}", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Deactivate this customer?" },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "customers:edit", "alternatePermissions": ["outbound:orders:manage", "clients:edit"], "endpoint": "/api/v1/customers/{id}/status?clientId={clientId}", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } }
+  ]
+}

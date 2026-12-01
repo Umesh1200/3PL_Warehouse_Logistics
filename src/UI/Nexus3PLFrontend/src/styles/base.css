@@ -91,6 +91,21 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background-color: var(--brand-primary-light);
 }
 
+.btn-danger {
+  background-color: #dc2626;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+}
+
+.btn-danger:hover {
+  background-color: #b91c1c;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* Badges */
 .badge {
   display: inline-flex;

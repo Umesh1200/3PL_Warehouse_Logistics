@@ -1,0 +1,76 @@
+{
+  "name": "ProductAffinityPolicy",
+  "version": "2.0.0",
+  "title": "Product Affinity Policy",
+  "pluralTitle": "Product Affinity Policies",
+  "description": "Co-occurrence association mining windows, support/confidence/lift floors, and cluster caps for slotting.",
+  "icon": "Sparkles",
+  "primaryKey": "id",
+  "module": "Operations Policies",
+  "moduleOrder": 5,
+  "displayOrder": 50,
+  "route": "/app/admin/policies/affinity",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "version",
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
+  "endpoints": {
+    "list": "/api/v1/analytics/affinity-policies?facilityId={facilityId}&includeInactive=true",
+    "get": "/api/v1/analytics/affinity-policies/{id}",
+    "create": "/api/v1/analytics/affinity-policies",
+    "update": "/api/v1/analytics/affinity-policies/{id}",
+    "delete": "/api/v1/analytics/affinity-policies/{id}"
+  },
+  "permissions": {
+    "view": "analytics:slotting:view",
+    "create": "analytics:slotting:manage",
+    "edit": "analytics:slotting:manage",
+    "delete": "analytics:slotting:manage"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "clientId", "label": "Client (Empty = Facility Default — Staff only)", "type": "lookup", "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "name", "label": "Policy Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
+    { "name": "analysisWindowDays", "label": "Analysis Window", "type": "integer", "required": true, "defaultValue": 90, "unitSuffix": "days", "validation": { "min": 7, "max": 730 } },
+    { "name": "minOrderCount", "label": "Min Order Sample", "type": "integer", "required": true, "defaultValue": 30, "validation": { "min": 1, "max": 100000 } },
+    { "name": "minCoOccurrenceCount", "label": "Min Co-Occurrences", "type": "integer", "required": true, "defaultValue": 3, "validation": { "min": 1, "max": 10000 } },
+    { "name": "minSupport", "label": "Min Support", "type": "decimal", "required": true, "defaultValue": 0.01, "scale": 4, "step": 0.005, "validation": { "min": 0.0001, "max": 1 } },
+    { "name": "minConfidence", "label": "Min Confidence", "type": "decimal", "required": true, "defaultValue": 0.1, "scale": 4, "step": 0.01, "validation": { "min": 0.001, "max": 1 } },
+    { "name": "minLift", "label": "Min Lift", "type": "decimal", "required": true, "defaultValue": 1.1, "scale": 2, "step": 0.05, "validation": { "min": 1, "max": 100 } },
+    { "name": "minClusterLift", "label": "Min Cluster Lift", "type": "decimal", "required": true, "defaultValue": 1.25, "scale": 2, "step": 0.05, "validation": { "min": 1, "max": 100 } },
+    { "name": "maxClusterSize", "label": "Max Cluster Size", "type": "integer", "required": true, "defaultValue": 8, "validation": { "min": 2, "max": 50 } },
+    { "name": "weightProductAffinity", "label": "Slotting Affinity Weight", "type": "decimal", "required": true, "defaultValue": 0.15, "scale": 2, "step": 0.05, "validation": { "min": 0, "max": 1 } },
+    { "name": "includeUnassignedFacilityOrders", "label": "Include Unassigned Facility Orders", "type": "boolean", "defaultValue": false },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
+    { "name": "version", "label": "Version", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "name", "label": "Policy Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "analysisWindowDays", "label": "Window (d)", "width": "115px", "align": "right", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "minLift", "label": "Min Lift", "width": "105px", "align": "right", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "maxClusterSize", "label": "Max Cluster", "width": "120px", "align": "right", "sortable": true, "format": "text", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "name", "direction": "asc" },
+      "searchFields": ["name"],
+      "emptyState": { "icon": "Sparkles", "title": "No Product Affinity Policies", "description": "Configure co-occurrence association mining thresholds for slotting.", "actionLabel": "+ New Affinity Policy" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Scope & Association Mining Thresholds", "icon": "Sparkles", "columns": 3, "fields": ["facilityId", "clientId", "name", "analysisWindowDays", "minOrderCount", "minCoOccurrenceCount", "minSupport", "minConfidence", "minLift", "minClusterLift", "maxClusterSize", "weightProductAffinity", "includeUnassignedFacilityOrders"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Affinity Policy", "icon": "Plus", "variant": "primary", "target": "header", "permission": "analytics:slotting:manage" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "analytics:slotting:manage" },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "analytics:slotting:manage", "endpoint": "/api/v1/analytics/affinity-policies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true } },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "analytics:slotting:manage", "endpoint": "/api/v1/analytics/affinity-policies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } },
+    { "id": "delete", "label": "Retire", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "analytics:slotting:manage", "endpoint": "/api/v1/analytics/affinity-policies/{id}", "httpMethod": "DELETE", "confirmPrompt": "Retire this product affinity policy?" }
+  ]
+}

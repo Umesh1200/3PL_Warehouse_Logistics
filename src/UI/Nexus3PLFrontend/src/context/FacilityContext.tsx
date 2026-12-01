@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { FacilityDto } from '../types/auth';
 import { facilityApi } from '../services/facilityApi';
 import { tokenManager, requestManager } from '../services/apiClient';
+import { schemaService } from '../services/schemaService';
 import { useAuth } from './AuthContext';
 
 interface FacilityContextType {
@@ -64,6 +65,7 @@ export const FacilityProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const setActiveFacility = (facility: FacilityDto) => {
     requestManager.abortScope('facility');
     requestManager.abortScope('route');
+    schemaService.clearCache();
     setActiveFacilityState(facility);
     tokenManager.setActiveFacilityId(facility.id);
   };
@@ -89,4 +91,8 @@ export const useFacility = (): FacilityContextType => {
     throw new Error('useFacility must be used within a FacilityProvider');
   }
   return context;
+};
+
+export const useOptionalFacility = (): FacilityContextType | null => {
+  return useContext(FacilityContext) ?? null;
 };

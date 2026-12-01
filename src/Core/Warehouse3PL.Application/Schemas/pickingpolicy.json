@@ -1,0 +1,92 @@
+{
+  "name": "PickingPolicy",
+  "version": "2.0.0",
+  "title": "Picking Policy",
+  "pluralTitle": "Picking Policies",
+  "description": "RF directed picking route modes, mandatory barcode scan verification, and short-pick auto-lock thresholds.",
+  "icon": "PackageCheck",
+  "primaryKey": "id",
+  "module": "Operations Policies",
+  "moduleOrder": 5,
+  "displayOrder": 30,
+  "route": "/app/admin/policies/picking",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
+  "effectiveEndpoint": { "endpoint": "/api/v1/outbound/picking-policies/effective", "requiresClient": true, "requiresItem": false },
+  "endpoints": {
+    "list": "/api/v1/outbound/picking-policies?facilityId={facilityId}&includeInactive=true",
+    "get": "/api/v1/outbound/picking-policies/{id}",
+    "create": "/api/v1/outbound/picking-policies",
+    "update": "/api/v1/outbound/picking-policies/{id}",
+    "delete": "/api/v1/outbound/picking-policies/{id}"
+  },
+  "permissions": {
+    "view": "outbound:tasks:view",
+    "create": "outbound:tasks:manage",
+    "edit": "outbound:tasks:manage",
+    "delete": "outbound:tasks:manage"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "policyScope", "label": "Scope", "type": "badge", "readOnly": true, "options": [
+      { "value": "FacilityDefault", "label": "Facility Default", "variant": "info" },
+      { "value": "ClientOverride", "label": "Client Override", "variant": "primary" }
+    ]},
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "clientId", "label": "Client (Empty = Facility Default — Staff only)", "type": "lookup", "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "itemCategoryId", "label": "Item Category (Optional)", "type": "lookup", "lookup": { "endpoint": "/api/v1/item-categories?includeInactive=false", "valueField": "id", "labelField": "categoryName", "secondaryLabelField": "categoryCode", "responseMode": "array" } },
+    { "name": "name", "label": "Policy Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
+    { "name": "pickingMethod", "label": "Picking Method (Supported)", "type": "select", "required": true, "defaultValue": "Discrete", "readOnly": true, "helperText": "Discrete picking is the supported execution method in the current baseline.", "options": [
+      { "value": "Discrete", "label": "Discrete Picking", "variant": "primary" }
+    ]},
+    { "name": "routeMode", "label": "Pick Path Route Mode", "type": "select", "required": true, "defaultValue": "Serpentine", "options": [
+      { "value": "Serpentine", "label": "Serpentine Travel Path", "variant": "primary" },
+      { "value": "ZoneSequential", "label": "Zone Sequential", "variant": "info" }
+    ]},
+    { "name": "requireItemScanVerification", "label": "Item Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
+    { "name": "requireLocationScanVerification", "label": "Location Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
+    { "name": "requireLotScanVerification", "label": "Lot Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
+    { "name": "enforceFefoForExpiringLots", "label": "Enforce FEFO for Expiring Lots", "type": "boolean", "defaultValue": true },
+    { "name": "allowShortPick", "label": "Allow Operator Short-Pick", "type": "boolean", "defaultValue": true },
+    { "name": "shortPickAutoLockThreshold", "label": "Short-Pick Location Auto-Lock Threshold", "type": "decimal", "required": true, "defaultValue": 10, "scale": 2, "step": 1, "unitSuffix": "units", "validation": { "min": 0 } },
+    { "name": "allowSupervisorOverride", "label": "Allow Supervisor Override", "type": "boolean", "defaultValue": true },
+    { "name": "requireSupervisorOverrideReason", "label": "Require Override Reason", "type": "boolean", "defaultValue": true },
+    { "name": "priority", "label": "Priority", "type": "integer", "required": true, "defaultValue": 100, "validation": { "min": 1, "max": 10000 } },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "version", "label": "Version", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "name", "label": "Policy Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "policyScope", "label": "Scope", "width": "150px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "routeMode", "label": "Route Mode", "width": "155px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "shortPickAutoLockThreshold", "label": "Lock Threshold", "width": "135px", "align": "right", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "priority", "direction": "asc" },
+      "searchFields": ["name", "routeMode", "policyScope"],
+      "emptyState": { "icon": "PackageCheck", "title": "No Picking Policies", "description": "Configure FacilityDefault or ClientOverride picking policies.", "actionLabel": "+ New Picking Policy" }
+    },
+    "form": {
+      "sections": [
+        { "id": "scope", "title": "Scope & Effective Window", "icon": "PackageCheck", "columns": 2, "fields": ["facilityId", "clientId", "itemCategoryId", "name", "priority", "effectiveFromUtc", "effectiveToUtc"] },
+        { "id": "execution", "title": "Routing, Safety-Floor Scan Controls & Short-Pick Rules", "icon": "Barcode", "columns": 2, "fields": ["pickingMethod", "routeMode", "shortPickAutoLockThreshold", "enforceFefoForExpiringLots", "allowShortPick", "allowSupervisorOverride", "requireSupervisorOverrideReason", "requireItemScanVerification", "requireLocationScanVerification", "requireLotScanVerification"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Picking Policy", "icon": "Plus", "variant": "primary", "target": "header", "permission": "outbound:tasks:manage" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "outbound:tasks:manage" },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "outbound:tasks:manage", "endpoint": "/api/v1/outbound/picking-policies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true } },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "outbound:tasks:manage", "endpoint": "/api/v1/outbound/picking-policies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } },
+    { "id": "delete", "label": "Retire", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "outbound:tasks:manage", "endpoint": "/api/v1/outbound/picking-policies/{id}", "httpMethod": "DELETE", "confirmPrompt": "Retire this picking policy?" }
+  ]
+}

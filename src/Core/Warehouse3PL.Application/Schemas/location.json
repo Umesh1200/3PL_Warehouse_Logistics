@@ -1,0 +1,124 @@
+{
+  "name": "Location",
+  "version": "2.0.0",
+  "title": "Storage Location",
+  "pluralTitle": "Storage Locations",
+  "description": "Arbitrary-depth warehouse storage hierarchy, physical capacity limits, locks, and companion profiles.",
+  "icon": "MapPin",
+  "primaryKey": "id",
+  "module": "Warehouse Master",
+  "moduleOrder": 2,
+  "displayOrder": 30,
+  "route": "/app/admin/locations",
+  "listResponseMode": "paged",
+  "searchParamName": "search",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
+  "endpoints": {
+    "list": "/api/v1/locations",
+    "get": "/api/v1/locations/{id}",
+    "create": "/api/v1/locations",
+    "update": "/api/v1/locations/{id}"
+  },
+  "permissions": {
+    "view": "facilities:locations:view",
+    "alternateViewPermissions": ["facilities:view"],
+    "create": "facilities:locations:manage",
+    "alternateCreatePermissions": ["facilities:manage"],
+    "edit": "facilities:locations:manage",
+    "alternateEditPermissions": ["facilities:manage"]
+  },
+  "filters": [
+    { "name": "locationType", "label": "Location Type", "queryParam": "locationType", "type": "select", "fieldRef": "locationType", "options": [
+      { "value": "Aisle", "label": "Aisle" },
+      { "value": "Rack", "label": "Rack" },
+      { "value": "Shelf", "label": "Shelf" },
+      { "value": "Bin", "label": "Bin" },
+      { "value": "FloorSpot", "label": "Floor Spot" },
+      { "value": "StagingLane", "label": "Staging Lane" },
+      { "value": "DockDoor", "label": "Dock Door" },
+      { "value": "Workstation", "label": "Workstation" },
+      { "value": "BulkArea", "label": "Bulk Area" }
+    ]},
+    { "name": "status", "label": "Status", "queryParam": "status", "type": "select", "fieldRef": "status", "options": [
+      { "value": "Active", "label": "Active" },
+      { "value": "Inactive", "label": "Inactive" },
+      { "value": "Decommissioned", "label": "Decommissioned" }
+    ]}
+  ],
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "zoneId", "label": "Warehouse Zone", "type": "lookup", "lookup": { "endpoint": "/api/v1/warehouse-zones?pageSize=100", "valueField": "id", "labelField": "name", "secondaryLabelField": "zoneCode", "dependsOnField": "facilityId", "dependsOnQueryParam": "facilityId", "responseMode": "paged" } },
+    { "name": "parentLocationId", "label": "Parent Location (Hierarchy)", "type": "treeselect", "immutableOnEdit": true, "helperText": "Select any valid ancestor node in the facility hierarchy.", "treeSelect": { "endpoint": "/api/v1/locations/tree", "valueField": "id", "labelField": "locationCode", "codeField": "locationCode", "childrenField": "children", "typeField": "locationType", "dependsOnField": "facilityId", "dependsOnQueryParam": "facilityId", "excludeSelfAndDescendants": true } },
+    { "name": "locationType", "label": "Location Type", "type": "select", "required": true, "immutableOnEdit": true, "defaultValue": "Bin", "options": [
+      { "value": "Aisle", "label": "Aisle", "variant": "secondary" },
+      { "value": "Rack", "label": "Rack", "variant": "secondary" },
+      { "value": "Shelf", "label": "Shelf", "variant": "info" },
+      { "value": "Bin", "label": "Bin", "variant": "primary" },
+      { "value": "FloorSpot", "label": "Floor Spot", "variant": "info" },
+      { "value": "StagingLane", "label": "Staging Lane", "variant": "warning" },
+      { "value": "DockDoor", "label": "Dock Door", "variant": "info" },
+      { "value": "Workstation", "label": "Workstation", "variant": "primary" },
+      { "value": "BulkArea", "label": "Bulk Area", "variant": "success" }
+    ]},
+    { "name": "locationCode", "label": "Location Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. A-01-02-01", "validation": { "min": 2, "max": 60 } },
+    { "name": "barcode", "label": "Scan Barcode", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. LOC-A010201", "validation": { "min": 2, "max": 80 } },
+    { "name": "locationName", "label": "Display Name", "type": "string" },
+    { "name": "aisleCode", "label": "Aisle Code", "type": "code" },
+    { "name": "rackCode", "label": "Rack Code", "type": "code" },
+    { "name": "shelfLevel", "label": "Shelf Level", "type": "integer", "validation": { "min": 0, "max": 50 } },
+    { "name": "binNumber", "label": "Bin Number", "type": "integer", "validation": { "min": 0, "max": 500 } },
+    { "name": "pickSequence", "label": "Pick Sequence", "type": "integer", "validation": { "min": 0 } },
+    { "name": "lengthCm", "label": "Length", "type": "decimal", "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0 } },
+    { "name": "widthCm", "label": "Width", "type": "decimal", "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0 } },
+    { "name": "heightCm", "label": "Height", "type": "decimal", "scale": 2, "step": 0.1, "unitSuffix": "cm", "validation": { "min": 0 } },
+    { "name": "maxVolumeCm3", "label": "Max Volume", "type": "decimal", "scale": 2, "step": 1, "unitSuffix": "cm³", "validation": { "min": 0 } },
+    { "name": "maxWeightKg", "label": "Max Weight", "type": "decimal", "scale": 2, "step": 0.5, "unitSuffix": "kg", "validation": { "min": 0 } },
+    { "name": "isStorable", "label": "Storable", "type": "boolean", "defaultValue": true },
+    { "name": "isPickable", "label": "Pickable", "type": "boolean", "defaultValue": true },
+    { "name": "isReceiving", "label": "Receiving Staging", "type": "boolean", "defaultValue": false },
+    { "name": "isLocked", "label": "Operationally Locked", "type": "boolean", "readOnly": true },
+    { "name": "hierarchyPath", "label": "Hierarchy Path", "type": "code", "readOnly": true },
+    { "name": "status", "label": "Status", "type": "badge", "readOnly": true, "options": [
+      { "value": "Active", "label": "Active", "variant": "success" },
+      { "value": "Inactive", "label": "Inactive", "variant": "warning" },
+      { "value": "Decommissioned", "label": "Decommissioned", "variant": "danger" }
+    ]},
+    { "name": "remarks", "label": "Remarks", "type": "text", "span": 12 },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "locationCode", "label": "Location Code", "width": "155px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "locationType", "label": "Type", "width": "125px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "hierarchyPath", "label": "Hierarchy Path", "sortable": false, "format": "code", "priority": "medium" },
+        { "field": "maxWeightKg", "label": "Max kg", "width": "105px", "align": "right", "sortable": false, "format": "text", "priority": "low" },
+        { "field": "isLocked", "label": "Locked", "width": "95px", "align": "center", "sortable": false, "format": "boolean", "priority": "medium" },
+        { "field": "status", "label": "Status", "width": "135px", "align": "center", "sortable": true, "format": "badge", "priority": "high" }
+      ],
+      "defaultSort": { "field": "locationCode", "direction": "asc" },
+      "searchFields": ["locationCode", "barcode", "locationName"],
+      "emptyState": { "icon": "MapPin", "title": "No Storage Locations", "description": "Create hierarchical aisles, racks, shelves, bins, or workstations for this facility.", "actionLabel": "+ New Location" }
+    },
+    "form": {
+      "sections": [
+        { "id": "hierarchy", "title": "Hierarchy Placement & Scan Identity", "icon": "MapPin", "columns": 2, "fields": ["facilityId", "zoneId", "parentLocationId", "locationType", "locationCode", "barcode", "locationName", "pickSequence", "aisleCode", "rackCode", "shelfLevel", "binNumber"] },
+        { "id": "capacity", "title": "Physical Dimensions & Capabilities", "icon": "Boxes", "columns": 3, "fields": ["lengthCm", "widthCm", "heightCm", "maxVolumeCm3", "maxWeightKg", "isStorable", "isPickable", "isReceiving", "remarks"] },
+        { "id": "profiles", "title": "Storage, Workstation & Advisory Equipment Profiles", "icon": "Sliders", "columns": 1, "fields": [], "editOnlyCustomWidget": "LocationProfilesEditor" }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Location", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "lock", "label": "Lock", "icon": "Lock", "variant": "outline", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/locations/{id}/lock", "httpMethod": "POST", "requiresReason": true, "reasonField": "reasonCode", "reasonLabel": "Administrative Lock Reason Code", "staticPayload": { "lockType": "Administrative" }, "workflowCondition": { "field": "isLocked", "operator": "eq", "value": false }, "confirmPrompt": "Apply an administrative operational lock to this location?" },
+    { "id": "unlock", "label": "Unlock", "icon": "KeyRound", "variant": "secondary", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/locations/{id}/unlock", "httpMethod": "POST", "workflowCondition": { "field": "isLocked", "operator": "eq", "value": true }, "confirmPrompt": "Release active administrative locks on this location?" },
+    { "id": "deactivate", "label": "Deactivate", "icon": "AlertTriangle", "variant": "outline", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/locations/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Inactive" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" }, "confirmPrompt": "Mark this location Inactive? Active stock or open tasks will block deactivation." },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/locations/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Active" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Inactive" } },
+    { "id": "retire", "label": "Decommission", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "facilities:locations:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/locations/{id}/status", "httpMethod": "PATCH", "requiresReason": true, "reasonField": "remarks", "reasonLabel": "Decommission Remarks", "staticPayload": { "status": "Decommissioned" }, "workflowCondition": { "field": "status", "operator": "neq", "value": "Decommissioned" }, "confirmPrompt": "Decommission this storage location?" }
+  ]
+}

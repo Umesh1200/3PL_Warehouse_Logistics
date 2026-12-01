@@ -1,9 +1,13 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useOptionalFacility } from '../../context/FacilityContext';
 import { useRouter, Link } from '../../context/RouterContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
+import { ADMIN_SCHEMA_ROUTES, AdminDomainModule } from '../../config/adminRoutes';
+import { schemaService } from '../../services/schemaService';
+import { SchemaRegistryEntry } from '../../types/schema';
 import logoMark from '../../assets/logo-mark.svg';
-import { AppIcon, AppIconName } from '../common/AppIcon';
+import { AppIcon, AppIconName, hasAppIcon } from '../common/AppIcon';
 
 interface NavItem {
   label: string;
@@ -27,7 +31,44 @@ export interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => {
   const { hasPermission, hasAnyPermission, isSuperAdmin, user } = useAuth();
+  const activeFacility = useOptionalFacility()?.activeFacility ?? null;
   const { path } = useRouter();
+  const [registryEntries, setRegistryEntries] = useState<SchemaRegistryEntry[] | null>(null);
+
+  useEffect(() => {
+    if (!user?.userId || normalizeUserTypeStrict(user.userType) === UserType.Driver) {
+      setRegistryEntries(null);
+      return;
+    }
+
+    let active = true;
+    const ctrl = new AbortController();
+    schemaService
+      .getRegistry(
+        {
+          userId: user.userId,
+          userType: user.userType,
+          tenantId: user.tenantId,
+          facilityId: activeFacility?.id ?? null,
+          countryCode: activeFacility?.countryCode ?? null,
+          roles: user.roles,
+          permissions: user.permissions,
+        },
+        ctrl.signal
+      )
+      .then((entries) => {
+        if (active) setRegistryEntries(entries);
+      })
+      .catch(() => {
+        // Fallback to permission-guarded route manifest when registry endpoint is not mocked in isolated tests
+        if (active) setRegistryEntries(null);
+      });
+
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [user?.userId, user?.userType, user?.tenantId, user?.roles, user?.permissions, activeFacility?.id, activeFacility?.countryCode]);
 
   // Escape key listener to close mobile sidebar drawer
   useEffect(() => {
@@ -42,6 +83,26 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const buildAdminDomainItems = (moduleName: AdminDomainModule): NavItem[] => {
+    if (registryEntries) {
+      return registryEntries
+        .filter((e) => e.module === moduleName && e.route)
+        .map((e) => ({
+          label: e.pluralTitle || e.title,
+          path: e.route,
+          icon: hasAppIcon(e.icon) ? e.icon : 'Boxes',
+        }));
+    }
+
+    return ADMIN_SCHEMA_ROUTES.filter((r) => r.module === moduleName).map((r) => ({
+      label: r.label,
+      path: r.path,
+      permissions: r.requiredPermissions,
+      allowedUserTypes: r.allowedUserTypes,
+      icon: r.icon,
+    }));
+  };
 
   const sections: NavSection[] = [
     {
@@ -128,43 +189,47 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
       ],
     },
     {
-      title: 'ADMINISTRATION & RBAC',
+      title: 'GLOBAL & PLATFORM',
       items: [
         {
           label: 'Users Directory',
           path: '/app/admin/users',
           permission: 'users:view',
+          allowedUserTypes: [UserType.Staff, UserType.Client],
           icon: 'Users',
         },
         {
           label: 'Roles & Permissions',
           path: '/app/admin/roles',
           permission: 'roles:view',
+          allowedUserTypes: [UserType.Staff],
           icon: 'ShieldCheck',
-        },
-        {
-          label: 'Client Tenants',
-          path: '/app/admin/clients',
-          permission: 'clients:view',
-          icon: 'Building',
-        },
-        {
-          label: 'Facilities Overview',
-          path: '/app/admin/facilities',
-          permission: 'facilities:view',
-          icon: 'Building2',
         },
         {
           label: 'Country Quarantine',
           path: '/app/admin/normalization-quarantine',
-          permissions: [
-            'global:normalization:view',
-            'facilities:manage',
-          ],
+          permissions: ['global:normalization:view', 'facilities:manage'],
           allowedUserTypes: [UserType.Staff],
           icon: 'AlertTriangle',
         },
+        ...buildAdminDomainItems('Global & Platform'),
       ],
+    },
+    {
+      title: 'WAREHOUSE MASTER',
+      items: buildAdminDomainItems('Warehouse Master'),
+    },
+    {
+      title: 'CLIENT & PARTNER MASTER',
+      items: buildAdminDomainItems('Client & Partner Master'),
+    },
+    {
+      title: 'ITEM & CATALOG MASTER',
+      items: buildAdminDomainItems('Item & Catalog Master'),
+    },
+    {
+      title: 'OPERATIONS POLICIES',
+      items: buildAdminDomainItems('Operations Policies'),
     },
   ];
 

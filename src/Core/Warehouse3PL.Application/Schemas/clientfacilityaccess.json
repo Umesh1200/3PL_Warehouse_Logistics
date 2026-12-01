@@ -1,0 +1,69 @@
+{
+  "name": "ClientFacilityAccess",
+  "version": "2.0.0",
+  "title": "Client Facility Access",
+  "pluralTitle": "Client Facility Access Grants",
+  "description": "Authorized client-to-warehouse operating bindings, primary hub designation, and access revocation.",
+  "icon": "KeyRound",
+  "primaryKey": "facilityId",
+  "module": "Client & Partner Master",
+  "moduleOrder": 3,
+  "displayOrder": 30,
+  "route": "/app/admin/client-facility-access",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresClient": true },
+  "endpoints": {
+    "list": "/api/v1/clients/{clientId}/facilities",
+    "create": "/api/v1/clients/{clientId}/facilities"
+  },
+  "permissions": {
+    "view": "clients:view",
+    "alternateViewPermissions": ["clients:manage-access"],
+    "create": "clients:manage-access"
+  },
+  "fields": [
+    { "name": "clientId", "label": "Client", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "facilityCode", "label": "Facility Code", "type": "code", "readOnly": true },
+    { "name": "facilityName", "label": "Facility Name", "type": "string", "readOnly": true },
+    { "name": "primaryOperatingFacility", "label": "Primary Operating Facility", "type": "boolean", "defaultValue": false },
+    { "name": "status", "label": "Access Status", "type": "badge", "readOnly": true, "options": [
+      { "value": "Active", "label": "Active", "variant": "success" },
+      { "value": "Pending", "label": "Pending", "variant": "warning" },
+      { "value": "Revoked", "label": "Revoked", "variant": "danger" }
+    ]},
+    { "name": "effectiveDate", "label": "Effective Date", "type": "datetime" },
+    { "name": "remarks", "label": "Remarks", "type": "text", "span": 12 },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "facilityCode", "label": "Facility Code", "width": "140px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "facilityName", "label": "Facility Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "primaryOperatingFacility", "label": "Primary Hub", "width": "125px", "align": "center", "sortable": true, "format": "boolean", "priority": "medium" },
+        { "field": "status", "label": "Status", "width": "120px", "align": "center", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "effectiveDate", "label": "Effective", "width": "155px", "sortable": true, "format": "date", "priority": "low" }
+      ],
+      "defaultSort": { "field": "facilityCode", "direction": "asc" },
+      "searchFields": ["facilityCode", "facilityName", "status"],
+      "emptyState": { "icon": "KeyRound", "title": "No Facility Access Grants", "description": "Select a client above to inspect or grant warehouse facility access.", "actionLabel": "+ Grant Facility Access" }
+    },
+    "form": {
+      "sections": [
+        { "id": "grant", "title": "Grant Client Facility Access", "icon": "KeyRound", "columns": 2, "fields": ["clientId", "facilityId", "primaryOperatingFacility", "effectiveDate", "remarks"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Grant Access", "icon": "Plus", "variant": "primary", "target": "header", "permission": "clients:manage-access", "allowedUserTypes": ["Staff"] },
+    { "id": "setPrimary", "label": "Set Primary", "icon": "Sparkles", "variant": "secondary", "target": "row", "permission": "clients:manage-access", "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/clients/{clientId}/facilities/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "status": "Active", "primaryOperatingFacility": true }, "workflowCondition": { "all": [{ "field": "status", "operator": "eq", "value": "Active" }, { "field": "primaryOperatingFacility", "operator": "eq", "value": false }] } },
+    { "id": "revoke", "label": "Revoke", "icon": "Lock", "variant": "danger", "target": "row", "permission": "clients:manage-access", "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/clients/{clientId}/facilities/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "requiresReason": true, "reasonField": "remarks", "reasonLabel": "Revocation Reason", "staticPayload": { "status": "Revoked" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" }, "confirmPrompt": "Revoke facility access for this client? Active inventory or open orders in this facility will block revocation." },
+    { "id": "activate", "label": "Reactivate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "clients:manage-access", "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/clients/{clientId}/facilities/{id}/status", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "status": "Active" }, "workflowCondition": { "field": "status", "operator": "neq", "value": "Active" } }
+  ]
+}

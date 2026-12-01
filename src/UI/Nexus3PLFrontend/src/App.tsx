@@ -12,6 +12,8 @@ import { RolesPage } from './pages/admin/RolesPage';
 import { ClientsPage } from './pages/admin/ClientsPage';
 import { FacilitiesPage } from './pages/admin/FacilitiesPage';
 import { NormalizationQuarantinePage } from './pages/admin/NormalizationQuarantinePage';
+import { MetadataAdminPage } from './pages/admin/MetadataAdminPage';
+import { ADMIN_SCHEMA_ROUTE_MAP } from './config/adminRoutes';
 import { ReceivingPage } from './pages/inbound/ReceivingPage';
 import { PutawayPage } from './pages/inbound/PutawayPage';
 import { StockOnHandPage } from './pages/inventory/StockOnHandPage';
@@ -58,7 +60,18 @@ const AppRoutes: React.FC = () => {
     } else if (path === '/app/admin/normalization-quarantine') {
       content = <NormalizationQuarantinePage />;
       pageTitle = 'Country Normalization & Quarantine Diagnostics';
-      breadcrumb = 'ADMINISTRATION & RBAC / COUNTRY QUARANTINE';
+      breadcrumb = 'GLOBAL & PLATFORM / COUNTRY QUARANTINE';
+    } else if (ADMIN_SCHEMA_ROUTE_MAP.has(path)) {
+      const routeEntry = ADMIN_SCHEMA_ROUTE_MAP.get(path)!;
+      content = (
+        <MetadataAdminPage
+          entityName={routeEntry.entityName}
+          requiredPermissions={routeEntry.requiredPermissions}
+          allowedUserTypes={routeEntry.allowedUserTypes}
+        />
+      );
+      pageTitle = routeEntry.pageTitle;
+      breadcrumb = routeEntry.breadcrumb;
     } else if (path === '/app/inbound' || path === '/app/inbound/receiving') {
       content = <ReceivingPage />;
       pageTitle = 'Inbound Goods Receiving';

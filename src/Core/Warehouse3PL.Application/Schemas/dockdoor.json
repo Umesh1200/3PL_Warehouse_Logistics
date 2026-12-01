@@ -1,0 +1,93 @@
+{
+  "name": "DockDoor",
+  "version": "2.0.0",
+  "title": "Dock Door",
+  "pluralTitle": "Dock Doors",
+  "description": "Inbound, outbound, and combination dock bays with reefer capability and physical location bindings.",
+  "icon": "Truck",
+  "primaryKey": "id",
+  "module": "Warehouse Master",
+  "moduleOrder": 2,
+  "displayOrder": 50,
+  "route": "/app/admin/dock-doors",
+  "listResponseMode": "paged",
+  "searchParamName": "searchTerm",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
+  "endpoints": {
+    "list": "/api/v1/dock-doors",
+    "get": "/api/v1/dock-doors/{id}",
+    "create": "/api/v1/dock-doors",
+    "update": "/api/v1/dock-doors/{id}"
+  },
+  "permissions": {
+    "view": "facilities:dock-doors:view",
+    "alternateViewPermissions": ["facilities:view"],
+    "create": "facilities:dock-doors:manage",
+    "alternateCreatePermissions": ["facilities:manage"],
+    "edit": "facilities:dock-doors:manage",
+    "alternateEditPermissions": ["facilities:manage"]
+  },
+  "filters": [
+    { "name": "doorType", "label": "Door Type", "queryParam": "doorType", "type": "select", "fieldRef": "doorType", "options": [
+      { "value": "Inbound", "label": "Inbound" },
+      { "value": "Outbound", "label": "Outbound" },
+      { "value": "Combination", "label": "Combination" }
+    ]},
+    { "name": "status", "label": "Status", "queryParam": "status", "type": "select", "fieldRef": "status", "options": [
+      { "value": "Active", "label": "Active" },
+      { "value": "Inactive", "label": "Inactive" },
+      { "value": "Maintenance", "label": "Maintenance" },
+      { "value": "Blocked", "label": "Blocked" }
+    ]}
+  ],
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "doorNumber", "label": "Door Number", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. DOCK-01", "validation": { "min": 1, "max": 30 } },
+    { "name": "doorType", "label": "Door Type", "type": "select", "required": true, "defaultValue": "Combination", "options": [
+      { "value": "Inbound", "label": "Inbound", "variant": "info" },
+      { "value": "Outbound", "label": "Outbound", "variant": "primary" },
+      { "value": "Combination", "label": "Combination", "variant": "success" }
+    ]},
+    { "name": "locationId", "label": "Linked Dock Location", "type": "lookup", "lookup": { "endpoint": "/api/v1/locations?locationType=DockDoor&pageSize=100", "valueField": "id", "labelField": "locationCode", "dependsOnField": "facilityId", "dependsOnQueryParam": "facilityId", "responseMode": "paged" } },
+    { "name": "supportsRefrigerated", "label": "Reefer / Cold-Chain Seal", "type": "boolean", "defaultValue": false },
+    { "name": "maxTrailerLengthCm", "label": "Max Trailer Length (Metric)", "type": "decimal", "scale": 2, "step": 10, "unitSuffix": "cm", "validation": { "min": 0 } },
+    { "name": "maxTrailerLengthFeet", "label": "Max Trailer Length (ft)", "type": "integer", "unitSuffix": "ft", "validation": { "min": 0 } },
+    { "name": "status", "label": "Status", "type": "select", "createOnly": true, "defaultValue": "Active", "options": [
+      { "value": "Active", "label": "Active", "variant": "success" },
+      { "value": "Inactive", "label": "Inactive", "variant": "secondary" },
+      { "value": "Maintenance", "label": "Maintenance", "variant": "warning" },
+      { "value": "Blocked", "label": "Blocked", "variant": "danger" }
+    ]},
+    { "name": "notes", "label": "Notes", "type": "text", "span": 12 },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "doorNumber", "label": "Door #", "width": "130px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "doorType", "label": "Type", "width": "140px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "supportsRefrigerated", "label": "Reefer", "width": "105px", "align": "center", "sortable": false, "format": "boolean", "priority": "medium" },
+        { "field": "maxTrailerLengthFeet", "label": "Max Trailer (ft)", "width": "140px", "align": "right", "sortable": false, "format": "text", "priority": "low" },
+        { "field": "status", "label": "Status", "width": "130px", "align": "center", "sortable": true, "format": "badge", "priority": "high" }
+      ],
+      "defaultSort": { "field": "doorNumber", "direction": "asc" },
+      "searchFields": ["doorNumber", "notes"],
+      "emptyState": { "icon": "Truck", "title": "No Dock Doors", "description": "Register inbound, outbound, or combination dock doors for yard scheduling.", "actionLabel": "+ New Dock Door" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Dock Bay Configuration", "icon": "Truck", "columns": 2, "fields": ["facilityId", "doorNumber", "doorType", "locationId", "supportsRefrigerated", "maxTrailerLengthCm", "maxTrailerLengthFeet", "status", "notes"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Dock Door", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:dock-doors:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "facilities:dock-doors:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "maintenance", "label": "Set Maintenance", "icon": "AlertTriangle", "variant": "outline", "target": "row", "permission": "facilities:dock-doors:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/dock-doors/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Maintenance" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" }, "confirmPrompt": "Place this dock door into Maintenance mode?" },
+    { "id": "activate", "label": "Set Active", "icon": "Check", "variant": "secondary", "target": "row", "permission": "facilities:dock-doors:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/dock-doors/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Active" }, "workflowCondition": { "field": "status", "operator": "neq", "value": "Active" } }
+  ]
+}

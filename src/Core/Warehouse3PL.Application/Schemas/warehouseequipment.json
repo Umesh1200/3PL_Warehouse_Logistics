@@ -1,0 +1,88 @@
+{
+  "name": "WarehouseEquipment",
+  "version": "2.0.0",
+  "title": "Material Handling Equipment",
+  "pluralTitle": "Warehouse Equipment (MHE)",
+  "description": "Forklifts, reach trucks, pallet jacks, and operator certification assets per facility.",
+  "icon": "Settings",
+  "primaryKey": "id",
+  "module": "Warehouse Master",
+  "moduleOrder": 2,
+  "displayOrder": 60,
+  "route": "/app/admin/equipment",
+  "listResponseMode": "paged",
+  "searchParamName": "search",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
+  "endpoints": {
+    "list": "/api/v1/warehouse-equipment",
+    "get": "/api/v1/warehouse-equipment/{id}",
+    "create": "/api/v1/warehouse-equipment",
+    "update": "/api/v1/warehouse-equipment/{id}"
+  },
+  "permissions": {
+    "view": "facilities:equipment:view",
+    "alternateViewPermissions": ["facilities:view"],
+    "create": "facilities:equipment:manage",
+    "alternateCreatePermissions": ["facilities:manage"],
+    "edit": "facilities:equipment:manage",
+    "alternateEditPermissions": ["facilities:manage"]
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "equipmentCode", "label": "Equipment Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. MHE-RT-01", "validation": { "min": 2, "max": 40 } },
+    { "name": "name", "label": "Asset Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
+    { "name": "equipmentType", "label": "Equipment Type", "type": "select", "required": true, "defaultValue": "Forklift", "options": [
+      { "value": "HandPalletJack", "label": "Hand Pallet Jack", "variant": "secondary" },
+      { "value": "ElectricPalletJack", "label": "Electric Pallet Jack", "variant": "info" },
+      { "value": "Forklift", "label": "Forklift", "variant": "primary" },
+      { "value": "ReachTruck", "label": "Reach Truck", "variant": "info" },
+      { "value": "OrderPicker", "label": "Order Picker", "variant": "success" },
+      { "value": "TurretTruck", "label": "Turret Truck", "variant": "warning" },
+      { "value": "RollingCart", "label": "Rolling Cart", "variant": "secondary" },
+      { "value": "Conveyor", "label": "Conveyor", "variant": "primary" }
+    ]},
+    { "name": "serialNumber", "label": "Serial Number", "type": "code" },
+    { "name": "maxLiftHeightCm", "label": "Max Lift Height", "type": "decimal", "scale": 2, "step": 10, "unitSuffix": "cm", "validation": { "min": 0 } },
+    { "name": "maxLoadKg", "label": "Max Load Capacity", "type": "decimal", "scale": 2, "step": 10, "unitSuffix": "kg", "validation": { "min": 0 } },
+    { "name": "requiresCertification", "label": "Operator Certification Required", "type": "boolean", "defaultValue": true },
+    { "name": "status", "label": "Status", "type": "select", "createOnly": true, "defaultValue": "Active", "options": [
+      { "value": "Active", "label": "Active", "variant": "success" },
+      { "value": "Maintenance", "label": "Maintenance", "variant": "warning" },
+      { "value": "OutOfService", "label": "Out of Service", "variant": "danger" },
+      { "value": "Retired", "label": "Retired", "variant": "secondary" }
+    ]},
+    { "name": "remarks", "label": "Remarks", "type": "text", "span": 12 },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "equipmentCode", "label": "Code", "width": "140px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "name", "label": "Asset Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "equipmentType", "label": "Type", "width": "155px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "maxLoadKg", "label": "Max Load (kg)", "width": "125px", "align": "right", "sortable": false, "format": "text", "priority": "medium" },
+        { "field": "requiresCertification", "label": "Certified", "width": "105px", "align": "center", "sortable": false, "format": "boolean", "priority": "low" },
+        { "field": "status", "label": "Status", "width": "130px", "align": "center", "sortable": true, "format": "badge", "priority": "high" }
+      ],
+      "defaultSort": { "field": "equipmentCode", "direction": "asc" },
+      "searchFields": ["equipmentCode", "name", "serialNumber"],
+      "emptyState": { "icon": "Settings", "title": "No Equipment Registered", "description": "Register forklifts, reach trucks, pallet jacks, or carts for this facility.", "actionLabel": "+ New Equipment" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Asset Identity & Operating Limits", "icon": "Settings", "columns": 2, "fields": ["facilityId", "equipmentCode", "name", "equipmentType", "serialNumber", "maxLiftHeightCm", "maxLoadKg", "requiresCertification", "status", "remarks"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Equipment", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:equipment:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "facilities:equipment:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "maintenance", "label": "Maintenance", "icon": "AlertTriangle", "variant": "outline", "target": "row", "permission": "facilities:equipment:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/warehouse-equipment/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Maintenance" }, "workflowCondition": { "field": "status", "operator": "eq", "value": "Active" } },
+    { "id": "activate", "label": "Set Active", "icon": "Check", "variant": "secondary", "target": "row", "permission": "facilities:equipment:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/warehouse-equipment/{id}/status", "httpMethod": "PATCH", "staticPayload": { "status": "Active" }, "workflowCondition": { "field": "status", "operator": "in", "values": ["Maintenance", "OutOfService"] } },
+    { "id": "retire", "label": "Retire", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "facilities:equipment:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/warehouse-equipment/{id}/status", "httpMethod": "PATCH", "requiresReason": true, "reasonField": "remarks", "reasonLabel": "Retirement Reason", "staticPayload": { "status": "Retired" }, "workflowCondition": { "field": "status", "operator": "neq", "value": "Retired" }, "confirmPrompt": "Retire this MHE asset permanently?" }
+  ]
+}

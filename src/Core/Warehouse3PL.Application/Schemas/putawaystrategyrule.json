@@ -1,0 +1,99 @@
+{
+  "name": "PutawayStrategyRule",
+  "version": "2.0.0",
+  "title": "Putaway Strategy Rule",
+  "pluralTitle": "Putaway Strategy Rules",
+  "description": "Directed putaway slotting rules enforcing thermal compatibility, velocity targeting, and consolidation.",
+  "icon": "ArrowDownRight",
+  "primaryKey": "id",
+  "module": "Operations Policies",
+  "moduleOrder": 5,
+  "displayOrder": 20,
+  "route": "/app/admin/policies/putaway",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
+  "effectiveEndpoint": { "endpoint": "/api/v1/putaway/strategies/effective", "requiresClient": true, "requiresItem": true },
+  "endpoints": {
+    "list": "/api/v1/putaway/strategies?facilityId={facilityId}",
+    "get": "/api/v1/putaway/strategies/{id}",
+    "create": "/api/v1/putaway/strategies",
+    "update": "/api/v1/putaway/strategies/{id}",
+    "delete": "/api/v1/putaway/strategies/{id}"
+  },
+  "permissions": {
+    "view": "inbound:putaway:rules",
+    "create": "inbound:putaway:rules",
+    "edit": "inbound:putaway:rules",
+    "delete": "inbound:putaway:rules"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "policyScope", "label": "Scope", "type": "badge", "readOnly": true, "options": [
+      { "value": "FacilityDefault", "label": "Facility Default", "variant": "info" },
+      { "value": "ClientOverride", "label": "Client Override", "variant": "primary" }
+    ]},
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "clientId", "label": "Client (Empty = Facility Default — Staff only)", "type": "lookup", "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "ruleName", "label": "Rule Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
+    { "name": "sequence", "label": "Evaluation Sequence", "type": "integer", "required": true, "defaultValue": 10, "validation": { "min": 1, "max": 10000 } },
+    { "name": "itemCategoryId", "label": "Item Category (Optional)", "type": "lookup", "lookup": { "endpoint": "/api/v1/item-categories?includeInactive=false", "valueField": "id", "labelField": "categoryName", "secondaryLabelField": "categoryCode", "responseMode": "array" } },
+    { "name": "preferredZoneId", "label": "Preferred Destination Zone", "type": "lookup", "lookup": { "endpoint": "/api/v1/warehouse-zones?pageSize=100", "valueField": "id", "labelField": "name", "secondaryLabelField": "zoneCode", "dependsOnField": "facilityId", "dependsOnQueryParam": "facilityId", "responseMode": "paged" } },
+    { "name": "preferredLocationType", "label": "Preferred Location Type", "type": "select", "options": [
+      { "value": "Bin", "label": "Bin" },
+      { "value": "Shelf", "label": "Shelf" },
+      { "value": "Rack", "label": "Rack" },
+      { "value": "FloorSpot", "label": "Floor Spot" },
+      { "value": "BulkArea", "label": "Bulk Area" }
+    ]},
+    { "name": "tempClassRequirement", "label": "Thermal Requirement", "type": "select", "required": true, "defaultValue": "Ambient", "options": [
+      { "value": "Ambient", "label": "Ambient", "variant": "secondary" },
+      { "value": "TemperatureControlled", "label": "Temp Controlled", "variant": "info" },
+      { "value": "Refrigerated", "label": "Refrigerated", "variant": "primary" },
+      { "value": "Frozen", "label": "Frozen", "variant": "warning" }
+    ]},
+    { "name": "targetVelocity", "label": "Target Velocity", "type": "select", "options": [
+      { "value": "Fast", "label": "Fast (A)" },
+      { "value": "Medium", "label": "Medium (B)" },
+      { "value": "Slow", "label": "Slow (C)" },
+      { "value": "DeadStock", "label": "Dead Stock" }
+    ]},
+    { "name": "preferConsolidation", "label": "Prefer SKU Consolidation", "type": "boolean", "defaultValue": true },
+    { "name": "allowDynamicOverflow", "label": "Allow Ambient Dynamic Overflow", "type": "boolean", "defaultValue": false },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "version", "label": "Version", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "sequence", "label": "Seq", "width": "80px", "align": "right", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "ruleName", "label": "Rule Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "policyScope", "label": "Scope", "width": "150px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "tempClassRequirement", "label": "Thermal Class", "width": "145px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "preferConsolidation", "label": "Consolidate", "width": "115px", "align": "center", "sortable": false, "format": "boolean", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "90px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "sequence", "direction": "asc" },
+      "searchFields": ["ruleName", "tempClassRequirement", "policyScope"],
+      "emptyState": { "icon": "ArrowDownRight", "title": "No Putaway Strategy Rules", "description": "Define directed putaway slotting rules for the selected facility.", "actionLabel": "+ New Putaway Rule" }
+    },
+    "form": {
+      "sections": [
+        { "id": "scope", "title": "Scope, Sequence & Effective Window", "icon": "ArrowDownRight", "columns": 2, "fields": ["facilityId", "clientId", "ruleName", "sequence", "itemCategoryId", "effectiveFromUtc", "effectiveToUtc"] },
+        { "id": "slotting", "title": "Destination Slotting & Thermal Controls", "icon": "Warehouse", "columns": 2, "fields": ["tempClassRequirement", "preferredZoneId", "preferredLocationType", "targetVelocity", "preferConsolidation", "allowDynamicOverflow"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Putaway Rule", "icon": "Plus", "variant": "primary", "target": "header", "permission": "inbound:putaway:rules" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "inbound:putaway:rules" },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "inbound:putaway:rules", "endpoint": "/api/v1/putaway/strategies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true } },
+    { "id": "delete", "label": "Retire", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "inbound:putaway:rules", "endpoint": "/api/v1/putaway/strategies/{id}", "httpMethod": "DELETE", "confirmPrompt": "Delete this putaway strategy rule?" }
+  ]
+}

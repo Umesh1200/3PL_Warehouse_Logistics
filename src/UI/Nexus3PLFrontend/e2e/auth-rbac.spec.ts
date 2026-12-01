@@ -355,12 +355,12 @@ test.describe('Phase 7.2: Real Browser E2E Authentication & RBAC Shell Verificat
     await expect(sidebar.getByRole('link', { name: /Users Directory/i })).toBeVisible();
     await expect(sidebar.getByRole('link', { name: /Roles & Permissions/i })).toBeVisible();
     await expect(sidebar.getByRole('link', { name: /Client Tenants/i })).toBeVisible();
-    await expect(sidebar.getByRole('link', { name: /Facilities Overview/i })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: /Facilities Directory/i })).toBeVisible();
 
     // 7. Navigate to Facilities Page via Sidebar
-    await sidebar.getByRole('link', { name: /Facilities Overview/i }).click();
+    await sidebar.getByRole('link', { name: /Facilities Directory/i }).click();
     await page.waitForURL('**/app/admin/facilities');
-    await expect(page.getByRole('heading', { name: /Authorized Facilities Directory/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Authorized Warehouse Facilities/i })).toBeVisible();
 
     // 8. Navigate to Roles & Permissions: Verify real RoleDto and RolePermissionDto objects render safely without React #31
     await sidebar.getByRole('link', { name: /Roles & Permissions/i }).click();
@@ -372,7 +372,7 @@ test.describe('Phase 7.2: Real Browser E2E Authentication & RBAC Shell Verificat
     // 9. Navigate to Client Tenants: Verify real accountCode, Gold SLA tier, and EUR currency render without fabricated defaults
     await sidebar.getByRole('link', { name: /Client Tenants/i }).click();
     await page.waitForURL('**/app/admin/clients');
-    await expect(page.getByRole('heading', { name: /Client Tenants Directory/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Client Tenants & Multi-Tenancy/i })).toBeVisible();
     await expect(page.getByText('Apex Distribution Group')).toBeVisible();
     await expect(page.getByText('Gold')).toBeVisible();
     await expect(page.getByText('EUR')).toBeVisible();

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { AppIcon, AppIconName } from './AppIcon';
 
 export interface ModalProps {
@@ -24,6 +24,7 @@ export const Modal: React.FC<ModalProps> = ({
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedElement = useRef<HTMLElement | null>(null);
+  const uniqueTitleId = useId();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -87,7 +88,7 @@ export const Modal: React.FC<ModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="modal-title"
+        aria-labelledby={uniqueTitleId}
         ref={modalRef}
       >
         <div className="modal-header">
@@ -98,7 +99,7 @@ export const Modal: React.FC<ModalProps> = ({
               </div>
             )}
             <div>
-              <h2 id="modal-title" className="modal-title" data-testid="modal-title">
+              <h2 id={uniqueTitleId} className="modal-title" data-testid="modal-title">
                 {title}
               </h2>
               {subtitle && <p className="modal-subtitle">{subtitle}</p>}

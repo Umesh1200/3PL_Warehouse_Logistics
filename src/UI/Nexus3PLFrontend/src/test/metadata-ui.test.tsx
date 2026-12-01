@@ -282,7 +282,7 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
 
       await waitFor(() => {
         expect(screen.getByRole('alert')).toBeDefined();
-        expect(screen.getByText('Schema Resolution Error')).toBeDefined();
+        expect(screen.getByText('Schema Access Error')).toBeDefined();
       });
     });
   });
@@ -475,16 +475,11 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       );
 
       const sortableHeader = screen.getByRole('button', { name: /Sort by Code Header/i });
-      expect(sortableHeader.getAttribute('tabindex')).toBe('0');
-      expect(sortableHeader.getAttribute('aria-sort')).toBe('ascending');
+      expect(sortableHeader.tagName).toBe('BUTTON');
+      expect(sortableHeader.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
 
-      // Test Enter key
-      fireEvent.keyDown(sortableHeader, { key: 'Enter' });
+      fireEvent.click(sortableHeader);
       expect(handleSort).toHaveBeenCalledWith('code');
-
-      // Test Space key
-      fireEvent.keyDown(sortableHeader, { key: ' ' });
-      expect(handleSort).toHaveBeenCalledTimes(2);
     });
 
     it('renders empty state defined in metadata schema and guards action button with permissions', () => {
@@ -598,23 +593,31 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
     it('emits searchTerm, sortBy and sortDescending and resets page to 1 on filter/sort change', async () => {
       tokenManager.setTokens('valid-tok', 'valid-ref');
       const mockUser = { userId: 'u1', roles: ['Admin'], permissions: ['clients:view'] };
-      const getClientsSpy = vi.spyOn(adminApi, 'getClients').mockResolvedValue({
-        items: [
-          { id: 'c1', companyName: 'Acme Corp', accountCode: 'ACME', status: 1, slaTier: 1, currency: 'USD', createdAt: '2026-01-01' },
-        ],
-        totalCount: 25,
-        pageNumber: 2,
-        pageSize: 10,
-        totalPages: 3,
-      } as any);
+      const fetchCalls: string[] = [];
 
       vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input: any) => {
         const url = String(input);
+        fetchCalls.push(url);
         if (url.includes('/api/v1/auth/me')) {
           return { ok: true, status: 200, json: async () => mockUser };
         }
         if (url.includes('/api/v1/schemas/Client')) {
           return { ok: true, status: 200, json: async () => TEST_CLIENT_SCHEMA_FIXTURE };
+        }
+        if (url.includes('/api/v1/clients')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              items: [
+                { id: 'c1', companyName: 'Acme Corp', accountCode: 'ACME', status: 1, slaTier: 1, currency: 'USD', createdAt: '2026-01-01' },
+              ],
+              totalCount: 25,
+              pageNumber: 2,
+              pageSize: 10,
+              totalPages: 3,
+            }),
+          };
         }
         return { ok: false, status: 404 };
       }));
@@ -636,13 +639,9 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       fireEvent.change(searchInput, { target: { value: 'Acme' } });
 
       await waitFor(() => {
-        expect(getClientsSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            searchTerm: 'Acme',
-            pageNumber: 1, // Reset to page 1 on search
-          }),
-          expect.anything()
-        );
+        expect(
+          fetchCalls.some((u) => u.includes('/api/v1/clients') && u.includes('searchTerm=Acme') && u.includes('pageNumber=1'))
+        ).toBe(true);
       });
 
       // Sort column click
@@ -650,13 +649,9 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       fireEvent.click(companyHeader);
 
       await waitFor(() => {
-        expect(getClientsSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sortBy: 'companyName',
-            pageNumber: 1, // Reset to page 1 on sort
-          }),
-          expect.anything()
-        );
+        expect(
+          fetchCalls.some((u) => u.includes('/api/v1/clients') && u.includes('sortBy=companyName') && u.includes('pageNumber=1'))
+        ).toBe(true);
       });
     });
 
@@ -670,18 +665,12 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
         slaTier: 'Gold',
         currency: 'EUR',
       };
-      const getClientByIdSpy = vi.spyOn(adminApi, 'getClientById').mockResolvedValue(mockDetail as any);
-      const updateClientSpy = vi.spyOn(adminApi, 'updateClient').mockResolvedValue(mockDetail as any);
-      vi.spyOn(adminApi, 'getClients').mockResolvedValue({
-        items: [mockDetail],
-        totalCount: 1,
-        pageNumber: 1,
-        pageSize: 10,
-        totalPages: 1,
-      } as any);
+      let capturedUpdateBody: any = null;
+      let detailFetched = false;
 
-      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input: any) => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input: any, init?: any) => {
         const url = String(input);
+        const method = init?.method || 'GET';
         if (url.includes('/api/v1/auth/me')) {
           return {
             ok: true,
@@ -695,6 +684,27 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
         }
         if (url.includes('/api/v1/schemas/Client')) {
           return { ok: true, status: 200, json: async () => TEST_CLIENT_SCHEMA_FIXTURE };
+        }
+        if (url.includes('/api/v1/clients/c1') && method === 'GET') {
+          detailFetched = true;
+          return { ok: true, status: 200, json: async () => mockDetail };
+        }
+        if (url.includes('/api/v1/clients/c1') && method === 'PUT') {
+          capturedUpdateBody = JSON.parse(init.body);
+          return { ok: true, status: 200, json: async () => ({ ...mockDetail, ...capturedUpdateBody }) };
+        }
+        if (url.includes('/api/v1/clients')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              items: [mockDetail],
+              totalCount: 1,
+              pageNumber: 1,
+              pageSize: 10,
+              totalPages: 1,
+            }),
+          };
         }
         return { ok: false, status: 404 };
       }));
@@ -715,7 +725,7 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       fireEvent.click(screen.getByTestId('row-action-edit-c1'));
 
       await waitFor(() => {
-        expect(getClientByIdSpy).toHaveBeenCalledWith('c1');
+        expect(detailFetched).toBe(true);
         expect(screen.getByText('Edit Client Tenant')).toBeDefined();
       });
 
@@ -725,17 +735,11 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       fireEvent.click(screen.getByTestId('submit-form-btn'));
 
       await waitFor(() => {
-        expect(updateClientSpy).toHaveBeenCalledWith(
-          'c1',
-          expect.objectContaining({
-            companyName: 'Acme Worldwide',
-            slaTier: SlaTier.Gold, // 3, preserved from string 'Gold' without defaulting to Standard (1)
-            status: ClientStatus.Suspended, // 3, preserved from string 'Suspended' without defaulting to Active (2)
-            // accountCode is omitted from update payload (immutable)
-          })
-        );
-        const submittedPayload = updateClientSpy.mock.calls[0][1];
-        expect((submittedPayload as any).accountCode).toBeUndefined();
+        expect(capturedUpdateBody).toBeTruthy();
+        expect(capturedUpdateBody.companyName).toBe('Acme Worldwide');
+        expect(capturedUpdateBody.slaTier).toBe('Gold');
+        expect(capturedUpdateBody.status).toBe('Suspended');
+        expect(capturedUpdateBody.accountCode).toBeUndefined();
       });
     });
 

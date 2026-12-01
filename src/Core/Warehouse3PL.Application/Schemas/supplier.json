@@ -1,0 +1,100 @@
+{
+  "name": "Supplier",
+  "version": "2.0.0",
+  "title": "Inbound Supplier",
+  "pluralTitle": "Inbound Suppliers & Vendors",
+  "description": "Vendor master records, lead times, payment terms, and supplier contact directories.",
+  "icon": "Truck",
+  "primaryKey": "id",
+  "module": "Client & Partner Master",
+  "moduleOrder": 3,
+  "displayOrder": 60,
+  "route": "/app/admin/suppliers",
+  "listResponseMode": "paged",
+  "searchParamName": "searchTerm",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresClient": true },
+  "endpoints": {
+    "list": "/api/v1/suppliers",
+    "get": "/api/v1/suppliers/{id}",
+    "create": "/api/v1/suppliers",
+    "update": "/api/v1/suppliers/{id}"
+  },
+  "permissions": {
+    "view": "inbound:suppliers:view",
+    "alternateViewPermissions": ["clients:view"],
+    "create": "inbound:suppliers:create",
+    "alternateCreatePermissions": ["clients:edit"],
+    "edit": "inbound:suppliers:edit",
+    "alternateEditPermissions": ["clients:edit"]
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "clientId", "label": "Client", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "supplierCode", "label": "Supplier Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. SUP-ASIA-01", "validation": { "min": 2, "max": 50, "pattern": "^[A-Za-z0-9_\\-]+$" } },
+    { "name": "supplierName", "label": "Supplier Name", "type": "string", "required": true, "validation": { "min": 2, "max": 200 } },
+    { "name": "taxRegistrationNumber", "label": "Tax ID / PAN / VAT", "type": "string" },
+    { "name": "leadTimeDays", "label": "Lead Time", "type": "integer", "unitSuffix": "days", "validation": { "min": 0, "max": 365 } },
+    { "name": "paymentTermsDays", "label": "Payment Terms", "type": "integer", "unitSuffix": "days", "validation": { "min": 0, "max": 365 } },
+    { "name": "contactName", "label": "Primary Contact", "type": "string" },
+    { "name": "email", "label": "Email", "type": "email" },
+    { "name": "phone", "label": "Phone", "type": "phone" },
+    { "name": "country", "label": "Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "state", "label": "State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{country}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "country", "responseMode": "array" } },
+    { "name": "addressLine1", "label": "Address Line 1", "type": "string", "span": 12 },
+    { "name": "city", "label": "City", "type": "string" },
+    { "name": "postalCode", "label": "Postal Code", "type": "string" },
+    {
+      "name": "contacts",
+      "label": "Initial Supplier Contacts",
+      "type": "repeater",
+      "createOnly": true,
+      "span": 12,
+      "repeater": {
+        "addLabel": "+ Add Supplier Contact",
+        "itemTitle": "Vendor Contact",
+        "maxItems": 5,
+        "fields": [
+          { "name": "firstName", "label": "First Name", "type": "string", "required": true },
+          { "name": "lastName", "label": "Last Name", "type": "string", "required": true },
+          { "name": "email", "label": "Email", "type": "email", "required": true },
+          { "name": "phone", "label": "Phone", "type": "phone" },
+          { "name": "roleTitle", "label": "Role", "type": "string" },
+          { "name": "isPrimary", "label": "Primary", "type": "boolean", "defaultValue": true }
+        ]
+      }
+    },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "supplierCode", "label": "Code", "width": "145px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "supplierName", "label": "Supplier Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "country", "label": "Country", "width": "95px", "align": "center", "sortable": false, "format": "code", "priority": "medium" },
+        { "field": "leadTimeDays", "label": "Lead (d)", "width": "105px", "align": "right", "sortable": false, "format": "text", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "supplierCode", "direction": "asc" },
+      "searchFields": ["supplierCode", "supplierName", "email"],
+      "emptyState": { "icon": "Truck", "title": "No Suppliers Found", "description": "Select a client and register inbound vendor accounts.", "actionLabel": "+ New Supplier" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Vendor Identity & Terms", "icon": "Truck", "columns": 2, "fields": ["clientId", "supplierCode", "supplierName", "taxRegistrationNumber", "leadTimeDays", "paymentTermsDays", "contactName", "email", "phone"] },
+        { "id": "address", "title": "Origin Address & Initial Contacts", "icon": "MapPin", "columns": 2, "fields": ["country", "state", "addressLine1", "city", "postalCode", "contacts"] },
+        { "id": "contactsDir", "title": "Managed Supplier Contact Directory", "icon": "Users", "columns": 1, "fields": [], "editOnlyCustomWidget": "SupplierContactsEditor" }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Supplier", "icon": "Plus", "variant": "primary", "target": "header", "permission": "inbound:suppliers:create", "alternatePermissions": ["clients:edit"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "inbound:suppliers:edit", "alternatePermissions": ["clients:edit"] },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "danger", "target": "row", "permission": "inbound:suppliers:edit", "alternatePermissions": ["inbound:suppliers:delete", "clients:edit"], "endpoint": "/api/v1/suppliers/{id}/status?clientId={clientId}", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Deactivate this supplier?" },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "inbound:suppliers:edit", "alternatePermissions": ["clients:edit"], "endpoint": "/api/v1/suppliers/{id}/status?clientId={clientId}", "httpMethod": "PATCH", "includeConcurrencyToken": true, "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } }
+  ]
+}

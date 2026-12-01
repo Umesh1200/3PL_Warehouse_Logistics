@@ -625,7 +625,7 @@ test.describe('Nexus3PL Visual Design Audit - Multi-Viewport Capture', () => {
 
       // 8. Clients Metadata List Page (Metadata Pilot)
       await page.goto('/app/admin/clients');
-      await page.waitForSelector('[data-testid="entity-table"]', { timeout: 10000 });
+      await page.waitForSelector('[data-testid="entity-table"], [data-testid="mobile-entity-cards"]', { timeout: 10000 });
       await page.waitForTimeout(400);
       await page.screenshot({
         path: path.join(ARTIFACT_DIR, `${vp.name}-08-clients-list.png`),

@@ -118,9 +118,12 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// 7. Automatic Database Seeding on Startup
+// 7. Validate Shipped ADR-007 v2 Schemas & Automatic Database Seeding on Startup
 using (var scope = app.Services.CreateScope())
 {
+    var schemaEngine = scope.ServiceProvider.GetRequiredService<Warehouse3PL.Application.Features.Schemas.ISchemaEngineService>();
+    schemaEngine.ValidateAllShippedSchemasAndOverlays();
+
     var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
     try
     {

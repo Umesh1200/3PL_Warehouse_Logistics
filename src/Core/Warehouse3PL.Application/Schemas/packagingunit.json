@@ -1,0 +1,78 @@
+{
+  "name": "PackagingUnit",
+  "version": "2.0.0",
+  "title": "Packaging Unit",
+  "pluralTitle": "Item Packaging Hierarchy",
+  "description": "Each, InnerPack, Case, MasterCarton, and Pallet conversion tiers with physical dimensions per SKU.",
+  "icon": "Boxes",
+  "primaryKey": "id",
+  "module": "Item & Catalog Master",
+  "moduleOrder": 4,
+  "displayOrder": 40,
+  "route": "/app/admin/packaging-units",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresClient": true, "requiresParentItem": true },
+  "endpoints": {
+    "list": "/api/v1/items/{itemId}/packaging-units?clientId={clientId}",
+    "create": "/api/v1/items/{itemId}/packaging-units?clientId={clientId}",
+    "update": "/api/v1/items/{itemId}/packaging-units/{id}?clientId={clientId}",
+    "delete": "/api/v1/items/{itemId}/packaging-units/{id}?clientId={clientId}"
+  },
+  "permissions": {
+    "view": "items:view",
+    "create": "items:edit",
+    "edit": "items:edit",
+    "delete": "items:edit"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "clientId", "label": "Client", "type": "lookup", "required": true, "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "itemId", "label": "Item (SKU)", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/items?pageSize=100", "valueField": "id", "labelField": "description", "secondaryLabelField": "sku", "dependsOnField": "clientId", "dependsOnQueryParam": "clientId", "responseMode": "paged" } },
+    { "name": "unitLevel", "label": "Packaging Tier", "type": "select", "required": true, "defaultValue": "Case", "readOnlyWhen": { "field": "unitLevel", "operator": "eq", "value": "Each" }, "options": [
+      { "value": "Each", "label": "Each (Base)", "variant": "secondary" },
+      { "value": "InnerPack", "label": "Inner Pack", "variant": "info" },
+      { "value": "Case", "label": "Case", "variant": "primary" },
+      { "value": "MasterCarton", "label": "Master Carton", "variant": "warning" },
+      { "value": "Pallet", "label": "Pallet", "variant": "success" }
+    ]},
+    { "name": "unitName", "label": "Unit Label", "type": "string", "required": true, "placeholder": "e.g. Case of 12" },
+    { "name": "uomCode", "label": "UN/ECE UOM", "type": "lookup", "required": true, "defaultValue": "EA", "lookup": { "endpoint": "/api/v1/uom/definitions?activeOnly=true", "valueField": "uomCode", "labelField": "name", "secondaryLabelField": "uomCode", "responseMode": "array" } },
+    { "name": "conversionQty", "label": "Base Units per Pack", "type": "decimal", "required": true, "defaultValue": 12, "scale": 4, "step": 1, "readOnlyWhen": { "field": "unitLevel", "operator": "eq", "value": "Each" }, "validation": { "min": 1 } },
+    { "name": "weightKg", "label": "Gross Weight", "type": "decimal", "required": true, "defaultValue": 1, "scale": 4, "step": 0.1, "unitSuffix": "kg", "validation": { "min": 0.0001 } },
+    { "name": "lengthCm", "label": "Length", "type": "decimal", "required": true, "defaultValue": 20, "scale": 2, "step": 0.5, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "widthCm", "label": "Width", "type": "decimal", "required": true, "defaultValue": 20, "scale": 2, "step": 0.5, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "heightCm", "label": "Height", "type": "decimal", "required": true, "defaultValue": 20, "scale": 2, "step": 0.5, "unitSuffix": "cm", "validation": { "min": 0.01 } },
+    { "name": "barcode", "label": "Pack GTIN / Barcode", "type": "code" }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "unitLevel", "label": "Tier", "width": "140px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "unitName", "label": "Label", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "uomCode", "label": "UOM", "width": "90px", "align": "center", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "conversionQty", "label": "Conversion Qty", "width": "135px", "align": "right", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "weightKg", "label": "Weight (kg)", "width": "115px", "align": "right", "sortable": true, "format": "text", "priority": "medium" }
+      ],
+      "defaultSort": { "field": "conversionQty", "direction": "asc" },
+      "searchFields": ["unitLevel", "unitName", "barcode"],
+      "emptyState": { "icon": "Boxes", "title": "No Packaging Units", "description": "Select a client and SKU above to manage InnerPack, Case, or Pallet tiers.", "actionLabel": "+ Add Packaging Unit" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Packaging Tier & Base Conversion", "icon": "Boxes", "columns": 2, "fields": ["clientId", "itemId", "unitLevel", "unitName", "uomCode", "conversionQty", "barcode"] },
+        { "id": "dims", "title": "Pack Dimensions & Gross Weight", "icon": "Package", "columns": 2, "fields": ["weightKg", "lengthCm", "widthCm", "heightCm"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Add Packaging Unit", "icon": "Plus", "variant": "primary", "target": "header", "permission": "items:edit" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "items:edit" },
+    { "id": "delete", "label": "Remove", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "items:edit", "endpoint": "/api/v1/items/{itemId}/packaging-units/{id}?clientId={clientId}", "httpMethod": "DELETE", "workflowCondition": { "field": "unitLevel", "operator": "neq", "value": "Each" }, "confirmPrompt": "Remove this packaging unit tier?" }
+  ]
+}

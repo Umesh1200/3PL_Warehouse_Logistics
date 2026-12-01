@@ -1,0 +1,64 @@
+{
+  "name": "FacilityCalendar",
+  "version": "2.0.0",
+  "title": "Facility Operating Schedule",
+  "pluralTitle": "Facility Operating Calendars",
+  "description": "Effective-dated warehouse operating hours, weekly rest days, and shipping cutoff schedules.",
+  "icon": "Clock",
+  "primaryKey": "id",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 90,
+  "route": "/app/admin/facility-calendars",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
+  "endpoints": {
+    "list": "/api/v1/calendars/facilities/{facilityId}?activeOnly=false",
+    "create": "/api/v1/calendars/facilities/{facilityId}"
+  },
+  "permissions": {
+    "view": "facilities:view",
+    "create": "facilities:manage"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityId", "label": "Facility ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "weeklyRestDaysCsv", "label": "Weekly Rest Days (CSV)", "type": "string", "required": true, "defaultValue": "Sunday", "placeholder": "e.g. Saturday,Sunday" },
+    { "name": "workdayStartLocalTime", "label": "Workday Start (Local)", "type": "time", "required": true, "defaultValue": "08:00:00" },
+    { "name": "workdayEndLocalTime", "label": "Workday End (Local)", "type": "time", "required": true, "defaultValue": "18:00:00" },
+    { "name": "defaultCutoffLocalTime", "label": "Shipping Cutoff (Local)", "type": "time", "required": true, "defaultValue": "15:00:00" },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
+    { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
+    { "name": "supersedeOverlapping", "label": "Supersede Overlapping Schedule", "type": "boolean", "defaultValue": true, "createOnly": true },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "weeklyRestDaysCsv", "label": "Weekly Rest Days", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "workdayStartLocalTime", "label": "Start", "width": "110px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "workdayEndLocalTime", "label": "End", "width": "110px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "defaultCutoffLocalTime", "label": "Cutoff", "width": "110px", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "effectiveFromUtc", "label": "Effective From", "width": "170px", "sortable": true, "format": "datetime", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "90px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "effectiveFromUtc", "direction": "desc" },
+      "searchFields": ["weeklyRestDaysCsv"],
+      "emptyState": { "icon": "Clock", "title": "No Operating Schedule", "description": "Define an effective-dated operating schedule for the active facility.", "actionLabel": "+ New Schedule" }
+    },
+    "form": {
+      "sections": [
+        { "id": "schedule", "title": "Operating Window & Cutoffs", "icon": "Clock", "columns": 2, "fields": ["weeklyRestDaysCsv", "workdayStartLocalTime", "workdayEndLocalTime", "defaultCutoffLocalTime", "effectiveFromUtc", "effectiveToUtc", "supersedeOverlapping"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Schedule", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:manage" },
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" }
+  ]
+}

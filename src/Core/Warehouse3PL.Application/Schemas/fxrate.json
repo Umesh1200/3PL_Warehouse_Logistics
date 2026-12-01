@@ -1,0 +1,85 @@
+{
+  "name": "FxRate",
+  "version": "2.0.0",
+  "title": "FX Rate Bulletin",
+  "pluralTitle": "Foreign Exchange Rates",
+  "description": "Immutable multi-currency FX bulletins with Draft-to-Approved verification and audited voiding.",
+  "icon": "TrendingUp",
+  "primaryKey": "id",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 70,
+  "route": "/app/admin/fx-rates",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/fx-rates",
+    "get": "/api/v1/fx-rates/{id}",
+    "create": "/api/v1/fx-rates"
+  },
+  "permissions": {
+    "view": "global:fx-rates:view",
+    "alternateViewPermissions": ["global:fx-rates:manage", "billing:manage-rates"],
+    "create": "global:fx-rates:manage",
+    "alternateCreatePermissions": ["billing:manage-rates"]
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "baseCurrencyCode", "label": "Base Currency", "type": "lookup", "required": true, "defaultValue": "USD", "lookup": { "endpoint": "/api/v1/currencies?activeOnly=true", "valueField": "currencyCode", "labelField": "name", "secondaryLabelField": "currencyCode", "responseMode": "array" } },
+    { "name": "quoteCurrencyCode", "label": "Quote Currency", "type": "lookup", "required": true, "defaultValue": "NPR", "lookup": { "endpoint": "/api/v1/currencies?activeOnly=true", "valueField": "currencyCode", "labelField": "name", "secondaryLabelField": "currencyCode", "responseMode": "array" } },
+    { "name": "unitMultiplier", "label": "Unit Multiplier", "type": "integer", "required": true, "defaultValue": 1, "validation": { "min": 1, "max": 10000 } },
+    { "name": "buyRate", "label": "Buy Rate", "type": "decimal", "required": true, "scale": 6, "step": 0.0001, "validation": { "min": 0.000001 } },
+    { "name": "sellRate", "label": "Sell Rate", "type": "decimal", "required": true, "scale": 6, "step": 0.0001, "validation": { "min": 0.000001 } },
+    { "name": "midRate", "label": "Mid Rate", "type": "decimal", "required": true, "scale": 6, "step": 0.0001, "validation": { "min": 0.000001 } },
+    { "name": "sourceAuthority", "label": "Source Authority", "type": "select", "required": true, "defaultValue": "ManualApproved", "options": [
+      { "value": "ManualApproved", "label": "Manual Treasury Entry", "variant": "primary" },
+      { "value": "NRB", "label": "Nepal Rastra Bank (Signed Bulletin)", "variant": "info" },
+      { "value": "FRB", "label": "Federal Reserve (Signed Bulletin)", "variant": "info" },
+      { "value": "ECB", "label": "European Central Bank", "variant": "info" },
+      { "value": "BOE", "label": "Bank of England", "variant": "info" }
+    ]},
+    { "name": "bulletinVersion", "label": "Bulletin Version", "type": "code", "required": true, "placeholder": "e.g. MAN-2026-12-01" },
+    { "name": "publishedAtUtc", "label": "Published At (UTC)", "type": "datetime", "required": true },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
+    { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
+    { "name": "approvalStatus", "label": "Status", "type": "badge", "readOnly": true, "options": [
+      { "value": "Draft", "label": "Draft", "variant": "warning" },
+      { "value": "VerifiedApproved", "label": "Approved", "variant": "success" },
+      { "value": "Superseded", "label": "Superseded", "variant": "secondary" },
+      { "value": "Voided", "label": "Voided", "variant": "danger" }
+    ]},
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "baseCurrencyCode", "label": "Base", "width": "90px", "sortable": true, "format": "currency", "priority": "high" },
+        { "field": "quoteCurrencyCode", "label": "Quote", "width": "90px", "sortable": true, "format": "currency", "priority": "high" },
+        { "field": "midRate", "label": "Mid Rate", "width": "120px", "align": "right", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "sourceAuthority", "label": "Authority", "width": "150px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "bulletinVersion", "label": "Bulletin", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "approvalStatus", "label": "Status", "width": "130px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "effectiveFromUtc", "label": "Effective From", "width": "160px", "sortable": true, "format": "datetime", "priority": "low" }
+      ],
+      "defaultSort": { "field": "effectiveFromUtc", "direction": "desc" },
+      "searchFields": ["baseCurrencyCode", "quoteCurrencyCode", "bulletinVersion", "sourceAuthority"],
+      "emptyState": { "icon": "TrendingUp", "title": "No FX Rate Bulletins", "description": "Record a draft FX rate bulletin for treasury verification.", "actionLabel": "+ Draft FX Rate" }
+    },
+    "form": {
+      "sections": [
+        { "id": "rates", "title": "Currency Pair & Exchange Rates", "icon": "TrendingUp", "columns": 2, "fields": ["baseCurrencyCode", "quoteCurrencyCode", "unitMultiplier", "buyRate", "sellRate", "midRate", "sourceAuthority", "bulletinVersion", "publishedAtUtc", "effectiveFromUtc", "effectiveToUtc"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Draft FX Rate", "icon": "Plus", "variant": "primary", "target": "header", "permission": "global:fx-rates:manage", "alternatePermissions": ["billing:manage-rates"] },
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" },
+    { "id": "approve", "label": "Approve", "icon": "Check", "variant": "primary", "target": "row", "permission": "global:fx-rates:manage", "alternatePermissions": ["billing:manage-rates"], "endpoint": "/api/v1/fx-rates/{id}/approve", "httpMethod": "POST", "requiresReason": true, "reasonField": "verificationNotes", "reasonLabel": "Treasury Verification Notes (min 10 chars)", "staticPayload": { "evidenceVerified": true, "supersedeOverlapping": true }, "workflowCondition": { "field": "approvalStatus", "operator": "eq", "value": "Draft" }, "confirmPrompt": "Approve and publish this FX rate bulletin?" },
+    { "id": "void", "label": "Void", "icon": "X", "variant": "danger", "target": "row", "permission": "global:fx-rates:manage", "alternatePermissions": ["billing:manage-rates"], "endpoint": "/api/v1/fx-rates/{id}/void", "httpMethod": "POST", "requiresReason": true, "reasonField": "voidReason", "reasonLabel": "Void Reason", "workflowCondition": { "field": "approvalStatus", "operator": "in", "values": ["Draft", "VerifiedApproved"] }, "confirmPrompt": "Void this FX rate record? Historical FX records are immutable and cannot be deleted." }
+  ]
+}

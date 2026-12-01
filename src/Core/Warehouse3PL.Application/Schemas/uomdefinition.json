@@ -1,0 +1,80 @@
+{
+  "name": "UomDefinition",
+  "version": "2.0.0",
+  "title": "Unit of Measure",
+  "pluralTitle": "Units of Measure (UN/ECE)",
+  "description": "Immutable UN/ECE Rec 20 units of measure across Mass, Length, Volume, and Packaging Count.",
+  "icon": "Layers",
+  "primaryKey": "uomCode",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 40,
+  "route": "/app/admin/uom",
+  "readOnlyCatalog": true,
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/uom/definitions?activeOnly=false"
+  },
+  "permissions": {
+    "view": "global:reference:view",
+    "alternateViewPermissions": ["items:view", "facilities:view"]
+  },
+  "filters": [
+    {
+      "name": "dimension",
+      "label": "Dimension",
+      "queryParam": "dimension",
+      "type": "select",
+      "fieldRef": "dimension",
+      "options": [
+        { "value": "Mass", "label": "Mass" },
+        { "value": "Length", "label": "Length" },
+        { "value": "Volume", "label": "Volume" },
+        { "value": "Count", "label": "Count" }
+      ]
+    }
+  ],
+  "fields": [
+    { "name": "uomCode", "label": "UOM Code", "type": "code", "readOnly": true },
+    { "name": "uneceRec20Code", "label": "UN/ECE Rec 20", "type": "code", "readOnly": true },
+    { "name": "name", "label": "Unit Name", "type": "string", "readOnly": true },
+    { "name": "dimension", "label": "Dimension", "type": "badge", "readOnly": true, "options": [
+      { "value": "Mass", "label": "Mass", "variant": "info" },
+      { "value": "Length", "label": "Length", "variant": "primary" },
+      { "value": "Volume", "label": "Volume", "variant": "warning" },
+      { "value": "Count", "label": "Count", "variant": "success" }
+    ]},
+    { "name": "systemOfMeasure", "label": "Measurement System", "type": "string", "readOnly": true },
+    { "name": "isCanonicalBase", "label": "Canonical Base Unit", "type": "boolean", "readOnly": true },
+    { "name": "roundingPrecision", "label": "Rounding Precision", "type": "integer", "readOnly": true },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "uomCode", "label": "UOM", "width": "100px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "uneceRec20Code", "label": "UN/ECE", "width": "110px", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "name", "label": "Unit Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "dimension", "label": "Dimension", "width": "130px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "systemOfMeasure", "label": "System", "width": "130px", "sortable": true, "format": "text", "priority": "low" },
+        { "field": "isCanonicalBase", "label": "Canonical Base", "width": "130px", "align": "center", "sortable": true, "format": "boolean", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "90px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "uomCode", "direction": "asc" },
+      "searchFields": ["uomCode", "uneceRec20Code", "name", "dimension"],
+      "emptyState": { "icon": "Layers", "title": "No Units of Measure", "description": "No UOM definitions matched the selected filter." }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "UOM Specification", "icon": "Layers", "columns": 2, "fields": ["uomCode", "uneceRec20Code", "name", "dimension", "systemOfMeasure", "isCanonicalBase", "roundingPrecision", "isActive"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" }
+  ]
+}

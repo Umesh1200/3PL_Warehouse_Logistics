@@ -261,7 +261,7 @@ describe('Phase 7.2: Authentication, Session Management & RBAC Shell Tests', () 
     // Permitted links are present
     await waitFor(() => {
       expect(screen.getByText('Inventory Balances')).toBeDefined();
-      expect(screen.getByText('Facilities Overview')).toBeDefined();
+      expect(screen.getByText('Facilities Directory')).toBeDefined();
     });
 
     // Unauthorized links are excluded from DOM

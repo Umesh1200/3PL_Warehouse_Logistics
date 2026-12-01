@@ -125,3 +125,42 @@ Field-level permissions enforce read-only or hidden states for restricted proper
 - All 1,296 backend unit/integration tests and existing frontend Vitest suites remain untouched and passing.
 - Backend authorization boundaries, multi-tenant isolation, and database constraints remain 100% authoritative.
 - No scaffold ZIP regeneration and no database schema migrations required for this initial metadata foundation.
+
+---
+
+## 5. ADR-007 v2 Design Addendum (`MDM-2.6` — Accepted & Implemented)
+
+**Addendum Date:** 2026-12-01  
+**Baseline SHA:** `c479375ada20180ae17677250127fcc0e7b6510a`  
+**Approved Design Decision (`MDM26-D01`):** Code-embedded Country, Facility, Tenant, and Role metadata overlays (zero `entity_schema_overlays` or generic settings tables; zero database migrations).
+
+The original ADR-007 v1 architectural decision (Sections 1–4 above) is preserved intact and extended in **ADR-007 v2** across five auditable dimensions:
+
+### 5.1 Authorized Schema Registry & Deterministic Overlay Precedence
+1. **`GET /api/v1/schemas`** exposes an authenticated, DB-authoritative administration schema registry organized into five canonical navigation domains:
+   - `Global & Platform`
+   - `Warehouse Master`
+   - `Client & Partner Master`
+   - `Item & Catalog Master`
+   - `Operations Policies`
+   Only schemas permitted by the caller's live PostgreSQL `User`, `UserType`, `RolePermissions`, and facility/tenant assignments are returned (`UserType.Driver` is completely excluded).
+2. **`GET /api/v1/schemas/{entityName}?facilityId=&clientId=`** resolves effective metadata in strict order:
+   `Immutable Base Schema -> Country Overlay -> Facility Overlay -> Tenant Overlay -> DB-Authoritative Role & UserType Pruning`.
+3. **Non-Weakening Overlay Rule:** Overlays may customize presentation attributes (labels, placeholders, helper text, unit suffixes, layout spans, default values, page sizes, and subset enum options), but can never weaken `required` constraints, widen numeric bounds, restore pruned fields/actions, or bypass safety-floor rules.
+
+### 5.2 Deep Multi-Surface Pruning & Finite Condition Registry
+1. **Ten-Surface Server Pruning:** Unauthorized fields are stripped server-side from `fields`, `views.list.columns`, `views.list.searchFields`, `filters`, `views.list.defaultSort`, `views.form.sections`, `repeater.fields`, `lookup` dependencies, `actions` conditions, and registry navigation entries. Unwritable fields are marked `readOnly: true` server-side, while domain WebApi endpoints remain the authoritative security enforcement boundary.
+2. **Declarative Condition AST (Zero `eval`):** Conditional visibility (`visibleWhen`), conditional read-only (`readOnlyWhen`), and workflow action guards (`workflowConditions`, `disabledWhen`) use a finite allowlisted operator set (`eq`, `neq`, `in`, `notIn`, `isNull`, `isNotNull`, `gt`, `gte`, `lt`, `lte`, `truthy`, `falsy`) validated at load/startup time.
+
+### 5.3 Scoped In-Memory Caching, ETag Revalidation & `MDM-1.5` Epochs
+1. **Correction to Section 3.9 (`sessionStorage` Retirement):** Effective schemas are cached **exclusively in memory** (never in `sessionStorage` or `localStorage`) so sensitive RBAC-resolved schema payloads never persist across browser sessions.
+2. **Full Scope Keying:** Both server ETag computation and client cache keys incorporate `userId`, `userType`, `isSuperAdmin`, sorted DB roles & permissions, `countryCode`, `facilityId`, `clientId`, `schemaVersion`, `overlayRevision`, and authoritative `MDM-1.5` `ConfigurationScopeEpochs` (`Global`, `Country`, `Facility`, `Client`).
+3. **Authenticated `304 Not Modified`:** `SchemasController` authenticates the caller and verifies DB-authoritative scope and read permissions **before** evaluating `If-None-Match`, preventing stale or cross-user ETag reuse after role revocation or facility/tenant changes.
+
+### 5.4 Rich Field Types, Sub-Resource Adapters & Honest Concurrency
+1. **Extended Field & Widget Registry:** Adds `uom`, `time`, `lookup` (with parent-to-child cascading resets), `treeselect` (arbitrary-depth cycle-safe `Location` and `ItemCategory` hierarchy selection), `repeater` (inline creation collections), and allowlisted `customWidget` extensions for separate sub-resource APIs (`Location` profiles/equipment requirements, `Customer` addresses, `Supplier` contacts, `Item` barcodes/packaging/categories, and `Facility` active context switching).
+2. **Contract-Honest Mutations & Concurrency:** `DynamicEntityPage` and `DynamicForm` serialize only allowlisted writable fields per mode (`immutableOnEdit`, `createOnly`), distinguish `PagedResult<T>` from raw `T[]` responses, transmit `expectedConfigRevision` / `expectedSupersedeRevision` where supported by the backend contract, and surface `409 Conflict` reload-reconciliation banners without silently overwriting server state.
+
+### 5.5 Preserved Hand-Crafted Execution Boundary
+All physical warehouse and transportation execution workflows (Receiving, Directed Putaway, Stock-On-Hand, Outbound Orders, Pick Waves, RF Picking, Packing, Shipping/BOL, Dispatch/POD/Courier, and Control Tower) remain dedicated hand-crafted React experiences.
+

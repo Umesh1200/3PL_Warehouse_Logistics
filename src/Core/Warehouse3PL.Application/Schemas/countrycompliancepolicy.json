@@ -1,0 +1,78 @@
+{
+  "name": "CountryCompliancePolicy",
+  "version": "2.0.0",
+  "title": "Compliance Policy",
+  "pluralTitle": "Country Compliance Policies",
+  "description": "Versioned statutory compliance rules with Draft-to-VerifiedApproved governance.",
+  "icon": "ShieldCheck",
+  "primaryKey": "id",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 60,
+  "route": "/app/admin/compliance-policies",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "concurrencyField": "configRevision",
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/compliance-policies",
+    "get": "/api/v1/compliance-policies/{id}",
+    "create": "/api/v1/compliance-policies"
+  },
+  "permissions": {
+    "view": "global:compliance:view",
+    "alternateViewPermissions": ["global:compliance:manage"],
+    "create": "global:compliance:manage"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "countryCode", "label": "Country", "type": "lookup", "required": true, "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "policyCode", "label": "Policy Code", "type": "code", "required": true, "placeholder": "e.g. NP-VCTS-MANIFEST", "validation": { "min": 2, "max": 50 } },
+    { "name": "title", "label": "Policy Title", "type": "string", "required": true, "span": 12, "validation": { "min": 3, "max": 160 } },
+    { "name": "statutorySourceRef", "label": "Statutory Source Ref", "type": "string", "required": true },
+    { "name": "officialNoticeCitation", "label": "Official Citation", "type": "string", "required": true },
+    { "name": "enforcementMode", "label": "Enforcement Mode", "type": "select", "required": true, "defaultValue": "MandatoryFailClosed", "options": [
+      { "value": "MandatoryFailClosed", "label": "Mandatory (Fail Closed)", "variant": "danger" },
+      { "value": "ConditionalRequired", "label": "Conditional Required", "variant": "warning" },
+      { "value": "AdvisoryWarning", "label": "Advisory Warning", "variant": "info" }
+    ]},
+    { "name": "applicabilityPredicateJson", "label": "Applicability Predicate JSON", "type": "text", "required": true, "defaultValue": "{\"alwaysApplies\":true}", "span": 12 },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
+    { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
+    { "name": "approvalStatus", "label": "Approval Status", "type": "badge", "readOnly": true, "options": [
+      { "value": "Draft", "label": "Draft", "variant": "warning" },
+      { "value": "VerifiedApproved", "label": "Verified Approved", "variant": "success" },
+      { "value": "Superseded", "label": "Superseded", "variant": "secondary" }
+    ]},
+    { "name": "version", "label": "Version", "type": "integer", "readOnly": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "countryCode", "label": "Country", "width": "95px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "policyCode", "label": "Policy Code", "width": "180px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "title", "label": "Title", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "enforcementMode", "label": "Enforcement", "width": "165px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "approvalStatus", "label": "Status", "width": "155px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "isActive", "label": "Active", "width": "90px", "align": "center", "sortable": true, "format": "boolean", "priority": "medium" }
+      ],
+      "defaultSort": { "field": "policyCode", "direction": "asc" },
+      "searchFields": ["countryCode", "policyCode", "title", "statutorySourceRef"],
+      "emptyState": { "icon": "ShieldCheck", "title": "No Compliance Policies", "description": "Create a draft statutory compliance policy for review and approval.", "actionLabel": "+ Draft Policy" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Statutory Policy Draft", "icon": "ShieldCheck", "columns": 2, "fields": ["countryCode", "policyCode", "title", "enforcementMode", "statutorySourceRef", "officialNoticeCitation", "effectiveFromUtc", "effectiveToUtc", "applicabilityPredicateJson"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Draft Policy", "icon": "Plus", "variant": "primary", "target": "header", "permission": "global:compliance:manage" },
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" },
+    { "id": "approve", "label": "Approve", "icon": "Check", "variant": "primary", "target": "row", "permission": "global:compliance:manage", "endpoint": "/api/v1/compliance-policies/{id}/approve", "httpMethod": "POST", "requiresReason": true, "reasonField": "verificationEvidenceNotes", "reasonLabel": "Statutory Verification Evidence Notes", "staticPayload": { "evidenceVerified": true, "supersedeOverlapping": true }, "workflowCondition": { "field": "approvalStatus", "operator": "eq", "value": "Draft" }, "confirmPrompt": "Approve and activate this statutory compliance policy?" }
+  ]
+}
