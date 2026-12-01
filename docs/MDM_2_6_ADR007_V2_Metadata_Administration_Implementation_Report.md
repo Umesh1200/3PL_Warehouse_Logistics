@@ -4,7 +4,7 @@
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Accepted Baseline:** `c479375ada20180ae17677250127fcc0e7b6510a` (MDM-2.5)  
 **Design Decision:** `MDM26-D01` (Code-embedded Country, Facility, Tenant, and Role metadata overlays; **zero database migrations**)  
-**Status:** Implemented & Locally Verified — Pending Final CI Verification on GitHub Actions  
+**Status:** Implemented, Locally Verified & CI Passed  
 
 ---
 
@@ -243,7 +243,7 @@ All screenshots below were captured against the production Vite build (`vite bui
 | Frontend Typecheck & Production Build | `npx tsc --noEmit && npm run build` | **Passed** (0 TS errors, 2,223 modules built) | Clean production bundle |
 | Vitest Unit & Integration Suite | `npx vitest run` | **114 / 114 Passed** (14/14 files) | Includes `mdm26-metadata-v2.test.tsx` + updated `metadata-ui.test.tsx` |
 | Playwright Chromium E2E Suite | `npx playwright test --project=chromium` | **36 / 36 Passed** (0 failed) | Includes `mdm26-admin-ui.spec.ts` (4 viewports + Driver 403 + 7 screenshots) |
-| Live PostgreSQL 16 Verification | `PG-1`–`PG-113` (`Mdm26PostgresCheck`) | **Compiled cleanly locally; pending CI PostgreSQL 16 execution** | `PG-112` (overlay + MDM-1.5 Facility epoch ETag rotation) & `PG-113` (DB role revocation fail-closed) |
+| Live PostgreSQL 16 Verification | `PG-1`–`PG-113` (`Mdm26PostgresCheck`) | **Passed in CI (`rollback-retry`)** | `PG-112` (overlay + MDM-1.5 Facility epoch ETag rotation) & `PG-113` (DB role revocation fail-closed) |
 
 ---
 
@@ -266,5 +266,5 @@ All screenshots below were captured against the production Vite build (`vite bui
 ## 10. Final Commit & CI Verification
 
 - **Feature Branch:** `feature/phase-7-enterprise-frontend`
-- **Final Commit SHA:** _Pending push_
-- **GitHub Actions CI Run:** _Pending push_
+- **Verified Implementation Commit SHA:** `75ceb6c86e732b952b6441f2975792695b2fceee`
+- **GitHub Actions CI Run (`75ceb6c8`):** [Run #46679372361](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/46679372361) (`rollback-retry`: `success`, `.NET Unit & Security Regression Tests`: `success`)
