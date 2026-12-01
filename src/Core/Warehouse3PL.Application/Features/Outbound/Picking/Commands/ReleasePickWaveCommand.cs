@@ -93,7 +93,7 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
                     throw new InvalidDomainStateException($"Pick wave '{lockedWave.WaveNumber}' contains order '{invalidOrder.OrderNumber}' in non-releasable status '{invalidOrder.Status}'.");
                 }
 
-                // F04: Enforce effective release-time WavePolicy consistently with automatic release
+                // F04 & C01: Enforce effective release-time WavePolicy (including task-level grouping) consistently with automatic release
                 var nowUtc = DateTime.UtcNow;
                 var effectivePolicy = await _context.WavePolicies
                     .AsNoTracking()
@@ -108,61 +108,7 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
                     .ThenBy(p => p.Id)
                     .FirstOrDefaultAsync(cancellationToken);
 
-                if (effectivePolicy != null)
-                {
-                    if (effectivePolicy.PickingMethod != Domain.Enums.PickingMethod.Discrete)
-                    {
-                        throw new ValidationException(nameof(effectivePolicy.PickingMethod),
-                            $"WavePolicy '{effectivePolicy.Name}' specifies unsupported PickingMethod '{effectivePolicy.PickingMethod}'.");
-                    }
-
-                    if (effectivePolicy.AllowedWaveType.HasValue && lockedWave.WaveType != effectivePolicy.AllowedWaveType.Value)
-                    {
-                        throw new ValidationException(nameof(lockedWave.WaveType),
-                            $"Wave type '{lockedWave.WaveType}' is disallowed by effective WavePolicy '{effectivePolicy.Name}'. Only '{effectivePolicy.AllowedWaveType.Value}' is permitted.");
-                    }
-
-                    if (!effectivePolicy.AllowPartialAllocatedOrders &&
-                        lockedWave.WaveOrders.Any(wo => wo.OutboundOrder?.Status == Domain.Enums.OutboundOrderStatus.PartiallyAllocated))
-                    {
-                        throw new ValidationException(nameof(effectivePolicy.AllowPartialAllocatedOrders),
-                            $"Pick wave '{lockedWave.WaveNumber}' contains a partially allocated order disallowed by effective WavePolicy '{effectivePolicy.Name}'.");
-                    }
-
-                    if (effectivePolicy.ShippingCutoffTimeUtc.HasValue)
-                    {
-                        var cutoffUtc = nowUtc.Date + effectivePolicy.ShippingCutoffTimeUtc.Value;
-                        if (cutoffUtc < nowUtc) cutoffUtc = cutoffUtc.AddDays(1);
-                        var lateOrder = lockedWave.WaveOrders
-                            .Select(wo => wo.OutboundOrder)
-                            .FirstOrDefault(o => o?.RequiredShipDateUtc.HasValue == true && o.RequiredShipDateUtc.Value > cutoffUtc);
-                        if (lateOrder != null)
-                        {
-                            throw new ValidationException(nameof(effectivePolicy.ShippingCutoffTimeUtc),
-                                $"Order '{lateOrder.OrderNumber}' exceeds effective WavePolicy '{effectivePolicy.Name}' shipping cutoff ({cutoffUtc:O}).");
-                        }
-                    }
-
-                    if (lockedWave.WaveOrders.Count > effectivePolicy.MaxOrdersPerWave)
-                    {
-                        throw new ValidationException(nameof(effectivePolicy.MaxOrdersPerWave),
-                            $"Pick wave '{lockedWave.WaveNumber}' ({lockedWave.WaveOrders.Count} orders) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxOrdersPerWave ({effectivePolicy.MaxOrdersPerWave}).");
-                    }
-
-                    var distinctLines = lockedWave.Tasks.Select(t => t.OutboundOrderLineId).Distinct().Count();
-                    if (effectivePolicy.MaxOrderLinesPerWave.HasValue && distinctLines > effectivePolicy.MaxOrderLinesPerWave.Value)
-                    {
-                        throw new ValidationException(nameof(effectivePolicy.MaxOrderLinesPerWave),
-                            $"Pick wave '{lockedWave.WaveNumber}' ({distinctLines} lines) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxOrderLinesPerWave ({effectivePolicy.MaxOrderLinesPerWave.Value}).");
-                    }
-
-                    var totalUnits = lockedWave.Tasks.Sum(t => t.QuantityToPick);
-                    if (effectivePolicy.MaxUnitsPerWave.HasValue && totalUnits > effectivePolicy.MaxUnitsPerWave.Value)
-                    {
-                        throw new ValidationException(nameof(effectivePolicy.MaxUnitsPerWave),
-                            $"Pick wave '{lockedWave.WaveNumber}' ({totalUnits} units) exceeds effective WavePolicy '{effectivePolicy.Name}' MaxUnitsPerWave ({effectivePolicy.MaxUnitsPerWave.Value}).");
-                    }
-                }
+                WavePolicyValidator.ValidateWaveForPolicy(lockedWave, effectivePolicy, nowUtc);
 
                 lockedWave.Release(_currentUser.UserId.Value);
                 lockedWave.Version++;
@@ -184,6 +130,7 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
             ZoneId = wave.ZoneId,
             TempClass = wave.TempClass,
             AssignedToUserId = wave.AssignedToUserId,
+            ReleasedByUserId = wave.ReleasedByUserId,
             ReleasedAtUtc = wave.ReleasedAtUtc,
             StartedAtUtc = wave.StartedAtUtc,
             CompletedAtUtc = wave.CompletedAtUtc,

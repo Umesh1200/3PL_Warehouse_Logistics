@@ -96,6 +96,7 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
             ZoneId = wave.ZoneId,
             TempClass = wave.TempClass,
             AssignedToUserId = wave.AssignedToUserId,
+            ReleasedByUserId = wave.ReleasedByUserId,
             ReleasedAtUtc = wave.ReleasedAtUtc,
             StartedAtUtc = wave.StartedAtUtc,
             CompletedAtUtc = wave.CompletedAtUtc,

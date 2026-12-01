@@ -15567,6 +15567,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("released_at_utc");
 
+                    b.Property<Guid?>("ReleasedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("released_by_user_id");
+
                     b.Property<DateTime?>("StartedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("started_at_utc");
@@ -15621,6 +15625,9 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ClientId")
                         .HasDatabaseName("ix_pick_waves_client_id");
+
+                    b.HasIndex("ReleasedByUserId")
+                        .HasDatabaseName("ix_pick_waves_released_by_user_id");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_pick_waves_status");
@@ -23278,6 +23285,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_pick_waves_facilities_facility_id");
 
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.User", "ReleasedByUser")
+                        .WithMany()
+                        .HasForeignKey("ReleasedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_pick_waves_users_released_by_user_id");
+
                     b.HasOne("Warehouse3PL.Domain.Entities.Facilities.WarehouseZone", "Zone")
                         .WithMany()
                         .HasForeignKey("ZoneId")
@@ -23289,6 +23302,8 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("Client");
 
                     b.Navigation("Facility");
+
+                    b.Navigation("ReleasedByUser");
 
                     b.Navigation("Zone");
                 });

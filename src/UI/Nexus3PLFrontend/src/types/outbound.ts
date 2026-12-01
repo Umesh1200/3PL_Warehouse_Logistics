@@ -746,6 +746,7 @@ export interface PickWaveDto {
   zoneId?: string | null;
   tempClass?: StorageTempClass | null;
   assignedToUserId?: string | null;
+  releasedByUserId?: string | null;
   releasedAtUtc?: string | null;
   startedAtUtc?: string | null;
   completedAtUtc?: string | null;

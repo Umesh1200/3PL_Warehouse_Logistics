@@ -55,6 +55,9 @@ public class PickWaveConfiguration : IEntityTypeConfiguration<PickWave>
         builder.Property(w => w.AssignedToUserId)
             .HasColumnName("assigned_to_user_id");
 
+        builder.Property(w => w.ReleasedByUserId)
+            .HasColumnName("released_by_user_id");
+
         builder.Property(w => w.ReleasedAtUtc)
             .HasColumnName("released_at_utc");
 
@@ -93,6 +96,7 @@ public class PickWaveConfiguration : IEntityTypeConfiguration<PickWave>
         builder.HasIndex(w => w.Status);
         builder.HasIndex(w => w.ZoneId);
         builder.HasIndex(w => w.AssignedToUserId);
+        builder.HasIndex(w => w.ReleasedByUserId);
 
         // Relationships
         builder.HasOne(w => w.Client)
@@ -113,6 +117,11 @@ public class PickWaveConfiguration : IEntityTypeConfiguration<PickWave>
         builder.HasOne(w => w.AssignedToUser)
             .WithMany()
             .HasForeignKey(w => w.AssignedToUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(w => w.ReleasedByUser)
+            .WithMany()
+            .HasForeignKey(w => w.ReleasedByUserId)
             .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasMany(w => w.WaveOrders)

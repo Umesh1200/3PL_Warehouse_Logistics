@@ -85,6 +85,7 @@ public class GetPickWavesQueryHandler : IRequestHandler<GetPickWavesQuery, Paged
             ZoneId = w.ZoneId,
             TempClass = w.TempClass,
             AssignedToUserId = w.AssignedToUserId,
+            ReleasedByUserId = w.ReleasedByUserId,
             ReleasedAtUtc = w.ReleasedAtUtc,
             StartedAtUtc = w.StartedAtUtc,
             CompletedAtUtc = w.CompletedAtUtc,

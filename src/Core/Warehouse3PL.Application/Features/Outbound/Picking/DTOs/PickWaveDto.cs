@@ -14,6 +14,7 @@ public class PickWaveDto
     public Guid? ZoneId { get; set; }
     public StorageTempClass? TempClass { get; set; }
     public Guid? AssignedToUserId { get; set; }
+    public Guid? ReleasedByUserId { get; set; }
     public DateTime? ReleasedAtUtc { get; set; }
     public DateTime? StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }

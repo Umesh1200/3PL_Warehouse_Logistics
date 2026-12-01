@@ -707,6 +707,28 @@ public sealed class ReplenishmentService : IReplenishmentService
                     throw new InvalidDomainStateException($"Destination location '{destLoc.LocationCode}' no longer matches policy '{policy.Name}' DestinationZoneId.");
                 }
 
+                // C02: Validate that governing policy remains applicable to task's item and active category inside execution locks
+                if (policy.ItemId.HasValue && policy.ItemId.Value != task.ItemId)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Replenishment policy '{policy.Name}' ItemId restriction ('{policy.ItemId.Value}') no longer matches task item '{item.Sku}'.");
+                }
+
+                if (policy.ItemCategoryId.HasValue)
+                {
+                    var matchesActiveCategory = await _context.ItemCategoryMappings
+                        .AsNoTracking()
+                        .AnyAsync(m => m.ItemId == task.ItemId &&
+                                       m.CategoryId == policy.ItemCategoryId.Value &&
+                                       m.Category.IsActive, ct);
+
+                    if (!matchesActiveCategory)
+                    {
+                        throw new InvalidDomainStateException(
+                            $"Replenishment policy '{policy.Name}' ItemCategoryId restriction ({policy.ItemCategoryId.Value}) no longer matches task item '{item.Sku}'.");
+                    }
+                }
+
                 var currentDestQty = await _context.StockOnHand
                     .AsNoTracking()
                     .Where(s => s.ClientId == task.ClientId &&

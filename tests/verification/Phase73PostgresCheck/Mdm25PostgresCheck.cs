@@ -31,10 +31,11 @@ internal static class Mdm25PostgresCheck
     private const string Mdm25Migration = "20261201051731_MDM2_5_WaveReplenishmentAndCycleCountPolicies";
     private const string Mdm25RemediationMigration = "20261201080251_MDM2_5_R01_R04_Remediation";
     private const string Mdm25ClosureMigration = "20261201103302_MDM2_5_F01_F04_Closure";
+    private const string Mdm25MicroPatchMigration = "20261201112320_MDM2_5_C01_C02_MicroPatch";
 
     public static async Task RunAsync(string baseConnectionString)
     {
-        Console.WriteLine("\n[MDM-2.5] Running Live PostgreSQL 16 Verification (PG-92 to PG-109)...");
+        Console.WriteLine("\n[MDM-2.5] Running Live PostgreSQL 16 Verification (PG-92 to PG-111)...");
 
         var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString);
         var dbName = $"nexus_mdm25_pg_{Guid.NewGuid():N}"[..26];
@@ -85,7 +86,7 @@ internal static class Mdm25PostgresCheck
         var facBId = Guid.NewGuid();
         var clientAId = Guid.NewGuid();
 
-        // PG-92: Migrate pre-MDM2.5 -> MDM-2.5 -> R01-R04 -> F01-F04 Closure -> Rollback -> Re-upgrade
+        // PG-92: Migrate pre-MDM2.5 -> MDM-2.5 -> R01-R04 -> F01-F04 Closure -> C01-C02 Micro-Patch -> Rollback -> Re-upgrade
         await using (var db = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: facId))
         {
             var migrator = db.GetService<IMigrator>();
@@ -93,10 +94,11 @@ internal static class Mdm25PostgresCheck
             await migrator.MigrateAsync(Mdm25Migration);
             await migrator.MigrateAsync(Mdm25RemediationMigration);
             await migrator.MigrateAsync(Mdm25ClosureMigration);
+            await migrator.MigrateAsync(Mdm25MicroPatchMigration);
             await migrator.MigrateAsync(PreMdm25Migration);
-            await migrator.MigrateAsync(Mdm25ClosureMigration);
+            await migrator.MigrateAsync(Mdm25MicroPatchMigration);
         }
-        Console.WriteLine("  [PASS] PG-92: MDM-2.5 + R01-R04 migration upgrade, clean rollback, and re-upgrade succeeded");
+        Console.WriteLine("  [PASS] PG-92: MDM-2.5 + R01-R04 + F01-F04 + C01-C02 migration upgrade, clean rollback, and re-upgrade succeeded");
 
         var fwdZoneId = Guid.NewGuid();
         var resZoneId = Guid.NewGuid();
@@ -767,6 +769,223 @@ VALUES (@id, @f, @c, @i, @src, @dst, 5, 0, 'Approved', 100, FALSE, 1, NOW());",
             if (relSuccesses != 1) throw new InvalidOperationException($"PG-109 failed: concurrent wave release successes={relSuccesses} (expected 1).");
         }
         Console.WriteLine("  [PASS] PG-109: Concurrent manual ReleasePickWaveCommand race allowed exactly 1 release on PostgreSQL");
+
+        // PG-110: C01 — Task-level wave grouping (multi-allocation mixed zone/temp, planning-to-release policy change, and durable ReleasedByUserId)
+        {
+            var c01FacId = Guid.NewGuid();
+            var c01ZoneAId = Guid.NewGuid();
+            var c01ZoneBId = Guid.NewGuid();
+            var c01LocAId = Guid.NewGuid();
+            var c01LocBId = Guid.NewGuid();
+            var c01FrzItemId = Guid.NewGuid();
+            var c01SupId = Guid.NewGuid();
+            Guid plannedWaveId;
+            Guid wavePolicyId;
+
+            await using (var cDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: c01FacId))
+            {
+                cDb.Facilities.Add(new Facility { Id = c01FacId, FacilityCode = "FAC-PG110", Name = "PG110 Hub", IsActive = true });
+                cDb.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientAId, FacilityId = c01FacId, Status = FacilityAccessStatus.Active });
+                cDb.Users.Add(new User { Id = c01SupId, Email = "pg110sup@nexus.local", FirstName = "Sup", LastName = "PG110", PasswordHash = "h", UserType = UserType.Staff, AssignedFacilityId = c01FacId, Status = UserStatus.Active });
+                var supRole110 = new Role { RoleName = "PG110WaveSupervisor", IsSystemRole = true };
+                cDb.Roles.Add(supRole110);
+                await cDb.SaveChangesAsync();
+
+                cDb.RolePermissions.AddRange(
+                    new RolePermission { RoleId = supRole110.Id, PermissionKey = Permissions.Outbound.WavesManage, AccessLevel = AccessLevel.Write },
+                    new RolePermission { RoleId = supRole110.Id, PermissionKey = Permissions.Outbound.View, AccessLevel = AccessLevel.Read });
+                cDb.UserRoles.Add(new UserRole { UserId = c01SupId, RoleId = supRole110.Id });
+
+                cDb.WarehouseZones.AddRange(
+                    new WarehouseZone { Id = c01ZoneAId, FacilityId = c01FacId, ZoneCode = "PG110-ZA", Name = "Zone A", ZoneType = WarehouseZoneType.PickFace, IsActive = true },
+                    new WarehouseZone { Id = c01ZoneBId, FacilityId = c01FacId, ZoneCode = "PG110-ZB", Name = "Zone B", ZoneType = WarehouseZoneType.PickFace, IsActive = true });
+                cDb.Locations.AddRange(
+                    new Location { Id = c01LocAId, FacilityId = c01FacId, ZoneId = c01ZoneAId, LocationCode = "PG110-LA", Barcode = "PG110-LA", LocationType = LocationType.Bin, IsPickable = true, IsStorable = true, IsActive = true, Status = LocationStatus.Active, MaxWeightKg = 5000m, MaxVolumeCm3 = 5_000_000m },
+                    new Location { Id = c01LocBId, FacilityId = c01FacId, ZoneId = c01ZoneBId, LocationCode = "PG110-LB", Barcode = "PG110-LB", LocationType = LocationType.Bin, IsPickable = true, IsStorable = true, IsActive = true, Status = LocationStatus.Active, MaxWeightKg = 5000m, MaxVolumeCm3 = 5_000_000m });
+                cDb.Items.Add(new Item { Id = c01FrzItemId, ClientId = clientAId, Sku = "PG110-FRZ", NormalizedSku = "PG110-FRZ", Description = "Frozen PG110", StorageTempClass = StorageTempClass.Frozen, AbcVelocity = AbcVelocity.A, WeightKg = 1m, LengthCm = 10m, WidthCm = 10m, HeightCm = 10m, VolumeCm3 = 1000m, UnitPrice = 10m, Status = ItemStatus.Active });
+
+                var stA = new StockOnHand { ClientId = clientAId, FacilityId = c01FacId, LocationId = c01LocAId, ItemId = itemId, QtyAllocated = 10m };
+                var stB = new StockOnHand { ClientId = clientAId, FacilityId = c01FacId, LocationId = c01LocBId, ItemId = c01FrzItemId, QtyAllocated = 10m };
+                cDb.StockOnHand.AddRange(stA, stB);
+
+                // Single order with allocations across Zone A (Ambient) and Zone B (Frozen)
+                var mixedOrdId = Guid.NewGuid();
+                var ln1Id = Guid.NewGuid();
+                var ln2Id = Guid.NewGuid();
+                var mixedOrd = new OutboundOrder { Id = mixedOrdId, ClientId = clientAId, FacilityId = c01FacId, OrderNumber = "PG110-MIXED", CustomerName = "Cust", Status = OutboundOrderStatus.Allocated };
+                mixedOrd.Lines.Add(new OutboundOrderLine { Id = ln1Id, OutboundOrderId = mixedOrdId, ItemId = itemId, LineNumber = 1, QuantityOrdered = 5m, QuantityAllocated = 5m, Status = OutboundOrderLineStatus.Allocated });
+                mixedOrd.Lines.Add(new OutboundOrderLine { Id = ln2Id, OutboundOrderId = mixedOrdId, ItemId = c01FrzItemId, LineNumber = 2, QuantityOrdered = 5m, QuantityAllocated = 5m, Status = OutboundOrderLineStatus.Allocated });
+                mixedOrd.Allocations.Add(new InventoryAllocation { ClientId = clientAId, FacilityId = c01FacId, OutboundOrderId = mixedOrdId, OutboundOrderLineId = ln1Id, StockOnHandId = stA.Id, LocationId = c01LocAId, ItemId = itemId, QuantityRequested = 5m, QuantityAllocated = 5m, Status = AllocationStatus.Allocated });
+                mixedOrd.Allocations.Add(new InventoryAllocation { ClientId = clientAId, FacilityId = c01FacId, OutboundOrderId = mixedOrdId, OutboundOrderLineId = ln2Id, StockOnHandId = stB.Id, LocationId = c01LocBId, ItemId = c01FrzItemId, QuantityRequested = 5m, QuantityAllocated = 5m, Status = AllocationStatus.Allocated });
+                cDb.OutboundOrders.Add(mixedOrd);
+                await cDb.SaveChangesAsync();
+
+                var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = c01FacId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var policySvc = new Mdm25PolicyMasterService(cDb, new PolicyMasterAuthorization(cDb, adminCtx));
+                var wp = await policySvc.CreateWavePolicyAsync(new CreateWavePolicyRequest(
+                    clientAId, c01FacId, "PG110 ByZone Policy",
+                    DefaultWaveType: PickWaveType.BatchPick,
+                    GroupingCriteria: WaveGroupingCriteria.ByZone,
+                    AutoReleaseOnCreate: false), CancellationToken.None);
+                wavePolicyId = wp.Id;
+
+                var genHandler = new GeneratePickWaveCommandHandler(
+                    new PickWaveGenerator(cDb, new PickTaskGenerator(cDb, NullLogger<PickTaskGenerator>.Instance), new SerpentineRouteOptimizer(NullLogger<SerpentineRouteOptimizer>.Instance), NullLogger<PickWaveGenerator>.Instance),
+                    cDb, adminCtx, new OutboundOperationalAuthorization(cDb, adminCtx, new FakeTenant { BypassTenantFilter = true }));
+
+                // 1. Multi-allocation mixed-zone order MUST be rejected under ByZone!
+                var mixedBlocked = false;
+                try { await genHandler.Handle(new GeneratePickWaveCommand(new PickWaveGenerationRequest { ClientId = clientAId, FacilityId = c01FacId, WaveType = PickWaveType.BatchPick, OrderIds = [mixedOrdId] }), CancellationToken.None); }
+                catch (ValidationException) { mixedBlocked = true; }
+                if (!mixedBlocked) throw new InvalidOperationException("PG-110 failed: multi-allocation mixed-zone order was not rejected under ByZone.");
+
+                // 2. Plan wave under GroupingCriteria.None
+                await policySvc.UpdateWavePolicyAsync(wavePolicyId, new UpdateWavePolicyRequest(
+                    "PG110 None Policy", PickWaveType.BatchPick, null, 20, null, null,
+                    WaveGroupingCriteria.None, true, false, null, PickingMethod.Discrete, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+                var planned = await genHandler.Handle(new GeneratePickWaveCommand(new PickWaveGenerationRequest { ClientId = clientAId, FacilityId = c01FacId, WaveType = PickWaveType.BatchPick, OrderIds = [mixedOrdId] }), CancellationToken.None);
+                plannedWaveId = planned.Id;
+
+                // 3. Tighten policy to ByTempClass before release -> manual release MUST reject!
+                await policySvc.UpdateWavePolicyAsync(wavePolicyId, new UpdateWavePolicyRequest(
+                    "PG110 ByTemp Policy", PickWaveType.BatchPick, null, 20, null, null,
+                    WaveGroupingCriteria.ByTempClass, true, false, null, PickingMethod.Discrete, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+            }
+
+            await using (var rDb = CreateDbContext(targetConn, bypassTenant: true, userId: c01SupId, facilityId: c01FacId))
+            {
+                var supCtx = new FakeUserCtx { UserId = c01SupId, FacilityId = c01FacId, UserType = UserType.Staff, IsSuperAdmin = false, CustomPermissions = [Permissions.Outbound.WavesManage, Permissions.Outbound.View] };
+                var relHandler = new ReleasePickWaveCommandHandler(rDb, supCtx, new OutboundOperationalAuthorization(rDb, supCtx, new FakeTenant { BypassTenantFilter = true }));
+
+                var releaseBlocked = false;
+                try { await relHandler.Handle(new ReleasePickWaveCommand(plannedWaveId), CancellationToken.None); }
+                catch (ValidationException) { releaseBlocked = true; }
+                if (!releaseBlocked) throw new InvalidOperationException("PG-110 failed: manual release did not reject planned wave violating release-time ByTempClass policy.");
+
+                var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = c01FacId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var policySvc = new Mdm25PolicyMasterService(rDb, new PolicyMasterAuthorization(rDb, adminCtx));
+                await policySvc.UpdateWavePolicyAsync(wavePolicyId, new UpdateWavePolicyRequest(
+                    "PG110 Restored None", PickWaveType.BatchPick, null, 20, null, null,
+                    WaveGroupingCriteria.None, true, false, null, PickingMethod.Discrete, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+
+                var releasedDto = await relHandler.Handle(new ReleasePickWaveCommand(plannedWaveId), CancellationToken.None);
+                if (releasedDto.ReleasedByUserId != c01SupId) throw new InvalidOperationException("PG-110 failed: ReleasedByUserId mismatch on DTO.");
+            }
+
+            await using (var vDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: c01FacId))
+            {
+                var row = await vDb.PickWaves.AsNoTracking().SingleAsync(w => w.Id == plannedWaveId);
+                if (row.ReleasedByUserId != c01SupId || row.Status != PickWaveStatus.Released)
+                    throw new InvalidOperationException($"PG-110 failed: persisted ReleasedByUserId='{row.ReleasedByUserId}' (expected '{c01SupId}').");
+            }
+        }
+        Console.WriteLine("  [PASS] PG-110: C01 task-level wave grouping, planning-to-release policy enforcement, and persisted ReleasedByUserId verified");
+
+        // PG-111: C02 — Replenishment policy ItemId and ItemCategoryId applicability revalidated under execution locks
+        {
+            var c02FacId = Guid.NewGuid();
+            var c02FwdZoneId = Guid.NewGuid();
+            var c02ResZoneId = Guid.NewGuid();
+            var c02FwdLocId = Guid.NewGuid();
+            var c02ResLocId = Guid.NewGuid();
+            int catAId;
+            int catBId;
+            Guid c02ReplPolicyId;
+            Guid replTaskId;
+            Guid resStockId;
+            Guid fwdStockId;
+
+            await using (var cDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: c02FacId))
+            {
+                cDb.Facilities.Add(new Facility { Id = c02FacId, FacilityCode = "FAC-PG111", Name = "PG111 Hub", IsActive = true });
+                cDb.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientAId, FacilityId = c02FacId, Status = FacilityAccessStatus.Active });
+                cDb.WarehouseZones.AddRange(
+                    new WarehouseZone { Id = c02FwdZoneId, FacilityId = c02FacId, ZoneCode = "PG111-FWD", Name = "Fwd", ZoneType = WarehouseZoneType.PickFace, IsActive = true },
+                    new WarehouseZone { Id = c02ResZoneId, FacilityId = c02FacId, ZoneCode = "PG111-RES", Name = "Res", ZoneType = WarehouseZoneType.BulkStorage, IsActive = true });
+                cDb.Locations.AddRange(
+                    new Location { Id = c02FwdLocId, FacilityId = c02FacId, ZoneId = c02FwdZoneId, LocationCode = "PG111-FL1", Barcode = "PG111-FL1", LocationType = LocationType.Bin, IsPickable = true, IsStorable = true, IsActive = true, Status = LocationStatus.Active, MaxWeightKg = 5000m, MaxVolumeCm3 = 5_000_000m },
+                    new Location { Id = c02ResLocId, FacilityId = c02FacId, ZoneId = c02ResZoneId, LocationCode = "PG111-RL1", Barcode = "PG111-RL1", LocationType = LocationType.BulkFloor, IsPickable = false, IsStorable = true, IsActive = true, Status = LocationStatus.Active, MaxWeightKg = 5000m, MaxVolumeCm3 = 5_000_000m });
+
+                var catA = new ItemCategory { CategoryCode = "PG111-CA", NormalizedCategoryCode = "PG111-CA", CategoryName = "PG111 Cat A", NormalizedCategoryName = "PG111 CAT A", IsActive = true };
+                var catB = new ItemCategory { CategoryCode = "PG111-CB", NormalizedCategoryCode = "PG111-CB", CategoryName = "PG111 Cat B", NormalizedCategoryName = "PG111 CAT B", IsActive = true };
+                cDb.ItemCategories.AddRange(catA, catB);
+                await cDb.SaveChangesAsync();
+                catAId = catA.Id;
+                catBId = catB.Id;
+
+                cDb.ItemCategoryMappings.Add(new ItemCategoryMapping { ItemId = itemId, CategoryId = catAId });
+
+                var rs = new StockOnHand { ClientId = clientAId, FacilityId = c02FacId, LocationId = c02ResLocId, ItemId = itemId, QtyAvailable = 40m };
+                var fs = new StockOnHand { ClientId = clientAId, FacilityId = c02FacId, LocationId = c02FwdLocId, ItemId = itemId, QtyAvailable = 2m };
+                cDb.StockOnHand.AddRange(rs, fs);
+                await cDb.SaveChangesAsync();
+                resStockId = rs.Id;
+                fwdStockId = fs.Id;
+
+                var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = c02FacId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var policySvc = new Mdm25PolicyMasterService(cDb, new PolicyMasterAuthorization(cDb, adminCtx));
+                var pol = await policySvc.CreateReplenishmentPolicyAsync(new CreateReplenishmentPolicyRequest(
+                    clientAId, c02FacId, catAId, null, c02ResZoneId, c02FwdZoneId, "PG111 Cat Policy",
+                    MinForwardPickQty: 5m, MaxForwardPickQty: 25m, TriggerThresholdQty: 5m, ReplenishmentQty: 10m,
+                    RoundingStrategy: ReplenishmentRoundingStrategy.FixedQty, ExecutionMode: ReplenishmentExecutionMode.ManualApproval), CancellationToken.None);
+                c02ReplPolicyId = pol.Id;
+
+                var replSvc = new ReplenishmentService(cDb, adminCtx);
+                var eval = await replSvc.EvaluateAndCreateTasksAsync(new EvaluateReplenishmentRequest(clientAId, c02FacId, itemId, c02FwdLocId), CancellationToken.None);
+                replTaskId = eval.Single().Id;
+                await replSvc.ApproveTaskAsync(replTaskId, CancellationToken.None);
+
+                // Narrow policy ItemId to itemBId -> CompleteTaskAsync MUST reject!
+                await policySvc.UpdateReplenishmentPolicyAsync(c02ReplPolicyId, new UpdateReplenishmentPolicyRequest(
+                    catAId, itemBId, c02ResZoneId, c02FwdZoneId, "PG111 Narrowed ItemB",
+                    5m, 25m, 5m, 10m, ReplenishmentRoundingStrategy.FixedQty, ReplenishmentExecutionMode.ManualApproval, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+            }
+
+            await using (var xDb = CreateDbContext(targetConn, bypassTenant: true, userId: adminId, facilityId: c02FacId))
+            {
+                var adminCtx = new FakeUserCtx { UserId = adminId, FacilityId = c02FacId, UserType = UserType.Staff, IsSuperAdmin = true };
+                var replSvc = new ReplenishmentService(xDb, adminCtx);
+                var policySvc = new Mdm25PolicyMasterService(xDb, new PolicyMasterAuthorization(xDb, adminCtx));
+
+                var itemBlocked = false;
+                try { await replSvc.CompleteTaskAsync(replTaskId, CancellationToken.None); }
+                catch (InvalidDomainStateException) { itemBlocked = true; }
+                if (!itemBlocked) throw new InvalidOperationException("PG-111 failed: CompleteTaskAsync did not reject policy ItemId mismatch.");
+
+                // Change policy ItemCategoryId to catBId -> CompleteTaskAsync MUST reject!
+                await policySvc.UpdateReplenishmentPolicyAsync(c02ReplPolicyId, new UpdateReplenishmentPolicyRequest(
+                    catBId, null, c02ResZoneId, c02FwdZoneId, "PG111 Switched CatB",
+                    5m, 25m, 5m, 10m, ReplenishmentRoundingStrategy.FixedQty, ReplenishmentExecutionMode.ManualApproval, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+
+                var catBlocked = false;
+                try { await replSvc.CompleteTaskAsync(replTaskId, CancellationToken.None); }
+                catch (InvalidDomainStateException) { catBlocked = true; }
+                if (!catBlocked) throw new InvalidOperationException("PG-111 failed: CompleteTaskAsync did not reject policy ItemCategoryId mismatch.");
+
+                // Verify zero stock movement occurred
+                if ((await xDb.StockOnHand.AsNoTracking().SingleAsync(s => s.Id == resStockId)).QtyAvailable != 40m ||
+                    (await xDb.StockOnHand.AsNoTracking().SingleAsync(s => s.Id == fwdStockId)).QtyAvailable != 2m)
+                {
+                    throw new InvalidOperationException("PG-111 failed: stock balances changed after rejected replenishment completion.");
+                }
+
+                // Restore policy ItemCategoryId = catAId -> completion succeeds cleanly!
+                await policySvc.UpdateReplenishmentPolicyAsync(c02ReplPolicyId, new UpdateReplenishmentPolicyRequest(
+                    catAId, null, c02ResZoneId, c02FwdZoneId, "PG111 Restored CatA",
+                    5m, 25m, 5m, 10m, ReplenishmentRoundingStrategy.FixedQty, ReplenishmentExecutionMode.ManualApproval, 100, DateTime.UtcNow.AddDays(-1), null), CancellationToken.None);
+
+                var done = await replSvc.CompleteTaskAsync(replTaskId, CancellationToken.None);
+                if (done.Status != ReplenishmentTaskStatus.Completed || done.ExecutedQty != 10m)
+                    throw new InvalidOperationException("PG-111 failed: valid replenishment completion did not succeed.");
+
+                if ((await xDb.StockOnHand.AsNoTracking().SingleAsync(s => s.Id == resStockId)).QtyAvailable != 30m ||
+                    (await xDb.StockOnHand.AsNoTracking().SingleAsync(s => s.Id == fwdStockId)).QtyAvailable != 12m)
+                {
+                    throw new InvalidOperationException("PG-111 failed: stock conservation mismatch after completion.");
+                }
+            }
+        }
+        Console.WriteLine("  [PASS] PG-111: C02 replenishment policy ItemId and ItemCategoryId applicability revalidation verified under execution locks");
     }
 
     private static ApplicationDbContext CreateDbContext(string connectionString, bool bypassTenant, Guid userId, Guid facilityId)
