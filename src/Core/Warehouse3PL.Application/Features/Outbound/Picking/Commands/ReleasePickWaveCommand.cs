@@ -52,8 +52,7 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
         }
 
         _outboundAuth.ValidateStaffMutationFacilityAccess(wave.FacilityId, nameof(ReleasePickWaveCommand));
-        var auth = _policyAuth ?? new PolicyMasterAuthorization(_context, _currentUser);
-        await auth.AuthorizeWriteAsync(wave.ClientId, wave.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+        await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, wave.ClientId, wave.FacilityId, cancellationToken);
 
         await _context.ExecuteWithOperationalCommitmentLockAsync(
             wave.ClientId,
@@ -66,7 +65,7 @@ public class ReleasePickWaveCommandHandler : IRequestHandler<ReleasePickWaveComm
                     command.PickWaveId.ToString("N"),
                     cancellationToken);
 
-                await auth.AuthorizeWriteAsync(wave.ClientId, wave.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+                await GeneratePickWaveCommandHandler.AuthorizeWaveOperationAsync(_context, _currentUser, wave.ClientId, wave.FacilityId, cancellationToken);
                 await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, wave.FacilityId, cancellationToken);
 
                 var lockedWave = await _context.PickWaves

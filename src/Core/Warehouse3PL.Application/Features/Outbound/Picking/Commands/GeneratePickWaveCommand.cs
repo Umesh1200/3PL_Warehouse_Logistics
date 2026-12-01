@@ -43,8 +43,7 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
         PolicyMasterAuthorization.RejectEmptyScopeGuid(request.FacilityId, nameof(request.FacilityId));
 
         _outboundAuth.ValidateStaffMutationFacilityAccess(request.FacilityId, nameof(GeneratePickWaveCommand));
-        var auth = _policyAuth ?? new PolicyMasterAuthorization(_context, _currentUser);
-        await auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+        await AuthorizeWaveOperationAsync(_context, _currentUser, request.ClientId, request.FacilityId, cancellationToken);
 
         request.ActorUserId = _currentUser.UserId;
 
@@ -61,7 +60,7 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
                     request.ClientId.ToString("N"),
                     cancellationToken);
 
-                await auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, Permissions.Outbound.WavesManage, cancellationToken);
+                await AuthorizeWaveOperationAsync(_context, _currentUser, request.ClientId, request.FacilityId, cancellationToken);
                 await WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(_context, request.FacilityId, cancellationToken);
 
                 var result = await _waveGenerator.GenerateWaveAsync(request, cancellationToken);
@@ -142,6 +141,55 @@ public class GeneratePickWaveCommandHandler : IRequestHandler<GeneratePickWaveCo
                 ShortPickReason = t.ShortPickReason
             }).ToList()
         };
+    }
+
+    internal static async Task AuthorizeWaveOperationAsync(
+        IApplicationDbContext context,
+        ICurrentUserContext currentUser,
+        Guid clientId,
+        Guid facilityId,
+        CancellationToken cancellationToken)
+    {
+        var partnerAuth = new PartnerMasterAuthorization(context, currentUser);
+        var caller = await partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
+
+        if (caller.UserType != Domain.Enums.UserType.Staff)
+        {
+            throw new ForbiddenException("Wave management is restricted to authorized warehouse staff.");
+        }
+
+        if (!caller.IsSuperAdmin &&
+            (!caller.Permissions.Contains(Permissions.Outbound.WavesManage) || !currentUser.HasPermission(Permissions.Outbound.WavesManage)))
+        {
+            throw new ForbiddenException($"Permission '{Permissions.Outbound.WavesManage}' is required.");
+        }
+
+        if (!caller.IsSuperAdmin)
+        {
+            if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+            {
+                throw new ForbiddenException("Staff user has no assigned facility in database.");
+            }
+
+            if (caller.AssignedFacilityId.Value != facilityId)
+            {
+                throw new ForbiddenException($"Staff member is not authorized for facility '{facilityId}'.");
+            }
+        }
+
+        var hasActiveAccess = await context.ClientFacilityAccesses
+            .AsNoTracking()
+            .AnyAsync(a => a.ClientId == clientId &&
+                           a.FacilityId == facilityId &&
+                           a.Status == Domain.Enums.FacilityAccessStatus.Active &&
+                           !a.Client.IsDeleted &&
+                           a.Client.Status == Domain.Enums.ClientStatus.Active,
+                cancellationToken);
+
+        if (!hasActiveAccess)
+        {
+            throw new ForbiddenException($"Client '{clientId}' does not have active facility access in facility '{facilityId}'.");
+        }
     }
 }
 
