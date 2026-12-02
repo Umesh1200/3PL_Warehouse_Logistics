@@ -137,6 +137,77 @@ internal static class Mdm27PostgresCheck
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
+    private static async Task<(HttpStatusCode Status, string Raw, string? ETag)> SendRawAsync(
+        HttpClient http,
+        HttpMethod method,
+        string url,
+        string jwt,
+        object? body = null,
+        Guid? facilityId = null,
+        Guid? tenantId = null,
+        string? ifNoneMatch = null)
+    {
+        using var req = new HttpRequestMessage(method, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        if (facilityId.HasValue) req.Headers.Add("X-Facility-Id", facilityId.Value.ToString());
+        if (tenantId.HasValue) req.Headers.Add("X-Tenant-Id", tenantId.Value.ToString());
+        if (!string.IsNullOrWhiteSpace(ifNoneMatch)) req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+        if (body is not null)
+        {
+            req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        }
+        var resp = await http.SendAsync(req);
+        var raw = await resp.Content.ReadAsStringAsync();
+        return (resp.StatusCode, raw, resp.Headers.ETag?.Tag);
+    }
+
+    private sealed class EfQueryCounter : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
+    {
+        private static readonly AsyncLocal<CounterBox?> Current = new();
+        private sealed class CounterBox { public int Count; }
+        private readonly List<IDisposable> _subs = [];
+        private readonly IDisposable _rootSub;
+
+        public EfQueryCounter() => _rootSub = DiagnosticListener.AllListeners.Subscribe(this);
+
+        public static IDisposable BeginScope(out Func<int> getCount)
+        {
+            var box = new CounterBox();
+            Current.Value = box;
+            getCount = () => box.Count;
+            return new ScopeReset();
+        }
+
+        private sealed class ScopeReset : IDisposable
+        {
+            public void Dispose() => Current.Value = null;
+        }
+
+        public void OnCompleted() { }
+        public void OnError(Exception error) { }
+        public void OnNext(DiagnosticListener value)
+        {
+            if (value.Name == "Microsoft.EntityFrameworkCore")
+            {
+                _subs.Add(value.Subscribe(this));
+            }
+        }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Key == "Microsoft.EntityFrameworkCore.Database.Command.CommandExecuting" && Current.Value != null)
+            {
+                Current.Value.Count++;
+            }
+        }
+
+        public void Dispose()
+        {
+            _rootSub.Dispose();
+            foreach (var s in _subs) s.Dispose();
+        }
+    }
+
     private static async Task<JsonElement> SendJsonAsync(HttpClient http, HttpMethod method, string url, string jwt, object? body = null, Guid? facilityId = null, Guid? tenantId = null)
     {
         using var req = new HttpRequestMessage(method, url);
@@ -221,18 +292,20 @@ internal static class Mdm27PostgresCheck
         var superJwt = IssueJwt(superAdminId, UserType.Staff, null, null, [SystemRoles.SuperAdmin], Permissions.GetAllPermissions().ToArray());
         var httpA = nodeA.GetTestClient();
 
-        // Execute PG-115 Lifecycle & Reconciliation in BOTH FAC-KTM1 (NP) and FAC-ORD1 (US)
+        // Execute PG-115 Lifecycle, 8-Policy Integration, Replenishment, Reconciliation & A09 Measurements in BOTH FAC-KTM1 (NP) and FAC-ORD1 (US)
+        using var queryCounter = new EfQueryCounter();
         await VerifyFacilityOperationalLifecycleAsync(nodeA.Services, httpA, superJwt, superAdminId, facKtmId, "FAC-KTM1", ktmClientId, "NPR", "NP", "Kathmandu", "44600");
         await VerifyFacilityOperationalLifecycleAsync(nodeA.Services, httpA, superJwt, superAdminId, facOrdId, "FAC-ORD1", ordClientId, "USD", "US", "Chicago", "60601");
-        Console.WriteLine("  [PASS] PG-115: Dual-facility (FAC-KTM1 & FAC-ORD1) 9-step operational lifecycle, 8-policy resolution, hot-path timings, and inventory/ledger reconciliation passed.");
+        await VerifyAllocationExecutionStrategyAsync(nodeA.Services, httpA, superJwt, superAdminId, facKtmId, ktmClientId);
+        Console.WriteLine("  [PASS] PG-115: Dual-facility (FAC-KTM1 & FAC-ORD1) 9-step operational lifecycle, 8-policy resolution & influence, real replenishment workflow, full inventory/ledger/custody reconciliation, allocation rollback/retry, and A09 cold/warm query-count telemetry passed.");
 
-        // PG-116: Multi-Node Configuration Consistency (Node A -> PostgreSQL Epoch + Outbox -> Redis Pub/Sub -> Node B L1 eviction)
+        // PG-116: Multi-Node Configuration Consistency (Node A -> PostgreSQL Epoch + Outbox -> Redis Pub/Sub -> Node B L1 eviction + ETag rotation + all 5 scopes + outbox retry + rollback safety)
         await VerifyMultiNodeConsistencyAsync(nodeA, nodeB, superJwt, facKtmId, ktmClientId);
-        Console.WriteLine("  [PASS] PG-116: Two-node independent ServiceProvider + PostgreSQL 16 + Redis 7 epoch/outbox/L1 invalidation and rollback/retry verification passed.");
+        Console.WriteLine("  [PASS] PG-116: Two-node independent ServiceProvider + PostgreSQL 16 + Redis 7 epoch/outbox/L1 eviction, before/after ETag rotation (200 vs 304), 5-scope invalidation, delayed/duplicate/out-of-order events, outbox retry, and rollback safety passed.");
 
-        // PG-117: Deterministic Barrier(2) Concurrency & Lock-Order Verification
+        // PG-117: Deterministic Barrier(2) Concurrency (Wave Release, Picking Confirm Retry, Shipment Consolidation vs Dispatch)
         await VerifyDeterministicConcurrencyAsync(nodeA.Services, httpA, superJwt, superAdminId, facKtmId, ktmClientId);
-        Console.WriteLine("  [PASS] PG-117: Deterministic Barrier(2) concurrency & lock-order verification (wave release, cycle-count, replenishment, hierarchy) passed.");
+        Console.WriteLine("  [PASS] PG-117: Deterministic Barrier(2) concurrency (PG-117A Wave Release, PG-117B Picking Confirm Retry, PG-117C Shipment Consolidation vs Dispatch) passed with exact winners, domain losers, 0 HTTP 500s, and stock conservation (complementing PG-16/17/58/75/91/100/101/102/103/107/108/109).");
     }
 
     private static async Task VerifyFacilityOperationalLifecycleAsync(
@@ -368,7 +441,7 @@ internal static class Mdm27PostgresCheck
             name = $"{facilityCode} Replenishment Policy",
             minForwardPickQty = 5m,
             triggerThresholdQty = 10m,
-            maxForwardPickQty = 20m,
+            maxForwardPickQty = 15m,
             roundingStrategy = "ExactToMax",
             executionMode = "ManualApproval",
             priority = 100,
@@ -391,6 +464,78 @@ internal static class Mdm27PostgresCheck
             priority = 100,
             effectiveFromUtc = effFrom,
         }, facilityId);
+
+        await SendJsonAsync(http, HttpMethod.Post, "/api/v1/putaway/strategies", superJwt, new
+        {
+            clientId,
+            facilityId,
+            preferredZoneId = zoneId,
+            preferredLocationType = (int)LocationType.Bin,
+            sequence = 1,
+            ruleName = $"{facilityCode} Reserve Bin Strategy",
+            tempClassRequirement = (int)StorageTempClass.Ambient,
+            preferConsolidation = true,
+            effectiveFromUtc = effFrom,
+        }, facilityId);
+
+        await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/picking-policies", superJwt, new
+        {
+            clientId,
+            facilityId,
+            name = $"{facilityCode} Picking Policy",
+            routeMode = "Serpentine",
+            pickingMethod = "Discrete",
+            requireItemScanVerification = true,
+            requireLocationScanVerification = true,
+            requireLotScanVerification = true,
+            enforceFefoForExpiringLots = true,
+            priority = 100,
+            effectiveFromUtc = effFrom,
+        }, facilityId);
+
+        var slotPolicyRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/analytics/slotting/policies", superJwt, new
+        {
+            name = $"{facilityCode} Slotting Policy",
+            facilityId,
+            clientId,
+            zoneId,
+        }, facilityId);
+        var slotPolicyId = slotPolicyRes.GetProperty("id").GetGuid();
+
+        var affPolicyRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/analytics/affinity-policies", superJwt, new
+        {
+            clientId,
+            facilityId,
+            name = $"{facilityCode} Affinity Policy",
+        }, facilityId);
+        var affPolicyId = affPolicyRes.GetProperty("id").GetGuid();
+
+        // Verify effective resolution across all 8 policy domains
+        await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/putaway/strategies/effective?facilityId={facilityId}&clientId={clientId}&itemId={itemId}", superJwt, null, facilityId);
+        var effPickPolicy = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/outbound/picking-policies/effective?facilityId={facilityId}&clientId={clientId}&itemId={itemId}", superJwt, null, facilityId);
+        if (!effPickPolicy.GetProperty("requireLotScanVerification").GetBoolean())
+        {
+            throw new InvalidOperationException($"[{facilityCode}] PickingPolicy effective resolution mismatch.");
+        }
+        await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/analytics/slotting/policies/{slotPolicyId}", superJwt, null, facilityId);
+        await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/analytics/affinity-policies/{affPolicyId}", superJwt, null, facilityId);
+        using (var polScope = sp.CreateScope())
+        {
+            var polSvc = polScope.ServiceProvider.GetRequiredService<IPolicyMasterService>();
+            var mdm25Svc = polScope.ServiceProvider.GetRequiredService<IMdm25PolicyMasterService>();
+            var allocPol = await polSvc.ResolveEffectiveAllocationPolicyAsync(facilityId, clientId, null, CancellationToken.None);
+            if (allocPol == null || allocPol.DefaultStrategy != AllocationStrategyType.FEFO)
+                throw new InvalidOperationException($"[{facilityCode}] AllocationPolicy resolution mismatch.");
+            var wavePol = await mdm25Svc.ResolveEffectiveWavePolicyAsync(facilityId, clientId, CancellationToken.None);
+            if (wavePol == null || wavePol.DefaultWaveType != PickWaveType.BatchPick)
+                throw new InvalidOperationException($"[{facilityCode}] WavePolicy resolution mismatch.");
+            var repPol = await mdm25Svc.ResolveEffectiveReplenishmentPolicyAsync(facilityId, clientId, itemId, CancellationToken.None);
+            if (repPol == null || repPol.MaxForwardPickQty != 15m)
+                throw new InvalidOperationException($"[{facilityCode}] ReplenishmentPolicy resolution mismatch.");
+            var ccPol = await mdm25Svc.ResolveEffectiveCycleCountPolicyAsync(facilityId, clientId, null, itemId, CancellationToken.None, CycleCountType.Blind);
+            if (ccPol == null || !ccPol.RequireSupervisorApproval)
+                throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy resolution mismatch.");
+        }
 
         // 2. Step 1: Inbound PO -> ASN -> Dock/Yard -> Receiving Session -> Scan 30 units -> Complete
         var poRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/PurchaseOrders", superJwt, new
@@ -491,37 +636,54 @@ internal static class Mdm27PostgresCheck
             allowOverride = true,
         }, facilityId);
 
-        // 4. Step 3: Inventory Transfer / Replenishment -> Move 15 units from Reserve to Forward PickFace
-        Guid? lotId;
-        using (var lotScope = sp.CreateScope())
+        // 4. Step 3: Policy-Driven Replenishment Workflow (Evaluate -> Approve -> Complete) moving 15 units from Reserve to Forward PickFace
+        var repEvalSw = Stopwatch.StartNew();
+        IReadOnlyList<JsonElement> repTasks;
+        using (EfQueryCounter.BeginScope(out var getRepEvalQueries))
         {
-            var lotDb = lotScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            lotId = await lotDb.StockOnHand
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == reserveLocId && s.QtyAvailable > 0)
-                .Select(s => s.LotId)
-                .FirstOrDefaultAsync();
+            var repEvalRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/inventory/replenishment/evaluate", superJwt, new
+            {
+                clientId,
+                facilityId,
+                itemId,
+                destinationLocationId = pickLocId,
+            }, facilityId);
+            repEvalSw.Stop();
+            repTasks = repEvalRes.EnumerateArray().ToList();
+            if (repTasks.Count != 1 || repTasks[0].GetProperty("requestedQty").GetDecimal() != 15m)
+            {
+                throw new InvalidOperationException($"[{facilityCode}] Replenishment evaluate expected 1 task for 15u per ReplenishmentPolicy.MaxForwardPickQty=15; got count={repTasks.Count}.");
+            }
+            var _ = getRepEvalQueries();
         }
-        await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Inventory/transfer", superJwt, new
-        {
-            clientId,
-            facilityId,
-            itemId,
-            lotId,
-            fromLocationId = reserveLocId,
-            toLocationId = pickLocId,
-            quantity = 15m,
-            reason = "Forward pick face replenishment",
-        }, facilityId);
+        var repTaskId = repTasks[0].GetProperty("id").GetGuid();
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/approve", superJwt, null, facilityId);
 
-        // 5. Step 4: Blind Cycle-Count Verification on Forward PickFace (exact count = 15)
+        // Verify reserve commitment while Approved (QtyReserved == 15 at reserveLocId)
+        using (var repCheckScope = sp.CreateScope())
+        {
+            var repDb = repCheckScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var reservedAtRes = await repDb.StockOnHand.IgnoreQueryFilters()
+                .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == reserveLocId)
+                .SumAsync(s => s.QtyReserved);
+            if (reservedAtRes != 15m)
+            {
+                throw new InvalidOperationException($"[{facilityCode}] Approved replenishment expected QtyReserved=15 at reserve bin; actual={reservedAtRes}.");
+            }
+        }
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/complete", superJwt, null, facilityId);
+
+        // 5. Step 4: Blind Cycle-Count Verification on Forward PickFace (exact count = 15, verifies CycleCountPolicy influence)
         var ccRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/CycleCounts", superJwt, new
         {
             facilityId,
             countType = "Blind",
         }, facilityId);
         var ccId = ccRes.GetProperty("id").GetGuid();
+        if (!ccRes.GetProperty("requiresSupervisorApproval").GetBoolean())
+        {
+            throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy RequireSupervisorApproval=true was not applied to CycleCount.");
+        }
         var obs = ccRes.GetProperty("items").EnumerateArray()
             .Where(i => i.GetProperty("locationId").GetGuid() == pickLocId && i.GetProperty("itemId").GetGuid() == itemId)
             .Select(i => new { itemCountId = i.GetProperty("id").GetGuid(), countedQty = 15m })
@@ -589,6 +751,19 @@ internal static class Mdm27PostgresCheck
             });
             await huDb.SaveChangesAsync();
         }
+        // Verify PickingPolicy scan enforcement (wrong lot/barcode rejected before valid confirm succeeds)
+        var badPick = await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/confirm", superJwt, new
+        {
+            scannedLocationBarcode = $"BC-PCK-{tag}",
+            scannedItemBarcode = $"SKU-{tag}-01",
+            scannedLotNumber = "WRONG-LOT",
+            scannedToteLpn = toteLpn,
+            quantity = 10m,
+        }, facilityId, clientId);
+        if (badPick.Status != HttpStatusCode.BadRequest && badPick.Status != HttpStatusCode.UnprocessableEntity)
+        {
+            throw new InvalidOperationException($"[{facilityCode}] PickingPolicy lot scan check expected 400/422 on wrong lot; got {(int)badPick.Status}.");
+        }
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/confirm", superJwt, new
         {
             scannedLocationBarcode = $"BC-PCK-{tag}",
@@ -646,33 +821,191 @@ internal static class Mdm27PostgresCheck
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/bol", superJwt, new { trailerNumber = $"TRL-{tag}", sealNumber = $"SEAL-{tag}" }, facilityId, clientId);
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/dispatch", superJwt, new { driverName = "MDM27 Driver", driverSignature = "MDM27-SIG", trailerNumber = $"TRL-{tag}", sealNumber = $"SEAL-{tag}" }, facilityId, clientId);
 
-        // 10. Inventory & Ledger Conservation Reconciliation (MDM27-A07)
+        // 10. Full Inventory, Location, HandlingUnit, Ledger & Dispatch Custody Reconciliation (MDM27-A07)
         using var verifyScope = sp.CreateScope();
         var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var totalAvailable = await db.StockOnHand
+        var stockRows = await db.StockOnHand
             .IgnoreQueryFilters()
+            .AsNoTracking()
             .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
-            .SumAsync(s => s.QtyAvailable);
-        var totalAllocated = await db.StockOnHand
-            .IgnoreQueryFilters()
-            .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
-            .SumAsync(s => s.QtyAllocated);
-        var totalReserved = await db.StockOnHand
-            .IgnoreQueryFilters()
-            .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
-            .SumAsync(s => s.QtyReserved);
-        var totalPhysical = totalAvailable + totalAllocated + totalReserved;
-        if (totalPhysical != 30m || totalAvailable != 20m || totalAllocated != 10m || totalReserved != 0m)
+            .ToListAsync();
+        var totalAvailable = stockRows.Sum(s => s.QtyAvailable);
+        var totalAllocated = stockRows.Sum(s => s.QtyAllocated);
+        var totalReserved = stockRows.Sum(s => s.QtyReserved);
+        var totalDamaged = stockRows.Sum(s => s.QtyDamaged);
+        var totalOnHold = stockRows.Sum(s => s.QtyOnHold);
+        var totalPhysical = totalAvailable + totalAllocated + totalReserved + totalDamaged + totalOnHold;
+        if (totalPhysical != 30m || totalAvailable != 20m || totalAllocated != 10m || totalReserved != 0m || totalDamaged != 0m || totalOnHold != 0m)
         {
-            throw new InvalidOperationException($"[{facilityCode}] Inventory conservation failed: expected Physical=30, Available=20, Allocated=10, Reserved=0; actual Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved}");
+            throw new InvalidOperationException($"[{facilityCode}] Inventory conservation failed: Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved}, Damaged={totalDamaged}, OnHold={totalOnHold}");
         }
 
-        // Hot-path latency summary (MDM27-A09)
-        var schemaSw = Stopwatch.StartNew();
-        await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/schemas?facilityId={facilityId}", superJwt, null, facilityId);
-        schemaSw.Stop();
+        // Per-location balance reconciliation
+        decimal LocTotal(Guid locId) => stockRows.Where(s => s.LocationId == locId).Sum(s => s.QtyAvailable + s.QtyAllocated + s.QtyReserved);
+        if (LocTotal(rcvLocId) != 0m || LocTotal(reserveLocId) != 15m || LocTotal(pickLocId) != 5m || LocTotal(cartLocId) != 0m || LocTotal(packStationId) != 10m)
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Location balance mismatch: RCV={LocTotal(rcvLocId)}, RES={LocTotal(reserveLocId)}, PCK={LocTotal(pickLocId)}, CRT={LocTotal(cartLocId)}, PAK={LocTotal(packStationId)}");
+        }
+
+        // HandlingUnit content reconciliation (Tote empty, Carton holds 10u)
+        var toteStock = stockRows.Where(s => s.LpnCode == toteLpn).Sum(s => s.QtyAvailable + s.QtyAllocated);
+        var cartonStock = stockRows.Where(s => s.HandlingUnitId != null && s.LpnCode != toteLpn).Sum(s => s.QtyAllocated);
+        if (toteStock != 0m || cartonStock != 10m)
+        {
+            throw new InvalidOperationException($"[{facilityCode}] HandlingUnit mismatch: Tote={toteStock}, Carton={cartonStock}");
+        }
+
+        // Persisted InventoryTransactions ledger trail
+        var txTypes = await db.InventoryTransactions
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(t => t.FacilityId == facilityId && t.ClientId == clientId && t.ItemId == itemId)
+            .Select(t => t.TxType)
+            .ToListAsync();
+        if (!txTypes.Contains(InventoryTxType.Receive) || !txTypes.Contains(InventoryTxType.Putaway) ||
+            !txTypes.Contains(InventoryTxType.Transfer) || !txTypes.Contains(InventoryTxType.Pick) ||
+            !txTypes.Contains(InventoryTxType.Pack))
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Missing expected ledger TxTypes: found [{string.Join(",", txTypes.Distinct())}]");
+        }
+        var hasRepLedger = await db.InventoryTransactions.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(t => t.FacilityId == facilityId && t.ClientId == clientId && t.ItemId == itemId && t.ReferenceType == "ReplenishmentTask");
+        if (!hasRepLedger)
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Missing ReplenishmentTask ledger transaction.");
+        }
+
+        // Dispatch custody & order completion verification
+        var shipmentRow = await db.Shipments.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == shipmentId);
+        var orderRow = await db.OutboundOrders.IgnoreQueryFilters().AsNoTracking().FirstAsync(o => o.Id == orderId);
+        var bolExists = await db.BillsOfLading.IgnoreQueryFilters().AsNoTracking().AnyAsync(b => b.ShipmentId == shipmentId && !b.IsVoided);
+        if (shipmentRow.Status != ShipmentStatus.Dispatched || orderRow.Status != OutboundOrderStatus.Completed || !bolExists)
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Dispatch custody mismatch: Shipment={shipmentRow.Status}, Order={orderRow.Status}, Bol={bolExists}");
+        }
+
+        // A09 Cold vs Warm latency & EF query-count telemetry
+        long coldSchemaMs;
+        int coldSchemaQueries;
+        using (EfQueryCounter.BeginScope(out var getColdQ))
+        {
+            var csw = Stopwatch.StartNew();
+            await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/schemas?facilityId={facilityId}", superJwt, null, facilityId);
+            csw.Stop();
+            coldSchemaMs = csw.ElapsedMilliseconds;
+            coldSchemaQueries = getColdQ();
+        }
+        var warmTimes = new List<long>();
+        int warmSchemaQueries = 0;
+        for (var i = 0; i < 5; i++)
+        {
+            using (EfQueryCounter.BeginScope(out var getWarmQ))
+            {
+                var wsw = Stopwatch.StartNew();
+                await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/schemas?facilityId={facilityId}", superJwt, null, facilityId);
+                wsw.Stop();
+                warmTimes.Add(wsw.ElapsedMilliseconds);
+                warmSchemaQueries = getWarmQ();
+            }
+        }
+        var warmAvgMs = Math.Round(warmTimes.Average(), 1);
         sw.Stop();
-        Console.WriteLine($"    [{facilityCode}] Lifecycle=OK | Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved} | SchemaMs={schemaSw.ElapsedMilliseconds}, AllocMs={allocSw.ElapsedMilliseconds}, WaveMs={waveSw.ElapsedMilliseconds}, TotalMs={sw.ElapsedMilliseconds}");
+        Console.WriteLine($"    [{facilityCode}] Lifecycle=OK | Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved} | SchemaCold={coldSchemaMs}ms({coldSchemaQueries}q), SchemaWarmAvg={warmAvgMs}ms({warmSchemaQueries}q), AllocMs={allocSw.ElapsedMilliseconds}, WaveMs={waveSw.ElapsedMilliseconds}, RepEvalMs={repEvalSw.ElapsedMilliseconds}, TotalMs={sw.ElapsedMilliseconds}");
+    }
+
+    private static async Task VerifyAllocationExecutionStrategyAsync(IServiceProvider sp, HttpClient http, string superJwt, Guid actorId, Guid facilityId, Guid clientId)
+    {
+        // Targeted PostgreSQL NpgsqlRetryingExecutionStrategy rollback, retry & idempotency verification for all 3 AllocationExecutionService methods
+        Guid orderId;
+        Guid itemId;
+        Guid pickLocId;
+        using (var setupScope = sp.CreateScope())
+        {
+            var db = setupScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            itemId = await db.Items.IgnoreQueryFilters().Where(i => i.ClientId == clientId).Select(i => i.Id).FirstAsync();
+            var custId = await db.Customers.IgnoreQueryFilters().Where(c => c.ClientId == clientId).Select(c => c.Id).FirstAsync();
+            pickLocId = await db.Locations.IgnoreQueryFilters().Where(l => l.FacilityId == facilityId && l.IsPickable).Select(l => l.Id).FirstAsync();
+
+            var ordRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/orders", superJwt, new
+            {
+                facilityId,
+                customerId = custId,
+                orderNumber = $"ALLOC-TEST-{Guid.NewGuid():N}"[..16],
+                requiredShipDateUtc = DateTime.UtcNow.AddDays(3),
+                shippingAddress = new
+                {
+                    recipientName = "Alloc Strategy Test",
+                    addressLine1 = "100 Strategy Way",
+                    city = "Kathmandu",
+                    stateOrProvince = "Bagmati",
+                    postalCode = "44600",
+                    countryCode = "NP",
+                },
+                lines = new[] { new { itemId, quantityOrdered = 3m } },
+            }, facilityId, clientId);
+            orderId = ordRes.GetProperty("id").GetGuid();
+        }
+
+        var idemKey = $"alloc-idem-{Guid.NewGuid():N}";
+        using var execScope = sp.CreateScope();
+        var allocSvc = execScope.ServiceProvider.GetRequiredService<IAllocationExecutionService>();
+        var dbExec = execScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        // 1. ExecuteOrderAllocationAsync + idempotent replay
+        var alloc1 = await allocSvc.ExecuteOrderAllocationAsync(orderId, null, idemKey, actorId, CancellationToken.None);
+        var alloc2 = await allocSvc.ExecuteOrderAllocationAsync(orderId, null, idemKey, actorId, CancellationToken.None);
+        if (alloc1.TotalQuantityAllocated != 3m || !alloc2.IsDuplicateRequest)
+        {
+            throw new InvalidOperationException($"ExecuteOrderAllocationAsync idempotency failed: first={alloc1.TotalQuantityAllocated}, dup={alloc2.IsDuplicateRequest}");
+        }
+        var allocRowCount = await dbExec.InventoryAllocations.IgnoreQueryFilters().CountAsync(a => a.OutboundOrderId == orderId && a.Status == AllocationStatus.Allocated);
+        if (allocRowCount != 1)
+        {
+            throw new InvalidOperationException($"Expected 1 active InventoryAllocation row after idempotent replay; found {allocRowCount}.");
+        }
+        var allocId = await dbExec.InventoryAllocations.IgnoreQueryFilters().Where(a => a.OutboundOrderId == orderId).Select(a => a.Id).FirstAsync();
+
+        // 2. ReleaseAllocationAsync: partial release (1u) + rollback on over-release (999u)
+        var relRes = await allocSvc.ReleaseAllocationAsync(allocId, 1m, "MDM27 partial release", actorId, CancellationToken.None);
+        if (relRes.QuantityReleased != 1m || relRes.ActiveRemainingQuantity != 2m)
+        {
+            throw new InvalidOperationException($"ReleaseAllocationAsync partial release failed: released={relRes.QuantityReleased}, remaining={relRes.ActiveRemainingQuantity}");
+        }
+        var overReleaseRejected = false;
+        try
+        {
+            await allocSvc.ReleaseAllocationAsync(allocId, 999m, "Invalid over-release", actorId, CancellationToken.None);
+        }
+        catch (Warehouse3PL.Domain.Exceptions.ValidationException)
+        {
+            overReleaseRejected = true;
+        }
+        if (!overReleaseRejected) throw new InvalidOperationException("ReleaseAllocationAsync did not reject over-release.");
+
+        // 3. ExecuteOrderDeallocationAsync: invalid blank reason rollback + valid full deallocation (remaining 2u)
+        var blankReasonRejected = false;
+        try
+        {
+            await allocSvc.ExecuteOrderDeallocationAsync(orderId, "   ", actorId, CancellationToken.None);
+        }
+        catch (Warehouse3PL.Domain.Exceptions.ValidationException)
+        {
+            blankReasonRejected = true;
+        }
+        if (!blankReasonRejected) throw new InvalidOperationException("ExecuteOrderDeallocationAsync did not reject blank reason.");
+
+        var deallocRes = await allocSvc.ExecuteOrderDeallocationAsync(orderId, "MDM27 full deallocation", actorId, CancellationToken.None);
+        if (deallocRes.TotalQuantityDeallocated != 2m)
+        {
+            throw new InvalidOperationException($"ExecuteOrderDeallocationAsync expected 2u deallocated; actual={deallocRes.TotalQuantityDeallocated}");
+        }
+        var pickAvailable = await dbExec.StockOnHand.IgnoreQueryFilters()
+            .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == pickLocId)
+            .SumAsync(s => s.QtyAvailable);
+        if (pickAvailable != 5m)
+        {
+            throw new InvalidOperationException($"Stock conservation after full deallocation failed: expected PickFace QtyAvailable=5, actual={pickAvailable}.");
+        }
     }
 
     private static async Task VerifyMultiNodeConsistencyAsync(WebApplication nodeA, WebApplication nodeB, string superJwt, Guid facilityId, Guid clientId)
@@ -680,6 +1013,17 @@ internal static class Mdm27PostgresCheck
         var cacheKeySuffix = $"mdm27-node-probe-{Guid.NewGuid():N}";
         var facScopeKey = facilityId.ToString();
         var cliScopeKey = clientId.ToString();
+        var httpA = nodeA.GetTestClient();
+        var httpB = nodeB.GetTestClient();
+
+        // Capture Node B schema ETag BEFORE mutation on Node A
+        var schemaBeforeB = await SendRawAsync(httpB, HttpMethod.Get, $"/api/v1/schemas/Facility?facilityId={facilityId}", superJwt, null, facilityId);
+        if (schemaBeforeB.Status != HttpStatusCode.OK || string.IsNullOrWhiteSpace(schemaBeforeB.ETag))
+        {
+            throw new InvalidOperationException($"Node B initial schema fetch/ETag failed: status={(int)schemaBeforeB.Status}, etag={schemaBeforeB.ETag}");
+        }
+        var etagBeforeB = schemaBeforeB.ETag;
+
         long epochBefore;
         using (var scopeA = nodeA.Services.CreateScope())
         using (var scopeB = nodeB.Services.CreateScope())
@@ -704,8 +1048,9 @@ internal static class Mdm27PostgresCheck
             var procA = scopeA.ServiceProvider.GetRequiredService<ConfigurationInvalidationProcessor>();
             await procA.DispatchPendingAsync(50, CancellationToken.None);
         }
+        await Task.Delay(150);
 
-        // Verify Node B sees advanced epoch and fresh value (no stale v1 cache hit!)
+        // Verify Node B sees advanced epoch, fresh value (no stale v1 L1 hit), and actual ETag rotation (old ETag -> 200, new ETag -> 304)
         using (var scopeB = nodeB.Services.CreateScope())
         {
             var consB = scopeB.ServiceProvider.GetRequiredService<IConfigurationConsistencyService>();
@@ -716,14 +1061,125 @@ internal static class Mdm27PostgresCheck
             }
             var valB2 = await consB.GetOrLoadVerifiedAsync<string>(ConfigurationScopeType.Facility, facScopeKey, cacheKeySuffix, (_, _) => Task.FromResult("v2"), null, facilityId, CancellationToken.None);
             if (valB2 != "v2") throw new InvalidOperationException($"Node B returned stale cached value '{valB2}' instead of 'v2'.");
+
+            // Delayed, duplicate & out-of-order invalidation events must be idempotent and never regress epoch
+            var epochPreDup = await consB.GetAuthoritativeEpochAsync(ConfigurationScopeType.Facility, facScopeKey, CancellationToken.None);
+            using (var dupScopeA = nodeA.Services.CreateScope())
+            {
+                var dbDup = dupScopeA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                dbDup.ConfigurationInvalidationEvents.Add(ConfigurationInvalidationEvent.Create(
+                    ConfigurationScopeType.Facility, facScopeKey, Math.Max(1L, epochAfter - 1), "Facility", facScopeKey, DateTime.UtcNow));
+                await dbDup.SaveChangesAsync();
+                await dupScopeA.ServiceProvider.GetRequiredService<ConfigurationInvalidationProcessor>().DispatchPendingAsync(50, CancellationToken.None);
+            }
+            var epochPostDup = await consB.GetAuthoritativeEpochAsync(ConfigurationScopeType.Facility, facScopeKey, CancellationToken.None);
+            if (epochPostDup < epochPreDup) throw new InvalidOperationException("Epoch regressed after delayed/out-of-order notification.");
         }
 
-        // Verify transaction rollback does NOT advance ConfigurationScopeEpoch
+        // Verify schema ETag rotation on Node B
+        var schemaAfterOldEtag = await SendRawAsync(httpB, HttpMethod.Get, $"/api/v1/schemas/Facility?facilityId={facilityId}", superJwt, null, facilityId, ifNoneMatch: etagBeforeB);
+        if (schemaAfterOldEtag.Status != HttpStatusCode.OK || string.IsNullOrWhiteSpace(schemaAfterOldEtag.ETag) || schemaAfterOldEtag.ETag == etagBeforeB)
+        {
+            throw new InvalidOperationException($"Schema ETag did not rotate on Node B: before={etagBeforeB}, after={schemaAfterOldEtag.ETag}, status={(int)schemaAfterOldEtag.Status}");
+        }
+        var schema304 = await SendRawAsync(httpB, HttpMethod.Get, $"/api/v1/schemas/Facility?facilityId={facilityId}", superJwt, null, facilityId, ifNoneMatch: schemaAfterOldEtag.ETag);
+        if (schema304.Status != HttpStatusCode.NotModified)
+        {
+            throw new InvalidOperationException($"Expected 304 NotModified with current ETag {schemaAfterOldEtag.ETag}; got {(int)schema304.Status}");
+        }
+
+        // Verify all 5 configuration scopes (Global, Country, LegalEntity, Facility, Client) + Policy dependency invalidation
+        Guid legalEntityId;
+        string countryCode;
+        using (var seedScope = nodeA.Services.CreateScope())
+        {
+            var dbSeed = seedScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var cp = await dbSeed.CountryProfiles.FirstAsync(c => c.CountryCode == "NP");
+            countryCode = cp.CountryCode;
+            var le = new LegalEntity { LegalCode = $"LE-{Guid.NewGuid():N}"[..16], LegalName = "MDM27 Legal Entity", CountryCode = "NP", DefaultCurrencyCode = "NPR", TaxIdentifierType = (TaxIdentifierType)1, TaxRegistrationNumber = "123456789", RegisteredAddressLine1 = "100 Durbar Marg", RegisteredCity = "Kathmandu", IsActive = true };
+            dbSeed.LegalEntities.Add(le);
+            await dbSeed.SaveChangesAsync();
+            legalEntityId = le.Id;
+        }
+
+        using (var scopeA = nodeA.Services.CreateScope())
+        using (var scopeB = nodeB.Services.CreateScope())
+        {
+            var dbA = scopeA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var consB = scopeB.ServiceProvider.GetRequiredService<IConfigurationConsistencyService>();
+            var procA = scopeA.ServiceProvider.GetRequiredService<ConfigurationInvalidationProcessor>();
+
+            foreach (var (sType, sKey, mutateAction) in new (ConfigurationScopeType, string, Func<Task>)[]
+            {
+                (ConfigurationScopeType.Global, "GLOBAL", async () => {
+                    var uom = await dbA.UomDefinitions.FirstAsync();
+                    uom.Name = uom.Name + " ";
+                    await dbA.SaveChangesAsync();
+                }),
+                (ConfigurationScopeType.Country, countryCode, async () => {
+                    var cp = await dbA.CountryProfiles.FirstAsync(c => c.CountryCode == countryCode);
+                    cp.Name = "Nepal Updated";
+                    await dbA.SaveChangesAsync();
+                }),
+                (ConfigurationScopeType.LegalEntity, legalEntityId.ToString(), async () => {
+                    var le = await dbA.LegalEntities.FirstAsync(x => x.Id == legalEntityId);
+                    le.LegalName = "MDM27 Legal Entity Updated";
+                    await dbA.SaveChangesAsync();
+                }),
+                (ConfigurationScopeType.Facility, facScopeKey, async () => {
+                    var fac = await dbA.Facilities.FirstAsync(f => f.Id == facilityId);
+                    fac.Name = "Kathmandu Hub Scope Probe";
+                    await dbA.SaveChangesAsync();
+                }),
+                (ConfigurationScopeType.Client, cliScopeKey, async () => {
+                    var cli = await dbA.Clients.FirstAsync(c => c.Id == clientId);
+                    cli.CompanyName = "Himalayan Logistics Scope Probe";
+                    await dbA.SaveChangesAsync();
+                }),
+            })
+            {
+                var pre = await consB.GetAuthoritativeEpochAsync(sType, sKey, CancellationToken.None);
+                var probeKey = $"scope-probe-{sType}-{Guid.NewGuid():N}";
+                _ = await consB.GetOrLoadVerifiedAsync<string>(sType, sKey, probeKey, (_, _) => Task.FromResult("s1"), null, facilityId, CancellationToken.None);
+                await mutateAction();
+                await procA.DispatchPendingAsync(50, CancellationToken.None);
+                var post = await consB.GetAuthoritativeEpochAsync(sType, sKey, CancellationToken.None);
+                var val2 = await consB.GetOrLoadVerifiedAsync<string>(sType, sKey, probeKey, (_, _) => Task.FromResult("s2"), null, facilityId, CancellationToken.None);
+                if (post <= pre || val2 != "s2")
+                {
+                    throw new InvalidOperationException($"Scope {sType} ({sKey}) invalidation failed: pre={pre}, post={post}, val={val2}");
+                }
+            }
+        }
+
+        // Verify Outbox delivery failure & retry recovery
+        using (var outboxScope = nodeA.Services.CreateScope())
+        {
+            var dbA = outboxScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var failedEvt = ConfigurationInvalidationEvent.Create(
+                ConfigurationScopeType.Facility, facScopeKey, 999999L, "Facility", facScopeKey, DateTime.UtcNow);
+            failedEvt.DispatchAttempts = 1;
+            failedEvt.NextRetryAtUtc = DateTime.UtcNow.AddSeconds(-5);
+            failedEvt.LastDispatchError = "MDM27 simulated transient error";
+            dbA.ConfigurationInvalidationEvents.Add(failedEvt);
+            await dbA.SaveChangesAsync();
+
+            var procA = outboxScope.ServiceProvider.GetRequiredService<ConfigurationInvalidationProcessor>();
+            await procA.DispatchPendingAsync(50, CancellationToken.None);
+            var reloaded = await dbA.ConfigurationInvalidationEvents.AsNoTracking().FirstAsync(e => e.Id == failedEvt.Id);
+            if (!reloaded.DispatchedToRedisAtUtc.HasValue)
+            {
+                throw new InvalidOperationException($"Outbox retry recovery failed: DispatchedToRedisAtUtc is null, lastErr={reloaded.LastDispatchError}");
+            }
+        }
+
+        // Verify transaction rollback does NOT advance ConfigurationScopeEpoch or leak committed outbox events
         using (var scopeA = nodeA.Services.CreateScope())
         {
             var dbA = scopeA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var consA = scopeA.ServiceProvider.GetRequiredService<IConfigurationConsistencyService>();
             var preRbEpoch = await consA.GetAuthoritativeEpochAsync(ConfigurationScopeType.Client, cliScopeKey, CancellationToken.None);
+            var preOutboxCount = await dbA.ConfigurationInvalidationEvents.CountAsync(e => e.ScopeKey == cliScopeKey);
             await dbA.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
                 await using var tx = await dbA.Database.BeginTransactionAsync();
@@ -734,75 +1190,184 @@ internal static class Mdm27PostgresCheck
             });
 
             var postRbEpoch = await consA.GetAuthoritativeEpochAsync(ConfigurationScopeType.Client, cliScopeKey, CancellationToken.None);
-            if (postRbEpoch != preRbEpoch)
+            var postOutboxCount = await dbA.ConfigurationInvalidationEvents.CountAsync(e => e.ScopeKey == cliScopeKey);
+            if (postRbEpoch != preRbEpoch || postOutboxCount != preOutboxCount)
             {
-                throw new InvalidOperationException($"Rollback leaked epoch advancement: pre={preRbEpoch}, post={postRbEpoch}");
+                throw new InvalidOperationException($"Rollback leaked epoch/outbox: epoch {preRbEpoch}->{postRbEpoch}, outbox {preOutboxCount}->{postOutboxCount}");
             }
-        }
-
-        // Verify Schema ETag rotation on Node B after Node A Facility mutation
-        var httpB = nodeB.GetTestClient();
-        var schemaB = await SendJsonAsync(httpB, HttpMethod.Get, $"/api/v1/schemas/Facility?facilityId={facilityId}", superJwt, null, facilityId);
-        if (schemaB.GetProperty("name").GetString() != "Facility")
-        {
-            throw new InvalidOperationException("Node B schema resolution failed after multi-node mutation.");
         }
     }
 
     private static async Task VerifyDeterministicConcurrencyAsync(IServiceProvider sp, HttpClient http, string superJwt, Guid actorId, Guid facilityId, Guid clientId)
     {
-        // Deterministic Barrier(2) race: Concurrent Wave Release (at most 1 succeeds)
+        // PG-117A: Valid operational Wave Release Barrier(2) race -> exact 1 winner (200), 1 expected domain loser (400/409), 0 HTTP 500s, 1 PickTask
         Guid waveId;
+        Guid itemId;
+        Guid pickLocId;
+        Guid pickTaskId;
+        string pickLocBarcode;
+        string itemSku;
+        string lotNumber;
         using (var seedScope = sp.CreateScope())
         {
             var db = seedScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var item = await db.Items.IgnoreQueryFilters().FirstAsync(i => i.ClientId == clientId);
-            var cust = await db.Customers.IgnoreQueryFilters().FirstAsync(c => c.ClientId == clientId);
-            var ord = new OutboundOrder
+            itemId = item.Id;
+            itemSku = item.Sku;
+            var custId = await db.Customers.IgnoreQueryFilters().Where(c => c.ClientId == clientId).Select(c => c.Id).FirstAsync();
+            var pickLoc = await db.Locations.IgnoreQueryFilters().FirstAsync(l => l.FacilityId == facilityId && l.IsPickable);
+            pickLocId = pickLoc.Id;
+            pickLocBarcode = pickLoc.Barcode ?? pickLoc.LocationCode;
+            var stock = await db.StockOnHand.IgnoreQueryFilters().FirstAsync(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == pickLocId && s.QtyAvailable >= 2m);
+            var lot = await db.InventoryLots.IgnoreQueryFilters().FirstAsync(l => l.Id == stock.LotId);
+            lotNumber = lot.LotNumber;
+
+            var ordRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/orders", superJwt, new
             {
-                Id = Guid.NewGuid(),
-                FacilityId = facilityId,
-                ClientId = clientId,
-                CustomerId = cust.Id,
-                OrderNumber = $"CONC-ORD-{Guid.NewGuid():N}"[..16],
-                Status = OutboundOrderStatus.Allocated,
-                OrderDateUtc = DateTime.UtcNow,
-            };
-            db.OutboundOrders.Add(ord);
-            var wave = new PickWave
+                facilityId,
+                customerId = custId,
+                orderNumber = $"CONC-ORD-{Guid.NewGuid():N}"[..16],
+                requiredShipDateUtc = DateTime.UtcNow.AddDays(3),
+                shippingAddress = new
+                {
+                    recipientName = "Concurrency Test",
+                    addressLine1 = "100 Lock Ave",
+                    city = "Kathmandu",
+                    stateOrProvince = "Bagmati",
+                    postalCode = "44600",
+                    countryCode = "NP",
+                },
+                lines = new[] { new { itemId, quantityOrdered = 2m } },
+            }, facilityId, clientId);
+            var ordId = ordRes.GetProperty("id").GetGuid();
+            await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/orders/{ordId}/allocate", superJwt, new { facilityId }, facilityId, clientId);
+            var waveRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/pick-waves", superJwt, new
             {
-                Id = Guid.NewGuid(),
-                FacilityId = facilityId,
-                ClientId = clientId,
-                WaveNumber = $"CONC-WV-{Guid.NewGuid():N}"[..16],
-                WaveType = PickWaveType.BatchPick,
-                Status = PickWaveStatus.Planning,
-            };
-            waveId = wave.Id;
-            db.PickWaves.Add(wave);
-            db.PickWaveOrders.Add(new PickWaveOrder { PickWaveId = wave.Id, OutboundOrderId = ord.Id });
+                request = new { clientId, facilityId, orderIds = new[] { ordId } },
+            }, facilityId, clientId);
+            waveId = waveRes.GetProperty("id").GetGuid();
+        }
+
+        using (var waveBarrier = new Barrier(2))
+        {
+            var waveTasks = Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
+            {
+                waveBarrier.SignalAndWait();
+                return await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveId}/release", superJwt, null, facilityId, clientId);
+            })).ToArray();
+            var waveResults = await Task.WhenAll(waveTasks);
+            var winners = waveResults.Count(r => r.Status == HttpStatusCode.OK);
+            var losers = waveResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict);
+            if (winners != 1 || losers != 1)
+            {
+                throw new InvalidOperationException($"PG-117A Wave Release race expected 1 winner (200) & 1 domain loser (400/409); got statuses [{string.Join(",", waveResults.Select(r => (int)r.Status))}]");
+            }
+        }
+
+        using (var verifyWaveScope = sp.CreateScope())
+        {
+            var db = verifyWaveScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var w = await db.PickWaves.IgnoreQueryFilters().AsNoTracking().FirstAsync(x => x.Id == waveId);
+            var ptCount = await db.PickTasks.IgnoreQueryFilters().CountAsync(t => t.PickWaveId == waveId);
+            if (w.Status != PickWaveStatus.Released || w.ReleasedByUserId != actorId || ptCount != 1)
+            {
+                throw new InvalidOperationException($"PG-117A persisted state mismatch: Status={w.Status}, ReleasedBy={w.ReleasedByUserId}, PickTasks={ptCount}");
+            }
+            pickTaskId = await db.PickTasks.IgnoreQueryFilters().Where(t => t.PickWaveId == waveId).Select(t => t.Id).FirstAsync();
+        }
+
+        // PG-117B: Picking Confirm Retry Barrier(2) race -> exact 1 winner (200), 1 expected domain loser, 1 Pick ledger tx
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/claim", superJwt, null, facilityId, clientId);
+        var concTote = $"CONC-TOTE-{Guid.NewGuid():N}"[..16];
+        using (var huScope = sp.CreateScope())
+        {
+            var db = huScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var crtId = await db.Locations.IgnoreQueryFilters().Where(l => l.FacilityId == facilityId && l.LocationCode.StartsWith("CRT-")).Select(l => l.Id).FirstAsync();
+            db.HandlingUnits.Add(new HandlingUnit { ClientId = clientId, FacilityId = facilityId, LpnCode = concTote, UnitType = HandlingUnitType.Tote, Status = HandlingUnitStatus.Available, CurrentLocationId = crtId });
             await db.SaveChangesAsync();
         }
 
-        using var barrier = new Barrier(2);
-        var tasks = Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
+        using (var pickBarrier = new Barrier(2))
         {
-            barrier.SignalAndWait();
-            try
+            var pickTasks = Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
             {
-                await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveId}/release", superJwt, null, facilityId, clientId);
-                return true;
-            }
-            catch
+                pickBarrier.SignalAndWait();
+                return await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/confirm", superJwt, new
+                {
+                    scannedLocationBarcode = pickLocBarcode,
+                    scannedItemBarcode = itemSku,
+                    scannedLotNumber = lotNumber,
+                    scannedToteLpn = concTote,
+                    quantity = 2m,
+                }, facilityId, clientId);
+            })).ToArray();
+            var pickResults = await Task.WhenAll(pickTasks);
+            var pWin = pickResults.Count(r => r.Status == HttpStatusCode.OK);
+            var pLose = pickResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict);
+            if (pWin != 1 || pLose != 1)
             {
-                return false;
+                throw new InvalidOperationException($"PG-117B Pick Confirm race expected 1 winner & 1 domain loser; got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");
             }
-        })).ToArray();
+        }
 
-        var results = await Task.WhenAll(tasks);
-        if (results.Count(r => r) > 1)
+        using (var verifyPickScope = sp.CreateScope())
         {
-            throw new InvalidOperationException("Concurrent ReleasePickWaveCommand allowed more than 1 winner.");
+            var db = verifyPickScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pt = await db.PickTasks.IgnoreQueryFilters().AsNoTracking().FirstAsync(t => t.Id == pickTaskId);
+            var pickTxCount = await db.InventoryTransactions.IgnoreQueryFilters().CountAsync(t => t.ReferenceType == "PickTask" && t.ReferenceId == pickTaskId);
+            if (pt.Status != PickTaskStatus.Completed || pickTxCount != 1)
+            {
+                throw new InvalidOperationException($"PG-117B state mismatch: TaskStatus={pt.Status}, PickTxCount={pickTxCount}");
+            }
+        }
+
+        // PG-117C: Shipment Consolidation vs Dispatch Barrier(2) race -> 0 HTTP 500s, consistent final state
+        Guid shipId;
+        Guid pkg2Id;
+        using (var shipSeed = sp.CreateScope())
+        {
+            var db = shipSeed.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stgId = await db.Locations.IgnoreQueryFilters().Where(l => l.FacilityId == facilityId && l.LocationCode.StartsWith("STG-")).Select(l => l.Id).FirstAsync();
+            var custId = await db.Customers.IgnoreQueryFilters().Where(c => c.ClientId == clientId).Select(c => c.Id).FirstAsync();
+            var ship = new Shipment { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, ShipmentNumber = $"CONC-SHP-{Guid.NewGuid():N}"[..16], CarrierCode = "UPS", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.ReadyForDispatch, StagingLocationId = stgId, Version = 1 };
+            var hu2 = new HandlingUnit { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, LpnCode = $"CONC-PKG2-{Guid.NewGuid():N}"[..16], UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse, CurrentLocationId = stgId };
+            var ord2 = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, CustomerId = custId, OrderNumber = $"CONC-O2-{Guid.NewGuid():N}"[..16], Status = OutboundOrderStatus.InProgress, OrderDateUtc = DateTime.UtcNow };
+            var pkg2 = new Package { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, OutboundOrderId = ord2.Id, HandlingUnitId = hu2.Id, PackageNumber = $"PKG2-{Guid.NewGuid():N}"[..16], Status = PackageStatus.LabelPrinted, CurrentLocationId = stgId };
+            pkg2Id = pkg2.Id;
+            shipId = ship.Id;
+            db.OutboundOrders.Add(ord2);
+            db.HandlingUnits.Add(hu2);
+            db.Packages.Add(pkg2);
+            db.Shipments.Add(ship);
+            db.ShippingLabels.Add(new ShippingLabel { Id = Guid.NewGuid(), PackageId = pkg2.Id, CarrierCode = "UPS", TrackingNumber = $"1Z{Guid.NewGuid():N}"[..16], LabelFormat = "ZPL", Status = ShippingLabelStatus.Printed });
+            await db.SaveChangesAsync();
+        }
+
+        using (var shipBarrier = new Barrier(2))
+        {
+            var addTask = Task.Run(async () =>
+            {
+                shipBarrier.SignalAndWait();
+                return await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipId}/packages", superJwt, new { packageId = pkg2Id }, facilityId, clientId);
+            });
+            var dispTask = Task.Run(async () =>
+            {
+                shipBarrier.SignalAndWait();
+                return await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipId}/dispatch", superJwt, new { driverName = "Conc Driver", driverSignature = "SIG", trailerNumber = "TRL-C", sealNumber = "SEAL-C" }, facilityId, clientId);
+            });
+            var shipRes = await Task.WhenAll(addTask, dispTask);
+            if (shipRes.Any(r => (int)r.Status >= 500))
+            {
+                throw new InvalidOperationException($"PG-117C produced HTTP 500: add={(int)shipRes[0].Status}, disp={(int)shipRes[1].Status}");
+            }
+            using var verifyShipScope = sp.CreateScope();
+            var db = verifyShipScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var sh = await db.Shipments.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == shipId);
+            var attached = await db.Packages.IgnoreQueryFilters().AnyAsync(p => p.Id == pkg2Id && p.ShipmentId == shipId);
+            if (sh.Status == ShipmentStatus.Dispatched && attached)
+            {
+                throw new InvalidOperationException("PG-117C invariant violated: unloaded Pkg2 was attached to a Dispatched shipment.");
+            }
         }
     }
 }

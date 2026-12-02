@@ -167,6 +167,12 @@ public sealed class Mdm27SecurityAndIsolationMatrixTests
 
         Guid custAId;
         Guid itemAId;
+        Guid stockAId;
+        Guid orderAId;
+        Guid waveAId;
+        Guid wavePolAId;
+        long preEpochCount;
+        long preOutboxCount;
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -187,6 +193,23 @@ public sealed class Mdm27SecurityAndIsolationMatrixTests
             var itemA = new Item { Id = Guid.NewGuid(), ClientId = clientAId, Sku = "SKU-A1", NormalizedSku = "SKU-A1", Description = "Item A", BaseUomCode = "EA", Status = ItemStatus.Active };
             itemAId = itemA.Id;
             db.Items.Add(itemA);
+
+            var zoneA = new WarehouseZone { Id = Guid.NewGuid(), FacilityId = facKtmId, ZoneCode = "ZN-SEED", Name = "Seed Zone", ZoneType = WarehouseZoneType.PickFace, IsActive = true };
+            var locA = new Location { Id = Guid.NewGuid(), FacilityId = facKtmId, ZoneId = zoneA.Id, LocationCode = "LOC-SEED-01", LocationName = "Seed Bin", LocationType = LocationType.Bin, IsStorable = true, IsPickable = true, IsActive = true, Status = LocationStatus.Active };
+            var stockA = new StockOnHand { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = facKtmId, ItemId = itemAId, LocationId = locA.Id, QtyAvailable = 50m, QtyAllocated = 0m, QtyReserved = 0m, Version = 1 };
+            stockAId = stockA.Id;
+            var ordA = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = facKtmId, CustomerId = custAId, OrderNumber = "ORD-PROT-01", Status = OutboundOrderStatus.Draft, OrderDateUtc = DateTime.UtcNow, Version = 1 };
+            orderAId = ordA.Id;
+            var waveA = new PickWave { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = facKtmId, WaveNumber = "WV-PROT-01", WaveType = PickWaveType.BatchPick, Status = PickWaveStatus.Planning, Version = 1 };
+            waveAId = waveA.Id;
+            var wpA = new WavePolicy { Id = Guid.NewGuid(), FacilityId = facKtmId, PolicyScope = PolicyScope.FacilityDefault, Name = "Protected Wave Policy", DefaultWaveType = PickWaveType.BatchPick, PickingMethod = PickingMethod.Discrete, Priority = 100, IsActive = true, EffectiveFromUtc = DateTime.UtcNow.AddDays(-1) };
+            wavePolAId = wpA.Id;
+            db.WarehouseZones.Add(zoneA);
+            db.Locations.Add(locA);
+            db.StockOnHand.Add(stockA);
+            db.OutboundOrders.Add(ordA);
+            db.PickWaves.Add(waveA);
+            db.WavePolicies.Add(wpA);
 
             var superRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
             var assignedRole = new Role { RoleName = "KtmOpsStaff", IsSystemRole = false };
@@ -262,6 +285,8 @@ public sealed class Mdm27SecurityAndIsolationMatrixTests
                 new UserRole { UserId = restrictedClientId, RoleId = restrictedClientRole.Id },
                 new UserRole { UserId = driverId, RoleId = driverRole.Id });
             await db.SaveChangesAsync();
+            preEpochCount = await db.ConfigurationScopeEpochs.CountAsync();
+            preOutboxCount = await db.ConfigurationInvalidationEvents.CountAsync();
         }
 
         var http = app.GetTestClient();
@@ -314,21 +339,50 @@ public sealed class Mdm27SecurityAndIsolationMatrixTests
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, "/api/v1/warehouse-zones", clientAdminJwt, zonePayload))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, "/api/v1/outbound/wave-policies", clientAdminJwt, new { facilityId = facKtmId, name = "ClientSpoof" }))).StatusCode);
 
-        // 8. RestrictedClient lacks Customers.Edit -> rejected on Customer PUT
+        // 8. RestrictedClient lacks Customers.Edit -> rejected on Customer PUT & DELETE; Driver/ReadOnly/ClientAdmin rejected on operational & DELETE endpoints
         var custPutPayload = new { clientId = clientAId, customerName = "Tampered Name", customerType = 1 };
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Put, $"/api/v1/customers/{custAId}", restrictedClientJwt, custPutPayload))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Delete, $"/api/v1/items/{itemAId}", restrictedClientJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Delete, $"/api/v1/items/{itemAId}", readOnlyJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Delete, $"/api/v1/outbound/wave-policies/{wavePolAId}", clientAdminJwt))).StatusCode);
+
+        // Conflicting X-Tenant-Id / X-Facility-Id headers rejected
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Get, $"/api/v1/items?clientId={clientAId}", clientAdminJwt, headerTenantId: clientBId))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveAId}/release", assignedJwt, null, headerFacilityId: facOrdId))).StatusCode);
+
+        // Rejected operational commands (Allocate, ReleaseWave, Replenishment Evaluate) across unauthorized identities
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, $"/api/v1/outbound/orders/{orderAId}/allocate", readOnlyJwt, new { facilityId = facKtmId }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, $"/api/v1/outbound/orders/{orderAId}/allocate", driverJwt, new { facilityId = facKtmId }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveAId}/release", clientAdminJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveAId}/release", readOnlyJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(Req(HttpMethod.Post, "/api/v1/inventory/replenishment/evaluate", unassignedJwt, new { clientId = clientAId, facilityId = facKtmId }))).StatusCode);
 
         // 9. SuperAdmin -> Allowed across both facilities & operational dispatch board
         Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(Req(HttpMethod.Get, $"/api/v1/schemas/WavePolicy?facilityId={facOrdId}", superJwt))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(Req(HttpMethod.Get, "/api/v1/receiving/sessions", superJwt))).StatusCode);
 
-        // 10. Negative Side-Effect Invariance Check: verify protected records, revisions & counts were NOT mutated
+        // 10. Negative Side-Effect Invariance Check: verify protected records, stock, ledger, revisions, epochs & outbox were NOT mutated
         using (var verifyScope = app.Services.CreateScope())
         {
             var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            Assert.Equal(0, await db.WarehouseZones.CountAsync());
-            Assert.Equal(0, await db.WavePolicies.CountAsync());
-            Assert.Equal(0, await db.OutboundOrders.CountAsync());
+            Assert.Equal(1, await db.WarehouseZones.CountAsync());
+            Assert.Equal(1, await db.WavePolicies.CountAsync());
+            Assert.Equal(1, await db.OutboundOrders.CountAsync());
+            Assert.Equal(0, await db.InventoryTransactions.CountAsync());
+            Assert.Equal(preEpochCount, await db.ConfigurationScopeEpochs.CountAsync());
+            Assert.Equal(preOutboxCount, await db.ConfigurationInvalidationEvents.CountAsync());
+            var stock = await db.StockOnHand.SingleAsync(s => s.Id == stockAId);
+            Assert.Equal(50m, stock.QtyAvailable);
+            Assert.Equal(0m, stock.QtyAllocated);
+            Assert.Equal(0m, stock.QtyReserved);
+            Assert.Equal(1u, stock.Version);
+            var ord = await db.OutboundOrders.SingleAsync(o => o.Id == orderAId);
+            Assert.Equal(OutboundOrderStatus.Draft, ord.Status);
+            Assert.Equal(1u, ord.Version);
+            var wave = await db.PickWaves.SingleAsync(w => w.Id == waveAId);
+            Assert.Equal(PickWaveStatus.Planning, wave.Status);
+            var wp = await db.WavePolicies.SingleAsync(p => p.Id == wavePolAId);
+            Assert.True(wp.IsActive);
             var cust = await db.Customers.SingleAsync(c => c.Id == custAId);
             Assert.Equal("Protected Customer A", cust.CustomerName);
             Assert.Equal(1, cust.ConfigRevision);
