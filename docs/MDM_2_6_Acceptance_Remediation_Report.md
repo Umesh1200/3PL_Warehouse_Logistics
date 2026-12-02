@@ -165,8 +165,24 @@ sequenceDiagram
 
 ### F03 — Complete Representative Live Acceptance Coverage & Matrix Corrections
 - Corrected Section 3 endpoint/permission/concurrency matrix (`AllocationPolicy` `/api/v1/outbound/allocation-policies` `outbound:orders:view`, `PickingPolicy` `/api/v1/outbound/picking-policies` `outbound:tasks:view`, `SlottingPolicy` `/api/v1/analytics/slotting/policies`, `WavePolicy` `/api/v1/outbound/wave-policies`, `ReplenishmentPolicy` `/api/v1/inventory/replenishment-policies`, `CycleCountPolicy` `/api/v1/inventory/cycle-count-policies` `inventory:view`, `HolidayCalendar` `facilities:view` + `configRevision`).
-- Extended `e2e-live/mdm26-live-admin.spec.ts` against live ASP.NET Core + PostgreSQL 16 + Redis 7 covering: Location `parentLocationId` hierarchy persistence, real backend `422` on `Customer.taxRegistrationNumber` (`#error-taxRegistrationNumber`), Customer Delivery & Billing preservation on name-only edit, Supplier `addressLine2` preservation on edit, Item barcode sub-resource mutation (`barcodeValue`), `AllocationPolicy` + `WavePolicy` + `ReplenishmentPolicy` + `CycleCountPolicy` + `EffectivePolicyInspector`, 4-viewport overflow + mobile form interaction (`375×812`), live facility switching (`FAC-KTM` `Asia/Kathmandu`), and `ClientAdmin` (`client.admin@apexretail.com`) restricted navigation & `403` direct-access rejection.
+- Extended `e2e-live/mdm26-live-admin.spec.ts` against live ASP.NET Core + PostgreSQL 16 + Redis 7 covering: Location `parentLocationId` hierarchy persistence, live field-validation test accepting HTTP `400` or `422` (`expect([400, 422]).toContain(...)`) on `Customer.taxRegistrationNumber` (`#error-taxRegistrationNumber`) rather than strictly `422`, Customer Delivery & Billing preservation on name-only edit, Supplier `addressLine2` preservation on edit, Item barcode sub-resource mutation (`barcodeValue`), `AllocationPolicy` + `WavePolicy` + `ReplenishmentPolicy` + `CycleCountPolicy` + `EffectivePolicyInspector`, 4-viewport overflow + mobile form interaction (`375×812`), live facility switching (`FAC-KTM` `Asia/Kathmandu`), and `ClientAdmin` (`client.admin@apexretail.com`) restricted navigation & `403` direct-access rejection.
 - **Verification Baselines Preserved:** `.NET` **1,539 / 1,539**; PostgreSQL **`PG-1`–`PG-114`**; Vitest **120 / 120**; Mocked Playwright **36 / 36**; Live Playwright **1 / 1** (CI Run `#46830773158`).
 
 ### Remaining Limitations
 - Exhaustive warehouse execution workflows and multi-node Redis cache invalidation stress testing remain `MDM-2.7` scope.
+
+---
+
+## 8. C01 — Final Scope-Protection Micro-Patch Addendum
+- **Verified Code Commit SHA (C01):** `ebbfa504fc724abbcf5dd79dd6a777222e44c999`
+- **GitHub Actions CI Run (All 3 Jobs Passed):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/46838180267
+  - `.NET Unit & Security Regression Tests`: `success` (1,539 / 1,539)
+  - `rollback-retry` (`PG-1`–`PG-114` on PostgreSQL 16 + Redis 7): `success`
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)`: `success` (1 / 1)
+- **Scope-Bound Parent Refresh (`DynamicEntityPage.tsx`):** `onRefreshParent` binds `boundScopeGen = scopeGenRef.current` and `boundEditingItem = editingItem` at render time so stale callbacks invoked after a scope transition immediately return without adopting the new generation.
+- **Complete Custom-Widget Scope Guards (`CustomWidgetRegistry.tsx`):** Applied `useScopedWidgetGuard` across `LocationProfilesEditorWidget` (`saveStorageProfile`, `addEquipmentReq`, `removeEquipmentReq`) and `ItemSubResourcesEditorWidget` (`loadChildren`, `addBarcode`, `addPackagingUnit`, `toggleCategory`), while retaining `CustomerAddressesEditorWidget` and `SupplierContactsEditorWidget` guards.
+- **Regression Verification:**
+  - `npx tsc --noEmit && npm run build`: Passed (0 errors).
+  - `npx vitest run`: **122 / 122 passed** across 14 files (including two new delayed-response C01 tests in `mdm26-metadata-v2.test.tsx` for Item barcode and Location storage-profile mutations completing after facility switching).
+  - Mocked Playwright (`playwright.config.ts --project=chromium`): **36 / 36 passed**.
+  - Live Playwright (`playwright.live.config.ts --project=chromium`): **1 / 1 passed** in CI Run `#46838180267`.
