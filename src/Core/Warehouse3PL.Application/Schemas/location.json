@@ -14,7 +14,6 @@
   "searchParamName": "search",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
   "endpoints": {
     "list": "/api/v1/locations",
@@ -65,7 +64,7 @@
       { "value": "BulkArea", "label": "Bulk Area", "variant": "success" }
     ]},
     { "name": "locationCode", "label": "Location Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. A-01-02-01", "validation": { "min": 2, "max": 60 } },
-    { "name": "barcode", "label": "Scan Barcode", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. LOC-A010201", "validation": { "min": 2, "max": 80 } },
+    { "name": "barcode", "label": "Scan Barcode", "type": "code", "required": true, "placeholder": "e.g. LOC-A010201", "validation": { "min": 2, "max": 80 } },
     { "name": "locationName", "label": "Display Name", "type": "string" },
     { "name": "aisleCode", "label": "Aisle Code", "type": "code" },
     { "name": "rackCode", "label": "Rack Code", "type": "code" },

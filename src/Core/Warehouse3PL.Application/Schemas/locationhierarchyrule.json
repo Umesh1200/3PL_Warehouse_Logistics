@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 25,
   "allowedPageSizes": [10, 25, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
   "endpoints": {
     "list": "/api/v1/location-hierarchy-rules?includeGlobal=true",

@@ -200,6 +200,8 @@ export interface AuthSchemaScope {
   userId?: string | null;
   userType?: string | number | null;
   tenantId?: string | null;
+  selectedClientId?: string | null;
+  selectedItemId?: string | null;
   facilityId?: string | null;
   countryCode?: string | null;
   roles?: string[];
@@ -210,14 +212,18 @@ export interface GetSchemaOptions {
   revalidate?: boolean;
 }
 
+const DEFAULT_SCHEMA_TTL_MS = 60_000;
+
 interface CachedSchemaEntry {
   schema: EntitySchema;
   etag: string | null;
+  cachedAt: number;
 }
 
 interface CachedRegistryEntry {
   entries: SchemaRegistryEntry[];
   etag: string | null;
+  cachedAt: number;
 }
 
 // Strictly in-memory cache — NEVER stored in localStorage or sessionStorage
@@ -244,11 +250,13 @@ export function buildSchemaScopeKey(authScope?: AuthSchemaScope): string {
   }
   const userTypePart = authScope.userType != null ? String(authScope.userType) : 'unknown';
   const tenantPart = authScope.tenantId || 'none';
+  const clientPart = authScope.selectedClientId || tenantPart;
+  const itemPart = authScope.selectedItemId || 'none';
   const facilityPart = authScope.facilityId ?? tokenManager.getActiveFacilityId() ?? 'none';
   const countryPart = (authScope.countryCode || 'none').toUpperCase();
   const rolesKey = (authScope.roles || []).slice().sort().join(',');
   const permsKey = (authScope.permissions || []).slice().sort().join(',');
-  return `${authScope.userId}:${userTypePart}:${tenantPart}:${facilityPart}:${countryPart}:${rolesKey}:${permsKey}`;
+  return `${authScope.userId}:${userTypePart}:${tenantPart}:${clientPart}:${itemPart}:${facilityPart}:${countryPart}:${rolesKey}:${permsKey}`;
 }
 
 async function fetchWithConditionalETag<T>(
@@ -354,21 +362,23 @@ export const schemaService = {
     const normalizedEntity = entityName.trim().toLowerCase();
     const cacheKey = `${scopeKey}::${normalizedEntity}`;
     const existing = schemaCache.get(cacheKey);
+    const isFresh = Boolean(existing && Date.now() - existing.cachedAt < DEFAULT_SCHEMA_TTL_MS);
 
-    if (existing && !options?.revalidate) {
+    if (existing && isFresh && !options?.revalidate) {
       return existing.schema;
     }
 
-    const dedupeKey = `${cacheKey}::reval=${Boolean(options?.revalidate)}`;
+    const requestGen = cacheGeneration;
+    const dedupeKey = `${cacheKey}::gen=${requestGen}::reval=${Boolean(options?.revalidate)}`;
     if (!signal && inFlightSchemaRequests.has(dedupeKey)) {
       return inFlightSchemaRequests.get(dedupeKey)!;
     }
 
-    const requestGen = cacheGeneration;
     const queryParams = new URLSearchParams();
     const effectiveFacilityId = authScope?.facilityId ?? tokenManager.getActiveFacilityId();
+    const effectiveClientId = authScope?.selectedClientId || authScope?.tenantId;
     if (effectiveFacilityId) queryParams.set('facilityId', effectiveFacilityId);
-    if (authScope?.tenantId) queryParams.set('clientId', authScope.tenantId);
+    if (effectiveClientId) queryParams.set('clientId', effectiveClientId);
     const qs = queryParams.toString();
     const url = `/api/v1/schemas/${encodeURIComponent(entityName)}${qs ? `?${qs}` : ''}`;
 
@@ -380,10 +390,12 @@ export const schemaService = {
           signal
         );
 
+        if (requestGen !== cacheGeneration) {
+          throw new DOMException('Stale schema response discarded due to scope or session change', 'AbortError');
+        }
+
         if (res.status === 304 && existing) {
-          if (requestGen === cacheGeneration) {
-            schemaCache.set(cacheKey, { schema: existing.schema, etag: res.etag });
-          }
+          schemaCache.set(cacheKey, { schema: existing.schema, etag: res.etag, cachedAt: Date.now() });
           return existing.schema;
         }
 
@@ -392,9 +404,7 @@ export const schemaService = {
           throw new Error(`Malformed schema payload received for entity '${entityName}'.`);
         }
 
-        if (requestGen === cacheGeneration) {
-          schemaCache.set(cacheKey, { schema: remote, etag: res.etag });
-        }
+        schemaCache.set(cacheKey, { schema: remote, etag: res.etag, cachedAt: Date.now() });
         return remote;
       } catch (err: any) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
@@ -424,21 +434,23 @@ export const schemaService = {
     const scopeKey = buildSchemaScopeKey(authScope);
     const cacheKey = `${scopeKey}::__registry__`;
     const existing = registryCache.get(cacheKey);
+    const isFresh = Boolean(existing && Date.now() - existing.cachedAt < DEFAULT_SCHEMA_TTL_MS);
 
-    if (existing && !options?.revalidate) {
+    if (existing && isFresh && !options?.revalidate) {
       return existing.entries;
     }
 
-    const dedupeKey = `${cacheKey}::reval=${Boolean(options?.revalidate)}`;
+    const requestGen = cacheGeneration;
+    const dedupeKey = `${cacheKey}::gen=${requestGen}::reval=${Boolean(options?.revalidate)}`;
     if (!signal && inFlightRegistryRequests.has(dedupeKey)) {
       return inFlightRegistryRequests.get(dedupeKey)!;
     }
 
-    const requestGen = cacheGeneration;
     const queryParams = new URLSearchParams();
     const effectiveFacilityId = authScope?.facilityId ?? tokenManager.getActiveFacilityId();
+    const effectiveClientId = authScope?.selectedClientId || authScope?.tenantId;
     if (effectiveFacilityId) queryParams.set('facilityId', effectiveFacilityId);
-    if (authScope?.tenantId) queryParams.set('clientId', authScope.tenantId);
+    if (effectiveClientId) queryParams.set('clientId', effectiveClientId);
     const qs = queryParams.toString();
     const url = `/api/v1/schemas${qs ? `?${qs}` : ''}`;
 
@@ -450,10 +462,12 @@ export const schemaService = {
           signal
         );
 
+        if (requestGen !== cacheGeneration) {
+          throw new DOMException('Stale registry response discarded due to scope or session change', 'AbortError');
+        }
+
         if (res.status === 304 && existing) {
-          if (requestGen === cacheGeneration) {
-            registryCache.set(cacheKey, { entries: existing.entries, etag: res.etag });
-          }
+          registryCache.set(cacheKey, { entries: existing.entries, etag: res.etag, cachedAt: Date.now() });
           return existing.entries;
         }
 
@@ -461,9 +475,7 @@ export const schemaService = {
           throw new Error('Malformed schema registry payload received from server.');
         }
 
-        if (requestGen === cacheGeneration) {
-          registryCache.set(cacheKey, { entries: res.data, etag: res.etag });
-        }
+        registryCache.set(cacheKey, { entries: res.data, etag: res.etag, cachedAt: Date.now() });
         return res.data;
       } catch (err: any) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EntitySchema } from '../../types/schema';
 import { apiClient } from '../../services/apiClient';
 import { useFacility } from '../../context/FacilityContext';
@@ -30,41 +30,78 @@ export const EffectivePolicyInspector: React.FC<EffectivePolicyInspectorProps> =
   const [result, setResult] = useState<any | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const evalGenRef = useRef(0);
+  const evalAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!isClient) {
-      apiClient<any>('/api/v1/clients?pageSize=100')
-        .then((res) => setClients(Array.isArray(res) ? res : res?.items || []))
-        .catch(() => setClients([]));
-    }
-  }, [isClient]);
+    evalGenRef.current += 1;
+    evalAbortRef.current?.abort();
+    setFacilityId(activeFacility?.id || '');
+    setClientId(isClient ? user?.tenantId || '' : '');
+    setItemId('');
+    setZoneId('');
+    setResult(null);
+    setStatusNote(null);
+    setError(null);
+  }, [activeFacility?.id, isClient, user?.tenantId, schema.name]);
 
   useEffect(() => {
-    if (facilityId && spec?.supportsZone) {
-      apiClient<any>(`/api/v1/warehouse-zones?facilityId=${facilityId}&pageSize=100`)
-        .then((res) => setZones(Array.isArray(res) ? res : res?.items || []))
-        .catch(() => setZones([]));
+    if (isClient) return;
+    const ctrl = new AbortController();
+    apiClient<any>('/api/v1/clients?pageSize=100', { signal: ctrl.signal })
+      .then((res) => {
+        if (!ctrl.signal.aborted) setClients(Array.isArray(res) ? res : res?.items || []);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setClients([]);
+      });
+    return () => ctrl.abort();
+  }, [isClient, activeFacility?.id]);
+
+  useEffect(() => {
+    if (!facilityId || !spec?.supportsZone) {
+      setZones([]);
+      return;
     }
+    const ctrl = new AbortController();
+    apiClient<any>(`/api/v1/warehouse-zones?facilityId=${encodeURIComponent(facilityId)}&pageSize=100`, { signal: ctrl.signal })
+      .then((res) => {
+        if (!ctrl.signal.aborted) setZones(Array.isArray(res) ? res : res?.items || []);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setZones([]);
+      });
+    return () => ctrl.abort();
   }, [facilityId, spec?.supportsZone]);
 
   useEffect(() => {
     if (clientId && (spec?.requiresItem || schema.name === 'CycleCountPolicy' || schema.name === 'AllocationPolicy' || schema.name === 'PickingPolicy')) {
-      apiClient<any>(`/api/v1/items?clientId=${clientId}&pageSize=100`)
-        .then((res) => setItems(Array.isArray(res) ? res : res?.items || []))
-        .catch(() => setItems([]));
-    } else {
-      setItems([]);
+      const ctrl = new AbortController();
+      apiClient<any>(`/api/v1/items?clientId=${encodeURIComponent(clientId)}&pageSize=100`, { signal: ctrl.signal })
+        .then((res) => {
+          if (!ctrl.signal.aborted) setItems(Array.isArray(res) ? res : res?.items || []);
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted) setItems([]);
+        });
+      return () => ctrl.abort();
     }
+    setItems([]);
+    return undefined;
   }, [clientId, spec?.requiresItem, schema.name]);
 
   const handleEvaluate = async () => {
     if (!spec) return;
+    const myGen = ++evalGenRef.current;
+    evalAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    evalAbortRef.current = ctrl;
     setLoading(true);
     setError(null);
     setStatusNote(null);
     setResult(null);
     try {
-      const targetEndpoint = spec.endpoint.replace('{facilityId}', facilityId);
+      const targetEndpoint = spec.endpoint.replace('{facilityId}', encodeURIComponent(facilityId));
       const qp = new URLSearchParams();
       if (facilityId && !spec.endpoint.includes('{facilityId}')) qp.set('facilityId', facilityId);
       if (clientId) qp.set('clientId', clientId);
@@ -73,20 +110,24 @@ export const EffectivePolicyInspector: React.FC<EffectivePolicyInspectorProps> =
       if (countType && spec.supportsCountType) qp.set('countType', countType);
 
       const qs = qp.toString();
-      const res = await apiClient<any>(`${targetEndpoint}${qs ? `?${qs}` : ''}`);
+      const res = await apiClient<any>(`${targetEndpoint}${qs ? `?${qs}` : ''}`, { signal: ctrl.signal });
+      if (myGen !== evalGenRef.current || ctrl.signal.aborted) return;
       if (!res) {
         setStatusNote('No active database policy matched this scope (204 No Content).');
       } else {
         setResult(res);
       }
     } catch (err: any) {
+      if (myGen !== evalGenRef.current || ctrl.signal.aborted || err.name === 'AbortError') return;
       if (err?.status === 404) {
         setStatusNote('No matching effective policy is configured for this scope (404 Not Found).');
       } else {
         setError(err?.data?.detail || err?.message || 'Failed to inspect effective policy.');
       }
     } finally {
-      setLoading(false);
+      if (myGen === evalGenRef.current) {
+        setLoading(false);
+      }
     }
   };
 

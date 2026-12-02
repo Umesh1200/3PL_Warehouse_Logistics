@@ -15,6 +15,7 @@
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
   "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedSupersedeRevision", "requiredOnUpdate": false, "mode": "configRevision" },
   "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
   "endpoints": {
     "list": "/api/v1/calendars/facilities/{facilityId}?activeOnly=false",

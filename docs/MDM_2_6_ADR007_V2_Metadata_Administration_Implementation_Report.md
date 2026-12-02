@@ -4,7 +4,7 @@
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Accepted Baseline:** `c479375ada20180ae17677250127fcc0e7b6510a` (MDM-2.5)  
 **Design Decision:** `MDM26-D01` (Code-embedded Country, Facility, Tenant, and Role metadata overlays; **zero database migrations**)  
-**Status:** Implemented, Locally Verified & CI Passed  
+**Status:** Implemented, Remediated (`R01`–`R04`) — See [MDM_2_6_Acceptance_Remediation_Report.md](MDM_2_6_Acceptance_Remediation_Report.md) for the corrected 34-schema API/permission/concurrency matrix and live-backend E2E evidence.  
 
 ---
 

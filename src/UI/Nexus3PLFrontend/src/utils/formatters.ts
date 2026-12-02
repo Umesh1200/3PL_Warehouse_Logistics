@@ -199,6 +199,124 @@ export function formatDateTime(
   return formatted;
 }
 
+const LOCAL_DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+function getWallClockPartsInZone(
+  utcMs: number,
+  timeZone: string
+): { year: number; month: number; day: number; hour: number; minute: number; second: number } | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(utcMs));
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    const hour = get('hour');
+    const minute = get('minute');
+    const second = get('second');
+    if ([year, month, day, hour, minute, second].some((n) => Number.isNaN(n))) return null;
+    return { year, month, day, hour, minute, second };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formats a UTC instant into a `YYYY-MM-DDTHH:mm` wall-clock string in the target IANA timezone
+ * for `<input type="datetime-local">`.
+ */
+export function formatUtcInstantToFacilityLocalInput(
+  raw: unknown,
+  timeZone: string = 'UTC'
+): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  let isoStr = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(isoStr)) {
+    isoStr = `${isoStr}Z`;
+  }
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const tz = resolveEffectiveTimeZone({ timeZone });
+  const parts = getWallClockPartsInZone(date.getTime(), tz);
+  if (!parts) return '';
+
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}T${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+}
+
+/**
+ * Converts a facility-local wall-clock string (`YYYY-MM-DDTHH:mm` or `:ss`) in `timeZone`
+ * into a true UTC ISO-8601 instant (`...Z`).
+ * Rejects nonexistent local times (e.g., DST spring-forward gaps) by returning `null`.
+ */
+export function convertFacilityLocalInputToUtcIso(
+  localInput: string,
+  timeZone: string = 'UTC'
+): string | null {
+  const match = LOCAL_DATETIME_PATTERN.exec(localInput.trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+
+  const targetAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const probe = new Date(targetAsUtcMs);
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const tz = resolveEffectiveTimeZone({ timeZone });
+  let candidateUtcMs = targetAsUtcMs;
+
+  // Fixed-point offset refinement (handles half-hour/45-min offsets like +05:45 and DST transitions)
+  for (let i = 0; i < 3; i++) {
+    const parts = getWallClockPartsInZone(candidateUtcMs, tz);
+    if (!parts) return null;
+    const zonedAsUtcMs = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    const offsetMs = zonedAsUtcMs - candidateUtcMs;
+    const nextUtcMs = targetAsUtcMs - offsetMs;
+    if (nextUtcMs === candidateUtcMs) break;
+    candidateUtcMs = nextUtcMs;
+  }
+
+  // Verify round-trip wall-clock match (rejects nonexistent DST spring-forward gap times)
+  const verified = getWallClockPartsInZone(candidateUtcMs, tz);
+  if (
+    !verified ||
+    verified.year !== year ||
+    verified.month !== month ||
+    verified.day !== day ||
+    verified.hour !== hour ||
+    verified.minute !== minute ||
+    verified.second !== second
+  ) {
+    return null;
+  }
+
+  return new Date(candidateUtcMs).toISOString();
+}
+
 export function formatTime(
   value: Date | string | null | undefined,
   ctx?: FormatterContext,

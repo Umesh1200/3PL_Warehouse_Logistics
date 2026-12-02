@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
   "effectiveEndpoint": { "endpoint": "/api/v1/inventory/replenishment-policies/effective", "requiresClient": true, "requiresItem": true },
   "endpoints": {
@@ -57,7 +56,7 @@
       { "value": "AutoRelease", "label": "Auto-Approve on Evaluation", "variant": "success" }
     ]},
     { "name": "priority", "label": "Priority", "type": "integer", "required": true, "defaultValue": 100, "validation": { "min": 1, "max": 10000 } },
-    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
     { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
     { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
     { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },

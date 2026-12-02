@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
   "effectiveEndpoint": { "endpoint": "/api/v1/putaway/strategies/effective", "requiresClient": true, "requiresItem": true },
   "endpoints": {
@@ -63,7 +62,7 @@
     ]},
     { "name": "preferConsolidation", "label": "Prefer SKU Consolidation", "type": "boolean", "defaultValue": true },
     { "name": "allowDynamicOverflow", "label": "Allow Ambient Dynamic Overflow", "type": "boolean", "defaultValue": false },
-    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
     { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
     { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
     { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
@@ -94,6 +93,7 @@
     { "id": "create", "label": "New Putaway Rule", "icon": "Plus", "variant": "primary", "target": "header", "permission": "inbound:putaway:rules" },
     { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "inbound:putaway:rules" },
     { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "inbound:putaway:rules", "endpoint": "/api/v1/putaway/strategies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true } },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "inbound:putaway:rules", "endpoint": "/api/v1/putaway/strategies/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } },
     { "id": "delete", "label": "Retire", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "inbound:putaway:rules", "endpoint": "/api/v1/putaway/strategies/{id}", "httpMethod": "DELETE", "confirmPrompt": "Delete this putaway strategy rule?" }
   ]
 }

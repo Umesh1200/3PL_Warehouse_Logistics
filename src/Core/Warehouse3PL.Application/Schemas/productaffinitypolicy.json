@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "version",
   "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
   "endpoints": {
     "list": "/api/v1/analytics/affinity-policies?facilityId={facilityId}&includeInactive=true",
@@ -44,6 +43,8 @@
     { "name": "maxClusterSize", "label": "Max Cluster Size", "type": "integer", "required": true, "defaultValue": 8, "validation": { "min": 2, "max": 50 } },
     { "name": "weightProductAffinity", "label": "Slotting Affinity Weight", "type": "decimal", "required": true, "defaultValue": 0.15, "scale": 2, "step": 0.05, "validation": { "min": 0, "max": 1 } },
     { "name": "includeUnassignedFacilityOrders", "label": "Include Unassigned Facility Orders", "type": "boolean", "defaultValue": false },
+    { "name": "seasonalStartDateUtc", "label": "Seasonal Start (UTC)", "type": "datetime" },
+    { "name": "seasonalEndDateUtc", "label": "Seasonal End (UTC)", "type": "datetime" },
     { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
     { "name": "version", "label": "Version", "type": "integer", "readOnly": true }
   ],
@@ -62,7 +63,7 @@
     },
     "form": {
       "sections": [
-        { "id": "core", "title": "Scope & Association Mining Thresholds", "icon": "Sparkles", "columns": 3, "fields": ["facilityId", "clientId", "name", "analysisWindowDays", "minOrderCount", "minCoOccurrenceCount", "minSupport", "minConfidence", "minLift", "minClusterLift", "maxClusterSize", "weightProductAffinity", "includeUnassignedFacilityOrders"] }
+        { "id": "core", "title": "Scope & Association Mining Thresholds", "icon": "Sparkles", "columns": 3, "fields": ["facilityId", "clientId", "name", "analysisWindowDays", "minOrderCount", "minCoOccurrenceCount", "minSupport", "minConfidence", "minLift", "minClusterLift", "maxClusterSize", "weightProductAffinity", "includeUnassignedFacilityOrders", "seasonalStartDateUtc", "seasonalEndDateUtc"] }
       ]
     }
   },

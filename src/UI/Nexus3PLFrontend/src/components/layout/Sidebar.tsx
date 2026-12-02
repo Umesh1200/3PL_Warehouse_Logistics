@@ -54,7 +54,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           roles: user.roles,
           permissions: user.permissions,
         },
-        ctrl.signal
+        ctrl.signal,
+        { revalidate: true }
       )
       .then((entries) => {
         if (active) setRegistryEntries(entries);

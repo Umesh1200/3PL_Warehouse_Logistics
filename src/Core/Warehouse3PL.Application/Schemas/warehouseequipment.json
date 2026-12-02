@@ -14,7 +14,6 @@
   "searchParamName": "search",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff"], "requiresFacility": true },
   "endpoints": {
     "list": "/api/v1/warehouse-equipment",

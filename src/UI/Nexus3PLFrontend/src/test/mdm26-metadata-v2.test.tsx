@@ -9,6 +9,11 @@ import { RouterProvider } from '../context/RouterContext';
 import { DynamicForm } from '../components/dynamic/DynamicForm';
 import { DynamicList } from '../components/dynamic/DynamicList';
 import { DynamicEntityPage } from '../components/dynamic/DynamicEntityPage';
+import {
+  convertFacilityLocalInputToUtcIso,
+  formatUtcInstantToFacilityLocalInput,
+} from '../utils/formatters';
+import { convertInstantToBsInTimeZone } from '../utils/bikramSambat';
 
 const warehouseZoneSchema: EntitySchema = {
   name: 'WarehouseZone',
@@ -217,9 +222,11 @@ describe('MDM-2.6 ADR-007 v2 Metadata Administration Engine', () => {
     fireEvent.change(countrySelect, { target: { value: 'US' } });
     expect((screen.getByLabelText(/Division/i) as HTMLSelectElement).value).toBe('');
 
-    // Repeater add row
+    // Repeater add row and fill required sub-fields
     fireEvent.click(screen.getByTestId('repeater-add-contacts'));
     expect(screen.getByText('Contact #1')).toBeDefined();
+    fireEvent.change(screen.getByLabelText(/First Name/i), { target: { value: 'Asha' } });
+    fireEvent.change(screen.getByLabelText(/Email/i), { target: { value: 'asha@apex.local' } });
 
     // Numeric min/max validation: 150 > max 100 fails; 0 >= min 0 succeeds!
     fireEvent.change(screen.getByLabelText(/Zone Code/i), { target: { value: 'zn-01' } });
@@ -301,5 +308,172 @@ describe('MDM-2.6 ADR-007 v2 Metadata Administration Engine', () => {
     await waitFor(() => expect(screen.getByDisplayValue('Zone v2')).toBeDefined());
     fireEvent.click(screen.getByTestId('submit-form-btn'));
     await waitFor(() => expect(screen.getByText('Name is reserved.')).toBeDefined());
+  });
+
+  it('R03: converts facility-local datetimes to/from UTC across Kathmandu (+05:45), Chicago CST/CDT DST, midnight, and rejects nonexistent DST gap times', () => {
+    // Kathmandu UTC+05:45 + midnight boundary
+    const ktmUtc = convertFacilityLocalInputToUtcIso('2026-12-01T02:00', 'Asia/Kathmandu');
+    expect(ktmUtc).toBe('2026-11-30T20:15:00.000Z');
+    expect(formatUtcInstantToFacilityLocalInput(ktmUtc, 'Asia/Kathmandu')).toBe('2026-12-01T02:00');
+    const bs = convertInstantToBsInTimeZone(ktmUtc!, 'Asia/Kathmandu');
+    expect(bs?.formatted).toMatch(/^2083-08-15 BS$/);
+
+    // Chicago CST (Jan, UTC-06:00) vs CDT (Jul, UTC-05:00)
+    expect(convertFacilityLocalInputToUtcIso('2026-01-15T10:30', 'America/Chicago')).toBe('2026-01-15T16:30:00.000Z');
+    expect(convertFacilityLocalInputToUtcIso('2026-07-15T10:30', 'America/Chicago')).toBe('2026-07-15T15:30:00.000Z');
+    expect(formatUtcInstantToFacilityLocalInput('2026-07-15T15:30:00.000Z', 'America/Chicago')).toBe('2026-07-15T10:30');
+
+    // Nonexistent spring-forward DST gap in America/Chicago (2026-03-08 02:30 does not exist)
+    expect(convertFacilityLocalInputToUtcIso('2026-03-08T02:30', 'America/Chicago')).toBeNull();
+
+    // Ambiguous fall-back time in America/Chicago resolves to a valid UTC instant that round-trips to 01:30
+    const fallBackUtc = convertFacilityLocalInputToUtcIso('2026-11-01T01:30', 'America/Chicago');
+    expect(fallBackUtc).not.toBeNull();
+    expect(formatUtcInstantToFacilityLocalInput(fallBackUtc, 'America/Chicago')).toBe('2026-11-01T01:30');
+  });
+
+  it('R02: discards stale schema responses on scope change and prevents delayed detail responses from reopening modal after client switch', async () => {
+    tokenManager.setTokens('tok', 'ref');
+    let resolveDelayedSchema!: (val: any) => void;
+    const delayedPromise = new Promise((res) => {
+      resolveDelayedSchema = res;
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => delayedPromise)
+    );
+
+    const scopeA = { userId: 'u1', userType: 'Staff', facilityId: 'fac-1', selectedClientId: 'cli-a', roles: ['Admin'], permissions: ['items:view'] };
+    const pending = schemaService.getSchema('Item', scopeA);
+
+    // Scope changes / session clears while request is in-flight
+    schemaService.clearCache();
+
+    resolveDelayedSchema({
+      status: 200,
+      ok: true,
+      headers: new Headers({ ETag: '"stale-etag"' }),
+      json: async () => ({ ...warehouseZoneSchema, name: 'Item' }),
+    });
+
+    await expect(pending).rejects.toThrow(/Stale schema response discarded/i);
+
+    // Now test DynamicEntityPage switching selectedClientId while detail GET is pending
+    let resolveDetail!: (val: any) => void;
+    const clientScopedSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      name: 'ClientContact',
+      pluralTitle: 'Client Contacts',
+      scopeRequirement: { allowedUserTypes: ['Staff'], requiresClient: true },
+      endpoints: {
+        list: '/api/v1/clients/{clientId}/contacts',
+        get: '/api/v1/clients/{clientId}/contacts/{id}',
+      },
+      permissions: { view: 'clients:view', edit: 'clients:edit' },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: any) => {
+        const url = String(input);
+        if (url.includes('/api/v1/auth/me')) {
+          return { ok: true, status: 200, json: async () => ({ userId: 'u1', userType: 'Staff', roles: ['SuperAdmin'], permissions: ['clients:view', 'clients:edit'] }) };
+        }
+        if (url.includes('/api/v1/schemas/ClientContact')) {
+          return { ok: true, status: 200, json: async () => clientScopedSchema };
+        }
+        if (url.includes('/api/v1/clients?pageSize=100')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              items: [
+                { id: 'cli-1', accountCode: 'C1', companyName: 'Client One' },
+                { id: 'cli-2', accountCode: 'C2', companyName: 'Client Two' },
+              ],
+            }),
+          };
+        }
+        if (url.includes('/api/v1/clients/cli-1/contacts/row-1')) {
+          return new Promise((res) => {
+            resolveDetail = res;
+          });
+        }
+        if (url.includes('/api/v1/clients/cli-1/contacts')) {
+          return { ok: true, status: 200, json: async () => [{ id: 'row-1', zoneCode: 'CC1', name: 'Contact A', isActive: true }] };
+        }
+        if (url.includes('/api/v1/clients/cli-2/contacts')) {
+          return { ok: true, status: 200, json: async () => [{ id: 'row-2', zoneCode: 'CC2', name: 'Contact B', isActive: true }] };
+        }
+        return { ok: true, status: 200, json: async () => [] };
+      })
+    );
+
+    render(
+      <RouterProvider initialPath="/app/admin/client-contacts">
+        <AuthProvider>
+          <DynamicEntityPage entityName="ClientContact" />
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Contact A')).toBeDefined());
+
+    // Trigger detail load for row-1 under cli-1
+    fireEvent.click(screen.getByTestId('row-action-edit-row-1'));
+
+    // Immediately switch selectedClientId to cli-2 while detail GET is still pending
+    const clientSelect = screen.getByLabelText(/Client Scope/i) as HTMLSelectElement;
+    fireEvent.change(clientSelect, { target: { value: 'cli-2' } });
+    await waitFor(() => expect(screen.getByText('Contact B')).toBeDefined());
+
+    // Now resolve the stale cli-1 detail response -> modal MUST NOT open!
+    resolveDetail({ ok: true, status: 200, json: async () => ({ id: 'row-1', zoneCode: 'CC1', name: 'Stale Contact A' }) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByDisplayValue('Stale Contact A')).toBeNull();
+  });
+
+  it('R03: enforces read-only repeater protections and validates nested repeater sub-fields', () => {
+    const onSubmit = vi.fn();
+    const readOnlyRepeaterSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      fields: [
+        { name: 'zoneCode', label: 'Zone Code', type: 'code', required: true },
+        {
+          name: 'contacts',
+          label: 'Contacts',
+          type: 'repeater',
+          readOnly: true,
+          repeater: {
+            addLabel: '+ Add Contact',
+            itemTitle: 'Contact',
+            fields: [
+              { name: 'firstName', label: 'First Name', type: 'string', required: true },
+            ],
+          },
+        },
+      ],
+      views: {
+        ...warehouseZoneSchema.views,
+        form: {
+          sections: [{ id: 'main', title: 'Zone', columns: 1, fields: ['zoneCode', 'contacts'] }],
+        },
+      },
+    };
+
+    render(
+      <DynamicForm
+        schema={readOnlyRepeaterSchema}
+        initialData={{ zoneCode: 'Z1', contacts: [{ firstName: 'Locked' }] }}
+        onSubmit={onSubmit}
+        mode="edit"
+      />
+    );
+
+    // Read-only repeater must NOT render Add button and must disable Remove + sub-input
+    expect(screen.queryByTestId('repeater-add-contacts')).toBeNull();
+    expect((screen.getByText('Remove') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByDisplayValue('Locked') as HTMLInputElement).disabled).toBe(true);
   });
 });

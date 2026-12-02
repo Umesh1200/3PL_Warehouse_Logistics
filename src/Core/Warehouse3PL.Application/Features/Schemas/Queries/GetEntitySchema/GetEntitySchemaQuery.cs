@@ -1,6 +1,4 @@
 using MediatR;
-using Microsoft.Extensions.Caching.Memory;
-using Warehouse3PL.Application.Common.Interfaces;
 
 namespace Warehouse3PL.Application.Features.Schemas.Queries.GetEntitySchema;
 
@@ -20,13 +18,9 @@ public class GetEntitySchemaQueryHandler :
 {
     private readonly ISchemaEngineService _engine;
 
-    public GetEntitySchemaQueryHandler(
-        ICurrentUserContext currentUser,
-        IApplicationDbContext? db = null,
-        IMemoryCache? memoryCache = null,
-        IConfigurationConsistencyService? consistencyService = null)
+    public GetEntitySchemaQueryHandler(ISchemaEngineService engine)
     {
-        _engine = new SchemaEngineService(currentUser, db, memoryCache, consistencyService);
+        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
     }
 
     public async Task<EntitySchemaDto> Handle(GetEntitySchemaQuery request, CancellationToken cancellationToken)

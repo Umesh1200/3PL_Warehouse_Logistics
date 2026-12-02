@@ -31,8 +31,8 @@
     { "name": "countryCode", "label": "Country", "type": "lookup", "required": true, "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
     { "name": "policyCode", "label": "Policy Code", "type": "code", "required": true, "placeholder": "e.g. NP-VCTS-MANIFEST", "validation": { "min": 2, "max": 50 } },
     { "name": "title", "label": "Policy Title", "type": "string", "required": true, "span": 12, "validation": { "min": 3, "max": 160 } },
-    { "name": "statutorySourceRef", "label": "Statutory Source Ref", "type": "string", "required": true },
-    { "name": "officialNoticeCitation", "label": "Official Citation", "type": "string", "required": true },
+    { "name": "statutorySourceRef", "label": "Statutory Source Ref", "type": "string" },
+    { "name": "officialNoticeCitation", "label": "Official Citation", "type": "string" },
     { "name": "enforcementMode", "label": "Enforcement Mode", "type": "select", "required": true, "defaultValue": "MandatoryFailClosed", "options": [
       { "value": "MandatoryFailClosed", "label": "Mandatory (Fail Closed)", "variant": "danger" },
       { "value": "ConditionalRequired", "label": "Conditional Required", "variant": "warning" },

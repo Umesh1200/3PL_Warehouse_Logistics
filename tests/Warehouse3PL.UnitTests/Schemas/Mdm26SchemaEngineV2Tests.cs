@@ -37,10 +37,24 @@ public sealed class Mdm26SchemaEngineV2Tests
     private const string JwtIssuer = "nexus3pl-mdm26";
     private const string JwtAudience = "nexus3pl-mdm26-api";
 
+    private static ApplicationDbContext CreateTestDb(TestCurrentUserContext ctx)
+    {
+        var opts = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase($"Mdm26Unit_{Guid.NewGuid()}")
+            .Options;
+        return new ApplicationDbContext(
+            opts,
+            new TestTenantProvider { BypassTenantFilter = true },
+            ctx,
+            new Warehouse3PL.Infrastructure.Persistence.Interceptors.AuditableEntityInterceptor(ctx, new TestClock()));
+    }
+
     [Fact]
     public void AllShippedSchemasAndOverlays_ValidateCleanly_WithZeroErrors()
     {
-        var engine = new SchemaEngineService(new TestCurrentUserContext());
+        var ctx = new TestCurrentUserContext();
+        using var db = CreateTestDb(ctx);
+        var engine = new SchemaEngineService(ctx, db);
         var schemas = engine.ValidateAllShippedSchemasAndOverlays();
 
         Assert.Equal(SchemaSecurityCatalog.CanonicalSchemaKeys.Count, schemas.Count);
@@ -163,10 +177,15 @@ public sealed class Mdm26SchemaEngineV2Tests
     [Fact]
     public async Task DeepPruning_StripsUnauthorizedFieldsFromAllSurfaces_And_NestedRepeaters()
     {
+        var userId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var facId = Guid.NewGuid();
         var ctx = new TestCurrentUserContext
         {
+            UserId = userId,
             UserType = UserType.Client,
-            TenantId = Guid.NewGuid(),
+            TenantId = clientId,
+            FacilityId = facId,
             Roles = ["ClientAdmin"],
             GrantedPermissions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -175,7 +194,21 @@ public sealed class Mdm26SchemaEngineV2Tests
             }
         };
 
-        var engine = new SchemaEngineService(ctx);
+        using var db = CreateTestDb(ctx);
+        var role = new Role { RoleName = SystemRoles.ClientAdmin, IsSystemRole = true };
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-KTM1", Name = "KTM", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "APEX-001", NormalizedAccountCode = "APEX-001", CompanyName = "Apex", Currency = "USD", Status = ClientStatus.Active });
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facId, Status = FacilityAccessStatus.Active });
+        db.Roles.Add(role);
+        db.Users.Add(new User { Id = userId, Email = "cli@apex.local", FirstName = "Cli", LastName = "Admin", PasswordHash = "h", UserType = UserType.Client, ClientId = clientId, Status = UserStatus.Active });
+        await db.SaveChangesAsync();
+        db.UserRoles.Add(new UserRole { UserId = userId, RoleId = role.Id });
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = role.Id, PermissionKey = Permissions.Clients.View, AccessLevel = AccessLevel.Read },
+            new RolePermission { RoleId = role.Id, PermissionKey = Permissions.Clients.Edit, AccessLevel = AccessLevel.Write });
+        await db.SaveChangesAsync();
+
+        var engine = new SchemaEngineService(ctx, db);
         var env = await engine.ResolveEffectiveSchemaAsync("Client", null, null, CancellationToken.None);
 
         // Client user with clients:view + clients:edit CANNOT create or delete Client
@@ -381,6 +414,150 @@ public sealed class Mdm26SchemaEngineV2Tests
         var cliZoneReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/WarehouseZone");
         cliZoneReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cliJwt);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(cliZoneReq)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RealHttp_SchemasController_R01_NegativeAuthScopeAndFailClosedPruning()
+    {
+        var dbName = $"mdm26_r01_{Guid.NewGuid():N}";
+        var facAId = Guid.NewGuid();
+        var facInactiveId = Guid.NewGuid();
+        var activeClientId = Guid.NewGuid();
+        var inactiveClientId = Guid.NewGuid();
+        var revokedClientId = Guid.NewGuid();
+        var unassignedStaffId = Guid.NewGuid();
+        var assignedStaffId = Guid.NewGuid();
+        var clientUserInactiveId = Guid.NewGuid();
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseTestServer();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddMemoryCache();
+        builder.Services.AddScoped<ITenantProvider>(_ => new TestTenantProvider { BypassTenantFilter = true });
+        builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
+        builder.Services.AddSingleton<IDateTimeProvider, TestClock>();
+        builder.Services.AddSingleton<ICacheService, NoopCacheService>();
+        builder.Services.AddScoped<Warehouse3PL.Infrastructure.Persistence.Interceptors.AuditableEntityInterceptor>();
+        builder.Services.AddScoped<IConfigurationConsistencyService, Warehouse3PL.Infrastructure.Caching.ConfigurationConsistencyService>();
+        builder.Services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(dbName));
+        builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+        builder.Services.AddApplicationServices();
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(o =>
+            {
+                o.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidateAudience = true,
+                    ValidateLifetime = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidIssuer = JwtIssuer,
+                    ValidAudience = JwtAudience,
+                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSecret))
+                };
+            });
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(SchemasController).Assembly);
+
+        await using var app = builder.Build();
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Facilities.AddRange(
+                new Facility { Id = facAId, FacilityCode = "FAC-KTM1", Name = "Active KTM", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true },
+                new Facility { Id = facInactiveId, FacilityCode = "FAC-OLD", Name = "Inactive", CountryCode = "US", Timezone = "UTC", IsActive = false });
+            db.Clients.AddRange(
+                new Client { Id = activeClientId, AccountCode = "ACT-1", NormalizedAccountCode = "ACT-1", CompanyName = "Active Co", Currency = "USD", Status = ClientStatus.Active },
+                new Client { Id = inactiveClientId, AccountCode = "SUSP-1", NormalizedAccountCode = "SUSP-1", CompanyName = "Suspended Co", Currency = "USD", Status = ClientStatus.Suspended },
+                new Client { Id = revokedClientId, AccountCode = "REV-1", NormalizedAccountCode = "REV-1", CompanyName = "Revoked Co", Currency = "USD", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.AddRange(
+                new ClientFacilityAccess { ClientId = activeClientId, FacilityId = facAId, Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = revokedClientId, FacilityId = facAId, Status = FacilityAccessStatus.Revoked });
+
+            var staffRole = new Role { RoleName = "R01Staff", IsSystemRole = false };
+            var cliRole = new Role { RoleName = SystemRoles.ClientAdmin, IsSystemRole = true };
+            db.Roles.AddRange(staffRole, cliRole);
+            await db.SaveChangesAsync();
+
+            db.RolePermissions.AddRange(
+                new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Global.ReferenceView, AccessLevel = AccessLevel.Read },
+                new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Facilities.LocationsView, AccessLevel = AccessLevel.Read },
+                new RolePermission { RoleId = staffRole.Id, PermissionKey = Permissions.Items.View, AccessLevel = AccessLevel.Read },
+                new RolePermission { RoleId = cliRole.Id, PermissionKey = Permissions.Clients.View, AccessLevel = AccessLevel.Read });
+            db.Users.AddRange(
+                new User { Id = unassignedStaffId, Email = "unassigned@nexus.local", FirstName = "Un", LastName = "Assigned", PasswordHash = "h", UserType = UserType.Staff, AssignedFacilityId = null, Status = UserStatus.Active },
+                new User { Id = assignedStaffId, Email = "assigned@nexus.local", FirstName = "As", LastName = "Signed", PasswordHash = "h", UserType = UserType.Staff, AssignedFacilityId = facAId, Status = UserStatus.Active },
+                new User { Id = clientUserInactiveId, Email = "suspcli@nexus.local", FirstName = "Su", LastName = "Cli", PasswordHash = "h", UserType = UserType.Client, ClientId = inactiveClientId, Status = UserStatus.Active });
+            await db.SaveChangesAsync();
+
+            db.UserRoles.AddRange(
+                new UserRole { UserId = unassignedStaffId, RoleId = staffRole.Id },
+                new UserRole { UserId = assignedStaffId, RoleId = staffRole.Id },
+                new UserRole { UserId = clientUserInactiveId, RoleId = cliRole.Id });
+            await db.SaveChangesAsync();
+        }
+
+        var client = app.GetTestClient();
+
+        // 1. Unassigned non-SuperAdmin Staff: allowed global reference, rejected for facility-scoped schema, rejected for token facility claim
+        var unassignedJwtNoFac = IssueJwt(unassignedStaffId, UserType.Staff, null, null, ["R01Staff"], [Permissions.Global.ReferenceView, Permissions.Facilities.LocationsView]);
+        var globalReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/CountryProfile");
+        globalReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", unassignedJwtNoFac);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(globalReq)).StatusCode);
+
+        var locReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/Location");
+        locReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", unassignedJwtNoFac);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(locReq)).StatusCode);
+
+        var unassignedJwtWithClaim = IssueJwt(unassignedStaffId, UserType.Staff, null, facAId, ["R01Staff"], [Permissions.Global.ReferenceView, Permissions.Facilities.LocationsView]);
+        var spoofedClaimReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/Location");
+        spoofedClaimReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", unassignedJwtWithClaim);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(spoofedClaimReq)).StatusCode);
+
+        // 2. Assigned Staff with stale token facility claim != DB AssignedFacilityId -> 403
+        var staleTokenJwt = IssueJwt(assignedStaffId, UserType.Staff, null, facInactiveId, ["R01Staff"], [Permissions.Facilities.LocationsView]);
+        var staleReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/Location");
+        staleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", staleTokenJwt);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(staleReq)).StatusCode);
+
+        // 3. Assigned Staff requesting inactive/revoked client -> 403
+        var assignedJwt = IssueJwt(assignedStaffId, UserType.Staff, null, facAId, ["R01Staff"], [Permissions.Items.View]);
+        var inactiveCliReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/schemas/Item?clientId={inactiveClientId}");
+        inactiveCliReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", assignedJwt);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(inactiveCliReq)).StatusCode);
+
+        var revokedCliReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/schemas/Item?clientId={revokedClientId}");
+        revokedCliReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", assignedJwt);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(revokedCliReq)).StatusCode);
+
+        // 4. Client user whose assigned Client is Suspended -> 403
+        var suspCliJwt = IssueJwt(clientUserInactiveId, UserType.Client, inactiveClientId, null, [SystemRoles.ClientAdmin], [Permissions.Clients.View]);
+        var suspCliReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/schemas/Client");
+        suspCliReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", suspCliJwt);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(suspCliReq)).StatusCode);
+
+        // 5. SuperAdmin requesting inactive Facility -> 404 Not Found
+        var superAdminId = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var saRole = new Role { RoleName = SystemRoles.SuperAdmin, IsSystemRole = true };
+            db.Roles.Add(saRole);
+            db.Users.Add(new User { Id = superAdminId, Email = "sa-r01@nexus.local", FirstName = "SA", LastName = "R01", PasswordHash = "h", UserType = UserType.Staff, Status = UserStatus.Active });
+            await db.SaveChangesAsync();
+            db.UserRoles.Add(new UserRole { UserId = superAdminId, RoleId = saRole.Id });
+            await db.SaveChangesAsync();
+        }
+        var saJwt = IssueJwt(superAdminId, UserType.Staff, null, null, [SystemRoles.SuperAdmin], Permissions.GetAllPermissions());
+        var inactiveFacReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/schemas/Location?facilityId={facInactiveId}");
+        inactiveFacReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", saJwt);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(inactiveFacReq)).StatusCode);
     }
 
     private static string IssueJwt(

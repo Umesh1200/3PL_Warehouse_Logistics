@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
   "effectiveEndpoint": { "endpoint": "/api/v1/outbound/picking-policies/effective", "requiresClient": true, "requiresItem": false },
   "endpoints": {
@@ -40,23 +39,23 @@
     { "name": "clientId", "label": "Client (Empty = Facility Default — Staff only)", "type": "lookup", "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
     { "name": "itemCategoryId", "label": "Item Category (Optional)", "type": "lookup", "lookup": { "endpoint": "/api/v1/item-categories?includeInactive=false", "valueField": "id", "labelField": "categoryName", "secondaryLabelField": "categoryCode", "responseMode": "array" } },
     { "name": "name", "label": "Policy Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
-    { "name": "pickingMethod", "label": "Picking Method (Supported)", "type": "select", "required": true, "defaultValue": "Discrete", "readOnly": true, "helperText": "Discrete picking is the supported execution method in the current baseline.", "options": [
+    { "name": "pickingMethod", "label": "Picking Method (Supported)", "type": "select", "required": true, "defaultValue": "Discrete", "helperText": "Discrete picking is the supported execution method in the current baseline.", "options": [
       { "value": "Discrete", "label": "Discrete Picking", "variant": "primary" }
     ]},
     { "name": "routeMode", "label": "Pick Path Route Mode", "type": "select", "required": true, "defaultValue": "Serpentine", "options": [
       { "value": "Serpentine", "label": "Serpentine Travel Path", "variant": "primary" },
       { "value": "ZoneSequential", "label": "Zone Sequential", "variant": "info" }
     ]},
-    { "name": "requireItemScanVerification", "label": "Item Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
-    { "name": "requireLocationScanVerification", "label": "Location Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
-    { "name": "requireLotScanVerification", "label": "Lot Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true, "readOnly": true },
+    { "name": "requireItemScanVerification", "label": "Item Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true },
+    { "name": "requireLocationScanVerification", "label": "Location Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true },
+    { "name": "requireLotScanVerification", "label": "Lot Scan Verification (Safety Floor)", "type": "boolean", "defaultValue": true },
     { "name": "enforceFefoForExpiringLots", "label": "Enforce FEFO for Expiring Lots", "type": "boolean", "defaultValue": true },
     { "name": "allowShortPick", "label": "Allow Operator Short-Pick", "type": "boolean", "defaultValue": true },
     { "name": "shortPickAutoLockThreshold", "label": "Short-Pick Location Auto-Lock Threshold", "type": "decimal", "required": true, "defaultValue": 10, "scale": 2, "step": 1, "unitSuffix": "units", "validation": { "min": 0 } },
     { "name": "allowSupervisorOverride", "label": "Allow Supervisor Override", "type": "boolean", "defaultValue": true },
     { "name": "requireSupervisorOverrideReason", "label": "Require Override Reason", "type": "boolean", "defaultValue": true },
     { "name": "priority", "label": "Priority", "type": "integer", "required": true, "defaultValue": 100, "validation": { "min": 1, "max": 10000 } },
-    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
     { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
     { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
     { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },

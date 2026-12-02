@@ -14,7 +14,6 @@
   "searchParamName": "",
   "defaultPageSize": 20,
   "allowedPageSizes": [10, 20, 50],
-  "concurrencyField": "configRevision",
   "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresFacility": true, "facilityDefaultStaffOnly": true },
   "effectiveEndpoint": { "endpoint": "/api/v1/outbound/allocation-policies/effective", "requiresClient": true, "requiresItem": false },
   "endpoints": {
@@ -48,7 +47,7 @@
     { "name": "allowMixedLots", "label": "Allow Mixed Lots per Line", "type": "boolean", "defaultValue": true },
     { "name": "minDaysBeforeExpiry", "label": "Min Remaining Shelf Life", "type": "integer", "required": true, "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0, "max": 3650 } },
     { "name": "priority", "label": "Precedence Priority", "type": "integer", "required": true, "defaultValue": 100, "validation": { "min": 1, "max": 10000 } },
-    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime" },
+    { "name": "effectiveFromUtc", "label": "Effective From (UTC)", "type": "datetime", "required": true },
     { "name": "effectiveToUtc", "label": "Effective To (UTC)", "type": "datetime" },
     { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true },
     { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },

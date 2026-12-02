@@ -177,6 +177,46 @@ internal static class Mdm26PostgresCheck
                 throw new InvalidOperationException("PG-113 failed: revoked DB permission still allowed schema access.");
         }
         Console.WriteLine("  [PASS] PG-113: Live PostgreSQL 16 DB permission revocation immediately blocks schema access");
+
+        // PG-114: Unassigned non-SuperAdmin Staff cannot access facility-scoped schemas or spoof token facility claim on PostgreSQL 16
+        var unassignedUserId = Guid.NewGuid();
+        await using (var db = CreateDbContext(targetConn, adminId, facNpId))
+        {
+            var r = new Role { RoleName = "PG26GlobalOnlyStaff", IsSystemRole = false };
+            db.Roles.Add(r);
+            db.Users.Add(new User { Id = unassignedUserId, Email = "pg26global@nexus.local", FirstName = "Gl", LastName = "26", PasswordHash = "h", UserType = UserType.Staff, AssignedFacilityId = null, Status = UserStatus.Active });
+            await db.SaveChangesAsync();
+            db.RolePermissions.AddRange(
+                new RolePermission { RoleId = r.Id, PermissionKey = Permissions.Global.ReferenceView, AccessLevel = AccessLevel.Read },
+                new RolePermission { RoleId = r.Id, PermissionKey = Permissions.Facilities.LocationsView, AccessLevel = AccessLevel.Read });
+            db.UserRoles.Add(new UserRole { UserId = unassignedUserId, RoleId = r.Id });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = CreateDbContext(targetConn, unassignedUserId, facNpId))
+        {
+            var globalCtx = new FakeUserCtx
+            {
+                UserId = unassignedUserId,
+                FacilityId = null,
+                UserType = UserType.Staff,
+                IsSuperAdmin = false,
+                CustomPermissions = [Permissions.Global.ReferenceView, Permissions.Facilities.LocationsView]
+            };
+            var consistency = new ConfigurationConsistencyService(db, new NoopCache(), new FakeClock(), NullLogger<ConfigurationConsistencyService>.Instance);
+            var engine = new SchemaEngineService(globalCtx, db, memCache, consistency);
+
+            var globalSchema = await engine.ResolveEffectiveSchemaAsync("CountryProfile", null, null, CancellationToken.None);
+            if (globalSchema.Schema.Name != "CountryProfile")
+                throw new InvalidOperationException("PG-114 failed: unassigned staff should access global reference schema.");
+
+            var locBlocked = false;
+            try { await engine.ResolveEffectiveSchemaAsync("Location", null, null, CancellationToken.None); }
+            catch (ForbiddenException) { locBlocked = true; }
+            if (!locBlocked)
+                throw new InvalidOperationException("PG-114 failed: unassigned non-SuperAdmin staff accessed facility-scoped Location schema.");
+        }
+        Console.WriteLine("  [PASS] PG-114: Live PostgreSQL 16 unassigned non-SuperAdmin staff restricted to global reference schemas");
     }
 
     private static ApplicationDbContext CreateDbContext(string connectionString, Guid userId, Guid facilityId)

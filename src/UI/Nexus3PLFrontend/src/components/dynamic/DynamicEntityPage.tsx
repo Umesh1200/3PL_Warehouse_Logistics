@@ -57,8 +57,17 @@ function mapProblemDetailsFieldErrors(
   const rawErrors = err?.data?.errors;
   if (rawErrors && typeof rawErrors === 'object') {
     for (const [rawKey, msgs] of Object.entries(rawErrors)) {
-      const normalizedKey = rawKey.replace(/^request\./i, '').toLowerCase();
-      const targetName = knownFields.get(normalizedKey) || rawKey.charAt(0).toLowerCase() + rawKey.slice(1);
+      const stripped = rawKey.replace(/^request\./i, '');
+      // Preserve nested repeater paths like Contacts[0].Email -> contacts.0.email
+      const nestedMatch = /^([A-Za-z0-9_]+)\[(\d+)\]\.([A-Za-z0-9_]+)$/.exec(stripped);
+      let targetName: string;
+      if (nestedMatch) {
+        const parentName = knownFields.get(nestedMatch[1].toLowerCase()) || nestedMatch[1].charAt(0).toLowerCase() + nestedMatch[1].slice(1);
+        const childName = nestedMatch[3].charAt(0).toLowerCase() + nestedMatch[3].slice(1);
+        targetName = `${parentName}.${nestedMatch[2]}.${childName}`;
+      } else {
+        targetName = knownFields.get(stripped.toLowerCase()) || stripped.charAt(0).toLowerCase() + stripped.slice(1);
+      }
       const firstMsg = Array.isArray(msgs) ? String(msgs[0]) : String(msgs);
       if (firstMsg) {
         fieldErrors[targetName] = firstMsg;
@@ -154,40 +163,65 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
   // Feedback banner
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const scopeGenRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const permsFingerprint = useMemo(() => (user?.permissions || []).slice().sort().join(','), [user?.permissions]);
+  const rolesFingerprint = useMemo(() => (user?.roles || []).slice().sort().join(','), [user?.roles]);
 
-  // Reset transient modal/form/filter state whenever entity or facility scope changes
+  // Reset parent selectors & lookup caches when entity, facility, or authenticated user changes
+  useEffect(() => {
+    setSelectedClientId(user?.tenantId || '');
+    setSelectedItemId('');
+    setClientsLookup([]);
+    setItemsLookup([]);
+    setFilterLookups({});
+    setFeedback(null);
+  }, [entityName, activeFacility?.id, user?.userId, user?.tenantId]);
+
+  // Reset selected item when selected client changes
+  useEffect(() => {
+    setSelectedItemId('');
+    setItemsLookup([]);
+  }, [selectedClientId]);
+
+  // Reset transient modal/form/list/error state & bump scope generation whenever any scope dimension changes
   useEffect(() => {
     scopeGenRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
     setIsFormModalOpen(false);
     setEditingItem(null);
+    setLoadingDetail(false);
+    setIsSubmitting(false);
+    setIsExecutingAction(false);
     setPendingAction(null);
     setIsEffectiveModalOpen(false);
     setFormError(null);
     setFormFieldErrors({});
     setConflictRecordId(null);
+    setItems([]);
+    setTotalCount(0);
+    setDataError(null);
     setSearchTerm('');
     setFilterValues({});
     setPage(1);
     setSortBy(undefined);
-  }, [entityName, activeFacility?.id]);
+  }, [entityName, activeFacility?.id, selectedClientId, selectedItemId, user?.userId, user?.tenantId, rolesFingerprint, permsFingerprint]);
 
-  // 1. Fetch Authoritative Schema from Server
-  useEffect(() => {
-    if (initialSchema) {
-      setSchema(initialSchema);
-      setLoadingSchema(false);
-      setPageSize(initialSchema.defaultPageSize || 15);
-      if (initialSchema.views?.list?.defaultSort) {
-        setSortBy(initialSchema.views.list.defaultSort.field);
-        setSortDirection(initialSchema.views.list.defaultSort.direction);
+  // 1. Fetch Authoritative Schema from Server (always revalidate via ETag on navigation/scope change)
+  const loadAuthoritativeSchema = useCallback(
+    async (signal?: AbortSignal) => {
+      if (initialSchema) {
+        setSchema(initialSchema);
+        setLoadingSchema(false);
+        setPageSize(initialSchema.defaultPageSize || 15);
+        if (initialSchema.views?.list?.defaultSort) {
+          setSortBy(initialSchema.views.list.defaultSort.field);
+          setSortDirection(initialSchema.views.list.defaultSort.direction);
+        }
+        return;
       }
-      return;
-    }
 
-    let active = true;
-    const ctrl = new AbortController();
-
-    async function loadSchema() {
+      const myGen = scopeGenRef.current;
       try {
         setLoadingSchema(true);
         setSchemaError(null);
@@ -197,14 +231,17 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
             userId: user?.userId,
             userType: user?.userType,
             tenantId: user?.tenantId,
+            selectedClientId: selectedClientId || null,
+            selectedItemId: selectedItemId || null,
             facilityId: activeFacility?.id ?? null,
             countryCode: activeFacility?.countryCode ?? null,
             roles: user?.roles,
             permissions: user?.permissions,
           },
-          ctrl.signal
+          signal,
+          { revalidate: true }
         );
-        if (active) {
+        if (myGen === scopeGenRef.current && !signal?.aborted) {
           setSchema(res);
           setPageSize(res.defaultPageSize || 20);
           if (res.views?.list?.defaultSort) {
@@ -213,23 +250,40 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
           }
         }
       } catch (err: any) {
-        if (active && err.name !== 'AbortError') {
+        if (myGen === scopeGenRef.current && !signal?.aborted && err.name !== 'AbortError') {
           setSchema(null);
           setSchemaError(err.message || `Failed to load authoritative schema for ${entityName}.`);
         }
       } finally {
-        if (active) setLoadingSchema(false);
+        if (myGen === scopeGenRef.current && !signal?.aborted) {
+          setLoadingSchema(false);
+        }
       }
-    }
+    },
+    [
+      entityName,
+      initialSchema,
+      user?.userId,
+      user?.userType,
+      user?.tenantId,
+      user?.roles,
+      user?.permissions,
+      selectedClientId,
+      selectedItemId,
+      activeFacility?.id,
+      activeFacility?.countryCode,
+    ]
+  );
 
-    loadSchema();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    loadAuthoritativeSchema(ctrl.signal);
     return () => {
-      active = false;
       ctrl.abort();
     };
-  }, [entityName, initialSchema, user?.userId, user?.userType, user?.tenantId, user?.roles, user?.permissions, activeFacility?.id, activeFacility?.countryCode]);
+  }, [loadAuthoritativeSchema]);
 
-  // 2. Load parent client / item selectors when required by schema
+  // 2. Load parent client / item selectors when required by schema (with AbortController + generation guard)
   useEffect(() => {
     if (!schema) return;
     if (user?.tenantId) {
@@ -237,18 +291,25 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
       return;
     }
     if (schema.scopeRequirement?.requiresClient && auth?.hasPermission('clients:view')) {
-      apiClient<any>('/api/v1/clients?pageSize=100')
+      const ctrl = new AbortController();
+      const myGen = scopeGenRef.current;
+      apiClient<any>('/api/v1/clients?pageSize=100', { signal: ctrl.signal })
         .then((res) => {
+          if (myGen !== scopeGenRef.current || ctrl.signal.aborted) return;
           const rows = Array.isArray(res) ? res : res?.items || [];
           setClientsLookup(rows);
           if (rows.length > 0 && !selectedClientId) {
             setSelectedClientId(rows[0].id);
           }
         })
-        .catch(() => setClientsLookup([]));
+        .catch(() => {
+          if (myGen === scopeGenRef.current && !ctrl.signal.aborted) setClientsLookup([]);
+        });
+      return () => ctrl.abort();
     }
+    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schema?.name, user?.tenantId]);
+  }, [schema?.name, user?.tenantId, activeFacility?.id]);
 
   useEffect(() => {
     if (!schema?.scopeRequirement?.requiresParentItem) return;
@@ -257,25 +318,34 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
       setItemsLookup([]);
       return;
     }
-    apiClient<any>(`/api/v1/items?clientId=${effClient}&pageSize=100`)
+    const ctrl = new AbortController();
+    const myGen = scopeGenRef.current;
+    apiClient<any>(`/api/v1/items?clientId=${encodeURIComponent(effClient)}&pageSize=100`, { signal: ctrl.signal })
       .then((res) => {
+        if (myGen !== scopeGenRef.current || ctrl.signal.aborted) return;
         const rows = Array.isArray(res) ? res : res?.items || [];
         setItemsLookup(rows);
         if (rows.length > 0 && !selectedItemId) {
           setSelectedItemId(rows[0].id);
         }
       })
-      .catch(() => setItemsLookup([]));
+      .catch(() => {
+        if (myGen === scopeGenRef.current && !ctrl.signal.aborted) setItemsLookup([]);
+      });
+    return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schema?.name, schema?.scopeRequirement?.requiresParentItem, selectedClientId, user?.tenantId]);
 
   // Load lookup filter dropdown options
   useEffect(() => {
     if (!schema?.filters) return;
+    const ctrl = new AbortController();
+    const myGen = scopeGenRef.current;
     for (const fl of schema.filters) {
       if (fl.type !== 'lookup' || !fl.lookup) continue;
-      apiClient<any>(fl.lookup.endpoint)
+      apiClient<any>(fl.lookup.endpoint, { signal: ctrl.signal })
         .then((res) => {
+          if (myGen !== scopeGenRef.current || ctrl.signal.aborted) return;
           const rows = Array.isArray(res) ? res : res?.items || [];
           setFilterLookups((prev) => ({
             ...prev,
@@ -289,6 +359,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         })
         .catch(() => {});
     }
+    return () => ctrl.abort();
   }, [schema?.name, schema?.filters]);
 
   const effectiveClientId = useMemo(
@@ -446,7 +517,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
     setPage(1);
   };
 
-  const loadAuthoritativeDetail = async (item: any) => {
+  const loadAuthoritativeDetail = async (item: any, signal?: AbortSignal) => {
     if (!schema) return item;
     const pk = item[schema.primaryKey];
     if (!schema.endpoints.get) return item;
@@ -461,7 +532,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
     if (schema.scopeRequirement?.requiresClient && effectiveClientId && !getUrl.includes('clientId=')) {
       getUrl += `${getUrl.includes('?') ? '&' : '?'}clientId=${encodeURIComponent(effectiveClientId)}`;
     }
-    return await apiClient<any>(getUrl, { method: 'GET' });
+    return await apiClient<any>(getUrl, { method: 'GET', signal });
   };
 
   const handleAction = async (actionId: string, item?: any) => {
@@ -486,18 +557,26 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
       setFormFieldErrors({});
       setConflictRecordId(null);
       const pk = item[schema.primaryKey];
+      const myGen = scopeGenRef.current;
+      detailAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      detailAbortRef.current = ctrl;
       try {
         setLoadingDetail(true);
-        const detailData = await loadAuthoritativeDetail(item);
+        const detailData = await loadAuthoritativeDetail(item, ctrl.signal);
+        if (myGen !== scopeGenRef.current || ctrl.signal.aborted) return;
         setEditingItem(detailData);
         setIsFormModalOpen(true);
       } catch (err: any) {
+        if (myGen !== scopeGenRef.current || ctrl.signal.aborted || err.name === 'AbortError') return;
         setFeedback({
           type: 'error',
           message: err.message || `Failed to load authoritative details for ${schema.title} '${pk}'.`,
         });
       } finally {
-        setLoadingDetail(false);
+        if (myGen === scopeGenRef.current) {
+          setLoadingDetail(false);
+        }
       }
       return;
     }
@@ -571,7 +650,9 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         message: err?.data?.detail || err?.message || `Failed to execute ${actionDef.label} on ${schema.title}.`,
       });
     } finally {
-      setIsExecutingAction(false);
+      if (myGen === scopeGenRef.current) {
+        setIsExecutingAction(false);
+      }
     }
   };
 
@@ -664,23 +745,33 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         setFormFieldErrors(mapped.fieldErrors);
       }
     } finally {
-      setIsSubmitting(false);
+      if (myGen === scopeGenRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
   const handleReloadAfterConflict = async () => {
     if (!editingItem || !schema) return;
+    const myGen = scopeGenRef.current;
+    detailAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    detailAbortRef.current = ctrl;
     try {
       setLoadingDetail(true);
-      const fresh = await loadAuthoritativeDetail(editingItem);
+      const fresh = await loadAuthoritativeDetail(editingItem, ctrl.signal);
+      if (myGen !== scopeGenRef.current || ctrl.signal.aborted) return;
       setEditingItem(fresh);
       setConflictRecordId(null);
       setFormError(null);
       setFormFieldErrors({});
     } catch (err: any) {
+      if (myGen !== scopeGenRef.current || ctrl.signal.aborted || err.name === 'AbortError') return;
       setFormError(err?.message || 'Failed to reload latest record.');
     } finally {
-      setLoadingDetail(false);
+      if (myGen === scopeGenRef.current) {
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -816,7 +907,10 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
           setPageSize(sz);
           setPage(1);
         }}
-        onRefresh={() => loadData()}
+        onRefresh={() => {
+          loadAuthoritativeSchema();
+          loadData();
+        }}
         onAction={handleAction}
         lookupOptionsByFilter={filterLookups}
       />

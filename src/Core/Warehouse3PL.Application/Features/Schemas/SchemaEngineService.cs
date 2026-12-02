@@ -38,24 +38,36 @@ public sealed class SchemaEngineService : ISchemaEngineService
 {
     private const string BaseCacheKeyPrefix = "mdm26:base-schema:v2:";
 
+    private static readonly HashSet<string> GlobalReferenceSchemaKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "countryprofile",
+        "currencymaster",
+        "timezoneprofile",
+        "uomdefinition",
+        "countrycompliancepolicy",
+        "fxrate",
+        "holidaycalendar",
+        "legalentity"
+    };
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
     };
 
     private readonly ICurrentUserContext _currentUser;
-    private readonly IApplicationDbContext? _db;
+    private readonly IApplicationDbContext _db;
     private readonly IMemoryCache? _memoryCache;
     private readonly IConfigurationConsistencyService? _consistencyService;
 
     public SchemaEngineService(
         ICurrentUserContext currentUser,
-        IApplicationDbContext? db = null,
+        IApplicationDbContext db,
         IMemoryCache? memoryCache = null,
         IConfigurationConsistencyService? consistencyService = null)
     {
-        _currentUser = currentUser;
-        _db = db;
+        _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
+        _db = db ?? throw new ArgumentNullException(nameof(db));
         _memoryCache = memoryCache;
         _consistencyService = consistencyService;
     }
@@ -65,6 +77,7 @@ public sealed class SchemaEngineService : ISchemaEngineService
         UserType UserType,
         bool IsEffectiveSuperAdmin,
         bool HasSuperAdminRoleForCapabilityGate,
+        bool HasAuthoritativeFacilityScope,
         Guid? EffectiveFacilityId,
         string? FacilityCode,
         string? CountryCode,
@@ -84,7 +97,7 @@ public sealed class SchemaEngineService : ISchemaEngineService
         foreach (var stem in SchemaSecurityCatalog.CanonicalSchemaKeys)
         {
             var baseSchema = LoadValidatedBaseSchema(stem);
-            if (!CanCallerViewSchema(baseSchema, caller))
+            if (!CanCallerAccessSchemaScope(stem, caller) || !CanCallerViewSchema(baseSchema, caller))
             {
                 continue;
             }
@@ -140,6 +153,12 @@ public sealed class SchemaEngineService : ISchemaEngineService
         var canonicalStem = SchemaSecurityCatalog.ResolveCanonicalResourceStem(entityName);
         var caller = await ResolveAndAuthorizeCallerScopeAsync(requestedFacilityId, requestedClientId, cancellationToken);
         var baseSchema = LoadValidatedBaseSchema(canonicalStem);
+
+        if (!CanCallerAccessSchemaScope(canonicalStem, caller))
+        {
+            throw new ForbiddenException(
+                $"Non-SuperAdmin staff user requires an assigned active facility to access facility-scoped schema '{baseSchema.Name}'.");
+        }
 
         if (!CanCallerViewSchema(baseSchema, caller))
         {
@@ -267,14 +286,43 @@ public sealed class SchemaEngineService : ISchemaEngineService
                     prunedSubFields.Add(sub with { ReadOnly = subReadOnly });
                 }
 
-                if (prunedSubFields.Count == 0)
+                // Second pass on repeater sub-fields: fail closed when governing fields were pruned
+                var subReadableNames = prunedSubFields.Select(sf => sf.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var combinedReadable = new HashSet<string>(readableFieldNames, StringComparer.OrdinalIgnoreCase);
+                combinedReadable.UnionWith(subReadableNames);
+                var sanitizedSubFields = new List<FieldDefinitionDto>(prunedSubFields.Count);
+                foreach (var sub in prunedSubFields)
+                {
+                    if (sub.VisibleWhen != null && !ConditionReferencesOnlyReadableFields(sub.VisibleWhen, combinedReadable))
+                    {
+                        continue;
+                    }
+                    if (sub.Lookup?.DependsOnField != null && !combinedReadable.Contains(sub.Lookup.DependsOnField))
+                    {
+                        continue;
+                    }
+                    if (sub.TreeSelect?.DependsOnField != null && !combinedReadable.Contains(sub.TreeSelect.DependsOnField))
+                    {
+                        continue;
+                    }
+                    var nextSubReadOnly = sub.ReadOnly;
+                    var nextSubReadOnlyWhen = sub.ReadOnlyWhen;
+                    if (nextSubReadOnlyWhen != null && !ConditionReferencesOnlyReadableFields(nextSubReadOnlyWhen, combinedReadable))
+                    {
+                        nextSubReadOnly = true;
+                        nextSubReadOnlyWhen = null;
+                    }
+                    sanitizedSubFields.Add(sub with { ReadOnly = nextSubReadOnly, ReadOnlyWhen = nextSubReadOnlyWhen });
+                }
+
+                if (sanitizedSubFields.Count == 0)
                 {
                     continue;
                 }
 
                 nextField = nextField with
                 {
-                    Repeater = nextField.Repeater with { Fields = prunedSubFields }
+                    Repeater = nextField.Repeater with { Fields = sanitizedSubFields }
                 };
             }
 
@@ -282,38 +330,49 @@ public sealed class SchemaEngineService : ISchemaEngineService
             prunedFields.Add(nextField);
         }
 
-        // Second pass on fields: sanitize Lookup/TreeSelect/VisibleWhen/ReadOnlyWhen references to any pruned field
-        for (int i = 0; i < prunedFields.Count; i++)
+        // Fixed-point second pass on top-level fields: fail closed when governing fields are pruned
+        bool changed;
+        do
         {
-            var f = prunedFields[i];
-            var nextLookup = f.Lookup;
-            if (nextLookup?.DependsOnField != null && !readableFieldNames.Contains(nextLookup.DependsOnField))
+            changed = false;
+            var nextList = new List<FieldDefinitionDto>(prunedFields.Count);
+            foreach (var f in prunedFields)
             {
-                nextLookup = nextLookup with { DependsOnField = null, DependsOnQueryParam = null };
+                if (f.VisibleWhen != null && !ConditionReferencesOnlyReadableFields(f.VisibleWhen, readableFieldNames))
+                {
+                    readableFieldNames.Remove(f.Name);
+                    changed = true;
+                    continue;
+                }
+                if (f.Lookup?.DependsOnField != null && !readableFieldNames.Contains(f.Lookup.DependsOnField))
+                {
+                    readableFieldNames.Remove(f.Name);
+                    changed = true;
+                    continue;
+                }
+                if (f.TreeSelect?.DependsOnField != null && !readableFieldNames.Contains(f.TreeSelect.DependsOnField))
+                {
+                    readableFieldNames.Remove(f.Name);
+                    changed = true;
+                    continue;
+                }
+
+                var nextReadOnly = f.ReadOnly;
+                var nextReadOnlyWhen = f.ReadOnlyWhen;
+                if (nextReadOnlyWhen != null && !ConditionReferencesOnlyReadableFields(nextReadOnlyWhen, readableFieldNames))
+                {
+                    nextReadOnly = true;
+                    nextReadOnlyWhen = null;
+                }
+
+                nextList.Add(f with
+                {
+                    ReadOnly = nextReadOnly,
+                    ReadOnlyWhen = nextReadOnlyWhen
+                });
             }
-
-            var nextTree = f.TreeSelect;
-            if (nextTree?.DependsOnField != null && !readableFieldNames.Contains(nextTree.DependsOnField))
-            {
-                nextTree = nextTree with { DependsOnField = null, DependsOnQueryParam = null };
-            }
-
-            var nextVisibleWhen = f.VisibleWhen != null && ConditionReferencesOnlyReadableFields(f.VisibleWhen, readableFieldNames)
-                ? f.VisibleWhen
-                : null;
-
-            var nextReadOnlyWhen = f.ReadOnlyWhen != null && ConditionReferencesOnlyReadableFields(f.ReadOnlyWhen, readableFieldNames)
-                ? f.ReadOnlyWhen
-                : null;
-
-            prunedFields[i] = f with
-            {
-                Lookup = nextLookup,
-                TreeSelect = nextTree,
-                VisibleWhen = nextVisibleWhen,
-                ReadOnlyWhen = nextReadOnlyWhen
-            };
-        }
+            prunedFields = nextList;
+        } while (changed);
 
         // Surface 2: List columns pruning
         var prunedColumns = overlaid.Views.List.Columns
@@ -332,29 +391,6 @@ public sealed class SchemaEngineService : ISchemaEngineService
             var fallbackCol = prunedColumns.FirstOrDefault(c => c.Sortable == true)?.Field ?? overlaid.PrimaryKey;
             prunedDefaultSort = new DefaultSortDto { Field = fallbackCol, Direction = "asc" };
         }
-
-        // Surface 3: Form sections pruning (plus customWidget section pruning when unwritable/unauthorized)
-        FormViewDefinitionDto? prunedFormView = null;
-        if (overlaid.Views.Form != null)
-        {
-            var sections = new List<FormSectionDefinitionDto>();
-            foreach (var sec in overlaid.Views.Form.Sections)
-            {
-                var secFields = sec.Fields.Where(readableFieldNames.Contains).ToList();
-                var hasWidget = !string.IsNullOrWhiteSpace(sec.CustomWidget) || !string.IsNullOrWhiteSpace(sec.EditOnlyCustomWidget);
-                if (secFields.Count > 0 || hasWidget)
-                {
-                    sections.Add(sec with { Fields = secFields });
-                }
-            }
-            prunedFormView = overlaid.Views.Form with { Sections = sections };
-        }
-
-        // Surface 5: Structured filter definitions pruning
-        var prunedFilters = overlaid.Filters?
-            .Where(fl => string.IsNullOrWhiteSpace(fl.FieldRef) || readableFieldNames.Contains(fl.FieldRef))
-            .Where(fl => !(caller.UserType == UserType.Client && string.Equals(fl.QueryParam, "clientId", StringComparison.OrdinalIgnoreCase)))
-            .ToList();
 
         // Surface 9: Actions & workflow condition pruning
         var canCreate = CanCallerPerformCapability(
@@ -377,6 +413,40 @@ public sealed class SchemaEngineService : ISchemaEngineService
             overlaid.Permissions.Delete,
             overlaid.Permissions.AlternateDeletePermissions,
             overlaid.ScopeRequirement?.DeleteSuperAdminOnly == true);
+
+        // Surface 3: Form sections pruning (plus customWidget section pruning when unwritable/unauthorized)
+        FormViewDefinitionDto? prunedFormView = null;
+        if (overlaid.Views.Form != null)
+        {
+            var sections = new List<FormSectionDefinitionDto>();
+            foreach (var sec in overlaid.Views.Form.Sections)
+            {
+                var secFields = sec.Fields.Where(readableFieldNames.Contains).ToList();
+                var customWidgetAllowed = !string.IsNullOrWhiteSpace(sec.CustomWidget) &&
+                                          CanRenderCustomWidget(sec.CustomWidget, caller, overlaid, canEdit, isEditOnly: false);
+                var editOnlyWidgetAllowed = !string.IsNullOrWhiteSpace(sec.EditOnlyCustomWidget) &&
+                                            CanRenderCustomWidget(sec.EditOnlyCustomWidget, caller, overlaid, canEdit, isEditOnly: true);
+
+                var nextSec = sec with
+                {
+                    Fields = secFields,
+                    CustomWidget = customWidgetAllowed ? sec.CustomWidget : null,
+                    EditOnlyCustomWidget = editOnlyWidgetAllowed ? sec.EditOnlyCustomWidget : null
+                };
+
+                if (secFields.Count > 0 || customWidgetAllowed || editOnlyWidgetAllowed)
+                {
+                    sections.Add(nextSec);
+                }
+            }
+            prunedFormView = overlaid.Views.Form with { Sections = sections };
+        }
+
+        // Surface 5: Structured filter definitions pruning (fail closed when FieldRef missing or pruned)
+        var prunedFilters = overlaid.Filters?
+            .Where(fl => !string.IsNullOrWhiteSpace(fl.FieldRef) && readableFieldNames.Contains(fl.FieldRef))
+            .Where(fl => !(caller.UserType == UserType.Client && string.Equals(fl.QueryParam, "clientId", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
 
         var prunedActions = new List<ActionDefinitionDto>();
         foreach (var action in overlaid.Actions)
@@ -402,7 +472,22 @@ public sealed class SchemaEngineService : ISchemaEngineService
                 continue;
             }
 
-            if (!HasActionPermission(caller, action.Permission, action.AlternatePermissions))
+            if ((string.Equals(action.Id, "delete", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(action.Id, "deactivate", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(action.Id, "retire", StringComparison.OrdinalIgnoreCase)) && !canDelete)
+            {
+                continue;
+            }
+
+            if ((string.Equals(action.Id, "lock", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(action.Id, "unlock", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(action.Id, "activate", StringComparison.OrdinalIgnoreCase)) && !canEdit)
+            {
+                continue;
+            }
+
+            var isViewAction = string.Equals(action.Id, "view", StringComparison.OrdinalIgnoreCase);
+            if (!isViewAction && !HasActionPermission(caller, action.Permission, action.AlternatePermissions, failClosedWhenUnset: true))
             {
                 continue;
             }
@@ -465,6 +550,10 @@ public sealed class SchemaEngineService : ISchemaEngineService
     {
         PolicyMasterAuthorization.RejectEmptyScopeGuid(requestedFacilityId, nameof(requestedFacilityId));
         PolicyMasterAuthorization.RejectEmptyScopeGuid(requestedClientId, nameof(requestedClientId));
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(_currentUser.RequestedFacilityId, "X-Facility-Id");
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(_currentUser.RequestedTenantId, "X-Tenant-Id");
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(_currentUser.FacilityId, "facility_id");
+        PolicyMasterAuthorization.RejectEmptyScopeGuid(_currentUser.TenantId, "client_id");
 
         if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
         {
@@ -476,42 +565,7 @@ public sealed class SchemaEngineService : ISchemaEngineService
             throw new ForbiddenException("Driver accounts are prohibited from accessing administration schemas.");
         }
 
-        // Pure in-memory unit test fallback ONLY when DbContext was not supplied
-        if (_db == null)
-        {
-            if (_currentUser.RequestedFacilityId.HasValue && requestedFacilityId.HasValue &&
-                _currentUser.RequestedFacilityId.Value != requestedFacilityId.Value)
-            {
-                throw new ValidationException("facilityId", "Requested facility query parameter conflicts with X-Facility-Id header.");
-            }
-
-            if (_currentUser.RequestedTenantId.HasValue && requestedClientId.HasValue &&
-                _currentUser.RequestedTenantId.Value != requestedClientId.Value)
-            {
-                throw new ValidationException("clientId", "Requested client query parameter conflicts with X-Tenant-Id header.");
-            }
-
-            var userType = _currentUser.UserType ?? UserType.Staff;
-            var roles = _currentUser.Roles.OrderBy(r => r, StringComparer.OrdinalIgnoreCase).ToList();
-            var isSuper = userType == UserType.Staff && _currentUser.IsSuperAdmin;
-            var hasSuperRole = userType == UserType.Staff && (_currentUser.IsSuperAdmin || _currentUser.IsInRole(SystemRoles.SuperAdmin));
-            var perms = new HashSet<string>(_currentUser.Permissions, StringComparer.OrdinalIgnoreCase);
-
-            return new ResolvedCallerContext(
-                _currentUser.UserId.Value,
-                userType,
-                isSuper,
-                hasSuperRole,
-                requestedFacilityId ?? _currentUser.RequestedFacilityId ?? _currentUser.FacilityId,
-                null,
-                null,
-                requestedClientId ?? _currentUser.RequestedTenantId ?? _currentUser.TenantId,
-                null,
-                roles,
-                perms);
-        }
-
-        // Authoritative PostgreSQL verification via PartnerMasterAuthorization
+        // Authoritative PostgreSQL verification via PartnerMasterAuthorization (never falls back to claims-only)
         var partnerAuth = new PartnerMasterAuthorization(_db, _currentUser);
         var verified = await partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
 
@@ -520,7 +574,7 @@ public sealed class SchemaEngineService : ISchemaEngineService
             throw new ForbiddenException("Driver accounts are prohibited from accessing administration schemas.");
         }
 
-        // Enforce header consistency
+        // Enforce header vs query/route consistency
         partnerAuth.EnsureNoConflictingFacilityHeader(requestedFacilityId);
         partnerAuth.EnsureNoConflictingTenantHeader(requestedClientId);
 
@@ -554,52 +608,81 @@ public sealed class SchemaEngineService : ISchemaEngineService
             .OrderBy(r => r)
             .ToListAsync(cancellationToken);
 
-        Guid? effectiveFacilityId = requestedFacilityId ?? _currentUser.RequestedFacilityId ?? verified.AssignedFacilityId ?? _currentUser.FacilityId;
+        Guid? effectiveFacilityId = null;
         Guid? effectiveClientId = requestedClientId ?? _currentUser.RequestedTenantId;
+        bool hasAuthoritativeFacilityScope = false;
 
         if (verified.UserType == UserType.Staff)
         {
-            if (!isEffectiveSuperAdmin && verified.AssignedFacilityId.HasValue)
+            if (isEffectiveSuperAdmin)
             {
-                if (effectiveFacilityId.HasValue && effectiveFacilityId.Value != verified.AssignedFacilityId.Value)
+                effectiveFacilityId = requestedFacilityId ?? _currentUser.RequestedFacilityId ?? verified.AssignedFacilityId ?? _currentUser.FacilityId;
+                hasAuthoritativeFacilityScope = true;
+            }
+            else if (verified.AssignedFacilityId.HasValue && verified.AssignedFacilityId.Value != Guid.Empty)
+            {
+                partnerAuth.EnsureNoConflictingFacilityHeader(verified.AssignedFacilityId.Value);
+
+                if (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != verified.AssignedFacilityId.Value)
                 {
                     throw new ForbiddenException(
-                        $"Staff user is confined to assigned facility '{verified.AssignedFacilityId.Value}' and cannot request schema scope for facility '{effectiveFacilityId.Value}'.");
+                        $"Token facility claim '{_currentUser.FacilityId.Value}' does not match authoritative database facility assignment '{verified.AssignedFacilityId.Value}'.");
                 }
+
+                if (requestedFacilityId.HasValue && requestedFacilityId.Value != verified.AssignedFacilityId.Value)
+                {
+                    throw new ForbiddenException(
+                        $"Staff user is confined to assigned facility '{verified.AssignedFacilityId.Value}' and cannot request schema scope for facility '{requestedFacilityId.Value}'.");
+                }
+
                 effectiveFacilityId = verified.AssignedFacilityId.Value;
+                hasAuthoritativeFacilityScope = true;
+            }
+            else
+            {
+                // Non-SuperAdmin Staff without DB AssignedFacilityId: never fall back to token facility claims
+                if (requestedFacilityId.HasValue || _currentUser.RequestedFacilityId.HasValue || _currentUser.FacilityId.HasValue)
+                {
+                    throw new ForbiddenException(
+                        "Non-SuperAdmin staff user has no assigned facility in database and cannot claim or request facility scope.");
+                }
+
+                if (effectiveClientId.HasValue)
+                {
+                    throw new ForbiddenException(
+                        "Non-SuperAdmin staff user requires an assigned facility in database to access client-scoped schemas.");
+                }
+
+                effectiveFacilityId = null;
+                hasAuthoritativeFacilityScope = false;
             }
 
             if (effectiveClientId.HasValue)
             {
-                var clientExists = await _db.Clients
+                var clientActive = await _db.Clients
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .AnyAsync(c => c.Id == effectiveClientId.Value && !c.IsDeleted, cancellationToken);
+                    .AnyAsync(c => c.Id == effectiveClientId.Value && !c.IsDeleted && c.Status == ClientStatus.Active, cancellationToken);
 
-                if (!clientExists)
+                if (!clientActive)
                 {
-                    throw new EntityNotFoundException("Client", effectiveClientId.Value);
+                    throw new ForbiddenException($"Client '{effectiveClientId.Value}' is inactive, deleted, or does not exist.");
                 }
 
                 if (!isEffectiveSuperAdmin)
                 {
-                    if (!verified.AssignedFacilityId.HasValue)
-                    {
-                        throw new ForbiddenException("Non-SuperAdmin staff user requires an assigned facility to access client-scoped schemas.");
-                    }
-
                     var hasFacilityLink = await _db.ClientFacilityAccesses
                         .IgnoreQueryFilters()
                         .AsNoTracking()
                         .AnyAsync(cfa => cfa.ClientId == effectiveClientId.Value &&
-                                         cfa.FacilityId == verified.AssignedFacilityId.Value &&
+                                         cfa.FacilityId == verified.AssignedFacilityId!.Value &&
                                          cfa.Status == FacilityAccessStatus.Active,
                             cancellationToken);
 
                     if (!hasFacilityLink)
                     {
                         throw new ForbiddenException(
-                            $"Client '{effectiveClientId.Value}' does not have active facility access in staff facility '{verified.AssignedFacilityId.Value}'.");
+                            $"Client '{effectiveClientId.Value}' does not have active facility access in staff facility '{verified.AssignedFacilityId!.Value}'.");
                     }
                 }
             }
@@ -623,6 +706,17 @@ public sealed class SchemaEngineService : ISchemaEngineService
 
             effectiveClientId = verified.AssignedClientId.Value;
 
+            var clientActive = await _db.Clients
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == effectiveClientId.Value && !c.IsDeleted && c.Status == ClientStatus.Active, cancellationToken);
+
+            if (!clientActive)
+            {
+                throw new ForbiddenException($"Assigned client '{effectiveClientId.Value}' is inactive or deleted.");
+            }
+
+            effectiveFacilityId = requestedFacilityId ?? _currentUser.RequestedFacilityId ?? _currentUser.FacilityId;
             if (effectiveFacilityId.HasValue)
             {
                 var hasActiveFacilityAccess = await _db.ClientFacilityAccesses
@@ -638,6 +732,19 @@ public sealed class SchemaEngineService : ISchemaEngineService
                     throw new ForbiddenException(
                         $"Client '{effectiveClientId.Value}' does not have active access to facility '{effectiveFacilityId.Value}'.");
                 }
+                hasAuthoritativeFacilityScope = true;
+            }
+            else
+            {
+                hasAuthoritativeFacilityScope = await _db.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Join(
+                        _db.Facilities.IgnoreQueryFilters().AsNoTracking().Where(f => !f.IsDeleted && f.IsActive),
+                        cfa => cfa.FacilityId,
+                        f => f.Id,
+                        (cfa, _) => cfa)
+                    .AnyAsync(cfa => cfa.ClientId == effectiveClientId.Value && cfa.Status == FacilityAccessStatus.Active, cancellationToken);
             }
         }
 
@@ -648,17 +755,21 @@ public sealed class SchemaEngineService : ISchemaEngineService
             var facMeta = await _db.Facilities
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(f => f.Id == effectiveFacilityId.Value && !f.IsDeleted)
+                .Where(f => f.Id == effectiveFacilityId.Value && !f.IsDeleted && f.IsActive)
                 .Select(f => new { f.FacilityCode, f.CountryCode })
                 .FirstOrDefaultAsync(cancellationToken);
 
-            if (facMeta == null && requestedFacilityId.HasValue)
+            if (facMeta == null)
             {
-                throw new EntityNotFoundException("Facility", effectiveFacilityId.Value);
+                if (requestedFacilityId.HasValue)
+                {
+                    throw new EntityNotFoundException("Facility", effectiveFacilityId.Value);
+                }
+                throw new ForbiddenException($"Facility '{effectiveFacilityId.Value}' is inactive, deleted, or does not exist.");
             }
 
-            facilityCode = facMeta?.FacilityCode;
-            countryCode = facMeta?.CountryCode;
+            facilityCode = facMeta.FacilityCode;
+            countryCode = facMeta.CountryCode;
         }
 
         string? clientAccountCode = null;
@@ -667,19 +778,25 @@ public sealed class SchemaEngineService : ISchemaEngineService
             var clientMeta = await _db.Clients
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(c => c.Id == effectiveClientId.Value && !c.IsDeleted)
+                .Where(c => c.Id == effectiveClientId.Value && !c.IsDeleted && c.Status == ClientStatus.Active)
                 .Select(c => new { c.AccountCode, c.BillingCountryCode })
                 .FirstOrDefaultAsync(cancellationToken);
 
-            clientAccountCode = clientMeta?.AccountCode;
-            countryCode ??= clientMeta?.BillingCountryCode;
+            if (clientMeta == null)
+            {
+                throw new ForbiddenException($"Client '{effectiveClientId.Value}' is inactive, deleted, or does not exist.");
+            }
+
+            clientAccountCode = clientMeta.AccountCode;
+            countryCode ??= clientMeta.BillingCountryCode;
         }
 
         return new ResolvedCallerContext(
             verified.UserId,
             verified.UserType,
             isEffectiveSuperAdmin,
-            isEffectiveSuperAdmin,
+            verified.IsSuperAdmin,
+            hasAuthoritativeFacilityScope,
             effectiveFacilityId,
             facilityCode,
             countryCode,
@@ -800,6 +917,45 @@ public sealed class SchemaEngineService : ISchemaEngineService
         return row?.CurrentEpoch ?? 0L;
     }
 
+    private static bool CanCallerAccessSchemaScope(string canonicalStem, ResolvedCallerContext caller)
+    {
+        if (caller.IsEffectiveSuperAdmin)
+        {
+            return true;
+        }
+
+        if (GlobalReferenceSchemaKeys.Contains(canonicalStem))
+        {
+            return true;
+        }
+
+        return caller.HasAuthoritativeFacilityScope;
+    }
+
+    private static bool CanRenderCustomWidget(
+        string widgetName,
+        ResolvedCallerContext caller,
+        EntitySchemaDto schema,
+        bool canEdit,
+        bool isEditOnly)
+    {
+        if (isEditOnly && (!canEdit || schema.ReadOnlyCatalog))
+        {
+            return false;
+        }
+
+        return widgetName switch
+        {
+            "FacilityActiveSwitcher" => HasEffectivePermission(caller, Permissions.Facilities.View),
+            "LocationProfilesEditor" => caller.UserType == UserType.Staff &&
+                                        HasEffectivePermission(caller, Permissions.Facilities.LocationsManage),
+            "CustomerAddressesEditor" => HasEffectivePermission(caller, Permissions.Customers.Edit),
+            "SupplierContactsEditor" => HasEffectivePermission(caller, Permissions.Inbound.SuppliersEdit),
+            "ItemSubResourcesEditor" => HasEffectivePermission(caller, Permissions.Items.Edit),
+            _ => false
+        };
+    }
+
     private static bool CanCallerViewSchema(EntitySchemaDto schema, ResolvedCallerContext caller)
     {
         if (caller.UserType == UserType.Driver)
@@ -845,7 +1001,8 @@ public sealed class SchemaEngineService : ISchemaEngineService
     private static bool HasActionPermission(
         ResolvedCallerContext caller,
         string? primaryPermission,
-        IReadOnlyList<string>? alternatePermissions)
+        IReadOnlyList<string>? alternatePermissions,
+        bool failClosedWhenUnset = false)
     {
         if (caller.IsEffectiveSuperAdmin)
         {
@@ -854,7 +1011,7 @@ public sealed class SchemaEngineService : ISchemaEngineService
 
         if (string.IsNullOrWhiteSpace(primaryPermission) && (alternatePermissions == null || alternatePermissions.Count == 0))
         {
-            return true;
+            return !failClosedWhenUnset;
         }
 
         if (!string.IsNullOrWhiteSpace(primaryPermission) && HasEffectivePermission(caller, primaryPermission))
@@ -888,12 +1045,12 @@ public sealed class SchemaEngineService : ISchemaEngineService
             return false;
         }
 
-        if (condition.All != null && condition.All.Any(c => !readableFields.Contains(c.Field)))
+        if (condition.All != null && condition.All.Any(c => string.IsNullOrWhiteSpace(c.Field) || !readableFields.Contains(c.Field)))
         {
             return false;
         }
 
-        if (condition.Any != null && condition.Any.Any(c => !readableFields.Contains(c.Field)))
+        if (condition.Any != null && condition.Any.Any(c => string.IsNullOrWhiteSpace(c.Field) || !readableFields.Contains(c.Field)))
         {
             return false;
         }

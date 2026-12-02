@@ -86,7 +86,7 @@
     { "name": "shelfLifeDays", "label": "Total Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
     { "name": "minReceivingShelfLifeDays", "label": "Min Receiving Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
     { "name": "minShippingShelfLifeDays", "label": "Min Shipping Shelf Life", "type": "integer", "defaultValue": 0, "unitSuffix": "days", "validation": { "min": 0 }, "visibleWhen": { "field": "isLotTracked", "operator": "eq", "value": true } },
-    { "name": "isSerialized", "label": "Serial Tracked (Deferred)", "type": "boolean", "defaultValue": false, "readOnly": true, "helperText": "Serial-level operational tracking is disabled in the current baseline." },
+    { "name": "isSerialized", "label": "Serial Tracked", "type": "boolean", "defaultValue": false, "helperText": "Enable serial-level tracking for serialized inventory items." },
     { "name": "primaryBarcode", "label": "Initial Primary Barcode", "type": "code", "createOnly": true },
     { "name": "primaryBarcodeSymbology", "label": "Barcode Symbology", "type": "select", "createOnly": true, "defaultValue": "EAN_13", "options": [
       { "value": "EAN_13", "label": "EAN-13" },

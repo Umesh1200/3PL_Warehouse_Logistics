@@ -11,6 +11,11 @@ import { useFacility } from '../../context/FacilityContext';
 import { apiClient } from '../../services/apiClient';
 import { evaluateSchemaCondition } from '../../utils/schemaConditions';
 import { convertGregorianYmdToBs, convertInstantToBsInTimeZone } from '../../utils/bikramSambat';
+import {
+  convertFacilityLocalInputToUtcIso,
+  formatUtcInstantToFacilityLocalInput,
+  resolveEffectiveTimeZone,
+} from '../../utils/formatters';
 import { CustomWidgetRenderer } from './CustomWidgetRegistry';
 
 export interface DynamicFormProps {
@@ -51,13 +56,6 @@ function toIsoDateInputValue(raw: any): string {
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) return '';
   return d.toISOString().slice(0, 10);
-}
-
-function toDateTimeLocalInputValue(raw: any): string {
-  if (!raw) return '';
-  const d = new Date(String(raw));
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toISOString().slice(0, 16);
 }
 
 function toTimeInputValue(raw: any): string {
@@ -161,6 +159,10 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
   } catch {
     activeFacility = null;
   }
+  const facilityTimeZone = resolveEffectiveTimeZone({
+    timeZone: activeFacility?.timezone,
+    countryCode: activeFacility?.countryCode,
+  });
 
   const [formData, setFormData] = useState<Record<string, any>>(() => {
     const initial: Record<string, any> = {};
@@ -169,7 +171,7 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
         if (field.type === 'date') {
           initial[field.name] = toIsoDateInputValue(initialData[field.name]);
         } else if (field.type === 'datetime') {
-          initial[field.name] = toDateTimeLocalInputValue(initialData[field.name]);
+          initial[field.name] = formatUtcInstantToFacilityLocalInput(initialData[field.name], facilityTimeZone);
         } else if (field.type === 'time') {
           initial[field.name] = toTimeInputValue(initialData[field.name]);
         } else {
@@ -415,6 +417,11 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
             return 'Please enter a valid email address.';
           }
         }
+        if (field.type === 'datetime') {
+          if (!convertFacilityLocalInputToUtcIso(valStr, facilityTimeZone)) {
+            return `${field.label} is not a valid local time in ${facilityTimeZone}.`;
+          }
+        }
       }
     }
 
@@ -504,13 +511,69 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
 
         let val = formData[fName];
 
+        if (field.type === 'repeater') {
+          const rawRows: any[] = Array.isArray(val) ? val : [];
+          const subFields = field.repeater?.fields || [];
+          const sanitizedRows: Record<string, any>[] = [];
+
+          rawRows.forEach((rawRow, idx) => {
+            const cleanRow: Record<string, any> = {};
+            const rowCtx = { ...formData, ...(rawRow || {}) };
+            for (const sf of subFields) {
+              if (sf.hidden) continue;
+              if (sf.visibleWhen && !evaluateSchemaCondition(sf.visibleWhen, rowCtx)) continue;
+
+              const subReadOnly =
+                sf.readOnly ||
+                (mode === 'edit' && sf.immutableOnEdit && rawRow?.id != null) ||
+                (sf.superAdminOnlyWrite && !auth?.isSuperAdmin) ||
+                (sf.staffOnlyWrite && !auth?.isStaff) ||
+                (sf.writePermission ? !checkPermission(sf.writePermission) : false) ||
+                (sf.readOnlyWhen ? evaluateSchemaCondition(sf.readOnlyWhen, rowCtx) : false);
+
+              const rawSubVal = rawRow?.[sf.name];
+              if (!subReadOnly) {
+                const subErr = validateField(sf, rawSubVal);
+                if (subErr) {
+                  errors[`${fName}.${idx}.${sf.name}`] = subErr;
+                }
+              }
+
+              if (subReadOnly && !sf.required) {
+                continue;
+              }
+
+              let coerced = rawSubVal;
+              if (coerced === '' || coerced === undefined) {
+                coerced = sf.type === 'boolean' ? false : null;
+              } else if (sf.type === 'integer' || sf.type === 'decimal') {
+                coerced = Number(coerced);
+              } else if (sf.type === 'datetime' && typeof coerced === 'string') {
+                coerced = convertFacilityLocalInputToUtcIso(coerced, facilityTimeZone);
+              } else if (sf.type === 'time' && typeof coerced === 'string' && coerced.length === 5) {
+                coerced = `${coerced}:00`;
+              }
+              if (coerced !== null || sf.required || mode === 'edit') {
+                cleanRow[sf.name] = coerced;
+              }
+            }
+            sanitizedRows.push(cleanRow);
+          });
+
+          sanitizedData[fName] = sanitizedRows;
+          if (field.required && sanitizedRows.length === 0) {
+            errors[fName] = `${field.label} requires at least one item.`;
+          }
+          continue;
+        }
+
         // Preserve empty optional values as null rather than coercing to 0 or empty string
         if (val === '' || val === undefined) {
           val = field.type === 'boolean' ? false : null;
         } else if (field.type === 'integer' || field.type === 'decimal') {
           val = Number(val);
-        } else if (field.type === 'datetime' && typeof val === 'string' && val.length === 16) {
-          val = `${val}:00Z`;
+        } else if (field.type === 'datetime' && typeof val === 'string') {
+          val = convertFacilityLocalInputToUtcIso(val, facilityTimeZone);
         } else if (field.type === 'time' && typeof val === 'string' && val.length === 5) {
           val = `${val}:00`;
         }
@@ -652,7 +715,7 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
         const maxItems = field.repeater?.maxItems ?? 20;
 
         const addRow = () => {
-          if (rows.length >= maxItems) return;
+          if (readOnly || isSubmitting || rows.length >= maxItems) return;
           const blank: Record<string, any> = {};
           for (const sf of subFields) {
             blank[sf.name] = sf.defaultValue !== undefined ? sf.defaultValue : sf.type === 'boolean' ? false : '';
@@ -661,26 +724,49 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
         };
 
         const updateRow = (idx: number, subField: FieldDefinition, val: any) => {
+          if (readOnly || isSubmitting) return;
           const next = rows.map((r, i) => (i === idx ? { ...r, [subField.name]: val } : r));
           handleFieldChange(field, next);
         };
 
         const removeRow = (idx: number) => {
+          if (readOnly || isSubmitting) return;
           handleFieldChange(field, rows.filter((_, i) => i !== idx));
         };
 
         return (
           <div className="repeater-box" data-testid={`repeater-${field.name}`}>
-            {rows.map((row, idx) => (
+            {rows.map((row, idx) => {
+              const rowCtx = { ...formData, ...(row || {}) };
+              return (
               <div key={idx} className="repeater-item-card">
                 <div className="repeater-item-header">
                   <strong>{field.repeater?.itemTitle || 'Item'} #{idx + 1}</strong>
-                  <button type="button" className="btn-row-action btn-row-danger" onClick={() => removeRow(idx)}>
+                  <button
+                    type="button"
+                    className="btn-row-action btn-row-danger"
+                    onClick={() => removeRow(idx)}
+                    disabled={readOnly || isSubmitting}
+                  >
                     Remove
                   </button>
                 </div>
                 <div className="repeater-subgrid">
-                  {subFields.map((sf) => (
+                  {subFields.map((sf) => {
+                    if (sf.hidden) return null;
+                    if (sf.visibleWhen && !evaluateSchemaCondition(sf.visibleWhen, rowCtx)) return null;
+                    const subReadOnly =
+                      readOnly ||
+                      sf.readOnly ||
+                      (mode === 'edit' && sf.immutableOnEdit && row?.id != null) ||
+                      (sf.superAdminOnlyWrite && !auth?.isSuperAdmin) ||
+                      (sf.staffOnlyWrite && !auth?.isStaff) ||
+                      (sf.writePermission ? !checkPermission(sf.writePermission) : false) ||
+                      (sf.readOnlyWhen ? evaluateSchemaCondition(sf.readOnlyWhen, rowCtx) : false);
+                    const subErr =
+                      validationErrors[`${field.name}.${idx}.${sf.name}`] ||
+                      validationErrors[`${field.name}[${idx}].${sf.name}`];
+                    return (
                     <div key={sf.name} className="form-field-group">
                       <label className="field-label" htmlFor={`rep-${field.name}-${idx}-${sf.name}`}>
                         {sf.label}{sf.required && <span className="required-star">*</span>}
@@ -690,16 +776,19 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
                           id={`rep-${field.name}-${idx}-${sf.name}`}
                           type="checkbox"
                           className="form-checkbox"
+                          disabled={subReadOnly || isSubmitting}
                           checked={Boolean(row[sf.name])}
                           onChange={(e) => updateRow(idx, sf, e.target.checked)}
                         />
                       ) : sf.type === 'select' ? (
                         <select
                           id={`rep-${field.name}-${idx}-${sf.name}`}
-                          className="form-select"
+                          className={`form-select ${subErr ? 'input-error' : ''}`}
+                          disabled={subReadOnly || isSubmitting}
                           value={row[sf.name] ?? ''}
                           onChange={(e) => updateRow(idx, sf, e.target.value)}
                         >
+                          {!sf.required && <option value="">— Select —</option>}
                           {sf.options?.map((o) => (
                             <option key={String(o.value)} value={String(o.value)}>{o.label}</option>
                           ))}
@@ -707,27 +796,33 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
                       ) : (
                         <input
                           id={`rep-${field.name}-${idx}-${sf.name}`}
-                          type={sf.type === 'email' ? 'email' : sf.type === 'phone' ? 'tel' : 'text'}
-                          className="form-input"
+                          type={sf.type === 'email' ? 'email' : sf.type === 'phone' ? 'tel' : sf.type === 'integer' || sf.type === 'decimal' ? 'number' : 'text'}
+                          className={`form-input ${subErr ? 'input-error' : ''}`}
+                          disabled={subReadOnly || isSubmitting}
                           value={row[sf.name] ?? ''}
                           onChange={(e) => updateRow(idx, sf, e.target.value)}
                         />
                       )}
+                      {subErr && <span className="field-error-text">{subErr}</span>}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
-            ))}
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={addRow}
-              disabled={rows.length >= maxItems || readOnly}
-              data-testid={`repeater-add-${field.name}`}
-            >
-              <AppIcon name="Plus" size="xs" />
-              <span>{field.repeater?.addLabel || `+ Add ${field.label}`}</span>
-            </button>
+              );
+            })}
+            {!readOnly && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={addRow}
+                disabled={rows.length >= maxItems || isSubmitting}
+                data-testid={`repeater-add-${field.name}`}
+              >
+                <AppIcon name="Plus" size="xs" />
+                <span>{field.repeater?.addLabel || `+ Add ${field.label}`}</span>
+              </button>
+            )}
           </div>
         );
       }
@@ -831,14 +926,15 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
               value={value}
               onChange={(e) => handleFieldChange(field, e.target.value)}
             />
-            {bsPreview && <span className="field-helper">BS Dual Date: {bsPreview} BS</span>}
+            {bsPreview && <span className="field-helper">BS Dual Date: {bsPreview}</span>}
           </div>
         );
       }
 
       case 'datetime': {
-        const showBs = activeFacility?.countryCode?.toUpperCase() === 'NP' || activeFacility?.timezone === 'Asia/Kathmandu';
-        const bsPreview = showBs && value ? convertInstantToBsInTimeZone(value, activeFacility?.timezone || 'Asia/Kathmandu')?.formatted : null;
+        const showBs = activeFacility?.countryCode?.toUpperCase() === 'NP' || facilityTimeZone === 'Asia/Kathmandu';
+        const utcIso = value ? convertFacilityLocalInputToUtcIso(String(value), facilityTimeZone) : null;
+        const bsPreview = showBs && utcIso ? convertInstantToBsInTimeZone(utcIso, 'Asia/Kathmandu')?.formatted : null;
         return (
           <div>
             <input
@@ -850,7 +946,7 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
             />
             {bsPreview && (
               <span className="field-helper">
-                {activeFacility?.timezone || 'UTC'} ({bsPreview} BS)
+                {facilityTimeZone} ({bsPreview})
               </span>
             )}
           </div>

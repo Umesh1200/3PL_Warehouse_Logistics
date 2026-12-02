@@ -1,8 +1,14 @@
+using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Features.Schemas;
 using Warehouse3PL.Application.Features.Schemas.Queries.GetEntitySchema;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Infrastructure.Persistence;
+using Warehouse3PL.UnitTests.Common;
 using Xunit;
 
 namespace Warehouse3PL.UnitTests.Schemas;
@@ -35,6 +41,50 @@ public class GetEntitySchemaQueryTests
         _currentUser = new TestCurrentUserContext();
     }
 
+    private GetEntitySchemaQueryHandler CreateHandler(bool asSuperAdmin = false)
+    {
+        var userId = _currentUser.UserId ?? Guid.NewGuid();
+        var facId = Guid.NewGuid();
+        _currentUser.UserId = userId;
+        _currentUser.FacilityId = facId;
+        _currentUser.Roles = asSuperAdmin ? [SystemRoles.SuperAdmin] : ["TestStaffRole"];
+        _currentUser.IsSuperAdmin = asSuperAdmin;
+
+        var opts = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase($"SchemaQueryTest_{Guid.NewGuid()}")
+            .Options;
+        var db = new ApplicationDbContext(
+            opts,
+            new TestTenantProvider { BypassTenantFilter = true },
+            _currentUser,
+            new Warehouse3PL.Infrastructure.Persistence.Interceptors.AuditableEntityInterceptor(_currentUser, new TestDateTimeProvider()));
+
+        var role = new Role { RoleName = asSuperAdmin ? SystemRoles.SuperAdmin : "TestStaffRole", IsSystemRole = asSuperAdmin };
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-TST", Name = "Test Facility", CountryCode = "US", Timezone = "UTC", IsActive = true });
+        db.Roles.Add(role);
+        db.Users.Add(new User
+        {
+            Id = userId,
+            Email = _currentUser.Email ?? "test@nexus3pl.local",
+            FirstName = "Test",
+            LastName = "Staff",
+            PasswordHash = "h",
+            UserType = UserType.Staff,
+            AssignedFacilityId = facId,
+            Status = UserStatus.Active
+        });
+        db.SaveChanges();
+
+        db.UserRoles.Add(new UserRole { UserId = userId, RoleId = role.Id });
+        foreach (var p in _currentUser.GrantedPermissions)
+        {
+            db.RolePermissions.Add(new RolePermission { RoleId = role.Id, PermissionKey = p, AccessLevel = AccessLevel.Admin });
+        }
+        db.SaveChanges();
+
+        return new GetEntitySchemaQueryHandler(new SchemaEngineService(_currentUser, db));
+    }
+
     [Fact]
     public async Task Handle_WhenCallerHasViewPermission_ReturnsAuthoritativeSchema()
     {
@@ -44,7 +94,7 @@ public class GetEntitySchemaQueryTests
         _currentUser.GrantedPermissions.Add(Permissions.Clients.Edit);
         _currentUser.GrantedPermissions.Add(Permissions.Clients.Delete);
 
-        var handler = new GetEntitySchemaQueryHandler(_currentUser);
+        var handler = CreateHandler(asSuperAdmin: true);
 
         // Act
         var result = await handler.Handle(new GetEntitySchemaQuery("Client"), CancellationToken.None);
@@ -68,7 +118,7 @@ public class GetEntitySchemaQueryTests
     public async Task Handle_WhenCallerLacksViewPermission_ThrowsForbiddenException()
     {
         // Arrange: View permission omitted
-        var handler = new GetEntitySchemaQueryHandler(_currentUser);
+        var handler = CreateHandler(asSuperAdmin: false);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<ForbiddenException>(() =>
@@ -83,7 +133,7 @@ public class GetEntitySchemaQueryTests
         _currentUser.GrantedPermissions.Add(Permissions.Clients.View);
         _currentUser.GrantedPermissions.Add(Permissions.Clients.Edit);
 
-        var handler = new GetEntitySchemaQueryHandler(_currentUser);
+        var handler = CreateHandler(asSuperAdmin: false);
 
         // Act
         var result = await handler.Handle(new GetEntitySchemaQuery("Client"), CancellationToken.None);
@@ -100,10 +150,15 @@ public class GetEntitySchemaQueryTests
     {
         // Arrange
         _currentUser.GrantedPermissions.Add(Permissions.Clients.View);
-        var handler = new GetEntitySchemaQueryHandler(_currentUser);
+        var handler = CreateHandler(asSuperAdmin: false);
 
         // Act & Assert
         await Assert.ThrowsAsync<EntityNotFoundException>(() =>
             handler.Handle(new GetEntitySchemaQuery("NonExistentEntity_XYZ"), CancellationToken.None));
+    }
+
+    private sealed class TestDateTimeProvider : IDateTimeProvider
+    {
+        public DateTime UtcNow => DateTime.UtcNow;
     }
 }
