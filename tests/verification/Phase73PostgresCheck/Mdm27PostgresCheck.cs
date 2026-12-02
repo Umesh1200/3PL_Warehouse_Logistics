@@ -622,6 +622,14 @@ internal static class Mdm27PostgresCheck
         }, facilityId, clientId);
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/packages/{packageId}/close", superJwt, new { scaleGrossWeightKg = 15m }, facilityId, clientId);
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/sessions/{packSessionId}/complete", superJwt, new { }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/shipping/labels/generate", superJwt, new
+        {
+            packageId,
+            carrierCode = "UPS",
+            serviceLevel = "StandardGround",
+            labelFormat = "ZPL",
+            simulateFailure = false,
+        }, facilityId, clientId);
 
         var shipRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/shipments", superJwt, new
         {
