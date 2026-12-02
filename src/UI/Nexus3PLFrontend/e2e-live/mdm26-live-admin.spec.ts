@@ -53,7 +53,11 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     const loginJson = await loginResp.json();
     const token: string = loginJson.accessToken;
     expect(token).toBeTruthy();
-    const authHeaders = { Authorization: `Bearer ${token}` };
+    const activeFacilityId = await page.evaluate(() => localStorage.getItem('nexus_active_facility_id'));
+    const authHeaders: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      ...(activeFacilityId ? { 'X-Facility-Id': activeFacilityId } : {}),
+    };
 
     // 2. Global & Platform: CountryProfile read-only catalog verification
     await navigateSpa(page, '/app/admin/countries');
@@ -90,8 +94,8 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'live-desktop-locations.png') });
 
     // Verify Location persisted via live GET API
-    const locApiResp = await request.get(`/api/v1/locations?searchTerm=${encodeURIComponent(locCode)}`, { headers: authHeaders });
-    expect(locApiResp.ok()).toBe(true);
+    const locApiResp = await request.get(`/api/v1/locations?search=${encodeURIComponent(locCode)}&pageSize=100`, { headers: authHeaders });
+    expect(locApiResp.ok(), `GET /api/v1/locations returned ${locApiResp.status()}`).toBe(true);
     const locApiJson = await locApiResp.json();
     const locItems = Array.isArray(locApiJson) ? locApiJson : locApiJson.items || [];
     expect(locItems.some((l: any) => l.locationCode === locCode)).toBe(true);
