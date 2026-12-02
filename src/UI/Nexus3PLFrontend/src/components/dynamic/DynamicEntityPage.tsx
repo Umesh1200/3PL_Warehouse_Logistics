@@ -689,9 +689,17 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
             url += `${url.includes('?') ? '&' : '?'}clientId=${encodeURIComponent(effectiveClientId)}`;
           }
 
+          const payload = { ...formData };
+          if (schema.scopeRequirement?.requiresClient && payload.clientId == null) {
+            const scopedClientId = editingItem?.clientId || effectiveClientId;
+            if (scopedClientId) {
+              payload.clientId = scopedClientId;
+            }
+          }
+
           await apiClient(url, {
             method,
-            body: JSON.stringify(formData),
+            body: JSON.stringify(payload),
           });
         }
 
@@ -718,9 +726,17 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
             url += `${url.includes('?') ? '&' : '?'}clientId=${encodeURIComponent(String(formData.clientId || effectiveClientId))}`;
           }
 
+          const payload = { ...formData };
+          if (schema.scopeRequirement?.requiresClient && payload.clientId == null) {
+            const scopedClientId = editingItem?.clientId || effectiveClientId;
+            if (scopedClientId) {
+              payload.clientId = scopedClientId;
+            }
+          }
+
           await apiClient(url, {
             method,
-            body: JSON.stringify(formData),
+            body: JSON.stringify(payload),
           });
         }
 
