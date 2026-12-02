@@ -112,7 +112,7 @@ jobs:
       - name: Start WebApi and run live-backend Playwright E2E
         working-directory: src/UI/Nexus3PLFrontend
         run: |
-          dotnet run --project ../../Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --configuration Release --no-build > /tmp/webapi.log 2>&1 &
+          (cd ../../Presentation/Warehouse3PL.WebApi && dotnet run --configuration Release --no-build > /tmp/webapi.log 2>&1) &
           API_PID=$!
           READY=0
           for i in $(seq 1 60); do
