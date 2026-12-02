@@ -287,6 +287,7 @@ internal static class Mdm27PostgresCheck
         var rcvLocId = await CreateLocAsync($"RCV-{tag}", LocationType.StagingLane, false, false, true);
         var reserveLocId = await CreateLocAsync($"RES-{tag}", LocationType.Bin, true, false, false);
         var pickLocId = await CreateLocAsync($"PCK-{tag}", LocationType.Bin, true, true, false);
+        var cartLocId = await CreateLocAsync($"CRT-{tag}", LocationType.StagingLane, false, false, false);
         var packStationId = await CreateLocAsync($"PAK-{tag}", LocationType.PackingStation, false, false, false);
         var stageLocId = await CreateLocAsync($"STG-{tag}", LocationType.StagingLane, false, false, false);
 
@@ -584,7 +585,7 @@ internal static class Mdm27PostgresCheck
                 LpnCode = toteLpn,
                 UnitType = HandlingUnitType.Tote,
                 Status = HandlingUnitStatus.Available,
-                CurrentLocationId = packStationId,
+                CurrentLocationId = cartLocId,
             });
             await huDb.SaveChangesAsync();
         }
