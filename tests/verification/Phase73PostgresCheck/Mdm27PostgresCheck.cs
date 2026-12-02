@@ -92,6 +92,8 @@ internal static class Mdm27PostgresCheck
             ["ConnectionStrings:DefaultConnection"] = connStr,
             ["Redis:EnableRedis"] = string.IsNullOrWhiteSpace(redisConn) ? "false" : "true",
             ["Redis:ConnectionString"] = redisConn ?? "127.0.0.1:6379,abortConnect=false",
+            ["ObjectStorage:SigningSecretKey"] = "Nexus3PL-Mdm27-ObjectStorage-Signing-Key-2026-Strong-32!",
+            ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm27-obj-storage"),
             ["Jwt:Secret"] = JwtSecret,
             ["Jwt:Issuer"] = JwtIssuer,
             ["Jwt:Audience"] = JwtAudience,
