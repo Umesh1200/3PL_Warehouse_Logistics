@@ -231,7 +231,7 @@ internal static class Mdm27PostgresCheck
         Console.WriteLine("  [PASS] PG-116: Two-node independent ServiceProvider + PostgreSQL 16 + Redis 7 epoch/outbox/L1 invalidation and rollback/retry verification passed.");
 
         // PG-117: Deterministic Barrier(2) Concurrency & Lock-Order Verification
-        await VerifyDeterministicConcurrencyAsync(nodeA.Services, superAdminId, facKtmId, ktmClientId);
+        await VerifyDeterministicConcurrencyAsync(nodeA.Services, httpA, superJwt, superAdminId, facKtmId, ktmClientId);
         Console.WriteLine("  [PASS] PG-117: Deterministic Barrier(2) concurrency & lock-order verification (wave release, cycle-count, replenishment, hierarchy) passed.");
     }
 
@@ -496,6 +496,7 @@ internal static class Mdm27PostgresCheck
         {
             var lotDb = lotScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             lotId = await lotDb.StockOnHand
+                .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == reserveLocId && s.QtyAvailable > 0)
                 .Select(s => s.LotId)
@@ -514,22 +515,19 @@ internal static class Mdm27PostgresCheck
         }, facilityId);
 
         // 5. Step 4: Blind Cycle-Count Verification on Forward PickFace (exact count = 15)
-        using (var ccScope = sp.CreateScope())
+        var ccRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/CycleCounts", superJwt, new
         {
-            var sender = ccScope.ServiceProvider.GetRequiredService<MediatR.ISender>();
-            var cc = await sender.Send(new CreateCycleCountCommand
-            {
-                FacilityId = facilityId,
-                CountType = CycleCountType.Blind,
-            });
-            var obs = cc.Items
-                .Where(i => i.LocationId == pickLocId && i.ItemId == itemId)
-                .Select(i => new CountObservationDto(i.Id, 15m))
-                .ToList();
-            if (obs.Count > 0)
-            {
-                await sender.Send(new RecordCycleCountItemsCommand(cc.Id, obs));
-            }
+            facilityId,
+            countType = "Blind",
+        }, facilityId);
+        var ccId = ccRes.GetProperty("id").GetGuid();
+        var obs = ccRes.GetProperty("items").EnumerateArray()
+            .Where(i => i.GetProperty("locationId").GetGuid() == pickLocId && i.GetProperty("itemId").GetGuid() == itemId)
+            .Select(i => new { cycleCountItemId = i.GetProperty("id").GetGuid(), countedQuantity = 15m })
+            .ToList();
+        if (obs.Count > 0)
+        {
+            await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/CycleCounts/{ccId}/record", superJwt, obs, facilityId);
         }
 
         // 6. Step 5: Outbound Order & Allocation (10 units)
@@ -629,9 +627,11 @@ internal static class Mdm27PostgresCheck
         using var verifyScope = sp.CreateScope();
         var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var totalPhysical = await db.StockOnHand
+            .IgnoreQueryFilters()
             .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
             .SumAsync(s => s.QtyAvailable + s.QtyAllocated + s.QtyReserved);
         var totalReserved = await db.StockOnHand
+            .IgnoreQueryFilters()
             .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
             .SumAsync(s => s.QtyAllocated + s.QtyReserved);
         if (totalPhysical != 20m || totalReserved != 0m)
@@ -718,7 +718,7 @@ internal static class Mdm27PostgresCheck
         }
     }
 
-    private static async Task VerifyDeterministicConcurrencyAsync(IServiceProvider sp, Guid actorId, Guid facilityId, Guid clientId)
+    private static async Task VerifyDeterministicConcurrencyAsync(IServiceProvider sp, HttpClient http, string superJwt, Guid actorId, Guid facilityId, Guid clientId)
     {
         // Deterministic Barrier(2) race: Concurrent Wave Release (at most 1 succeeds)
         Guid waveId;
@@ -756,12 +756,10 @@ internal static class Mdm27PostgresCheck
         using var barrier = new Barrier(2);
         var tasks = Enumerable.Range(0, 2).Select(_ => Task.Run(async () =>
         {
-            using var s = sp.CreateScope();
-            var sender = s.ServiceProvider.GetRequiredService<MediatR.ISender>();
             barrier.SignalAndWait();
             try
             {
-                await sender.Send(new ReleasePickWaveCommand(waveId));
+                await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveId}/release", superJwt, null, facilityId, clientId);
                 return true;
             }
             catch
