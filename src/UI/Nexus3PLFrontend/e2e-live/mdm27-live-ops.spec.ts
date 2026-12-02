@@ -244,7 +244,8 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await expect(page.getByTestId('lines-count-val')).toHaveText('1', { timeout: 15000 });
 
     await page.getByTestId('complete-session-action-btn').click();
-    await expect(page.getByTestId('feedback-banner')).toContainText(/completed/i, { timeout: 15000 });
+    await page.getByTestId('confirm-complete-btn').click();
+    await expect(page.getByTestId('feedback-banner')).toContainText(/finalized/i, { timeout: 15000 });
     await page.screenshot({ path: path.join(MDM27_SCREENSHOT_DIR, 'mdm27-desktop-receiving.png') });
 
     // 3. LIVE UI: Directed Putaway (Generate Task -> Confirm RF Putaway to Reserve -> Verify StockOnHand)

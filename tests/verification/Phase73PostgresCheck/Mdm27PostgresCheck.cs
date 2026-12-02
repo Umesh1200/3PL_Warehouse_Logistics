@@ -684,9 +684,9 @@ internal static class Mdm27PostgresCheck
             countType = "Blind",
         }, facilityId);
         var ccId = ccRes.GetProperty("id").GetGuid();
-        if (!ccRes.GetProperty("requiresSupervisorApproval").GetBoolean())
+        if (!ccRes.GetProperty("isBlindCount").GetBoolean() || ccRes.GetProperty("appliedPolicyId").GetGuid() == Guid.Empty)
         {
-            throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy RequireSupervisorApproval=true was not applied to CycleCount.");
+            throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy was not applied to CycleCount (isBlindCount/appliedPolicyId).");
         }
         var obs = ccRes.GetProperty("items").EnumerateArray()
             .Where(i => i.GetProperty("locationId").GetGuid() == pickLocId && i.GetProperty("itemId").GetGuid() == itemId)
