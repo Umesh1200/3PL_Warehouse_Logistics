@@ -304,9 +304,13 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByRole('heading', { name: /Allocation Policies/i })).toBeVisible();
     await page.getByTestId('action-create').click();
     await page.locator('#field-effectiveFromUtc').fill('2026-12-01T09:00');
-    await page.getByTestId('submit-form-btn').click();
-    const allocResp = await request.get('/api/v1/outbound/allocation-policies', { headers: authHeaders });
-    expect(allocResp.ok()).toBe(true);
+    const [allocCreateResp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/outbound/allocation-policies') && r.request().method() === 'POST'),
+      page.getByTestId('submit-form-btn').click(),
+    ]);
+    expect(allocCreateResp.ok(), `POST allocation-policies returned ${allocCreateResp.status()}`).toBe(true);
+    const allocResp = await request.get(`/api/v1/outbound/allocation-policies?facilityId=${activeFacilityId}`, { headers: authHeaders });
+    expect(allocResp.ok(), `GET allocation-policies returned ${allocResp.status()}`).toBe(true);
     expect((await allocResp.json()).length).toBeGreaterThan(0);
 
     await navigateSpa(page, '/app/admin/policies/wave');
