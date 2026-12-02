@@ -298,7 +298,6 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
 
     await expect(page.getByTestId('btn-allocate-order')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('btn-allocate-order').click();
-    await page.getByTestId('confirm-order-action').click();
     await expect(page.getByText(/Allocated/i).first()).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(MDM27_SCREENSHOT_DIR, 'mdm27-desktop-outbound-orders.png') });
 

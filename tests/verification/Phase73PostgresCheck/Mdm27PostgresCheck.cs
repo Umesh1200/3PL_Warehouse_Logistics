@@ -952,6 +952,7 @@ internal static class Mdm27PostgresCheck
 
         var idemKey = $"alloc-idem-{Guid.NewGuid():N}";
         using var execScope = sp.CreateScope();
+        execScope.ServiceProvider.GetRequiredService<Warehouse3PL.Application.Common.Interfaces.ITenantProvider>().SetTenantId(clientId);
         var allocSvc = execScope.ServiceProvider.GetRequiredService<IAllocationExecutionService>();
         var dbExec = execScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
