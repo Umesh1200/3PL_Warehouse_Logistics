@@ -107,7 +107,9 @@ internal static class Mdm27PostgresCheck
 
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);
-        builder.Services.AddControllers().AddApplicationPart(typeof(SchemasController).Assembly);
+        builder.Services.AddControllers()
+            .AddApplicationPart(typeof(SchemasController).Assembly)
+            .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 
         var app = builder.Build();
         app.UseMiddleware<ExceptionHandlingMiddleware>();

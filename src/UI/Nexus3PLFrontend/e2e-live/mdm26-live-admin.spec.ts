@@ -55,6 +55,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     const loginJson = await loginResp.json();
     const token: string = loginJson.accessToken;
     expect(token).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('nexus_active_facility_id')), { timeout: 15000 }).toBeTruthy();
     const activeFacilityId = await page.evaluate(() => localStorage.getItem('nexus_active_facility_id'));
     const authHeaders: Record<string, string> = {
       Authorization: `Bearer ${token}`,
