@@ -169,9 +169,6 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
 
     await navigateSpa(page, '/app/admin/items');
     await expect(page.getByRole('heading', { name: /Items & SKU Master/i })).toBeVisible();
-    const itemClientScope = page.getByLabel(/Client Scope/i);
-    await itemClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
-    await itemClientScope.selectOption(createdClient.id);
     const skuCode = `SKU-${runSuffix}`;
     await page.getByTestId('action-create').click();
     await page.locator(`#field-clientId option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
