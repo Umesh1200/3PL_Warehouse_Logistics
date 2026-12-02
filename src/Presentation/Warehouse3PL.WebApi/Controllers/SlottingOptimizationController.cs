@@ -18,6 +18,7 @@ public class SlottingOptimizationController : BaseApiController
     private readonly IPolicyMasterService? _policyService;
     private readonly PolicyMasterAuthorization? _policyAuth;
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         IRelocationRecommendationService relocationService,

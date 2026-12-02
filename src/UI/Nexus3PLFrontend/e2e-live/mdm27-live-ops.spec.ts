@@ -108,11 +108,11 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
       return (await r.json()).id as string;
     }
 
-    const rcvLocId = await createLoc(`RCV-E2E-${runSuffix}`, 6, false, false, true);
-    const resLocId = await createLoc(`RES-E2E-${runSuffix}`, 5, true, false, false);
-    const pckLocId = await createLoc(`PCK-E2E-${runSuffix}`, 5, true, true, false);
-    const pakLocId = await createLoc(`PAK-E2E-${runSuffix}`, 7, false, false, false);
-    const stgLocId = await createLoc(`STG-E2E-${runSuffix}`, 6, false, false, false);
+    const rcvLocId = await createLoc(`RCV-E2E-${runSuffix}`, 8, false, false, true);
+    const resLocId = await createLoc(`RES-E2E-${runSuffix}`, 6, true, false, false);
+    const pckLocId = await createLoc(`PCK-E2E-${runSuffix}`, 6, true, true, false);
+    const pakLocId = await createLoc(`PAK-E2E-${runSuffix}`, 12, false, false, false);
+    const stgLocId = await createLoc(`STG-E2E-${runSuffix}`, 8, false, false, false);
     expect(rcvLocId && resLocId && pakLocId && stgLocId).toBeTruthy();
 
     const supResp = await request.post('/api/v1/suppliers', {
