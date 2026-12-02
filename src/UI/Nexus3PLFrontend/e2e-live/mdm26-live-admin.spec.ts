@@ -297,7 +297,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.keyboard.press('Escape');
     const bcResp = await request.get(`/api/v1/items/${createdItem.id}/barcodes?clientId=${createdClient.id}`, { headers: authHeaders });
     expect(bcResp.ok()).toBe(true);
-    expect((await bcResp.json()).some((b: any) => b.barcode === altBarcode)).toBe(true);
+    expect((await bcResp.json()).some((b: any) => b.barcodeValue === altBarcode)).toBe(true);
 
     // 7. Operations Policies: MDM-2.4 Allocation + MDM-2.5 Wave, Replenishment, CycleCount + Effective Inspector
     await navigateSpa(page, '/app/admin/policies/allocation');
