@@ -491,11 +491,22 @@ internal static class Mdm27PostgresCheck
         }, facilityId);
 
         // 4. Step 3: Inventory Transfer / Replenishment -> Move 15 units from Reserve to Forward PickFace
+        Guid? lotId;
+        using (var lotScope = sp.CreateScope())
+        {
+            var lotDb = lotScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            lotId = await lotDb.StockOnHand
+                .AsNoTracking()
+                .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == reserveLocId && s.QtyAvailable > 0)
+                .Select(s => s.LotId)
+                .FirstOrDefaultAsync();
+        }
         await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Inventory/transfer", superJwt, new
         {
             clientId,
             facilityId,
             itemId,
+            lotId,
             fromLocationId = reserveLocId,
             toLocationId = pickLocId,
             quantity = 15m,
