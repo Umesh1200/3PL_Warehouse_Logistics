@@ -724,11 +724,14 @@ internal static class Mdm27PostgresCheck
             var dbA = scopeA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var consA = scopeA.ServiceProvider.GetRequiredService<IConfigurationConsistencyService>();
             var preRbEpoch = await consA.GetAuthoritativeEpochAsync(ConfigurationScopeType.Client, cliScopeKey, CancellationToken.None);
-            await using var tx = await dbA.Database.BeginTransactionAsync();
-            var cli = await dbA.Clients.FirstAsync(c => c.Id == clientId);
-            cli.CompanyName = "Rolled Back Name";
-            await dbA.SaveChangesAsync();
-            await tx.RollbackAsync();
+            await dbA.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var tx = await dbA.Database.BeginTransactionAsync();
+                var cli = await dbA.Clients.FirstAsync(c => c.Id == clientId);
+                cli.CompanyName = "Rolled Back Name";
+                await dbA.SaveChangesAsync();
+                await tx.RollbackAsync();
+            });
 
             var postRbEpoch = await consA.GetAuthoritativeEpochAsync(ConfigurationScopeType.Client, cliScopeKey, CancellationToken.None);
             if (postRbEpoch != preRbEpoch)
