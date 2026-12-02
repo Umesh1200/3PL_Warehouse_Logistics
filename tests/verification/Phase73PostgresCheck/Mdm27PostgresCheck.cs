@@ -756,8 +756,8 @@ internal static class Mdm27PostgresCheck
         using (var seedScope = sp.CreateScope())
         {
             var db = seedScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var item = await db.Items.FirstAsync(i => i.ClientId == clientId);
-            var cust = await db.Customers.FirstAsync(c => c.ClientId == clientId);
+            var item = await db.Items.IgnoreQueryFilters().FirstAsync(i => i.ClientId == clientId);
+            var cust = await db.Customers.IgnoreQueryFilters().FirstAsync(c => c.ClientId == clientId);
             var ord = new OutboundOrder
             {
                 Id = Guid.NewGuid(),
