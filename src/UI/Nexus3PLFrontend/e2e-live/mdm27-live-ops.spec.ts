@@ -277,7 +277,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     // 4. Stock on Hand Inventory Ledger (verify SKU balance rendered)
     await navigateSpa(page, '/app/inventory');
     await expect(page.getByTestId('metric-total-skus')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText(sku)).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(sku).first()).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(MDM27_SCREENSHOT_DIR, 'mdm27-desktop-inventory.png') });
 
     // 5. LIVE UI: Outbound Orders (Create Order 5u -> Inspect -> Allocate -> Verify Persisted)

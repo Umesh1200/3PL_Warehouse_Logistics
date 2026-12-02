@@ -873,7 +873,7 @@ internal static class Mdm27PostgresCheck
             throw new InvalidOperationException($"[{facilityCode}] Missing expected ledger TxTypes: found [{string.Join(",", txTypes.Distinct())}]");
         }
         var hasRepLedger = await db.InventoryTransactions.IgnoreQueryFilters().AsNoTracking()
-            .AnyAsync(t => t.FacilityId == facilityId && t.ClientId == clientId && t.ItemId == itemId && t.ReferenceType == "ReplenishmentTask");
+            .AnyAsync(t => t.FacilityId == facilityId && t.ClientId == clientId && t.ItemId == itemId && t.ReferenceType == "REPLENISHMENT_TASK");
         if (!hasRepLedger)
         {
             throw new InvalidOperationException($"[{facilityCode}] Missing ReplenishmentTask ledger transaction.");
