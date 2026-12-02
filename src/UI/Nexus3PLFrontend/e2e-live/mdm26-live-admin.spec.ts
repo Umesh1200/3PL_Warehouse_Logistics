@@ -178,7 +178,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByText(skuCode)).toBeVisible({ timeout: 10000 });
 
     // 7. Operations Policies: CycleCountPolicy creation + Effective Policy Inspector
-    await navigateSpa(page, '/app/admin/cycle-count-policies');
+    await navigateSpa(page, '/app/admin/policies/cycle-count');
     await expect(page.getByRole('heading', { name: /Cycle-Count Policies/i })).toBeVisible();
     const ccName = `Live CC Policy ${runSuffix}`;
     await page.getByTestId('action-create').click();

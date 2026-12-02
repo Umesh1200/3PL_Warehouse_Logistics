@@ -132,9 +132,21 @@ jobs:
             kill $API_PID || true
             exit 1
           fi
-          npx playwright test --config=playwright.live.config.ts --project=chromium --reporter=list
+          LOGIN_CODE=$(curl -s -o /tmp/login.json -w "%{http_code}" -X POST http://127.0.0.1:5000/api/v1/auth/login -H "Content-Type: application/json" -d '{"email":"admin@3pllogistics.com","password":"Admin123!"}' || echo "000")
+          echo "Auth login smoke status: $LOGIN_CODE"
+          if [ "$LOGIN_CODE" != "200" ]; then
+            cat /tmp/login.json || true
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
+            tail -n 100 /tmp/webapi.log || true
+            kill $API_PID || true
+            exit 1
+          fi
+          npx playwright test --config=playwright.live.config.ts --project=chromium
           TEST_EXIT=$?
           if [ $TEST_EXIT -ne 0 ]; then
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
             echo "=== WebApi Log Tail ==="
             tail -n 100 /tmp/webapi.log || true
           fi

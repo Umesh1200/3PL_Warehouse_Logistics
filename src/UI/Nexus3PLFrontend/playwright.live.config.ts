@@ -12,6 +12,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: 0,
   workers: 1,
+  reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: process.env.PLAYWRIGHT_LIVE_BASE_URL || 'http://127.0.0.1:4174',
     actionTimeout: 10000,
