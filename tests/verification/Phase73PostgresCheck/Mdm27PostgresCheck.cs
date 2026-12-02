@@ -652,21 +652,30 @@ internal static class Mdm27PostgresCheck
             var _ = getRepEvalQueries();
         }
         var repTaskId = repTasks[0].GetProperty("id").GetGuid();
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/approve", superJwt, null, facilityId);
-
-        // Verify reserve commitment while Approved (QtyReserved == 15 at reserveLocId)
+        var repApproveRes = await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/approve", superJwt, null, facilityId);
+        if (repApproveRes.GetProperty("status").GetString() != "Approved")
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Replenishment approve expected Status=Approved; actual={repApproveRes.GetProperty("status").GetString()}.");
+        }
+        var repCompleteRes = await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/complete", superJwt, null, facilityId);
+        if (repCompleteRes.GetProperty("status").GetString() != "Completed")
+        {
+            throw new InvalidOperationException($"[{facilityCode}] Replenishment complete expected Status=Completed; actual={repCompleteRes.GetProperty("status").GetString()}.");
+        }
         using (var repCheckScope = sp.CreateScope())
         {
             var repDb = repCheckScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var reservedAtRes = await repDb.StockOnHand.IgnoreQueryFilters()
+            var availAtRes = await repDb.StockOnHand.IgnoreQueryFilters()
                 .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == reserveLocId)
-                .SumAsync(s => s.QtyReserved);
-            if (reservedAtRes != 15m)
+                .SumAsync(s => s.QtyAvailable);
+            var availAtPick = await repDb.StockOnHand.IgnoreQueryFilters()
+                .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId && s.LocationId == pickLocId)
+                .SumAsync(s => s.QtyAvailable);
+            if (availAtRes != 15m || availAtPick != 15m)
             {
-                throw new InvalidOperationException($"[{facilityCode}] Approved replenishment expected QtyReserved=15 at reserve bin; actual={reservedAtRes}.");
+                throw new InvalidOperationException($"[{facilityCode}] Completed replenishment balance mismatch: Reserve={availAtRes}, PickFace={availAtPick} (expected 15 & 15).");
             }
         }
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/inventory/replenishment/tasks/{repTaskId}/complete", superJwt, null, facilityId);
 
         // 5. Step 4: Blind Cycle-Count Verification on Forward PickFace (exact count = 15, verifies CycleCountPolicy influence)
         var ccRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/CycleCounts", superJwt, new

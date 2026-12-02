@@ -216,6 +216,11 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     const assignId: string = (await assignResp.json()).id;
     expect((await request.post(`/api/v1/yard/assignments/${assignId}/confirm-dock`, { headers: { ...authHeaders, 'X-Facility-Id': facOrdId } })).ok()).toBe(true);
 
+    // Ensure FAC-ORD1 is selected in the active facility picker
+    const ordPicker = page.getByLabel('Select Active Warehouse Facility');
+    await ordPicker.locator(`option[value="${facOrdId}"]`).waitFor({ state: 'attached', timeout: 10000 });
+    await ordPicker.selectOption(facOrdId);
+
     // 1. Control Tower Dashboard
     await navigateSpa(page, '/app/dashboard');
     await assertNoHorizontalOverflow(page, 'mdm27-dashboard-1440');
@@ -228,6 +233,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await page.getByTestId('start-yardvisit-input').fill(yardVisitId);
     await page.getByTestId('start-asn-input').fill(asn.id);
     await page.getByTestId('submit-start-session-btn').click();
+    await expect(page.getByTestId('feedback-banner')).toContainText(/started successfully/i, { timeout: 15000 });
     await expect(page.getByTestId('session-detail-view')).toBeVisible({ timeout: 15000 });
 
     const lpnCode = `LPN-E2E-${runSuffix}`;
