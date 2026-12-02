@@ -26,6 +26,13 @@ async function loginLiveUser(page: Page, email: string, password: string) {
   await page.waitForURL('**/app/**', { timeout: 15000 });
 }
 
+async function navigateSpa(page: Page, routePath: string) {
+  const link = page.locator(`aside a[href="${routePath}"]`).first();
+  await link.waitFor({ state: 'visible', timeout: 15000 });
+  await link.click();
+  await page.waitForURL(`**${routePath}`, { timeout: 15000 });
+}
+
 test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E (R04)', () => {
   test.beforeAll(() => {
     fs.mkdirSync(LIVE_SCREENSHOT_DIR, { recursive: true });
@@ -49,13 +56,13 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     const authHeaders = { Authorization: `Bearer ${token}` };
 
     // 2. Global & Platform: CountryProfile read-only catalog verification
-    await page.goto('/app/admin/countries');
+    await navigateSpa(page, '/app/admin/countries');
     await expect(page.getByRole('heading', { name: /Countries & Jurisdictions/i })).toBeVisible();
     await expect(page.getByTestId('action-create')).toHaveCount(0);
     await assertNoHorizontalOverflow(page, 'live-countries-1440');
 
     // 3. Warehouse Master: Create WarehouseZone -> Create Location -> Verify in PostgreSQL via API
-    await page.goto('/app/admin/zones');
+    await navigateSpa(page, '/app/admin/zones');
     await expect(page.getByRole('heading', { name: /Warehouse Zones/i })).toBeVisible();
     const zoneCode = `ZN${runSuffix}`;
     await page.getByTestId('action-create').click();
@@ -65,7 +72,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByText(zoneCode)).toBeVisible({ timeout: 10000 });
 
     // Create Location referencing the new zone and verify persisted in DB
-    await page.goto('/app/admin/locations');
+    await navigateSpa(page, '/app/admin/locations');
     await expect(page.getByRole('heading', { name: /Storage Locations/i })).toBeVisible();
     const locCode = `LOC-${runSuffix}`;
     await page.getByTestId('action-create').click();
@@ -90,7 +97,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     expect(locItems.some((l: any) => l.locationCode === locCode)).toBe(true);
 
     // 4. Client & Partner Master: Create Client -> Test 422 & 409 Conflict -> Immutable accountCode check
-    await page.goto('/app/admin/clients');
+    await navigateSpa(page, '/app/admin/clients');
     await expect(page.getByRole('heading', { name: /Client Tenants & Multi-Tenancy/i })).toBeVisible();
     const clientCode = `LIVE_${runSuffix}`;
     await page.getByTestId('action-create').click();
@@ -134,7 +141,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.keyboard.press('Escape');
 
     // 5. ClientContact child-resource mutation & Staff-selected client switching
-    await page.goto('/app/admin/client-contacts');
+    await navigateSpa(page, '/app/admin/client-contacts');
     await expect(page.getByRole('heading', { name: /Client Contacts/i })).toBeVisible();
     const contactClientScope = page.getByLabel(/Client Scope/i);
     await contactClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
@@ -147,7 +154,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByText(`asha.${runSuffix}@live.local`)).toBeVisible({ timeout: 10000 });
 
     // 6. Item & Catalog Master: Create ItemCategory -> Create Item
-    await page.goto('/app/admin/item-categories');
+    await navigateSpa(page, '/app/admin/item-categories');
     await expect(page.getByRole('heading', { name: /Item Categories/i })).toBeVisible();
     const catCode = `CAT${runSuffix}`;
     await page.getByTestId('action-create').click();
@@ -156,7 +163,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.getByTestId('submit-form-btn').click();
     await expect(page.getByText(catCode)).toBeVisible({ timeout: 10000 });
 
-    await page.goto('/app/admin/items');
+    await navigateSpa(page, '/app/admin/items');
     await expect(page.getByRole('heading', { name: /Items & SKU Catalog/i })).toBeVisible();
     const itemClientScope = page.getByLabel(/Client Scope/i);
     await itemClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
@@ -171,7 +178,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByText(skuCode)).toBeVisible({ timeout: 10000 });
 
     // 7. Operations Policies: CycleCountPolicy creation + Effective Policy Inspector
-    await page.goto('/app/admin/cycle-count-policies');
+    await navigateSpa(page, '/app/admin/cycle-count-policies');
     await expect(page.getByRole('heading', { name: /Cycle-Count Policies/i })).toBeVisible();
     const ccName = `Live CC Policy ${runSuffix}`;
     await page.getByTestId('action-create').click();
