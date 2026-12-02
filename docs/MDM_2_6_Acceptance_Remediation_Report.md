@@ -139,8 +139,34 @@ sequenceDiagram
 
 ## 6. Final Commit & CI Verification
 - **Feature Branch:** `feature/phase-7-enterprise-frontend`
-- **Verified Code Commit SHA:** `f6bd91ea523300a9b8de5d5895c7835bb5a0837e`
-- **GitHub Actions CI Run (All 3 Jobs Passed):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/46820729840
+- **Verified Code Commit SHA (F01–F03):** `430079d61b0cb0ce25e02ff0e9f1b29283a941aa`
+- **GitHub Actions CI Run (All 3 Jobs Passed):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/46830773158
   - `.NET Unit & Security Regression Tests`: `success`
   - `rollback-retry` (`PG-1`–`PG-114` on PostgreSQL 16 + Redis 7): `success`
   - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)`: `success`
+
+---
+
+## 7. F01–F03 Targeted Closure Addendum
+
+### F01 — Residual Asynchronous Scope Protection
+- `DynamicEntityPage.tsx` (`onRefreshParent`) now captures `scopeGenRef.current` before calling `loadAuthoritativeDetail` and discards obsolete responses/errors before `setEditingItem`, `loadData()`, or feedback updates. The comprehensive scope-reset effect also clears `filterLookups` and `feedback` across all scope dimensions.
+- `CustomWidgetRegistry.tsx` adds `useScopedWidgetGuard` across `CustomerAddressesEditorWidget` and `SupplierContactsEditorWidget` so unmounted or scope-switched child-resource mutations cannot mutate state or invoke `onRefreshParent?.()`.
+- **Test Assertion (`mdm26-metadata-v2.test.tsx`):** `F01: discards delayed child-resource onRefreshParent response after facility scope switch` verifies a delayed `GET /api/v1/customers/cust-1` triggered by `+ Add Customer Address` does not reopen the edit modal or overwrite Facility 2's list after switching facilities.
+
+### F02 — Master-Data Update Integrity, Datetime & Repeater Closure
+- **Schema completeness:** Added `defaultAddressLine2` and `billingCountryCode`/`billingStateOrProvince`/`billingAddressLine1`/`billingAddressLine2`/`billingCity`/`billingPostalCode` to `customer.json`, `addressLine2` to `supplier.json`, and `hazardClass` to `item.json` so `Update*CommandHandler` full-replacement updates preserve all fields.
+- **Authoritative `clientId` on scoped mutations (`DynamicEntityPage.tsx`):** `handleFormSubmit` attaches the authoritative `editingItem?.clientId || effectiveClientId` for `requiresClient` entities when `clientId` is immutable on edit.
+- **Datetime & repeater rules (`formatters.ts`, `DynamicForm.tsx`):**
+  - Unchanged `datetime` fields on edit preserve the exact original stored UTC instant and sub-second precision instead of re-quantizing to minute precision.
+  - `convertFacilityLocalInputToUtcIso` explicitly detects DST fall-back ambiguity (`isAmbiguousFacilityLocalInput`) and defaults to deterministic `'earlier'` (pre-fallback CDT `-05:00` -> `2026-11-01T06:30:00.000Z`), with `'later'` (`07:30:00.000Z`) and `'reject'` (`null`) modes, preserving Kathmandu `+05:45` and spring-forward gap rejection.
+  - Read-only required repeater sub-fields are emitted only when authorized by the request contract (never when `writePermission`/`staffOnlyWrite`/`superAdminOnlyWrite` is unauthorized).
+- **Test Assertions:** `mdm26-metadata-v2.test.tsx` passes **9 / 9** (total Vitest **120 / 120** across 14 files).
+
+### F03 — Complete Representative Live Acceptance Coverage & Matrix Corrections
+- Corrected Section 3 endpoint/permission/concurrency matrix (`AllocationPolicy` `/api/v1/outbound/allocation-policies` `outbound:orders:view`, `PickingPolicy` `/api/v1/outbound/picking-policies` `outbound:tasks:view`, `SlottingPolicy` `/api/v1/analytics/slotting/policies`, `WavePolicy` `/api/v1/outbound/wave-policies`, `ReplenishmentPolicy` `/api/v1/inventory/replenishment-policies`, `CycleCountPolicy` `/api/v1/inventory/cycle-count-policies` `inventory:view`, `HolidayCalendar` `facilities:view` + `configRevision`).
+- Extended `e2e-live/mdm26-live-admin.spec.ts` against live ASP.NET Core + PostgreSQL 16 + Redis 7 covering: Location `parentLocationId` hierarchy persistence, real backend `422` on `Customer.taxRegistrationNumber` (`#error-taxRegistrationNumber`), Customer Delivery & Billing preservation on name-only edit, Supplier `addressLine2` preservation on edit, Item barcode sub-resource mutation (`barcodeValue`), `AllocationPolicy` + `WavePolicy` + `ReplenishmentPolicy` + `CycleCountPolicy` + `EffectivePolicyInspector`, 4-viewport overflow + mobile form interaction (`375×812`), live facility switching (`FAC-KTM` `Asia/Kathmandu`), and `ClientAdmin` (`client.admin@apexretail.com`) restricted navigation & `403` direct-access rejection.
+- **Verification Baselines Preserved:** `.NET` **1,539 / 1,539**; PostgreSQL **`PG-1`–`PG-114`**; Vitest **120 / 120**; Mocked Playwright **36 / 36**; Live Playwright **1 / 1** (CI Run `#46830773158`).
+
+### Remaining Limitations
+- Exhaustive warehouse execution workflows and multi-node Redis cache invalidation stress testing remain `MDM-2.7` scope.
