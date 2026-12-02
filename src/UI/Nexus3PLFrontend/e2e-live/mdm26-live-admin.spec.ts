@@ -415,7 +415,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     try {
       await loginLiveUser(clientPage, CLIENT_EMAIL, CLIENT_PASSWORD);
       await expect(clientPage.locator('aside a[href="/app/admin/policies/wave"]')).toHaveCount(0);
-      await expect(clientPage.locator('aside a[href="/app/admin/facilities"]')).toHaveCount(0);
+      await expect(clientPage.locator('aside a[href="/app/admin/zones"]')).toHaveCount(0);
       await clientPage.goto('/app/admin/policies/wave');
       await expect(clientPage.getByTestId('action-create')).toHaveCount(0);
 
