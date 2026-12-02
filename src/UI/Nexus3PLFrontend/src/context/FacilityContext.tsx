@@ -13,7 +13,7 @@ interface FacilityContextType {
   refreshFacilities: () => Promise<void>;
 }
 
-const FacilityContext = createContext<FacilityContextType | null>(null);
+export const FacilityContext = createContext<FacilityContextType | null>(null);
 
 export const FacilityProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading, user } = useAuth();

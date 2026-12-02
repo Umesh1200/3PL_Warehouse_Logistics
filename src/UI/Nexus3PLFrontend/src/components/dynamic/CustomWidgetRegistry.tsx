@@ -1,8 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiClient, ApiError } from '../../services/apiClient';
 import { useFacility } from '../../context/FacilityContext';
 import { AppIcon } from '../common/AppIcon';
 import { StatusBadge } from '../common/StatusBadge';
+
+/**
+ * Guards async child-resource widget callbacks against unmount or parent entity/scope changes.
+ */
+function useScopedWidgetGuard(entityId: unknown, scopeKey?: string) {
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    genRef.current += 1;
+  }, [entityId, scopeKey]);
+
+  return {
+    capture: () => genRef.current,
+    isCurrent: (capturedGen: number) => mountedRef.current && capturedGen === genRef.current,
+  };
+}
 
 export interface CustomWidgetProps {
   widgetName: string;
@@ -197,6 +222,7 @@ const CustomerAddressesEditorWidget: React.FC<{ entityData: Record<string, any>;
 }) => {
   const customerId = entityData.id;
   const clientId = entityData.clientId;
+  const guard = useScopedWidgetGuard(customerId, String(clientId ?? ''));
   const [addresses, setAddresses] = useState<any[]>(Array.isArray(entityData.addresses) ? entityData.addresses : []);
   const [draft, setDraft] = useState({ addressType: 'Delivery', label: '', addressLine1: '', city: '', countryCode: 'US', postalCode: '' });
   const [msg, setMsg] = useState<string | null>(null);
@@ -211,6 +237,7 @@ const CustomerAddressesEditorWidget: React.FC<{ entityData: Record<string, any>;
       setMsg('Address Line 1 and City are required.');
       return;
     }
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -228,27 +255,32 @@ const CustomerAddressesEditorWidget: React.FC<{ entityData: Record<string, any>;
           isDefault: addresses.length === 0,
         }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setAddresses((prev) => [...prev, created]);
       setDraft({ addressType: 'Delivery', label: '', addressLine1: '', city: '', countryCode: 'US', postalCode: '' });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg(e?.data?.detail || e?.message || 'Failed to add customer address.');
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const handleDelete = async (addrId: string) => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
       await apiClient(`/api/v1/customers/${customerId}/addresses/${addrId}?clientId=${clientId}`, { method: 'DELETE' });
+      if (!guard.isCurrent(myGen)) return;
       setAddresses((prev) => prev.filter((a) => a.id !== addrId));
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg(e?.message || 'Failed to remove address.');
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
@@ -290,6 +322,7 @@ const SupplierContactsEditorWidget: React.FC<{ entityData: Record<string, any>; 
 }) => {
   const supplierId = entityData.id;
   const clientId = entityData.clientId;
+  const guard = useScopedWidgetGuard(supplierId, String(clientId ?? ''));
   const [contacts, setContacts] = useState<any[]>(Array.isArray(entityData.contacts) ? entityData.contacts : []);
   const [draft, setDraft] = useState({ firstName: '', lastName: '', email: '', phone: '', roleTitle: '' });
   const [msg, setMsg] = useState<string | null>(null);
@@ -304,6 +337,7 @@ const SupplierContactsEditorWidget: React.FC<{ entityData: Record<string, any>; 
       setMsg('First name, last name, and email are required.');
       return;
     }
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -320,27 +354,32 @@ const SupplierContactsEditorWidget: React.FC<{ entityData: Record<string, any>; 
           isPrimary: contacts.length === 0,
         }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setContacts((prev) => [...prev, created]);
       setDraft({ firstName: '', lastName: '', email: '', phone: '', roleTitle: '' });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg(e?.data?.detail || e?.message || 'Failed to add supplier contact.');
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const handleDelete = async (contactId: string) => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
       await apiClient(`/api/v1/suppliers/${supplierId}/contacts/${contactId}?clientId=${clientId}`, { method: 'DELETE' });
+      if (!guard.isCurrent(myGen)) return;
       setContacts((prev) => prev.filter((c) => c.id !== contactId));
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg(e?.message || 'Failed to remove contact.');
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 

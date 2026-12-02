@@ -79,6 +79,7 @@
       { "value": "LithiumBattery", "label": "Lithium Battery", "variant": "warning" },
       { "value": "EnvironmentalHazard", "label": "Environmental Hazard", "variant": "warning" }
     ]},
+    { "name": "hazardClass", "label": "UN/DOT Hazard Class", "type": "code", "placeholder": "e.g. Class 3, UN1993" },
     { "name": "stackabilityFactor", "label": "Stackability Factor", "type": "integer", "required": true, "defaultValue": 3, "validation": { "min": 1, "max": 50 } },
     { "name": "allowPlanarRotation", "label": "Allow Planar Rotation", "type": "boolean", "defaultValue": true },
     { "name": "isLotTracked", "label": "Lot / Batch Tracked", "type": "boolean", "defaultValue": false },
@@ -120,7 +121,7 @@
     "form": {
       "sections": [
         { "id": "identity", "title": "SKU Identity, UOM & Valuation", "icon": "Package", "columns": 2, "fields": ["clientId", "sku", "description", "shortName", "baseUomCode", "unitPrice", "unitPriceCurrencyCode", "countryOfOrigin", "hsTariffCode", "primaryBarcode", "primaryBarcodeSymbology"] },
-        { "id": "physical", "title": "Physical Dimensions, Thermal & Hazmat Profile", "icon": "Boxes", "columns": 3, "fields": ["weightKg", "lengthCm", "widthCm", "heightCm", "abcVelocity", "storageTempClass", "hazardClassification", "stackabilityFactor", "allowPlanarRotation"] },
+        { "id": "physical", "title": "Physical Dimensions, Thermal & Hazmat Profile", "icon": "Boxes", "columns": 3, "fields": ["weightKg", "lengthCm", "widthCm", "heightCm", "abcVelocity", "storageTempClass", "hazardClassification", "hazardClass", "stackabilityFactor", "allowPlanarRotation"] },
         { "id": "tracking", "title": "Lot & Shelf-Life Tracking", "icon": "Barcode", "columns": 3, "fields": ["isLotTracked", "requiresExpiryDate", "shelfLifeDays", "minReceivingShelfLifeDays", "minShippingShelfLifeDays", "isSerialized"] },
         { "id": "subresources", "title": "Barcodes, Packaging Hierarchy & Category Mappings", "icon": "Layers", "columns": 1, "fields": [], "editOnlyCustomWidget": "ItemSubResourcesEditor" }
       ]

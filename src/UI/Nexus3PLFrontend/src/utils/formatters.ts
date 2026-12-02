@@ -253,14 +253,93 @@ export function formatUtcInstantToFacilityLocalInput(
   return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}T${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
 }
 
+export type DstAmbiguityStrategy = 'earlier' | 'later' | 'reject';
+
+function matchesWallClockParts(
+  parts: { year: number; month: number; day: number; hour: number; minute: number; second: number } | null,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): boolean {
+  return (
+    !!parts &&
+    parts.year === year &&
+    parts.month === month &&
+    parts.day === day &&
+    parts.hour === hour &&
+    parts.minute === minute &&
+    parts.second === second
+  );
+}
+
+function resolveDstFallBackCandidates(
+  candidateUtcMs: number,
+  tz: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number
+): number[] {
+  const candidates = new Set<number>([candidateUtcMs]);
+  for (const deltaMs of [-3600_000, 3600_000]) {
+    const probeMs = candidateUtcMs + deltaMs;
+    if (matchesWallClockParts(getWallClockPartsInZone(probeMs, tz), year, month, day, hour, minute, second)) {
+      candidates.add(probeMs);
+    }
+  }
+  return Array.from(candidates).sort((a, b) => a - b);
+}
+
+/**
+ * Returns `true` when a facility-local wall-clock string (`YYYY-MM-DDTHH:mm`) is ambiguous
+ * due to a DST fall-back transition (occurs twice in `timeZone`, e.g. `2026-11-01T01:30` in `America/Chicago`).
+ */
+export function isAmbiguousFacilityLocalInput(
+  localInput: string,
+  timeZone: string = 'UTC'
+): boolean {
+  const match = LOCAL_DATETIME_PATTERN.exec(localInput.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  const targetAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const tz = resolveEffectiveTimeZone({ timeZone });
+  let candidateUtcMs = targetAsUtcMs;
+  for (let i = 0; i < 3; i++) {
+    const parts = getWallClockPartsInZone(candidateUtcMs, tz);
+    if (!parts) return false;
+    const zonedAsUtcMs = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    const nextUtcMs = targetAsUtcMs - (zonedAsUtcMs - candidateUtcMs);
+    if (nextUtcMs === candidateUtcMs) break;
+    candidateUtcMs = nextUtcMs;
+  }
+  if (!matchesWallClockParts(getWallClockPartsInZone(candidateUtcMs, tz), year, month, day, hour, minute, second)) {
+    return false;
+  }
+  return resolveDstFallBackCandidates(candidateUtcMs, tz, year, month, day, hour, minute, second).length > 1;
+}
+
 /**
  * Converts a facility-local wall-clock string (`YYYY-MM-DDTHH:mm` or `:ss`) in `timeZone`
  * into a true UTC ISO-8601 instant (`...Z`).
  * Rejects nonexistent local times (e.g., DST spring-forward gaps) by returning `null`.
+ * For ambiguous DST fall-back wall-clock times (e.g., `America/Chicago` `2026-11-01T01:30`),
+ * `ambiguityStrategy` defaults to `'earlier'` (deterministic first/pre-fallback DST occurrence, `-05:00` CDT -> `06:30Z`),
+ * or supports `'later'` (post-fallback `-06:00` CST -> `07:30Z`) or `'reject'` (`null`).
  */
 export function convertFacilityLocalInputToUtcIso(
   localInput: string,
-  timeZone: string = 'UTC'
+  timeZone: string = 'UTC',
+  ambiguityStrategy: DstAmbiguityStrategy = 'earlier'
 ): string | null {
   const match = LOCAL_DATETIME_PATTERN.exec(localInput.trim());
   if (!match) return null;
@@ -302,16 +381,15 @@ export function convertFacilityLocalInputToUtcIso(
 
   // Verify round-trip wall-clock match (rejects nonexistent DST spring-forward gap times)
   const verified = getWallClockPartsInZone(candidateUtcMs, tz);
-  if (
-    !verified ||
-    verified.year !== year ||
-    verified.month !== month ||
-    verified.day !== day ||
-    verified.hour !== hour ||
-    verified.minute !== minute ||
-    verified.second !== second
-  ) {
+  if (!matchesWallClockParts(verified, year, month, day, hour, minute, second)) {
     return null;
+  }
+
+  const resolvedCandidates = resolveDstFallBackCandidates(candidateUtcMs, tz, year, month, day, hour, minute, second);
+  if (resolvedCandidates.length > 1) {
+    if (ambiguityStrategy === 'reject') return null;
+    const chosenMs = ambiguityStrategy === 'later' ? resolvedCandidates[resolvedCandidates.length - 1] : resolvedCandidates[0];
+    return new Date(chosenMs).toISOString();
   }
 
   return new Date(candidateUtcMs).toISOString();

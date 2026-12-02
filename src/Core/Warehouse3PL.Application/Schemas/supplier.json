@@ -46,6 +46,7 @@
     { "name": "country", "label": "Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
     { "name": "state", "label": "State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{country}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "country", "responseMode": "array" } },
     { "name": "addressLine1", "label": "Address Line 1", "type": "string", "span": 12 },
+    { "name": "addressLine2", "label": "Address Line 2", "type": "string", "span": 12 },
     { "name": "city", "label": "City", "type": "string" },
     { "name": "postalCode", "label": "Postal Code", "type": "string" },
     {
@@ -86,7 +87,7 @@
     "form": {
       "sections": [
         { "id": "core", "title": "Vendor Identity & Terms", "icon": "Truck", "columns": 2, "fields": ["clientId", "supplierCode", "supplierName", "taxRegistrationNumber", "leadTimeDays", "paymentTermsDays", "contactName", "email", "phone"] },
-        { "id": "address", "title": "Origin Address & Initial Contacts", "icon": "MapPin", "columns": 2, "fields": ["country", "state", "addressLine1", "city", "postalCode", "contacts"] },
+        { "id": "address", "title": "Origin Address & Initial Contacts", "icon": "MapPin", "columns": 2, "fields": ["country", "state", "addressLine1", "addressLine2", "city", "postalCode", "contacts"] },
         { "id": "contactsDir", "title": "Managed Supplier Contact Directory", "icon": "Users", "columns": 1, "fields": [], "editOnlyCustomWidget": "SupplierContactsEditor" }
       ]
     }

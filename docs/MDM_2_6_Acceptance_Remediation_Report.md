@@ -85,11 +85,11 @@ sequenceDiagram
 | 2 | `CurrencyMaster` | `/api/v1/currencies` | `global:reference:view` | None (read-only) | `array` |
 | 3 | `TimeZoneProfile` | `/api/v1/reference/timezones` | `global:reference:view` | None (read-only) | `array` |
 | 4 | `UomDefinition` | `/api/v1/uom/definitions` | `global:reference:view` | None (read-only) | `array` |
-| 5 | `LegalEntity` | `/api/v1/legal-entities` | `global:legal-entities:view` | `expectedConfigRevision` | `array` |
+| 5 | `LegalEntity` | `/api/v1/legal-entities` | `global:legal-entities:view` | `configRevision` (`expectedConfigRevision`) | `array` |
 | 6 | `CountryCompliancePolicy` | `/api/v1/compliance-policies` | `global:compliance:view` | `configRevision` | `array` |
 | 7 | `FxRate` | `/api/v1/fx-rates` | `global:fx-rates:view` | `configRevision` | `array` |
-| 8 | `HolidayCalendar` | `/api/v1/calendars/holidays` | `global:compliance:view` | None | `array` |
-| 9 | `FacilityCalendar` | `/api/v1/calendars/facilities/{facilityId}` | `facilities:view` | `expectedSupersedeRevision` | `array` |
+| 8 | `HolidayCalendar` | `/api/v1/calendars/holidays` | `facilities:view` | `configRevision` | `array` |
+| 9 | `FacilityCalendar` | `/api/v1/calendars/facilities/{facilityId}` | `facilities:view` | `configRevision` (`expectedSupersedeRevision`) | `array` |
 | 10 | `Facility` | `/api/v1/facilities` | `facilities:view` | None | `array` |
 | 11 | `WarehouseZone` | `/api/v1/warehouse-zones` | `facilities:zones:view` | None | `array` |
 | 12 | `Location` | `/api/v1/locations` | `facilities:locations:view` | None | `paged` |
@@ -97,24 +97,24 @@ sequenceDiagram
 | 14 | `DockDoor` | `/api/v1/dock-doors` | `facilities:dock-doors:view` | None | `array` |
 | 15 | `WarehouseEquipment` | `/api/v1/warehouse-equipment` | `facilities:equipment:view` | None | `array` |
 | 16 | `PackagingMaterial` | `/api/v1/packaging-materials` | `facilities:packaging-materials:view` | None | `array` |
-| 17 | `Client` | `/api/v1/clients` | `clients:view` | `expectedConfigRevision` | `paged` |
-| 18 | `ClientContact` | `/api/v1/clients/{clientId}/contacts` | `clients:view` | `expectedConfigRevision` | `array` |
-| 19 | `ClientFacilityAccess` | `/api/v1/clients/{clientId}/facilities` | `clients:view` | `expectedConfigRevision` | `array` |
-| 20 | `ClientOperationalPreference` | `/api/v1/clients/{clientId}/preferences` | `clients:view` | `expectedConfigRevision` | `array` |
-| 21 | `Customer` | `/api/v1/customers` | `customers:view` | `expectedConfigRevision` | `paged` |
-| 22 | `Supplier` | `/api/v1/suppliers` | `inbound:suppliers:view` | `expectedConfigRevision` | `paged` |
-| 23 | `Item` | `/api/v1/items` | `items:view` | `expectedConfigRevision` | `paged` |
-| 24 | `ItemCategory` | `/api/v1/item-categories` | `items:view` | `expectedConfigRevision` | `array` |
+| 17 | `Client` | `/api/v1/clients` | `clients:view` | `configRevision` (`expectedConfigRevision`) | `paged` |
+| 18 | `ClientContact` | `/api/v1/clients/{clientId}/contacts` | `clients:view` | `configRevision` (`expectedConfigRevision`) | `array` |
+| 19 | `ClientFacilityAccess` | `/api/v1/clients/{clientId}/facilities` | `clients:view` | `configRevision` (`expectedConfigRevision`) | `array` |
+| 20 | `ClientOperationalPreference` | `/api/v1/clients/{clientId}/preferences` | `clients:view` | `configRevision` (`expectedConfigRevision`) | `array` |
+| 21 | `Customer` | `/api/v1/customers` | `customers:view` | `configRevision` (`expectedConfigRevision`) | `paged` |
+| 22 | `Supplier` | `/api/v1/suppliers` | `inbound:suppliers:view` | `configRevision` (`expectedConfigRevision`) | `paged` |
+| 23 | `Item` | `/api/v1/items` | `items:view` | `configRevision` (`expectedConfigRevision`) | `paged` |
+| 24 | `ItemCategory` | `/api/v1/item-categories` | `items:view` | `configRevision` (`expectedConfigRevision`) | `array` |
 | 25 | `ItemBarcode` | `/api/v1/items/{itemId}/barcodes` | `items:view` | None | `array` |
-| 26 | `PackagingUnit` | `/api/v1/items/{itemId}/packaging-units` | `items:view` | `expectedConfigRevision` | `array` |
-| 27 | `AllocationPolicy` | `/api/v1/allocation-policies` | `outbound:orders:allocate` | None | `array` |
+| 26 | `PackagingUnit` | `/api/v1/items/{itemId}/packaging-units` | `items:view` | `configRevision` (`expectedConfigRevision`) | `array` |
+| 27 | `AllocationPolicy` | `/api/v1/outbound/allocation-policies` | `outbound:orders:view` | None | `array` |
 | 28 | `PutawayStrategyRule` | `/api/v1/putaway/strategies` | `inbound:putaway:rules` | None | `array` |
-| 29 | `PickingPolicy` | `/api/v1/picking-policies` | `outbound:waves:manage` | None | `array` |
-| 30 | `SlottingPolicy` | `/api/v1/analytics/slotting-policies` | `analytics:slotting:view` | None | `array` |
+| 29 | `PickingPolicy` | `/api/v1/outbound/picking-policies` | `outbound:tasks:view` | None | `array` |
+| 30 | `SlottingPolicy` | `/api/v1/analytics/slotting/policies` | `analytics:slotting:view` | None | `array` |
 | 31 | `ProductAffinityPolicy` | `/api/v1/analytics/affinity-policies` | `analytics:slotting:view` | None | `array` |
-| 32 | `WavePolicy` | `/api/v1/wave-policies` | `outbound:waves:view` | None | `array` |
-| 33 | `ReplenishmentPolicy` | `/api/v1/replenishment-policies` | `inventory:view` | None | `array` |
-| 34 | `CycleCountPolicy` | `/api/v1/cycle-count-policies` | `inventory:count` | None | `array` |
+| 32 | `WavePolicy` | `/api/v1/outbound/wave-policies` | `outbound:waves:view` | None | `array` |
+| 33 | `ReplenishmentPolicy` | `/api/v1/inventory/replenishment-policies` | `inventory:view` | None | `array` |
+| 34 | `CycleCountPolicy` | `/api/v1/inventory/cycle-count-policies` | `inventory:view` | None | `array` |
 
 ---
 

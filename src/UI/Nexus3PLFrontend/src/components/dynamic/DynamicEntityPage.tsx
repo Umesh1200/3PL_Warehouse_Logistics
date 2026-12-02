@@ -203,6 +203,8 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
     setDataError(null);
     setSearchTerm('');
     setFilterValues({});
+    setFilterLookups({});
+    setFeedback(null);
     setPage(1);
     setSortBy(undefined);
   }, [entityName, activeFacility?.id, selectedClientId, selectedItemId, user?.userId, user?.tenantId, rolesFingerprint, permsFingerprint]);
@@ -944,16 +946,23 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
           </div>
         )}
         <DynamicForm
-          key={`${schema.name}:${editingItem?.[schema.primaryKey] ?? 'create'}:${editingItem?.configRevision ?? editingItem?.version ?? '0'}`}
+          key={`${schema.name}:${editingItem?.[schema.primaryKey] ?? 'create'}:${editingItem?.configRevision ?? editingItem?.version ?? '0'}:${scopeGenRef.current}`}
           schema={schema}
           initialData={editingItem || undefined}
           onSubmit={handleFormSubmit}
           onCancel={() => setIsFormModalOpen(false)}
           onRefreshParent={async () => {
-            if (editingItem) {
-              const fresh = await loadAuthoritativeDetail(editingItem);
-              setEditingItem(fresh);
+            const myGen = scopeGenRef.current;
+            try {
+              if (editingItem) {
+                const fresh = await loadAuthoritativeDetail(editingItem);
+                if (myGen !== scopeGenRef.current) return;
+                setEditingItem(fresh);
+              }
+            } catch (err: any) {
+              if (err?.name === 'AbortError' || myGen !== scopeGenRef.current) return;
             }
+            if (myGen !== scopeGenRef.current) return;
             loadData();
           }}
           isSubmitting={isSubmitting}

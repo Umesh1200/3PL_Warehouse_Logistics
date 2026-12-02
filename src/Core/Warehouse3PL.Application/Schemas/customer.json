@@ -51,8 +51,15 @@
     { "name": "defaultCountryCode", "label": "Delivery Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
     { "name": "defaultStateOrProvince", "label": "Delivery State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{defaultCountryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "defaultCountryCode", "responseMode": "array" } },
     { "name": "defaultAddressLine1", "label": "Delivery Address Line 1", "type": "string", "span": 12 },
+    { "name": "defaultAddressLine2", "label": "Delivery Address Line 2", "type": "string", "span": 12 },
     { "name": "defaultCity", "label": "Delivery City", "type": "string" },
     { "name": "defaultPostalCode", "label": "Delivery Postal Code", "type": "string" },
+    { "name": "billingCountryCode", "label": "Billing Country", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "billingStateOrProvince", "label": "Billing State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{billingCountryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "billingCountryCode", "responseMode": "array" } },
+    { "name": "billingAddressLine1", "label": "Billing Address Line 1", "type": "string", "span": 12 },
+    { "name": "billingAddressLine2", "label": "Billing Address Line 2", "type": "string", "span": 12 },
+    { "name": "billingCity", "label": "Billing City", "type": "string" },
+    { "name": "billingPostalCode", "label": "Billing Postal Code", "type": "string" },
     {
       "name": "addresses",
       "label": "Initial Delivery/Billing Addresses",
@@ -92,7 +99,8 @@
     "form": {
       "sections": [
         { "id": "core", "title": "Customer Identity & Contact", "icon": "Users", "columns": 2, "fields": ["clientId", "customerCode", "customerName", "customerType", "taxRegistrationNumber", "contactName", "email", "phone"] },
-        { "id": "address", "title": "Default Delivery Jurisdiction", "icon": "MapPin", "columns": 2, "fields": ["defaultCountryCode", "defaultStateOrProvince", "defaultAddressLine1", "defaultCity", "defaultPostalCode", "addresses"] },
+        { "id": "address", "title": "Default Delivery Jurisdiction", "icon": "MapPin", "columns": 2, "fields": ["defaultCountryCode", "defaultStateOrProvince", "defaultAddressLine1", "defaultAddressLine2", "defaultCity", "defaultPostalCode", "addresses"] },
+        { "id": "billingAddress", "title": "Billing Jurisdiction", "icon": "MapPin", "columns": 2, "fields": ["billingCountryCode", "billingStateOrProvince", "billingAddressLine1", "billingAddressLine2", "billingCity", "billingPostalCode"] },
         { "id": "addressBook", "title": "Managed Multi-Site Address Book", "icon": "MapPin", "columns": 1, "fields": [], "editOnlyCustomWidget": "CustomerAddressesEditor" }
       ]
     }

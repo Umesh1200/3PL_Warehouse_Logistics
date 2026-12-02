@@ -523,12 +523,15 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
               if (sf.hidden) continue;
               if (sf.visibleWhen && !evaluateSchemaCondition(sf.visibleWhen, rowCtx)) continue;
 
+              const subWriteUnauthorized =
+                (sf.superAdminOnlyWrite && !auth?.isSuperAdmin) ||
+                (sf.staffOnlyWrite && !auth?.isStaff) ||
+                (sf.writePermission ? !checkPermission(sf.writePermission) : false);
+
               const subReadOnly =
                 sf.readOnly ||
                 (mode === 'edit' && sf.immutableOnEdit && rawRow?.id != null) ||
-                (sf.superAdminOnlyWrite && !auth?.isSuperAdmin) ||
-                (sf.staffOnlyWrite && !auth?.isStaff) ||
-                (sf.writePermission ? !checkPermission(sf.writePermission) : false) ||
+                subWriteUnauthorized ||
                 (sf.readOnlyWhen ? evaluateSchemaCondition(sf.readOnlyWhen, rowCtx) : false);
 
               const rawSubVal = rawRow?.[sf.name];
@@ -539,7 +542,8 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
                 }
               }
 
-              if (subReadOnly && !sf.required) {
+              // Include read-only repeater properties only when explicitly required by an authorized request contract
+              if (subReadOnly && (!sf.required || subWriteUnauthorized)) {
                 continue;
               }
 
@@ -549,7 +553,15 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
               } else if (sf.type === 'integer' || sf.type === 'decimal') {
                 coerced = Number(coerced);
               } else if (sf.type === 'datetime' && typeof coerced === 'string') {
-                coerced = convertFacilityLocalInputToUtcIso(coerced, facilityTimeZone);
+                const initSubRaw = initialData?.[fName]?.[idx]?.[sf.name];
+                const initSubLocal =
+                  mode === 'edit' && initSubRaw != null && initSubRaw !== ''
+                    ? formatUtcInstantToFacilityLocalInput(initSubRaw, facilityTimeZone)
+                    : '';
+                coerced =
+                  initSubLocal && coerced === initSubLocal && typeof initSubRaw === 'string'
+                    ? initSubRaw
+                    : convertFacilityLocalInputToUtcIso(coerced, facilityTimeZone);
               } else if (sf.type === 'time' && typeof coerced === 'string' && coerced.length === 5) {
                 coerced = `${coerced}:00`;
               }
@@ -573,7 +585,15 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
         } else if (field.type === 'integer' || field.type === 'decimal') {
           val = Number(val);
         } else if (field.type === 'datetime' && typeof val === 'string') {
-          val = convertFacilityLocalInputToUtcIso(val, facilityTimeZone);
+          const initialRaw = initialData?.[fName];
+          const initialLocal =
+            mode === 'edit' && initialRaw != null && initialRaw !== ''
+              ? formatUtcInstantToFacilityLocalInput(initialRaw, facilityTimeZone)
+              : '';
+          val =
+            initialLocal && val === initialLocal && typeof initialRaw === 'string'
+              ? initialRaw
+              : convertFacilityLocalInputToUtcIso(val, facilityTimeZone);
         } else if (field.type === 'time' && typeof val === 'string' && val.length === 5) {
           val = `${val}:00`;
         }

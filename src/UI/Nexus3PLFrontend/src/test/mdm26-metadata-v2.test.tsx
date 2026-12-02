@@ -5,6 +5,7 @@ import { EntitySchema } from '../types/schema';
 import { schemaService } from '../services/schemaService';
 import { tokenManager } from '../services/apiClient';
 import { AuthContext, AuthProvider } from '../context/AuthContext';
+import { FacilityContext } from '../context/FacilityContext';
 import { RouterProvider } from '../context/RouterContext';
 import { DynamicForm } from '../components/dynamic/DynamicForm';
 import { DynamicList } from '../components/dynamic/DynamicList';
@@ -12,6 +13,7 @@ import { DynamicEntityPage } from '../components/dynamic/DynamicEntityPage';
 import {
   convertFacilityLocalInputToUtcIso,
   formatUtcInstantToFacilityLocalInput,
+  isAmbiguousFacilityLocalInput,
 } from '../utils/formatters';
 import { convertInstantToBsInTimeZone } from '../utils/bikramSambat';
 
@@ -475,5 +477,232 @@ describe('MDM-2.6 ADR-007 v2 Metadata Administration Engine', () => {
     expect(screen.queryByTestId('repeater-add-contacts')).toBeNull();
     expect((screen.getByText('Remove') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByDisplayValue('Locked') as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('F01: discards delayed child-resource onRefreshParent response after facility scope switch', async () => {
+    const customerWidgetSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      name: 'Customer',
+      title: 'Customer',
+      pluralTitle: 'Customers',
+      scopeRequirement: { allowedUserTypes: ['Staff'], requiresFacility: true },
+      endpoints: {
+        list: '/api/v1/customers',
+        get: '/api/v1/customers/{id}',
+        create: '/api/v1/customers',
+        update: '/api/v1/customers/{id}',
+      },
+      fields: [
+        { name: 'id', label: 'ID', type: 'string', readOnly: true, hidden: true },
+        { name: 'customerCode', label: 'Code', type: 'code', required: true },
+        { name: 'customerName', label: 'Name', type: 'string', required: true },
+      ],
+      views: {
+        list: {
+          columns: [
+            { field: 'customerCode', label: 'Code', format: 'code' },
+            { field: 'customerName', label: 'Name', format: 'text' },
+          ],
+          emptyState: { icon: 'Users', title: 'Empty', description: 'None' },
+        },
+        form: {
+          sections: [
+            { id: 'core', title: 'Core', columns: 2, fields: ['customerCode', 'customerName'] },
+            { id: 'addr', title: 'Addresses', columns: 1, fields: [], editOnlyCustomWidget: 'CustomerAddressesEditor' },
+          ],
+        },
+      },
+      actions: [
+        { id: 'edit', label: 'Edit', target: 'row', variant: 'secondary', permission: 'customers:edit' },
+      ],
+    };
+
+    let resolveDelayedDetail!: (val: any) => void;
+    let detailCallCount = 0;
+    let activeFacId = 'fac-1';
+
+    vi.spyOn(schemaService, 'getSchema').mockResolvedValue(customerWidgetSchema);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/v1/customers/cust-1/addresses') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'addr-1', addressLine1: '100 Main St', city: 'Chicago', countryCode: 'US', addressType: 'Delivery' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/customers/cust-1') && method === 'GET') {
+        detailCallCount += 1;
+        if (detailCallCount === 1) {
+          return new Response(JSON.stringify({ id: 'cust-1', customerCode: 'C1', customerName: 'Facility 1 Cust', addresses: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        // Delayed detail refresh triggered by onRefreshParent after child mutation
+        const delayedPayload = await new Promise((resolve) => {
+          resolveDelayedDetail = resolve;
+        });
+        return new Response(JSON.stringify(delayedPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/customers')) {
+        const rows = activeFacId === 'fac-2'
+          ? [{ id: 'cust-2', customerCode: 'C2', customerName: 'Facility 2 Cust' }]
+          : [{ id: 'cust-1', customerCode: 'C1', customerName: 'Facility 1 Cust' }];
+        return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const fac1 = { id: 'fac-1', code: 'FAC-1', name: 'Facility 1', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const fac2 = { id: 'fac-2', code: 'FAC-2', name: 'Facility 2', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const authCtx: any = {
+      user: { userId: 'u-1', userType: 'Staff', roles: ['SuperAdmin'], permissions: ['customers:view', 'customers:edit'], isSuperAdmin: true, isStaff: true },
+      isAuthenticated: true,
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    };
+
+    const { rerender } = render(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac1, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Customer" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Facility 1 Cust')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('row-action-edit-cust-1'));
+    await waitFor(() => expect(screen.getByTestId('widget-customer-addresses')).toBeTruthy());
+
+    // Trigger child-resource mutation -> fires delayed onRefreshParent detail fetch
+    fireEvent.change(screen.getByPlaceholderText('Address Line 1 *'), { target: { value: '100 Main St' } });
+    fireEvent.change(screen.getByPlaceholderText('City *'), { target: { value: 'Chicago' } });
+    fireEvent.click(screen.getByText('+ Add Customer Address'));
+
+    await waitFor(() => expect(detailCallCount).toBe(2));
+
+    // Switch facility BEFORE delayed onRefreshParent completes
+    activeFacId = 'fac-2';
+    rerender(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac2, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Customer" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Facility 2 Cust')).toBeTruthy());
+    expect(screen.queryByTestId('widget-customer-addresses')).toBeNull();
+
+    // Resolve obsolete Facility 1 detail response -> must NOT reopen modal or overwrite Facility 2 data
+    resolveDelayedDetail({ id: 'cust-1', customerCode: 'C1', customerName: 'Stale Fac1 Mutated', addresses: [] });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.queryByTestId('widget-customer-addresses')).toBeNull();
+    expect(screen.queryByText('Stale Fac1 Mutated')).toBeNull();
+    expect(screen.getByText('Facility 2 Cust')).toBeTruthy();
+  });
+
+  it('F02: preserves unchanged stored datetime instant/precision and handles Chicago DST fall-back ambiguity deterministically', async () => {
+    // 1. Explicit Chicago DST fall-back ambiguity (2026-11-01T01:30 occurs twice: CDT -05:00 & CST -06:00)
+    expect(isAmbiguousFacilityLocalInput('2026-11-01T01:30', 'America/Chicago')).toBe(true);
+    expect(convertFacilityLocalInputToUtcIso('2026-11-01T01:30', 'America/Chicago')).toBe('2026-11-01T06:30:00.000Z');
+    expect(convertFacilityLocalInputToUtcIso('2026-11-01T01:30', 'America/Chicago', 'earlier')).toBe('2026-11-01T06:30:00.000Z');
+    expect(convertFacilityLocalInputToUtcIso('2026-11-01T01:30', 'America/Chicago', 'later')).toBe('2026-11-01T07:30:00.000Z');
+    expect(convertFacilityLocalInputToUtcIso('2026-11-01T01:30', 'America/Chicago', 'reject')).toBeNull();
+    expect(isAmbiguousFacilityLocalInput('2026-12-01T09:00', 'Asia/Kathmandu')).toBe(false);
+    expect(convertFacilityLocalInputToUtcIso('2026-03-08T02:30', 'America/Chicago')).toBeNull();
+
+    // 2. Unchanged stored datetime instant with seconds/subseconds preserved verbatim on edit
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const dtSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      fields: [
+        { name: 'zoneCode', label: 'Zone Code', type: 'code', required: true },
+        { name: 'effectiveFromUtc', label: 'Effective From', type: 'datetime', required: true },
+      ],
+      views: {
+        ...warehouseZoneSchema.views,
+        form: { sections: [{ id: 'main', title: 'Main', columns: 2, fields: ['zoneCode', 'effectiveFromUtc'] }] },
+      },
+    };
+
+    const originalUtc = '2026-12-01T09:00:15.123456Z';
+    render(
+      <FacilityContext.Provider value={{ activeFacility: { id: 'f-ord', code: 'FAC-ORD1', name: 'Chicago', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any, facilities: [], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+        <DynamicForm
+          schema={dtSchema}
+          initialData={{ zoneCode: 'Z1', effectiveFromUtc: originalUtc }}
+          onSubmit={onSubmit}
+          mode="edit"
+        />
+      </FacilityContext.Provider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Zone Code/i), { target: { value: 'Z1-UPD' } });
+    fireEvent.click(screen.getByTestId('submit-form-btn'));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].effectiveFromUtc).toBe(originalUtc);
+  });
+
+  it('F02: includes required read-only repeater properties only when authorized by the request contract', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const contractRepeaterSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      fields: [
+        { name: 'zoneCode', label: 'Zone Code', type: 'code', required: true },
+        {
+          name: 'lines',
+          label: 'Lines',
+          type: 'repeater',
+          repeater: {
+            addLabel: '+ Add Line',
+            itemTitle: 'Line',
+            fields: [
+              { name: 'lineCode', label: 'Line Code', type: 'string', required: true, readOnly: true },
+              { name: 'internalCost', label: 'Internal Cost', type: 'decimal', required: true, staffOnlyWrite: true },
+              { name: 'note', label: 'Note', type: 'string' },
+            ],
+          },
+        },
+      ],
+      views: {
+        ...warehouseZoneSchema.views,
+        form: { sections: [{ id: 'main', title: 'Main', columns: 1, fields: ['zoneCode', 'lines'] }] },
+      },
+    };
+
+    const nonStaffAuth: any = {
+      user: { userId: 'c-1', userType: 'Client', roles: ['ClientAdmin'], permissions: [], isSuperAdmin: false, isStaff: false },
+      isAuthenticated: true,
+      hasPermission: () => false,
+      hasAnyPermission: () => false,
+    };
+
+    render(
+      <AuthContext.Provider value={nonStaffAuth}>
+        <DynamicForm
+          schema={contractRepeaterSchema}
+          initialData={{ zoneCode: 'Z1', lines: [{ lineCode: 'LN-01', internalCost: 99.5, note: 'ok' }] }}
+          onSubmit={onSubmit}
+          mode="edit"
+        />
+      </AuthContext.Provider>
+    );
+
+    fireEvent.click(screen.getByTestId('submit-form-btn'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const submittedLine = onSubmit.mock.calls[0][0].lines[0];
+    expect(submittedLine.lineCode).toBe('LN-01');
+    expect('internalCost' in submittedLine).toBe(false);
   });
 });

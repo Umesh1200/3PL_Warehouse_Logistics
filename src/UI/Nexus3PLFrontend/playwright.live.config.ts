@@ -8,7 +8,7 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e-live',
-  timeout: 60000,
+  timeout: 120000,
   fullyParallel: false,
   retries: 0,
   workers: 1,
