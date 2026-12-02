@@ -1287,8 +1287,19 @@ internal static class Mdm27PostgresCheck
         using (var huScope = sp.CreateScope())
         {
             var db = huScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var crtId = await db.Locations.IgnoreQueryFilters().Where(l => l.FacilityId == facilityId && l.LocationCode.StartsWith("CRT-")).Select(l => l.Id).FirstAsync();
-            db.HandlingUnits.Add(new HandlingUnit { ClientId = clientId, FacilityId = facilityId, LpnCode = concTote, UnitType = HandlingUnitType.Tote, Status = HandlingUnitStatus.Available, CurrentLocationId = crtId });
+            var existingCrt = await db.Locations.IgnoreQueryFilters().AsNoTracking().FirstAsync(l => l.FacilityId == facilityId && l.LocationCode.StartsWith("CRT-"));
+            var concCrt = new Location
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = facilityId,
+                ZoneId = existingCrt.ZoneId,
+                LocationCode = $"CRT-CONC-{Guid.NewGuid():N}"[..16],
+                Barcode = $"CRT-CONC-{Guid.NewGuid():N}"[..16],
+                LocationType = existingCrt.LocationType,
+                IsActive = true,
+            };
+            db.Locations.Add(concCrt);
+            db.HandlingUnits.Add(new HandlingUnit { ClientId = clientId, FacilityId = facilityId, LpnCode = concTote, UnitType = HandlingUnitType.Tote, Status = HandlingUnitStatus.Available, CurrentLocationId = concCrt.Id });
             await db.SaveChangesAsync();
         }
 

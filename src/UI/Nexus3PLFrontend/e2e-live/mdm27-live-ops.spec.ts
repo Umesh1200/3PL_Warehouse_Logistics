@@ -300,6 +300,10 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await page.getByTestId('btn-allocate-order').click();
     await expect(page.getByTestId('btn-deallocate-order')).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(MDM27_SCREENSHOT_DIR, 'mdm27-desktop-outbound-orders.png') });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.drawer-overlay')).toBeHidden({ timeout: 5000 }).catch(async () => {
+      await page.locator('.drawer-overlay').click({ position: { x: 10, y: 10 }, force: true });
+    });
 
     // Verify persisted Allocated order via live API
     const ordListResp = await request.get(`/api/v1/outbound/orders?facilityId=${facOrdId}&search=${ordNum}`, { headers: authHeaders });
