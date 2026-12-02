@@ -649,17 +649,22 @@ internal static class Mdm27PostgresCheck
         // 10. Inventory & Ledger Conservation Reconciliation (MDM27-A07)
         using var verifyScope = sp.CreateScope();
         var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var totalPhysical = await db.StockOnHand
+        var totalAvailable = await db.StockOnHand
             .IgnoreQueryFilters()
             .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
-            .SumAsync(s => s.QtyAvailable + s.QtyAllocated + s.QtyReserved);
+            .SumAsync(s => s.QtyAvailable);
+        var totalAllocated = await db.StockOnHand
+            .IgnoreQueryFilters()
+            .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
+            .SumAsync(s => s.QtyAllocated);
         var totalReserved = await db.StockOnHand
             .IgnoreQueryFilters()
             .Where(s => s.FacilityId == facilityId && s.ClientId == clientId && s.ItemId == itemId)
-            .SumAsync(s => s.QtyAllocated + s.QtyReserved);
-        if (totalPhysical != 20m || totalReserved != 0m)
+            .SumAsync(s => s.QtyReserved);
+        var totalPhysical = totalAvailable + totalAllocated + totalReserved;
+        if (totalPhysical != 30m || totalAvailable != 20m || totalAllocated != 10m || totalReserved != 0m)
         {
-            throw new InvalidOperationException($"[{facilityCode}] Inventory conservation failed: expected Physical=20, Reserved=0; actual Physical={totalPhysical}, Reserved={totalReserved}");
+            throw new InvalidOperationException($"[{facilityCode}] Inventory conservation failed: expected Physical=30, Available=20, Allocated=10, Reserved=0; actual Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved}");
         }
 
         // Hot-path latency summary (MDM27-A09)
@@ -667,7 +672,7 @@ internal static class Mdm27PostgresCheck
         await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/schemas?facilityId={facilityId}", superJwt, null, facilityId);
         schemaSw.Stop();
         sw.Stop();
-        Console.WriteLine($"    [{facilityCode}] Lifecycle=OK | Physical={totalPhysical}, Reserved={totalReserved} | SchemaMs={schemaSw.ElapsedMilliseconds}, AllocMs={allocSw.ElapsedMilliseconds}, WaveMs={waveSw.ElapsedMilliseconds}, TotalMs={sw.ElapsedMilliseconds}");
+        Console.WriteLine($"    [{facilityCode}] Lifecycle=OK | Physical={totalPhysical}, Available={totalAvailable}, Allocated={totalAllocated}, Reserved={totalReserved} | SchemaMs={schemaSw.ElapsedMilliseconds}, AllocMs={allocSw.ElapsedMilliseconds}, WaveMs={waveSw.ElapsedMilliseconds}, TotalMs={sw.ElapsedMilliseconds}");
     }
 
     private static async Task VerifyMultiNodeConsistencyAsync(WebApplication nodeA, WebApplication nodeB, string superJwt, Guid facilityId, Guid clientId)
