@@ -178,7 +178,8 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.locator('#field-clientId').selectOption(createdClient.id);
     await page.locator('#field-customerCode').fill(custCode);
     await page.locator('#field-customerName').fill(`Live Customer ${runSuffix}`);
-    await page.locator('#field-email').fill('not-a-valid-email');
+    await page.locator('#field-email').fill(`cust.${runSuffix}@live.local`);
+    await page.locator('#field-taxRegistrationNumber').fill('T'.repeat(65));
     await page.locator('#field-defaultCountryCode option[value="US"]').waitFor({ state: 'attached', timeout: 10000 });
     await page.locator('#field-defaultCountryCode').selectOption('US');
     await page.locator('#field-defaultAddressLine1').fill('100 Logistics Way');
@@ -191,11 +192,15 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.locator('#field-billingAddressLine2').fill('Floor 9');
     await page.locator('#field-billingCity').fill('Chicago');
     await page.locator('#field-billingPostalCode').fill('60602');
-    // Trigger real backend 422 validation feedback on invalid email
-    await page.getByTestId('submit-form-btn').click();
-    await expect(page.locator('#field-email-error, .field-error-text').first()).toBeVisible({ timeout: 10000 });
-    // Fix email and submit
-    await page.locator('#field-email').fill(`cust.${runSuffix}@live.local`);
+    // Trigger real backend 422 validation feedback on TaxRegistrationNumber (> 64 chars)
+    const [val422Resp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/customers') && r.request().method() === 'POST'),
+      page.getByTestId('submit-form-btn').click(),
+    ]);
+    expect([400, 422]).toContain(val422Resp.status());
+    await expect(page.locator('#error-taxRegistrationNumber')).toBeVisible({ timeout: 10000 });
+    // Fix taxRegistrationNumber and submit
+    await page.locator('#field-taxRegistrationNumber').fill(`TAX-${runSuffix}`);
     await page.getByTestId('submit-form-btn').click();
     await expect(page.getByText(custCode)).toBeVisible({ timeout: 10000 });
 
