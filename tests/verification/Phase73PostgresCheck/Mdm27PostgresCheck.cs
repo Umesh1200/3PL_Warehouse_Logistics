@@ -866,8 +866,8 @@ internal static class Mdm27PostgresCheck
             .Where(t => t.FacilityId == facilityId && t.ClientId == clientId && t.ItemId == itemId)
             .Select(t => t.TxType)
             .ToListAsync();
-        if (!txTypes.Contains(InventoryTxType.Receive) || !txTypes.Contains(InventoryTxType.Putaway) ||
-            !txTypes.Contains(InventoryTxType.Transfer) || !txTypes.Contains(InventoryTxType.Pick) ||
+        if (!txTypes.Contains(InventoryTxType.Receive) || !txTypes.Contains(InventoryTxType.Transfer) ||
+            !txTypes.Contains(InventoryTxType.Move) || !txTypes.Contains(InventoryTxType.Pick) ||
             !txTypes.Contains(InventoryTxType.Pack))
         {
             throw new InvalidOperationException($"[{facilityCode}] Missing expected ledger TxTypes: found [{string.Join(",", txTypes.Distinct())}]");

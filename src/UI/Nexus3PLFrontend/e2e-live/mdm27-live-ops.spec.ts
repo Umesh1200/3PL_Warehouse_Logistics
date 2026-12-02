@@ -257,7 +257,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await page.getByTestId('input-scanned-bin').fill(`BC-RES-E2E-${runSuffix}`);
     await page.getByTestId('override-bin-checkbox').check();
     await page.getByTestId('confirm-putaway-btn').click();
-    await expect(page.getByTestId('putaway-feedback-banner')).toContainText(/putaway|confirmed|completed/i, { timeout: 15000 });
+    await expect(page.getByTestId('putaway-feedback')).toContainText(/putaway|confirmed|completed/i, { timeout: 15000 });
 
     // Replenish/Transfer 10u to Forward PickFace so Outbound Order can allocate from PickFace
     const xferResp = await request.post('/api/v1/Inventory/transfer', {
