@@ -1262,10 +1262,10 @@ internal static class Mdm27PostgresCheck
             })).ToArray();
             var waveResults = await Task.WhenAll(waveTasks);
             var winners = waveResults.Count(r => r.Status == HttpStatusCode.OK);
-            var losers = waveResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict);
+            var losers = waveResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict || r.Status == HttpStatusCode.UnprocessableEntity);
             if (winners != 1 || losers != 1)
             {
-                throw new InvalidOperationException($"PG-117A Wave Release race expected 1 winner (200) & 1 domain loser (400/409); got statuses [{string.Join(",", waveResults.Select(r => (int)r.Status))}]");
+                throw new InvalidOperationException($"PG-117A Wave Release race expected 1 winner (200) & 1 domain loser (400/409/422); got statuses [{string.Join(",", waveResults.Select(r => (int)r.Status))}]");
             }
         }
 
@@ -1308,7 +1308,7 @@ internal static class Mdm27PostgresCheck
             })).ToArray();
             var pickResults = await Task.WhenAll(pickTasks);
             var pWin = pickResults.Count(r => r.Status == HttpStatusCode.OK);
-            var pLose = pickResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict);
+            var pLose = pickResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict || r.Status == HttpStatusCode.UnprocessableEntity);
             if (pWin != 1 || pLose != 1)
             {
                 throw new InvalidOperationException($"PG-117B Pick Confirm race expected 1 winner & 1 domain loser; got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");

@@ -298,7 +298,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
 
     await expect(page.getByTestId('btn-allocate-order')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('btn-allocate-order').click();
-    await expect(page.getByText(/Allocated/i).first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('btn-deallocate-order')).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(MDM27_SCREENSHOT_DIR, 'mdm27-desktop-outbound-orders.png') });
 
     // Verify persisted Allocated order via live API
@@ -316,7 +316,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await expect(page.getByTestId('detail-release-wave-btn')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('detail-release-wave-btn').click();
     await page.getByTestId('confirm-release-wave-btn').click();
-    await expect(page.getByText(/Released/i).first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(/released to floor/i)).toBeVisible({ timeout: 15000 });
 
     // 7. LIVE UI: Directed Picking (Claim Task on RF tab -> Verify Persisted)
     await navigateSpa(page, '/app/outbound/picking');
