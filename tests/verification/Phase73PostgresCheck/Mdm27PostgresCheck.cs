@@ -584,6 +584,7 @@ internal static class Mdm27PostgresCheck
                 LpnCode = toteLpn,
                 UnitType = HandlingUnitType.Tote,
                 Status = HandlingUnitStatus.Available,
+                CurrentLocationId = packStationId,
             });
             await huDb.SaveChangesAsync();
         }
