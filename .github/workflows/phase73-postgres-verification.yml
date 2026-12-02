@@ -116,8 +116,9 @@ jobs:
           API_PID=$!
           READY=0
           for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:5000/swagger/v1/swagger.json >/dev/null 2>&1; then
-              echo "WebApi is ready"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5000/api/v1/schemas/CountryProfile || echo "000")
+            if [ "$STATUS" = "401" ] || [ "$STATUS" = "200" ]; then
+              echo "WebApi is ready (HTTP $STATUS)"
               READY=1
               break
             fi
