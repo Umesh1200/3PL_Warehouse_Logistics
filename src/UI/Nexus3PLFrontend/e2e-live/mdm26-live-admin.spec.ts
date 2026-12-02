@@ -20,9 +20,9 @@ async function assertNoHorizontalOverflow(page: Page, label: string) {
 
 async function loginLiveUser(page: Page, email: string, password: string) {
   await page.goto('/login');
-  await page.getByLabel(/Email/i).fill(email);
-  await page.getByLabel(/Password/i).fill(password);
-  await page.getByRole('button', { name: /Sign In/i }).click();
+  await page.locator('#login-email').fill(email);
+  await page.locator('#login-password').fill(password);
+  await page.locator('button[type="submit"]').click();
   await page.waitForURL('**/app/**', { timeout: 15000 });
 }
 
@@ -50,7 +50,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
 
     // 2. Global & Platform: CountryProfile read-only catalog verification
     await page.goto('/app/admin/countries');
-    await expect(page.getByRole('heading', { name: /Country Profiles/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Countries & Jurisdictions/i })).toBeVisible();
     await expect(page.getByTestId('action-create')).toHaveCount(0);
     await assertNoHorizontalOverflow(page, 'live-countries-1440');
 
@@ -97,7 +97,8 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.getByTestId('action-create').click();
     await page.locator('#field-accountCode').fill(clientCode);
     await page.locator('#field-companyName').fill(`Live Client ${runSuffix}`);
-    await page.locator('#field-currency').fill('USD');
+    await page.locator('#field-currency option[value="USD"]').waitFor({ state: 'attached', timeout: 10000 });
+    await page.locator('#field-currency').selectOption('USD');
     await page.getByTestId('submit-form-btn').click();
     await expect(page.getByText(clientCode)).toBeVisible({ timeout: 10000 });
 

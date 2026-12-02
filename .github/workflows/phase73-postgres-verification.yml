@@ -112,17 +112,29 @@ jobs:
       - name: Start WebApi and run live-backend Playwright E2E
         working-directory: src/UI/Nexus3PLFrontend
         run: |
-          dotnet run --project ../../src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --configuration Release --no-build &
+          dotnet run --project ../../Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --configuration Release --no-build > /tmp/webapi.log 2>&1 &
           API_PID=$!
+          READY=0
           for i in $(seq 1 60); do
             if curl -sf http://127.0.0.1:5000/swagger/index.html >/dev/null 2>&1; then
               echo "WebApi is ready"
+              READY=1
               break
             fi
             sleep 2
           done
+          if [ $READY -ne 1 ]; then
+            echo "=== WebApi failed to become ready ==="
+            tail -n 100 /tmp/webapi.log || true
+            kill $API_PID || true
+            exit 1
+          fi
           npx playwright test --config=playwright.live.config.ts --project=chromium
           TEST_EXIT=$?
+          if [ $TEST_EXIT -ne 0 ]; then
+            echo "=== WebApi Log Tail ==="
+            tail -n 100 /tmp/webapi.log || true
+          fi
           kill $API_PID || true
           exit $TEST_EXIT
       - name: Upload live E2E screenshots and Playwright report
