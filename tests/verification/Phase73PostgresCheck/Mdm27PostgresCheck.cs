@@ -137,11 +137,12 @@ internal static class Mdm27PostgresCheck
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
-    private static async Task<JsonElement> SendJsonAsync(HttpClient http, HttpMethod method, string url, string jwt, object? body = null, Guid? facilityId = null)
+    private static async Task<JsonElement> SendJsonAsync(HttpClient http, HttpMethod method, string url, string jwt, object? body = null, Guid? facilityId = null, Guid? tenantId = null)
     {
         using var req = new HttpRequestMessage(method, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
         if (facilityId.HasValue) req.Headers.Add("X-Facility-Id", facilityId.Value.ToString());
+        if (tenantId.HasValue) req.Headers.Add("X-Tenant-Id", tenantId.Value.ToString());
         if (body is not null)
         {
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
@@ -390,17 +391,18 @@ internal static class Mdm27PostgresCheck
             effectiveFromUtc = effFrom,
         }, facilityId);
 
-        // 2. Step 1: Inbound PO -> ASN -> Receiving Session -> Scan 30 units -> Complete & Approve
+        // 2. Step 1: Inbound PO -> ASN -> Dock/Yard -> Receiving Session -> Scan 30 units -> Complete
         var poRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/PurchaseOrders", superJwt, new
         {
             clientId,
             facilityId,
             supplierId,
             poNumber = $"PO-{tag}-01",
-            expectedArrivalDate = DateTime.UtcNow.AddDays(1),
-            lines = new[] { new { itemId, orderedQty = 30m, uomCode = "EA" } },
+            expectedDeliveryDate = DateTime.UtcNow.AddDays(1),
+            lines = new[] { new { lineNumber = 1, itemId, expectedQty = 30m } },
         }, facilityId);
         var poId = poRes.GetProperty("id").GetGuid();
+        var poLineId = poRes.GetProperty("lines")[0].GetProperty("id").GetGuid();
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/PurchaseOrders/{poId}/submit", superJwt, null, facilityId);
 
         var asnRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Asns", superJwt, new
@@ -409,19 +411,51 @@ internal static class Mdm27PostgresCheck
             facilityId,
             purchaseOrderId = poId,
             asnNumber = $"ASN-{tag}-01",
-            expectedArrivalDate = DateTime.UtcNow.AddDays(1),
-            lines = new[] { new { itemId, expectedQty = 30m, uomCode = "EA" } },
+            estimatedArrival = DateTime.UtcNow.AddDays(1),
+            lines = new[] { new { purchaseOrderLineId = poLineId, itemId, expectedQty = 30m } },
         }, facilityId);
         var asnId = asnRes.GetProperty("id").GetGuid();
+        var asnLineId = asnRes.GetProperty("lines")[0].GetProperty("id").GetGuid();
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/Asns/{asnId}/in-transit", superJwt, null, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/Asns/{asnId}/arrived", superJwt, new { arrivedAtUtc = DateTime.UtcNow }, facilityId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/Asns/{asnId}/arrived", superJwt, new { arrivedAt = DateTime.UtcNow }, facilityId);
+
+        Guid dockDoorId;
+        Guid yardVisitId;
+        using (var dockScope = sp.CreateScope())
+        {
+            var dockDb = dockScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var door = new Warehouse3PL.Domain.Entities.Dock.DockDoor
+            {
+                FacilityId = facilityId,
+                DoorNumber = $"DD-{tag}-01",
+                NormalizedDoorNumber = $"DD-{tag}-01",
+                DoorType = DockDoorType.Combination,
+                Status = DockDoorStatus.Active,
+            };
+            var visit = new Warehouse3PL.Domain.Entities.Dock.YardVisit
+            {
+                FacilityId = facilityId,
+                ClientId = clientId,
+                AsnId = asnId,
+                VisitNumber = $"YV-{tag}-01",
+                CarrierName = "NexusExpress",
+                TrailerNumber = $"TRL-{tag}-IN",
+                Status = YardVisitStatus.AtDock,
+            };
+            dockDb.DockDoors.Add(door);
+            dockDb.YardVisits.Add(visit);
+            await dockDb.SaveChangesAsync();
+            dockDoorId = door.Id;
+            yardVisitId = visit.Id;
+        }
 
         var rcvSessRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/receiving/sessions/start", superJwt, new
         {
             facilityId,
-            clientId,
+            dockDoorId,
+            yardVisitId,
             asnId,
-            stagingLocationId = rcvLocId,
+            purchaseOrderId = poId,
         }, facilityId);
         var rcvSessionId = rcvSessRes.GetProperty("id").GetGuid();
         var lpnCode = $"LPN-{tag}-001";
@@ -429,35 +463,39 @@ internal static class Mdm27PostgresCheck
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/receiving/sessions/{rcvSessionId}/lines", superJwt, new
         {
             itemId,
-            receivedQty = 30m,
-            lpnCode,
+            quantityReceived = 30m,
+            lpn = lpnCode,
+            purchaseOrderLineId = poLineId,
+            asnLineItemId = asnLineId,
             lotNumber = lotCode,
-            expiryDate = DateTime.UtcNow.AddDays(180),
-            condition = "Good",
+            expirationDate = DateTime.UtcNow.AddDays(180),
+            condition = "Sound",
+            stagingLocationId = rcvLocId,
         }, facilityId);
         await SendJsonAsync(http, HttpMethod.Patch, $"/api/v1/receiving/sessions/{rcvSessionId}/complete", superJwt, null, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/receiving/sessions/{rcvSessionId}/approve", superJwt, null, facilityId);
 
-        // 3. Step 2: Directed Putaway -> Move 30 units from RCV to Reserve Bin
-        await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Putaway/confirm", superJwt, new
+        // 3. Step 2: Directed Putaway -> Generate task & confirm 30 units from RCV to Reserve Bin
+        var putawayTasksRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/putaway/tasks/generate", superJwt, new
         {
             facilityId,
             clientId,
-            itemId,
-            sourceLocationId = rcvLocId,
-            destinationLocationId = reserveLocId,
-            quantity = 30m,
-            lpnCode,
+        }, facilityId);
+        var putawayTaskId = putawayTasksRes[0].GetProperty("id").GetGuid();
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/putaway/tasks/{putawayTaskId}/confirm", superJwt, new
+        {
+            scannedLpn = lpnCode,
+            scannedLocationBarcode = $"BC-RES-{tag}",
+            allowOverride = true,
         }, facilityId);
 
         // 4. Step 3: Inventory Transfer / Replenishment -> Move 15 units from Reserve to Forward PickFace
         await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Inventory/transfer", superJwt, new
         {
-            facilityId,
             clientId,
+            facilityId,
             itemId,
-            sourceLocationId = reserveLocId,
-            destinationLocationId = pickLocId,
+            fromLocationId = reserveLocId,
+            toLocationId = pickLocId,
             quantity = 15m,
             reason = "Forward pick face replenishment",
         }, facilityId);
@@ -484,82 +522,95 @@ internal static class Mdm27PostgresCheck
         // 6. Step 5: Outbound Order & Allocation (10 units)
         var orderRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/orders", superJwt, new
         {
-            clientId,
             facilityId,
             customerId,
             orderNumber = $"ORD-{tag}-01",
-            requestedDeliveryDate = DateTime.UtcNow.AddDays(3),
-            lines = new[] { new { itemId, orderedQty = 10m } },
-        }, facilityId);
+            requiredShipDateUtc = DateTime.UtcNow.AddDays(3),
+            shippingAddress = new
+            {
+                recipientName = "MDM27 Recipient",
+                addressLine1 = "100 Main St",
+                city,
+                stateOrProvince = country == "NP" ? "Bagmati" : "IL",
+                postalCode,
+                countryCode = country,
+            },
+            lines = new[] { new { itemId, quantityOrdered = 10m } },
+        }, facilityId, clientId);
         var orderId = orderRes.GetProperty("id").GetGuid();
 
         var allocSw = Stopwatch.StartNew();
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/orders/{orderId}/allocate", superJwt, new { facilityId }, facilityId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/orders/{orderId}/allocate", superJwt, new { facilityId }, facilityId, clientId);
         allocSw.Stop();
 
         // 7. Step 6: Wave Planning & Release
         var waveSw = Stopwatch.StartNew();
         var waveRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/pick-waves", superJwt, new
         {
-            facilityId,
-            clientId,
-            outboundOrderIds = new[] { orderId },
-        }, facilityId);
+            request = new
+            {
+                clientId,
+                facilityId,
+                orderIds = new[] { orderId },
+            },
+        }, facilityId, clientId);
         waveSw.Stop();
         var waveId = waveRes.GetProperty("id").GetGuid();
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveId}/release", superJwt, null, facilityId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-waves/{waveId}/release", superJwt, null, facilityId, clientId);
 
         // 8. Step 7: Directed Picking -> Claim & Confirm 10 units
-        var pickTasksRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/outbound/pick-tasks?waveId={waveId}", superJwt, null, facilityId);
+        var pickTasksRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/outbound/pick-tasks?waveId={waveId}", superJwt, null, facilityId, clientId);
         var pickTaskId = pickTasksRes.GetProperty("items")[0].GetProperty("id").GetGuid();
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/claim", superJwt, null, facilityId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/claim", superJwt, null, facilityId, clientId);
         var toteLpn = $"TOTE-{tag}-01";
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/confirm", superJwt, new
         {
-            pickedQty = 10m,
             scannedLocationBarcode = $"BC-PCK-{tag}",
             scannedItemBarcode = $"SKU-{tag}-01",
-            toteLpnCode = toteLpn,
-        }, facilityId);
+            scannedLotNumber = lotCode,
+            scannedToteLpn = toteLpn,
+            quantity = 10m,
+        }, facilityId, clientId);
 
         // 9. Step 8 & 9: Packing -> Shipment Consolidation -> BOL -> Dispatch
         var packSessRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/packing/sessions/start", superJwt, new
         {
             facilityId,
-            outboundOrderId = orderId,
             packingStationLocationId = packStationId,
-        }, facilityId);
+            outboundOrderId = orderId,
+        }, facilityId, clientId);
         var packSessionId = packSessRes.GetProperty("sessionId").GetGuid();
         var pkgRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/packing/packages/create", superJwt, new
         {
             packingSessionId = packSessionId,
-            packageNumber = $"PKG-{tag}-01",
-        }, facilityId);
+        }, facilityId, clientId);
         var packageId = pkgRes.GetProperty("packageId").GetGuid();
         await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/packing/items/pack", superJwt, new
         {
             packingSessionId = packSessionId,
             packageId,
-            itemId,
+            scannedToteLpn = toteLpn,
+            scannedItemBarcode = $"SKU-{tag}-01",
+            scannedLotNumber = lotCode,
             quantity = 10m,
-            toteLpnCode = toteLpn,
-        }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/packages/{packageId}/close", superJwt, new { weightKg = 15m }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/sessions/{packSessionId}/complete", superJwt, new { }, facilityId);
+        }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/packages/{packageId}/close", superJwt, new { scaleGrossWeightKg = 15m }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/packing/sessions/{packSessionId}/complete", superJwt, new { }, facilityId, clientId);
 
         var shipRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/outbound/shipments", superJwt, new
         {
-            facilityId,
             clientId,
-            shipmentNumber = $"SHP-{tag}-01",
-            carrierName = "NexusExpress",
-        }, facilityId);
+            facilityId,
+            carrierCode = "UPS",
+            serviceLevel = "StandardGround",
+            stagingLocationId = stageLocId,
+        }, facilityId, clientId);
         var shipmentId = shipRes.GetProperty("shipmentId").GetGuid();
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/packages", superJwt, new { packageId }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/packages/{packageId}/stage", superJwt, new { stagingLocationId = stageLocId }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/packages/{packageId}/load", superJwt, new { }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/bol", superJwt, new { }, facilityId);
-        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/dispatch", superJwt, new { driverName = "MDM27 Driver", sealNumber = $"SEAL-{tag}" }, facilityId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/packages", superJwt, new { packageId }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/packages/{packageId}/stage", superJwt, new { stagingLocationId = stageLocId }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/packages/{packageId}/load", superJwt, new { shipmentId, trailerNumber = $"TRL-{tag}", dockLocationId = stageLocId }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/bol", superJwt, new { trailerNumber = $"TRL-{tag}", sealNumber = $"SEAL-{tag}" }, facilityId, clientId);
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipmentId}/dispatch", superJwt, new { driverName = "MDM27 Driver", driverSignature = "MDM27-SIG", trailerNumber = $"TRL-{tag}", sealNumber = $"SEAL-{tag}" }, facilityId, clientId);
 
         // 10. Inventory & Ledger Conservation Reconciliation (MDM27-A07)
         using var verifyScope = sp.CreateScope();
