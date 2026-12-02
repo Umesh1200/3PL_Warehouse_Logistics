@@ -574,6 +574,19 @@ internal static class Mdm27PostgresCheck
         var pickTaskId = pickTasksRes.GetProperty("items")[0].GetProperty("id").GetGuid();
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/claim", superJwt, null, facilityId, clientId);
         var toteLpn = $"TOTE-{tag}-01";
+        using (var huScope = sp.CreateScope())
+        {
+            var huDb = huScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            huDb.HandlingUnits.Add(new HandlingUnit
+            {
+                ClientId = clientId,
+                FacilityId = facilityId,
+                LpnCode = toteLpn,
+                UnitType = HandlingUnitType.Tote,
+                Status = HandlingUnitStatus.Available,
+            });
+            await huDb.SaveChangesAsync();
+        }
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/pick-tasks/{pickTaskId}/confirm", superJwt, new
         {
             scannedLocationBarcode = $"BC-PCK-{tag}",
