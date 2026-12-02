@@ -405,6 +405,10 @@ internal static class Mdm27PostgresCheck
         var poLineId = poRes.GetProperty("lines")[0].GetProperty("id").GetGuid();
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/PurchaseOrders/{poId}/submit", superJwt, null, facilityId);
 
+        var lpnCode = $"LPN-{tag}-001";
+        var lotCode = $"LOT-{tag}-001";
+        var expiryDate = DateTime.UtcNow.AddDays(180);
+
         var asnRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/Asns", superJwt, new
         {
             clientId,
@@ -412,7 +416,7 @@ internal static class Mdm27PostgresCheck
             purchaseOrderId = poId,
             asnNumber = $"ASN-{tag}-01",
             estimatedArrival = DateTime.UtcNow.AddDays(1),
-            lines = new[] { new { purchaseOrderLineId = poLineId, itemId, expectedQty = 30m } },
+            lines = new[] { new { purchaseOrderLineId = poLineId, itemId, expectedQty = 30m, expectedLotNumber = lotCode, expiryDate } },
         }, facilityId);
         var asnId = asnRes.GetProperty("id").GetGuid();
         var asnLineId = asnRes.GetProperty("lines")[0].GetProperty("id").GetGuid();
@@ -458,8 +462,6 @@ internal static class Mdm27PostgresCheck
             purchaseOrderId = poId,
         }, facilityId);
         var rcvSessionId = rcvSessRes.GetProperty("id").GetGuid();
-        var lpnCode = $"LPN-{tag}-001";
-        var lotCode = $"LOT-{tag}-001";
         await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/receiving/sessions/{rcvSessionId}/lines", superJwt, new
         {
             itemId,
@@ -468,7 +470,7 @@ internal static class Mdm27PostgresCheck
             purchaseOrderLineId = poLineId,
             asnLineItemId = asnLineId,
             lotNumber = lotCode,
-            expirationDate = DateTime.UtcNow.AddDays(180),
+            expirationDate = expiryDate,
             condition = "Sound",
             stagingLocationId = rcvLocId,
         }, facilityId);
