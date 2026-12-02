@@ -94,9 +94,10 @@ internal static class Mdm27PostgresCheck
             ["Redis:ConnectionString"] = redisConn ?? "127.0.0.1:6379,abortConnect=false",
             ["ObjectStorage:SigningSecretKey"] = "Nexus3PL-Mdm27-ObjectStorage-Signing-Key-2026-Strong-32!",
             ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm27-obj-storage"),
-            ["Jwt:Secret"] = JwtSecret,
+            ["Jwt:SecretKey"] = JwtSecret,
             ["Jwt:Issuer"] = JwtIssuer,
             ["Jwt:Audience"] = JwtAudience,
+            ["Jwt:UseKeycloak"] = "false",
         };
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -106,20 +107,6 @@ internal static class Mdm27PostgresCheck
 
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);
-        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-            .AddJwtBearer(o =>
-            {
-                o.TokenValidationParameters = new TokenValidationParameters
-                {
-                    ValidateIssuer = true,
-                    ValidateAudience = true,
-                    ValidateLifetime = true,
-                    ValidateIssuerSigningKey = true,
-                    ValidIssuer = JwtIssuer,
-                    ValidAudience = JwtAudience,
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSecret)),
-                };
-            });
         builder.Services.AddControllers().AddApplicationPart(typeof(SchemasController).Assembly);
 
         var app = builder.Build();
