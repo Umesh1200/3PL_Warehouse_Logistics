@@ -519,23 +519,18 @@ internal static class Mdm27PostgresCheck
         }
         await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/analytics/slotting/policies/{slotPolicyId}", superJwt, null, facilityId);
         await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/analytics/affinity-policies/{affPolicyId}", superJwt, null, facilityId);
-        using (var polScope = sp.CreateScope())
-        {
-            var polSvc = polScope.ServiceProvider.GetRequiredService<IPolicyMasterService>();
-            var mdm25Svc = polScope.ServiceProvider.GetRequiredService<IMdm25PolicyMasterService>();
-            var allocPol = await polSvc.ResolveEffectiveAllocationPolicyAsync(facilityId, clientId, null, CancellationToken.None);
-            if (allocPol == null || allocPol.DefaultStrategy != AllocationStrategyType.FEFO)
-                throw new InvalidOperationException($"[{facilityCode}] AllocationPolicy resolution mismatch.");
-            var wavePol = await mdm25Svc.ResolveEffectiveWavePolicyAsync(facilityId, clientId, CancellationToken.None);
-            if (wavePol == null || wavePol.DefaultWaveType != PickWaveType.BatchPick)
-                throw new InvalidOperationException($"[{facilityCode}] WavePolicy resolution mismatch.");
-            var repPol = await mdm25Svc.ResolveEffectiveReplenishmentPolicyAsync(facilityId, clientId, itemId, CancellationToken.None);
-            if (repPol == null || repPol.MaxForwardPickQty != 15m)
-                throw new InvalidOperationException($"[{facilityCode}] ReplenishmentPolicy resolution mismatch.");
-            var ccPol = await mdm25Svc.ResolveEffectiveCycleCountPolicyAsync(facilityId, clientId, null, itemId, CancellationToken.None, CycleCountType.Blind);
-            if (ccPol == null || !ccPol.RequireSupervisorApproval)
-                throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy resolution mismatch.");
-        }
+        var allocPolRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/outbound/allocation-policies/effective?facilityId={facilityId}&clientId={clientId}", superJwt, null, facilityId);
+        if (allocPolRes.GetProperty("defaultStrategy").GetString() != "FEFO")
+            throw new InvalidOperationException($"[{facilityCode}] AllocationPolicy resolution mismatch.");
+        var wavePolRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/outbound/wave-policies/effective?facilityId={facilityId}&clientId={clientId}", superJwt, null, facilityId);
+        if (wavePolRes.GetProperty("defaultWaveType").GetString() != "BatchPick")
+            throw new InvalidOperationException($"[{facilityCode}] WavePolicy resolution mismatch.");
+        var repPolRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/inventory/replenishment-policies/effective?facilityId={facilityId}&clientId={clientId}&itemId={itemId}", superJwt, null, facilityId);
+        if (repPolRes.GetProperty("maxForwardPickQty").GetDecimal() != 15m)
+            throw new InvalidOperationException($"[{facilityCode}] ReplenishmentPolicy resolution mismatch.");
+        var ccPolRes = await SendJsonAsync(http, HttpMethod.Get, $"/api/v1/inventory/cycle-count-policies/effective?facilityId={facilityId}&clientId={clientId}&countType=Blind", superJwt, null, facilityId);
+        if (!ccPolRes.GetProperty("requireSupervisorApproval").GetBoolean())
+            throw new InvalidOperationException($"[{facilityCode}] CycleCountPolicy resolution mismatch.");
 
         // 2. Step 1: Inbound PO -> ASN -> Dock/Yard -> Receiving Session -> Scan 30 units -> Complete
         var poRes = await SendJsonAsync(http, HttpMethod.Post, "/api/v1/PurchaseOrders", superJwt, new

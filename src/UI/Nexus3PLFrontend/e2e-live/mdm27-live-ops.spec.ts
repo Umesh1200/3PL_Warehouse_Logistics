@@ -185,10 +185,16 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     expect((await request.post(`/api/v1/Asns/${asn.id}/in-transit`, { headers: { ...authHeaders, 'X-Facility-Id': facOrdId } })).ok()).toBe(true);
     expect((await request.post(`/api/v1/Asns/${asn.id}/arrived`, { headers: { ...authHeaders, 'X-Facility-Id': facOrdId }, data: { arrivedAt: new Date().toISOString() } })).ok()).toBe(true);
 
-    const doorsResp = await request.get(`/api/v1/dock-doors?facilityId=${facOrdId}`, { headers: authHeaders });
-    expect(doorsResp.ok()).toBe(true);
-    const doors = (await doorsResp.json()).items ?? (await doorsResp.json());
-    const dockDoorId: string = doors[0].id;
+    const doorResp = await request.post('/api/v1/dock-doors', {
+      headers: { ...authHeaders, 'X-Facility-Id': facOrdId },
+      data: {
+        facilityId: facOrdId,
+        doorNumber: `DD-E2E-${runSuffix}`,
+        doorType: 3,
+      },
+    });
+    expect(doorResp.ok(), `Create dock door failed: ${doorResp.status()}`).toBe(true);
+    const dockDoorId: string = (await doorResp.json()).id;
 
     const yvResp = await request.post('/api/v1/yard/check-in', {
       headers: { ...authHeaders, 'X-Facility-Id': facOrdId },
