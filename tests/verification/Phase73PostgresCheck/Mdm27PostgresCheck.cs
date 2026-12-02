@@ -523,7 +523,7 @@ internal static class Mdm27PostgresCheck
         var ccId = ccRes.GetProperty("id").GetGuid();
         var obs = ccRes.GetProperty("items").EnumerateArray()
             .Where(i => i.GetProperty("locationId").GetGuid() == pickLocId && i.GetProperty("itemId").GetGuid() == itemId)
-            .Select(i => new { cycleCountItemId = i.GetProperty("id").GetGuid(), countedQuantity = 15m })
+            .Select(i => new { itemCountId = i.GetProperty("id").GetGuid(), countedQty = 15m })
             .ToList();
         if (obs.Count > 0)
         {
