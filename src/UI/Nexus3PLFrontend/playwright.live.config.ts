@@ -8,12 +8,13 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e-live',
-  timeout: 120000,
+  timeout: 60000,
   fullyParallel: false,
   retries: 0,
   workers: 1,
   use: {
     baseURL: process.env.PLAYWRIGHT_LIVE_BASE_URL || 'http://127.0.0.1:4174',
+    actionTimeout: 10000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
