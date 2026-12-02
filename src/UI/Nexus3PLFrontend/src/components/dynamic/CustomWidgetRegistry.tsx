@@ -80,6 +80,8 @@ const LocationProfilesEditorWidget: React.FC<{ entityData: Record<string, any>; 
   onRefreshParent,
 }) => {
   const locId = entityData.id;
+  const { activeFacility } = useFacility();
+  const guard = useScopedWidgetGuard(locId, activeFacility?.id);
   const [storage, setStorage] = useState({
     dedicatedClientId: entityData.storageProfile?.dedicatedClientId ?? '',
     maxHandlingUnits: entityData.storageProfile?.maxHandlingUnits ?? '',
@@ -94,6 +96,7 @@ const LocationProfilesEditorWidget: React.FC<{ entityData: Record<string, any>; 
   const [busy, setBusy] = useState(false);
 
   const saveStorageProfile = async () => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -109,16 +112,19 @@ const LocationProfilesEditorWidget: React.FC<{ entityData: Record<string, any>; 
           allowedHazardClassesCsv: storage.isHazmatApproved ? storage.allowedHazardClassesCsv || null : null,
         }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'success', text: 'Storage profile saved.' });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.data?.detail || e?.message || 'Failed to save storage profile.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const addEquipmentReq = async () => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -126,26 +132,31 @@ const LocationProfilesEditorWidget: React.FC<{ entityData: Record<string, any>; 
         method: 'POST',
         body: JSON.stringify({ equipmentType: eqType, isMandatory: false }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'success', text: `Advisory equipment requirement '${eqType}' added.` });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.data?.detail || e?.message || 'Failed to add equipment requirement.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const removeEquipmentReq = async (reqId: string) => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
       await apiClient(`/api/v1/locations/${locId}/equipment-requirements/${reqId}`, { method: 'DELETE' });
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'success', text: 'Equipment requirement removed.' });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.message || 'Failed to remove requirement.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
@@ -421,6 +432,8 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
 }) => {
   const itemId = entityData.id;
   const clientId = entityData.clientId;
+  const { activeFacility } = useFacility();
+  const guard = useScopedWidgetGuard(itemId, `${clientId ?? ''}:${activeFacility?.id ?? ''}`);
   const [barcodes, setBarcodes] = useState<any[]>([]);
   const [units, setUnits] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
@@ -431,13 +444,15 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadChildren = async () => {
+  const loadChildren = async (capturedGen?: number) => {
+    const myGen = capturedGen ?? guard.capture();
     try {
       const [bc, pu, cats] = await Promise.all([
         apiClient<any[]>(`/api/v1/items/${itemId}/barcodes?clientId=${clientId}`),
         apiClient<any[]>(`/api/v1/items/${itemId}/packaging-units?clientId=${clientId}`),
         apiClient<any[]>(`/api/v1/item-categories?includeInactive=false`),
       ]);
+      if (!guard.isCurrent(myGen)) return;
       setBarcodes(Array.isArray(bc) ? bc : []);
       setUnits(Array.isArray(pu) ? pu : []);
       setCategories(Array.isArray(cats) ? cats : []);
@@ -453,6 +468,7 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
 
   const addBarcode = async () => {
     if (!newBarcode.trim()) return;
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -466,18 +482,22 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
           isPrimary: false,
         }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setNewBarcode('');
       setMsg({ type: 'success', text: 'Barcode registered.' });
-      await loadChildren();
+      await loadChildren(myGen);
+      if (!guard.isCurrent(myGen)) return;
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.data?.detail || e?.message || 'Failed to register barcode.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const addPackagingUnit = async () => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
@@ -496,30 +516,36 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
           heightCm: 20,
         }),
       });
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'success', text: 'Packaging unit added.' });
-      await loadChildren();
+      await loadChildren(myGen);
+      if (!guard.isCurrent(myGen)) return;
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.data?.detail || e?.message || 'Failed to add packaging unit.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 
   const toggleCategory = async (catId: number, attach: boolean) => {
+    const myGen = guard.capture();
     setBusy(true);
     setMsg(null);
     try {
       await apiClient(`/api/v1/items/${itemId}/categories/${catId}?clientId=${clientId}`, {
         method: attach ? 'POST' : 'DELETE',
       });
+      if (!guard.isCurrent(myGen)) return;
       setAssignedCatIds((prev) => (attach ? [...prev, catId] : prev.filter((id) => id !== catId)));
       setMsg({ type: 'success', text: attach ? 'Category mapped.' : 'Category unmapped.' });
       onRefreshParent?.();
     } catch (e: any) {
+      if (!guard.isCurrent(myGen)) return;
       setMsg({ type: 'error', text: e?.data?.detail || e?.message || 'Failed to update category mapping.' });
     } finally {
-      setBusy(false);
+      if (guard.isCurrent(myGen)) setBusy(false);
     }
   };
 

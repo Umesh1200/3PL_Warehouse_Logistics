@@ -359,7 +359,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
             })),
           }));
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     return () => ctrl.abort();
   }, [schema?.name, schema?.filters]);
@@ -755,7 +755,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         setConflictRecordId(String(editingItem[schema.primaryKey]));
         setFormError(
           err?.data?.detail ||
-            'Concurrency conflict: this record was modified by another user. Reload the latest version before saving.'
+          'Concurrency conflict: this record was modified by another user. Reload the latest version before saving.'
         );
       } else {
         const mapped = mapProblemDetailsFieldErrors(err, schema);
@@ -967,20 +967,24 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
           initialData={editingItem || undefined}
           onSubmit={handleFormSubmit}
           onCancel={() => setIsFormModalOpen(false)}
-          onRefreshParent={async () => {
-            const myGen = scopeGenRef.current;
-            try {
-              if (editingItem) {
-                const fresh = await loadAuthoritativeDetail(editingItem);
-                if (myGen !== scopeGenRef.current) return;
-                setEditingItem(fresh);
+          onRefreshParent={(() => {
+            const boundScopeGen = scopeGenRef.current;
+            const boundEditingItem = editingItem;
+            return async () => {
+              if (boundScopeGen !== scopeGenRef.current) return;
+              try {
+                if (boundEditingItem) {
+                  const fresh = await loadAuthoritativeDetail(boundEditingItem);
+                  if (boundScopeGen !== scopeGenRef.current) return;
+                  setEditingItem(fresh);
+                }
+              } catch (err: any) {
+                if (err?.name === 'AbortError' || boundScopeGen !== scopeGenRef.current) return;
               }
-            } catch (err: any) {
-              if (err?.name === 'AbortError' || myGen !== scopeGenRef.current) return;
-            }
-            if (myGen !== scopeGenRef.current) return;
-            loadData();
-          }}
+              if (boundScopeGen !== scopeGenRef.current) return;
+              loadData();
+            };
+          })()}
           isSubmitting={isSubmitting}
           errorMessage={formError}
           fieldErrors={formFieldErrors}

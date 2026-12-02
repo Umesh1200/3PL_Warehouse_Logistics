@@ -705,4 +705,240 @@ describe('MDM-2.6 ADR-007 v2 Metadata Administration Engine', () => {
     expect(submittedLine.lineCode).toBe('LN-01');
     expect('internalCost' in submittedLine).toBe(false);
   });
+
+  it('C01: discards delayed ItemSubResourcesEditor barcode mutation after facility scope switch', async () => {
+    const itemWidgetSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      name: 'Item',
+      title: 'Item',
+      pluralTitle: 'Items',
+      scopeRequirement: { allowedUserTypes: ['Staff'], requiresFacility: true, requiresClient: false },
+      endpoints: {
+        list: '/api/v1/items',
+        get: '/api/v1/items/{id}',
+        create: '/api/v1/items',
+        update: '/api/v1/items/{id}',
+      },
+      fields: [
+        { name: 'id', label: 'ID', type: 'string', readOnly: true, hidden: true },
+        { name: 'sku', label: 'SKU', type: 'code', required: true },
+        { name: 'description', label: 'Description', type: 'string', required: true },
+      ],
+      views: {
+        list: {
+          columns: [
+            { field: 'sku', label: 'SKU', format: 'code' },
+            { field: 'description', label: 'Description', format: 'text' },
+          ],
+          emptyState: { icon: 'Package', title: 'Empty', description: 'None' },
+        },
+        form: {
+          sections: [
+            { id: 'core', title: 'Core', columns: 2, fields: ['sku', 'description'] },
+            { id: 'sub', title: 'Sub', columns: 1, fields: [], editOnlyCustomWidget: 'ItemSubResourcesEditor' },
+          ],
+        },
+      },
+      actions: [
+        { id: 'edit', label: 'Edit', target: 'row', variant: 'secondary', permission: 'items:edit' },
+      ],
+    };
+
+    let resolveDelayedBarcode!: (val: any) => void;
+    let activeFacId = 'fac-1';
+    let itemDetailCalls = 0;
+
+    vi.spyOn(schemaService, 'getSchema').mockResolvedValue(itemWidgetSchema);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/v1/items/item-1/barcodes') && method === 'POST') {
+        const delayed = await new Promise((resolve) => {
+          resolveDelayedBarcode = resolve;
+        });
+        return new Response(JSON.stringify(delayed), { status: 201, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/items/item-1') && method === 'GET' && !url.includes('/barcodes') && !url.includes('/packaging-units')) {
+        itemDetailCalls += 1;
+        return new Response(JSON.stringify({ id: 'item-1', clientId: 'cli-1', sku: 'SKU-F1', description: 'Fac1 Item' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/items') && !url.includes('/barcodes') && !url.includes('/packaging-units')) {
+        const rows = activeFacId === 'fac-2'
+          ? [{ id: 'item-2', clientId: 'cli-1', sku: 'SKU-F2', description: 'Fac2 Item' }]
+          : [{ id: 'item-1', clientId: 'cli-1', sku: 'SKU-F1', description: 'Fac1 Item' }];
+        return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const fac1 = { id: 'fac-1', code: 'FAC-1', name: 'Facility 1', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const fac2 = { id: 'fac-2', code: 'FAC-2', name: 'Facility 2', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const authCtx: any = {
+      user: { userId: 'u-1', userType: 'Staff', roles: ['SuperAdmin'], permissions: ['items:view', 'items:edit'], isSuperAdmin: true, isStaff: true },
+      isAuthenticated: true,
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    };
+
+    const { rerender } = render(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac1, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Item" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Fac1 Item')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('row-action-edit-item-1'));
+    await waitFor(() => expect(screen.getByTestId('widget-item-subresources')).toBeTruthy());
+
+    fireEvent.change(screen.getByPlaceholderText('Register additional barcode...'), { target: { value: 'BC-DELAYED' } });
+    fireEvent.click(screen.getByText('+ Add Barcode'));
+    await waitFor(() => expect(typeof resolveDelayedBarcode).toBe('function'));
+
+    // Switch facility BEFORE delayed barcode mutation finishes
+    activeFacId = 'fac-2';
+    rerender(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac2, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Item" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('Fac2 Item')).toBeTruthy());
+    expect(screen.queryByTestId('widget-item-subresources')).toBeNull();
+
+    const detailCallsBeforeResolve = itemDetailCalls;
+    resolveDelayedBarcode({ id: 'bc-1', barcodeValue: 'BC-DELAYED' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(itemDetailCalls).toBe(detailCallsBeforeResolve);
+    expect(screen.queryByTestId('widget-item-subresources')).toBeNull();
+    expect(screen.queryByText('Fac1 Item')).toBeNull();
+    expect(screen.queryByText('Barcode registered.')).toBeNull();
+    expect(screen.getByText('Fac2 Item')).toBeTruthy();
+  });
+
+  it('C01: discards delayed LocationProfilesEditor storage-profile mutation after facility scope switch', async () => {
+    const locWidgetSchema: EntitySchema = {
+      ...warehouseZoneSchema,
+      name: 'Location',
+      title: 'Location',
+      pluralTitle: 'Locations',
+      scopeRequirement: { allowedUserTypes: ['Staff'], requiresFacility: true },
+      endpoints: {
+        list: '/api/v1/locations',
+        get: '/api/v1/locations/{id}',
+        create: '/api/v1/locations',
+        update: '/api/v1/locations/{id}',
+      },
+      fields: [
+        { name: 'id', label: 'ID', type: 'string', readOnly: true, hidden: true },
+        { name: 'locationCode', label: 'Code', type: 'code', required: true },
+      ],
+      views: {
+        list: {
+          columns: [{ field: 'locationCode', label: 'Code', format: 'code' }],
+          emptyState: { icon: 'MapPin', title: 'Empty', description: 'None' },
+        },
+        form: {
+          sections: [
+            { id: 'core', title: 'Core', columns: 1, fields: ['locationCode'] },
+            { id: 'prof', title: 'Profiles', columns: 1, fields: [], editOnlyCustomWidget: 'LocationProfilesEditor' },
+          ],
+        },
+      },
+      actions: [
+        { id: 'edit', label: 'Edit', target: 'row', variant: 'secondary', permission: 'facilities:locations:edit' },
+      ],
+    };
+
+    let resolveDelayedProfile!: (val: any) => void;
+    let activeFacId = 'fac-1';
+    let locDetailCalls = 0;
+
+    vi.spyOn(schemaService, 'getSchema').mockResolvedValue(locWidgetSchema);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/v1/locations/loc-1/storage-profile') && method === 'PUT') {
+        const delayed = await new Promise((resolve) => {
+          resolveDelayedProfile = resolve;
+        });
+        return new Response(JSON.stringify(delayed), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/locations/loc-1') && method === 'GET') {
+        locDetailCalls += 1;
+        return new Response(JSON.stringify({ id: 'loc-1', locationCode: 'LOC-F1', storageProfile: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/locations')) {
+        const rows = activeFacId === 'fac-2'
+          ? [{ id: 'loc-2', locationCode: 'LOC-F2' }]
+          : [{ id: 'loc-1', locationCode: 'LOC-F1' }];
+        return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const fac1 = { id: 'fac-1', code: 'FAC-1', name: 'Facility 1', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const fac2 = { id: 'fac-2', code: 'FAC-2', name: 'Facility 2', countryCode: 'US', timezone: 'America/Chicago', status: 'Active' } as any;
+    const authCtx: any = {
+      user: { userId: 'u-1', userType: 'Staff', roles: ['SuperAdmin'], permissions: ['facilities:locations:view', 'facilities:locations:edit'], isSuperAdmin: true, isStaff: true },
+      isAuthenticated: true,
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    };
+
+    const { rerender } = render(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac1, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Location" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('LOC-F1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('row-action-edit-loc-1'));
+    await waitFor(() => expect(screen.getByTestId('widget-location-profiles')).toBeTruthy());
+
+    fireEvent.click(screen.getByText('Save Storage Profile'));
+    await waitFor(() => expect(typeof resolveDelayedProfile).toBe('function'));
+
+    activeFacId = 'fac-2';
+    rerender(
+      <RouterProvider>
+        <AuthContext.Provider value={authCtx}>
+          <FacilityContext.Provider value={{ activeFacility: fac2, facilities: [fac1, fac2], setActiveFacility: vi.fn(), isLoadingFacilities: false, refreshFacilities: vi.fn() }}>
+            <DynamicEntityPage entityName="Location" />
+          </FacilityContext.Provider>
+        </AuthContext.Provider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('LOC-F2')).toBeTruthy());
+    expect(screen.queryByTestId('widget-location-profiles')).toBeNull();
+
+    const detailCallsBeforeResolve = locDetailCalls;
+    resolveDelayedProfile({ ok: true });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(locDetailCalls).toBe(detailCallsBeforeResolve);
+    expect(screen.queryByTestId('widget-location-profiles')).toBeNull();
+    expect(screen.queryByText('LOC-F1')).toBeNull();
+    expect(screen.queryByText('Storage profile saved.')).toBeNull();
+    expect(screen.getByText('LOC-F2')).toBeTruthy();
+  });
 });
