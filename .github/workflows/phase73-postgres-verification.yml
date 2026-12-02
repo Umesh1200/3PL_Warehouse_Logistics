@@ -131,7 +131,7 @@ jobs:
             kill $API_PID || true
             exit 1
           fi
-          npx playwright test --config=playwright.live.config.ts --project=chromium
+          npx playwright test --config=playwright.live.config.ts --project=chromium --reporter=list
           TEST_EXIT=$?
           if [ $TEST_EXIT -ne 0 ]; then
             echo "=== WebApi Log Tail ==="

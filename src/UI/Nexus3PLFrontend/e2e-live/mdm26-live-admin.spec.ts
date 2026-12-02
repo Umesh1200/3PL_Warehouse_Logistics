@@ -71,13 +71,12 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.getByTestId('action-create').click();
     await page.locator('#field-locationCode').fill(locCode);
     await page.locator('#field-barcode').fill(`BC-${runSuffix}`);
-    // Select newly created zone
-    const zoneOptions = await page.locator('#field-zoneId option').allTextContents();
-    const matchedZoneVal = await page.locator('#field-zoneId option', { hasText: zoneCode }).first().getAttribute('value');
+    // Select newly created zone (wait for async lookup hydration)
+    const zoneOpt = page.locator('#field-zoneId option', { hasText: zoneCode }).first();
+    await zoneOpt.waitFor({ state: 'attached', timeout: 10000 });
+    const matchedZoneVal = await zoneOpt.getAttribute('value');
     if (matchedZoneVal) {
       await page.locator('#field-zoneId').selectOption(matchedZoneVal);
-    } else if (zoneOptions.length > 1) {
-      await page.locator('#field-zoneId').selectOption({ index: 1 });
     }
     await page.getByTestId('submit-form-btn').click();
     await expect(page.getByText(locCode, { exact: true })).toBeVisible({ timeout: 10000 });
@@ -137,7 +136,9 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     // 5. ClientContact child-resource mutation & Staff-selected client switching
     await page.goto('/app/admin/client-contacts');
     await expect(page.getByRole('heading', { name: /Client Contacts/i })).toBeVisible();
-    await page.getByLabel(/Client Scope/i).selectOption(createdClient.id);
+    const contactClientScope = page.getByLabel(/Client Scope/i);
+    await contactClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
+    await contactClientScope.selectOption(createdClient.id);
     await page.getByTestId('action-create').click();
     await page.locator('#field-firstName').fill('Asha');
     await page.locator('#field-lastName').fill('Gurung');
@@ -145,7 +146,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await page.getByTestId('submit-form-btn').click();
     await expect(page.getByText(`asha.${runSuffix}@live.local`)).toBeVisible({ timeout: 10000 });
 
-    // 6. Item & Catalog Master: Create ItemCategory -> Create Item -> Add ItemBarcode child resource via widget
+    // 6. Item & Catalog Master: Create ItemCategory -> Create Item
     await page.goto('/app/admin/item-categories');
     await expect(page.getByRole('heading', { name: /Item Categories/i })).toBeVisible();
     const catCode = `CAT${runSuffix}`;
@@ -157,9 +158,13 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
 
     await page.goto('/app/admin/items');
     await expect(page.getByRole('heading', { name: /Items & SKU Catalog/i })).toBeVisible();
-    await page.getByLabel(/Client Scope/i).selectOption(createdClient.id);
+    const itemClientScope = page.getByLabel(/Client Scope/i);
+    await itemClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
+    await itemClientScope.selectOption(createdClient.id);
     const skuCode = `SKU-${runSuffix}`;
     await page.getByTestId('action-create').click();
+    await page.locator('#field-baseUomCode option[value="EA"]').waitFor({ state: 'attached', timeout: 10000 });
+    await page.locator('#field-unitPriceCurrencyCode option[value="USD"]').waitFor({ state: 'attached', timeout: 10000 });
     await page.locator('#field-sku').fill(skuCode);
     await page.locator('#field-description').fill(`Live SKU ${runSuffix}`);
     await page.getByTestId('submit-form-btn').click();
