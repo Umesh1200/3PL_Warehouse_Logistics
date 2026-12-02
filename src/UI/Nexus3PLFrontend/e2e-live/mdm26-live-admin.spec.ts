@@ -159,7 +159,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
 
     // 6. Item & Catalog Master: Create ItemCategory -> Create Item
     await navigateSpa(page, '/app/admin/item-categories');
-    await expect(page.getByRole('heading', { name: /Item Categories/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Product Categories/i })).toBeVisible();
     const catCode = `CAT${runSuffix}`;
     await page.getByTestId('action-create').click();
     await page.locator('#field-categoryCode').fill(catCode);
@@ -168,14 +168,18 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     await expect(page.getByText(catCode)).toBeVisible({ timeout: 10000 });
 
     await navigateSpa(page, '/app/admin/items');
-    await expect(page.getByRole('heading', { name: /Items & SKU Catalog/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Items & SKU Master/i })).toBeVisible();
     const itemClientScope = page.getByLabel(/Client Scope/i);
     await itemClientScope.locator(`option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
     await itemClientScope.selectOption(createdClient.id);
     const skuCode = `SKU-${runSuffix}`;
     await page.getByTestId('action-create').click();
+    await page.locator(`#field-clientId option[value="${createdClient.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
+    await page.locator('#field-clientId').selectOption(createdClient.id);
     await page.locator('#field-baseUomCode option[value="EA"]').waitFor({ state: 'attached', timeout: 10000 });
+    await page.locator('#field-baseUomCode').selectOption('EA');
     await page.locator('#field-unitPriceCurrencyCode option[value="USD"]').waitFor({ state: 'attached', timeout: 10000 });
+    await page.locator('#field-unitPriceCurrencyCode').selectOption('USD');
     await page.locator('#field-sku').fill(skuCode);
     await page.locator('#field-description').fill(`Live SKU ${runSuffix}`);
     await page.getByTestId('submit-form-btn').click();
