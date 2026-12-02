@@ -4921,6 +4921,7 @@ try
     await Mdm24PostgresCheck.RunAsync(builder.ConnectionString);
     await Mdm25PostgresCheck.RunAsync(builder.ConnectionString);
     await Mdm26PostgresCheck.RunAsync(builder.ConnectionString);
+    await Mdm27PostgresCheck.RunAsync(builder.ConnectionString);
 
     if (Directory.Exists(pgPodStorageDir))
     {

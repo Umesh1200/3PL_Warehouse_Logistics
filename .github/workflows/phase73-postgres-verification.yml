@@ -159,4 +159,5 @@ jobs:
           name: mdm26-live-e2e-artifacts
           path: |
             docs/audits/mdm26-live/
+            docs/audits/mdm27/
             src/UI/Nexus3PLFrontend/playwright-report/
