@@ -112,7 +112,7 @@ jobs:
       - name: Start WebApi and run live-backend Playwright E2E
         working-directory: src/UI/Nexus3PLFrontend
         run: |
-          (cd ../../Presentation/Warehouse3PL.WebApi && dotnet run --configuration Release --no-build > /tmp/webapi.log 2>&1) &
+          (cd ../../Presentation/Warehouse3PL.WebApi && dotnet run --configuration Release --no-build --no-launch-profile -- --urls http://127.0.0.1:5000 > /tmp/webapi.log 2>&1) &
           API_PID=$!
           READY=0
           for i in $(seq 1 60); do
@@ -125,6 +125,8 @@ jobs:
           done
           if [ $READY -ne 1 ]; then
             echo "=== WebApi failed to become ready ==="
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
             tail -n 100 /tmp/webapi.log || true
             kill $API_PID || true
             exit 1
