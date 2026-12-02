@@ -36,6 +36,12 @@ public class PickExecutionService : IPickExecutionService
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            await using var pickConfirmLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "PICK_CONFIRM",
+                request.PickTaskId,
+                "CONFIRM",
+                cancellationToken);
+
             // 1. Load PickTask with required relational graph
             var task = await _context.PickTasks
                 .Include(t => t.SourceLocation)

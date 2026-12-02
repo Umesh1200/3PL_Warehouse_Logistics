@@ -337,7 +337,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     await navigateSpa(page, '/app/outbound/shipping');
     await page.getByTestId('toggle-create-shipment-btn').click();
     await page.getByTestId('create-shipment-client').selectOption(clientId);
-    await page.getByTestId('create-shipment-carrier').fill('UPS');
+    await page.getByTestId('create-shipment-carrier').selectOption('UPS');
     await page.getByTestId('submit-create-shipment-btn').click();
     await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
 

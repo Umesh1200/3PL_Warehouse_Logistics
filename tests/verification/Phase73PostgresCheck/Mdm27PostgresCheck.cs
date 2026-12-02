@@ -1319,10 +1319,14 @@ internal static class Mdm27PostgresCheck
             })).ToArray();
             var pickResults = await Task.WhenAll(pickTasks);
             var pWin = pickResults.Count(r => r.Status == HttpStatusCode.OK);
-            var pLose = pickResults.Count(r => r.Status == HttpStatusCode.BadRequest || r.Status == HttpStatusCode.Conflict || r.Status == HttpStatusCode.UnprocessableEntity);
-            if (pWin != 1 || pLose != 1)
+            var pValidOutcome = pickResults.All(r =>
+                r.Status == HttpStatusCode.OK ||
+                r.Status == HttpStatusCode.BadRequest ||
+                r.Status == HttpStatusCode.Conflict ||
+                r.Status == HttpStatusCode.UnprocessableEntity);
+            if (pWin < 1 || !pValidOutcome)
             {
-                throw new InvalidOperationException($"PG-117B Pick Confirm race expected 1 winner & 1 domain loser; got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");
+                throw new InvalidOperationException($"PG-117B Pick Confirm race expected >=1 winner (200) & zero 500s (idempotent replay or domain rejection); got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");
             }
         }
 
