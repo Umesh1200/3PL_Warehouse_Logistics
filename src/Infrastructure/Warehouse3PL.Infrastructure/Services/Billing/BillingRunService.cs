@@ -186,24 +186,28 @@ public class BillingRunService : IBillingRunService
             if (_financialResolver != null)
             {
                 var groupFacilityIds = group.Select(a => a.FacilityId).Distinct().ToList();
-                var targetLegalEntityId = request.LegalEntityId;
-                if (!targetLegalEntityId.HasValue)
+                var facLegalIds = await _dbContext.Facilities.AsNoTracking()
+                    .Where(f => groupFacilityIds.Contains(f.Id) && !f.IsDeleted && f.IsActive)
+                    .Select(f => f.DefaultLegalEntityId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+
+                if (facLegalIds.Count > 1)
                 {
-                    var facLegalIds = await _dbContext.Facilities.AsNoTracking()
-                        .Where(f => groupFacilityIds.Contains(f.Id) && !f.IsDeleted && f.IsActive)
-                        .Select(f => f.DefaultLegalEntityId)
-                        .Distinct()
-                        .ToListAsync(cancellationToken);
-
-                    if (facLegalIds.Count > 1)
-                    {
-                        throw new DomainException(
-                            "Consolidated billing group spans facilities with different issuing LegalEntities.",
-                            "MIXED_LEGAL_ENTITY_BILLING_GROUP");
-                    }
-
-                    targetLegalEntityId = facLegalIds.FirstOrDefault();
+                    throw new DomainException(
+                        "Consolidated billing group spans facilities with different issuing LegalEntities.",
+                        "MIXED_LEGAL_ENTITY_BILLING_GROUP");
                 }
+
+                var facilityDefaultLegalId = facLegalIds.FirstOrDefault();
+                if (request.LegalEntityId.HasValue && facilityDefaultLegalId.HasValue && facilityDefaultLegalId.Value != request.LegalEntityId.Value)
+                {
+                    throw new DomainException(
+                        $"Explicit LegalEntityId '{request.LegalEntityId.Value}' conflicts with facility issuing LegalEntity '{facilityDefaultLegalId.Value}'.",
+                        "FACILITY_LEGAL_ENTITY_MISMATCH");
+                }
+
+                var targetLegalEntityId = request.LegalEntityId ?? facilityDefaultLegalId;
 
                 var distinctActivityCategories = group
                     .Select(a => a.ActivityType.ToString().ToUpperInvariant())
@@ -299,10 +303,13 @@ public class BillingRunService : IBillingRunService
                     sellerTaxIdentifierType: resolvedCfg.SellerTaxIdentifierType,
                     sellerTaxRegistrationNumber: resolvedCfg.SellerTaxRegistrationNumber,
                     sellerCountryCode: resolvedCfg.SellerCountryCode,
+                    sellerAddressSnapshot: resolvedCfg.SellerAddressSnapshot,
                     isCbmsMandated: resolvedCfg.IsCbmsMandated,
                     legalEntityConfigRevision: resolvedCfg.LegalEntityConfigRevision,
                     buyerTaxProfileId: resolvedCfg.ClientTaxProfileId,
                     buyerTaxProfileConfigRevision: resolvedCfg.ClientTaxProfileConfigRevision,
+                    buyerLegalNameSnapshot: resolvedCfg.BuyerLegalNameSnapshot,
+                    buyerAddressSnapshot: resolvedCfg.BuyerAddressSnapshot,
                     buyerTaxIdentifierType: resolvedCfg.BuyerTaxIdentifierType,
                     buyerTaxRegistrationNumber: resolvedCfg.BuyerTaxRegistrationNumber,
                     buyerExemptionStatus: resolvedCfg.BuyerExemptionStatus,
@@ -318,6 +325,8 @@ public class BillingRunService : IBillingRunService
                     configScopeEpochSnapshot: resolvedCfg.CountryEpoch,
                     reportingCurrencyCode: resolvedCfg.ReportingCurrencyCode,
                     exchangeRate: resolvedCfg.ExchangeRate,
+                    fxRateRecordId: resolvedCfg.FxRateRecordId,
+                    fxSourceAuthority: resolvedCfg.FxSourceAuthority,
                     fxEffectiveDateUtc: resolvedCfg.FxEffectiveDateUtc,
                     capturedAtUtc: now);
             }

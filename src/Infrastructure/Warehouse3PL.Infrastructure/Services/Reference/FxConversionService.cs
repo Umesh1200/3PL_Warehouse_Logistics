@@ -152,7 +152,8 @@ public sealed class FxConversionService : IFxConversionService
                 dbMatch.PublishedAtUtc,
                 ResolvedFromDatabase: true,
                 ValuationMode: valuationMode,
-                ApprovedAtUtc: dbMatch.ApprovedAtUtc);
+                ApprovedAtUtc: dbMatch.ApprovedAtUtc,
+                SourceRecordId: dbMatch.Id);
         }
 
         // 2. Fallback strictly to verified historical central-bank bulletins for their exact published windows

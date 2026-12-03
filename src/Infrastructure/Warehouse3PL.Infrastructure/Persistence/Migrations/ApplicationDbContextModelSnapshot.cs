@@ -6465,6 +6465,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("billing_period_id");
 
+                    b.Property<string>("BuyerAddressSnapshot")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("buyer_address_snapshot");
+
                     b.Property<string>("BuyerExemptionCertificateNumber")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -6474,6 +6479,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
                         .HasColumnName("buyer_exemption_status");
+
+                    b.Property<string>("BuyerLegalNameSnapshot")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("buyer_legal_name_snapshot");
 
                     b.Property<string>("BuyerTaxIdentifierType")
                         .HasMaxLength(32)
@@ -6537,6 +6547,15 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("fx_effective_date_utc");
 
+                    b.Property<Guid?>("FxRateRecordId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("fx_rate_record_id");
+
+                    b.Property<string>("FxSourceAuthority")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("fx_source_authority");
+
                     b.Property<DateTime>("InvoiceDate")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("invoice_date");
@@ -6556,6 +6575,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("is_financial_snapshot_locked");
+
+                    b.Property<bool>("IsLegacyPreMdm32")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_legacy_pre_mdm32");
 
                     b.Property<DateTime?>("IssuedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -6600,6 +6625,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(3)
                         .HasColumnType("character varying(3)")
                         .HasColumnName("reporting_currency_code");
+
+                    b.Property<string>("SellerAddressSnapshot")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("seller_address_snapshot");
 
                     b.Property<string>("SellerCountryCode")
                         .HasMaxLength(2)

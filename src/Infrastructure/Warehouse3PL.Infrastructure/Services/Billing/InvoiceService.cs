@@ -47,21 +47,15 @@ public class InvoiceService : IInvoiceService
         var meta = await _dbContext.Invoices
             .AsNoTracking()
             .Where(i => i.Id == invoiceId)
-            .Select(i => new { i.Id, i.LegalEntityId, i.TaxJurisdictionId, i.TaxRateRuleId, i.FacilityId, i.SnapshotCapturedAtUtc })
+            .Select(i => new { i.Id, i.LegalEntityId, i.TaxJurisdictionId, i.TaxRateRuleId, i.FacilityId, i.SnapshotCapturedAtUtc, i.IsLegacyPreMdm32 })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (!meta.SnapshotCapturedAtUtc.HasValue && _financialResolver != null)
+        if (!meta.IsLegacyPreMdm32 && !meta.SnapshotCapturedAtUtc.HasValue && _financialResolver != null)
         {
-            var hasConfiguredFacilityLegal = meta.FacilityId.HasValue && await _dbContext.Facilities
-                .AsNoTracking()
-                .AnyAsync(f => f.Id == meta.FacilityId.Value && !f.IsDeleted && f.DefaultLegalEntityId != null, cancellationToken);
-            if (meta.LegalEntityId.HasValue || hasConfiguredFacilityLegal)
-            {
-                throw new DomainException(
-                    "Invoice requires an authoritative financial configuration snapshot before approval.",
-                    "FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL");
-            }
+            throw new DomainException(
+                "Invoice requires an authoritative financial configuration snapshot before approval.",
+                "FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL");
         }
 
         Task<InvoiceDto> ExecuteCoreAsync() => _dbContext.ExecuteInTransactionAsync(async () =>

@@ -173,6 +173,25 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             var exBasis = await Assert.ThrowsAsync<DomainException>(() =>
                 uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, uJur.Id, null, t1.AddDays(1))));
             Assert.Equal("UNSUPPORTED_TAX_CALCULATION_BASIS", exBasis.Code);
+
+            // 11. C01-C: Combined compliance predicate + explicit policy-code applicability validation + unsupported predicate rejection
+            var combinedPol = CountryCompliancePolicy.CreateDraft("NP", "NP-COMB-STR", 1, "Combined Storage Billing", "IRD-COMB", "Notice-Comb", "{\"obligation\":\"BILLING\",\"activityCategory\":\"STORAGE\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            combinedPol.Approve(Guid.NewGuid(), t1, "Verified");
+            var badPredPol = CountryCompliancePolicy.CreateDraft("NP", "NP-BAD-PRED", 1, "Unsupported Predicate", "IRD-BAD", "Notice-Bad", "{\"unknownDimension\":123}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            badPredPol.Approve(Guid.NewGuid(), t1, "Verified");
+            udb.CountryCompliancePolicies.AddRange(combinedPol, badPredPol);
+            await udb.SaveChangesAsync();
+
+            var combOk = await uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: "NP-COMB-STR"));
+            Assert.Equal("NP-COMB-STR", combOk.EffectiveValue!.CompliancePolicyCode);
+
+            var exIncompatExplicit = await Assert.ThrowsAsync<DomainException>(() =>
+                uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "HANDLING", t1.AddDays(1), CompliancePolicyCode: "NP-COMB-STR")));
+            Assert.Equal("INCOMPATIBLE_COMPLIANCE_POLICY_APPLICABILITY", exIncompatExplicit.Code);
+
+            var exUnsupPred = await Assert.ThrowsAsync<DomainException>(() =>
+                uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: "NP-BAD-PRED")));
+            Assert.Equal("UNSUPPORTED_COMPLIANCE_PREDICATE", exUnsupPred.Code);
         }
     }
 
@@ -240,6 +259,28 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, cleanPeriodId, staffId, facId, TaxRate: 0.05m)));
         Assert.Equal("REQUEST_TAX_RATE_OVERRIDE_PROHIBITED", exOverride.Code);
 
+        // C01-A: Explicit LegalEntityId mismatch against facility DefaultLegalEntityId rejected (even on DryRun)
+        var otherLe = LegalEntity.Create("LE-US-2", "Other LE", null, "US", TaxIdentifierType.EIN, "99-9999999", "100 St", null, "NYC", "NY", "10001", false, null, "USD");
+        dbRun.LegalEntities.Add(otherLe);
+        var fac2 = new Facility { FacilityCode = "FAC-2", Name = "F2", CountryCode = "US", Timezone = "America/New_York", DefaultLegalEntityId = otherLe.Id, DefaultCurrencyCode = "USD", IsActive = true };
+        dbRun.Facilities.Add(fac2);
+        var pMixedLe = BillingPeriod.Create(clientId, "2026-MLE", "Mixed LE Period", t1.AddMonths(2), t1.AddMonths(3));
+        dbRun.BillingPeriods.Add(pMixedLe);
+        var aLe1 = BillableActivity.Create(clientId, facId, BillableActivityType.StoragePalletDay, "Snap", Guid.NewGuid(), "S-L1", 1m, "PALLET", t1.AddMonths(2).AddDays(1), "K-MLE-1", "S1", pMixedLe.Id);
+        aLe1.Rate(10m, 10m, "NPR");
+        var aLe2 = BillableActivity.Create(clientId, fac2.Id, BillableActivityType.StoragePalletDay, "Snap", Guid.NewGuid(), "S-L2", 1m, "PALLET", t1.AddMonths(2).AddDays(2), "K-MLE-2", "S2", pMixedLe.Id);
+        aLe2.Rate(10m, 10m, "NPR");
+        dbRun.BillableActivities.AddRange(aLe1, aLe2);
+        await dbRun.SaveChangesAsync();
+
+        var exLeMismatch = await Assert.ThrowsAsync<DomainException>(() =>
+            billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, cleanPeriodId, staffId, facId, DryRun: true, LegalEntityId: otherLe.Id)));
+        Assert.Equal("FACILITY_LEGAL_ENTITY_MISMATCH", exLeMismatch.Code);
+
+        var exMixedLeConsolidated = await Assert.ThrowsAsync<DomainException>(() =>
+            billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, pMixedLe.Id, staffId, ConsolidateByFacility: true, LegalEntityId: leId)));
+        Assert.Equal("MIXED_LEGAL_ENTITY_BILLING_GROUP", exMixedLeConsolidated.Code);
+
         // Mixed-activity group resolving to incompatible rules is rejected
         var exMixed = await Assert.ThrowsAsync<DomainException>(() =>
             billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, mixedPeriodId, staffId, facId)));
@@ -251,8 +292,8 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
         Assert.Equal(dryRes.TotalInvoicedAmount, realRes.TotalInvoicedAmount);
         var invId = realRes.InvoiceSummaries.Single().InvoiceId;
 
-        // Un-snapshotted draft invoice on configured facility cannot be approved
-        var unSnapInv = Invoice.Create(clientId, cleanPeriodId, "INV-UNSNAP-1", t1.AddMonths(1).AddDays(2), 30, "NPR", facId, 0m);
+        // Un-snapshotted draft invoice (even with FacilityId = null) cannot be approved unless marked IsLegacyPreMdm32
+        var unSnapInv = Invoice.Create(clientId, cleanPeriodId, "INV-UNSNAP-1", t1.AddMonths(1).AddDays(2), 30, "NPR", null, 0m);
         unSnapInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "No snap", 1m, "UNIT", 100m, 100m));
         dbRun.Invoices.Add(unSnapInv);
         await dbRun.SaveChangesAsync();
@@ -435,14 +476,19 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             db.CountryProfiles.Add(CountryProfile.Create("NP", "NPL", "524", "Nepal", "NPR", "Asia/Kathmandu", AddressSchemaType.NepalProvinceDistrictPalika, @"^\d{5}$", null, PrimaryCalendarSystem.BikramSambatDual, FiscalCalendarSystem.BikramSambat, 4));
-            db.Currencies.Add(new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs.", MinorUnits = 2, IsActive = true });
+            db.Currencies.AddRange(
+                new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs.", MinorUnits = 2, IsActive = true },
+                new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
+            var fxRec = FxRateRecord.CreateDraft("USD", "NPR", t1, t1.AddYears(2), 1, 134.5m, 136.5m, 135.5m, FxRateSourceAuthority.NRB, "NRB-2026-01", t1, "USD-NPR", "SHA256:" + new string('a', 64), FxRateDirection.QuotePerUnitBase, evidenceReference: "NRB-BULLETIN-2026-01");
+            fxRec.Approve(Guid.NewGuid(), t1, "Approved");
+            db.FxRateRecords.Add(fxRec);
             var le = LegalEntity.Create("LE-NP", "Himalayan 3PL", null, "NP", TaxIdentifierType.PAN, "601234567", "Ring Rd", null, "KTM", "Bagmati", "44600", true, null, "NPR");
             db.LegalEntities.Add(le);
             leId = le.Id;
             var fac = new Facility { FacilityCode = "FAC-1", Name = "F1", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, DefaultCurrencyCode = "NPR", IsActive = true };
             db.Facilities.Add(fac);
             facId = fac.Id;
-            var cli = new Client { AccountCode = "CLI-1", NormalizedAccountCode = "CLI-1", CompanyName = "Client 1", Currency = "NPR", Status = ClientStatus.Active };
+            var cli = new Client { AccountCode = "CLI-1", NormalizedAccountCode = "CLI-1", CompanyName = "Client 1", Currency = "NPR", Status = ClientStatus.Active, BillingAddressLine1 = "Durbar Marg", BillingCity = "KTM", BillingPostalCode = "44600", BillingCountryCode = "NP" };
             db.Clients.Add(cli);
             clientId = cli.Id;
             var jur = TaxJurisdiction.Create("NP-NAT", "Nepal National", "NP", null, TaxJurisdictionLevel.National, "IRD", "NPR");
@@ -457,12 +503,13 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             periodId = period.Id;
 
             var act = BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.StoragePalletDay, "DailyInventorySnapshot", Guid.NewGuid(), "STR-001", 10m, "PALLET", t1.AddDays(1), "KEY-SNAP-1", "Storage", period.Id);
-            act.Rate(100m, 1000m, "NPR");
+            act.Rate(100m, 1000m, "USD");
             db.BillableActivities.Add(act);
 
-            // Legacy invoice with null MDM-3.2 snapshot fields
+            // Genuine pre-MDM-3.2 legacy invoice with null snapshot fields
             var legacyInv = Invoice.Create(cli.Id, period.Id, "INV-LEGACY-001", t1.AddDays(5), 30, "NPR", fac.Id, 0.05m);
             legacyInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Legacy Storage", 1m, "UNIT", 500m, 500m));
+            legacyInv.MarkAsLegacyPreMdm32();
             db.Invoices.Add(legacyInv);
             legacyInvoiceId = legacyInv.Id;
 
@@ -503,11 +550,11 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             Assert.True(result.IsSuccess);
             newInvoiceId = result.InvoiceSummaries.Single().InvoiceId;
 
-            var invService = new InvoiceService(db, NullLogger<InvoiceService>.Instance);
+            var invService = new InvoiceService(db, NullLogger<InvoiceService>.Instance, resolver);
             await invService.ApproveInvoiceAsync(newInvoiceId, staffId);
             await invService.IssueInvoiceAsync(newInvoiceId, staffId);
 
-            // Legacy invoice remains operable without fabricating tax/legal snapshot columns
+            // Genuine legacy invoice remains operable without fabricating tax/legal snapshot columns
             await invService.ApproveInvoiceAsync(legacyInvoiceId, staffId);
             await invService.IssueInvoiceAsync(legacyInvoiceId, staffId);
 
@@ -551,12 +598,20 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var finalizedInv = await db.Invoices.AsNoTracking().FirstAsync(x => x.Id == newInvoiceId);
             Assert.True(finalizedInv.IsFinancialSnapshotLocked);
+            Assert.False(finalizedInv.IsLegacyPreMdm32);
             Assert.Equal("Himalayan 3PL", finalizedInv.SellerLegalName);
+            Assert.Equal("Ring Rd, KTM, Bagmati, 44600, NP", finalizedInv.SellerAddressSnapshot);
+            Assert.Equal("Client 1", finalizedInv.BuyerLegalNameSnapshot);
+            Assert.Equal("Durbar Marg, KTM, 44600, NP", finalizedInv.BuyerAddressSnapshot);
+            Assert.NotNull(finalizedInv.FxRateRecordId);
+            Assert.Equal("NRB", finalizedInv.FxSourceAuthority);
+            Assert.Equal(135.5m, finalizedInv.ExchangeRate);
             Assert.Equal(0.12m, finalizedInv.TaxRate);
             Assert.Equal(ruleId, finalizedInv.TaxRateRuleId);
 
             var legacyInv = await db.Invoices.AsNoTracking().FirstAsync(x => x.Id == legacyInvoiceId);
             Assert.Equal(InvoiceStatus.Issued, legacyInv.Status);
+            Assert.True(legacyInv.IsLegacyPreMdm32);
             Assert.Null(legacyInv.LegalEntityId);
             Assert.Null(legacyInv.TaxRateRuleId);
 

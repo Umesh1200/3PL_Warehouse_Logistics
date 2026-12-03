@@ -62,7 +62,8 @@ public sealed record FxConversionResultDto(
     DateTime PublishedAtUtc,
     bool ResolvedFromDatabase,
     FxValuationMode ValuationMode = FxValuationMode.HistoricalAsKnown,
-    DateTime? ApprovedAtUtc = null);
+    DateTime? ApprovedAtUtc = null,
+    Guid? SourceRecordId = null);
 
 public sealed record UomDefinitionDto(
     string UomCode,

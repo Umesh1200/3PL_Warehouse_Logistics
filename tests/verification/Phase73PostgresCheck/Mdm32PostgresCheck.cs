@@ -94,8 +94,9 @@ public static class Mdm32PostgresCheck
             act.Rate(100m, 500m, "NPR");
             db.BillableActivities.Add(act);
 
-            var legacyInv = Invoice.Create(cli.Id, period.Id, "INV-PG32-LEGACY", t1.AddDays(2), 30, "NPR", null, 0.05m);
+            var legacyInv = Invoice.Create(cli.Id, period.Id, "INV-PG32-LEGACY", t1.AddDays(2), 30, "NPR", fac.Id, 0.05m);
             legacyInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Legacy", 1m, "UNIT", 100m, 100m));
+            legacyInv.MarkAsLegacyPreMdm32();
             db.Invoices.Add(legacyInv);
             legacyInvoiceId = legacyInv.Id;
 
@@ -158,7 +159,7 @@ public static class Mdm32PostgresCheck
             await invSvc.ApproveInvoiceAsync(legacyInvoiceId, staffId);
             await invSvc.IssueInvoiceAsync(legacyInvoiceId, staffId);
 
-            var unSnapInv = Invoice.Create(clientId, periodId, "INV-PG32-UNSNAP", t1.AddDays(3), 30, "NPR", facId, 0m);
+            var unSnapInv = Invoice.Create(clientId, periodId, "INV-PG32-UNSNAP", t1.AddDays(3), 30, "NPR", null, 0m);
             unSnapInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "No snap", 1m, "UNIT", 100m, 100m));
             db.Invoices.Add(unSnapInv);
             await db.SaveChangesAsync();
@@ -180,7 +181,7 @@ public static class Mdm32PostgresCheck
             catch (DomainException ex) when (ex.Code == "TAX_RULE_USED_BY_FINALIZED_INVOICE") { }
 
             var inv = await db.Invoices.AsNoTracking().FirstAsync(x => x.Id == newInvoiceId);
-            if (!inv.IsFinancialSnapshotLocked || inv.TaxRate != 0.165m || inv.TaxRateRuleId != ruleId)
+            if (!inv.IsFinancialSnapshotLocked || inv.TaxRate != 0.165m || inv.TaxRateRuleId != ruleId || string.IsNullOrWhiteSpace(inv.SellerAddressSnapshot) || inv.BuyerLegalNameSnapshot != "PG32 Client")
                 throw new Exception("Finalized invoice snapshot mismatch in PostgreSQL.");
         }
 

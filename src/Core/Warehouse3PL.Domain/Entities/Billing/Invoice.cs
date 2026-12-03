@@ -43,10 +43,13 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
     public TaxIdentifierType? SellerTaxIdentifierType { get; set; }
     public string? SellerTaxRegistrationNumber { get; set; }
     public string? SellerCountryCode { get; set; }
+    public string? SellerAddressSnapshot { get; set; }
     public bool? IsCbmsMandatedSnapshot { get; set; }
     public long? LegalEntityConfigRevision { get; set; }
     public Guid? BuyerTaxProfileId { get; set; }
     public long? BuyerTaxProfileConfigRevision { get; set; }
+    public string? BuyerLegalNameSnapshot { get; set; }
+    public string? BuyerAddressSnapshot { get; set; }
     public TaxIdentifierType? BuyerTaxIdentifierType { get; set; }
     public string? BuyerTaxRegistrationNumber { get; set; }
     public TaxExemptionStatus? BuyerExemptionStatus { get; set; }
@@ -61,10 +64,13 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
     public long? ConfigScopeEpochSnapshot { get; set; }
     public string? ReportingCurrencyCode { get; set; }
     public decimal? ExchangeRate { get; set; }
+    public Guid? FxRateRecordId { get; set; }
+    public string? FxSourceAuthority { get; set; }
     public DateTime? FxEffectiveDateUtc { get; set; }
     public decimal? BaseCurrencyTotalAmount { get; set; }
     public DateTime? SnapshotCapturedAtUtc { get; set; }
     public bool IsFinancialSnapshotLocked { get; set; }
+    public bool IsLegacyPreMdm32 { get; set; }
 
     // Lifecycle Auditing
     public DateTime? ApprovedAtUtc { get; set; }
@@ -230,6 +236,16 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         IssuedByUserId = issuedByUserId;
     }
 
+    public void MarkAsLegacyPreMdm32()
+    {
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            throw new InvalidDomainStateException($"Invoice '{InvoiceNumber}' already has a financial snapshot and cannot be marked legacy.");
+        }
+
+        IsLegacyPreMdm32 = true;
+    }
+
     public void ApplyFinancialSnapshot(
         Guid legalEntityId,
         string sellerLegalCode,
@@ -237,10 +253,13 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         TaxIdentifierType sellerTaxIdentifierType,
         string sellerTaxRegistrationNumber,
         string sellerCountryCode,
+        string sellerAddressSnapshot,
         bool isCbmsMandated,
         long legalEntityConfigRevision,
         Guid? buyerTaxProfileId,
         long? buyerTaxProfileConfigRevision,
+        string buyerLegalNameSnapshot,
+        string? buyerAddressSnapshot,
         TaxIdentifierType? buyerTaxIdentifierType,
         string? buyerTaxRegistrationNumber,
         TaxExemptionStatus buyerExemptionStatus,
@@ -256,6 +275,8 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         long configScopeEpochSnapshot,
         string reportingCurrencyCode,
         decimal exchangeRate,
+        Guid? fxRateRecordId,
+        string? fxSourceAuthority,
         DateTime? fxEffectiveDateUtc,
         DateTime? capturedAtUtc = null)
     {
@@ -270,10 +291,13 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         SellerTaxIdentifierType = sellerTaxIdentifierType;
         SellerTaxRegistrationNumber = sellerTaxRegistrationNumber;
         SellerCountryCode = sellerCountryCode;
+        SellerAddressSnapshot = sellerAddressSnapshot;
         IsCbmsMandatedSnapshot = isCbmsMandated;
         LegalEntityConfigRevision = legalEntityConfigRevision;
         BuyerTaxProfileId = buyerTaxProfileId;
         BuyerTaxProfileConfigRevision = buyerTaxProfileConfigRevision;
+        BuyerLegalNameSnapshot = buyerLegalNameSnapshot;
+        BuyerAddressSnapshot = buyerAddressSnapshot;
         BuyerTaxIdentifierType = buyerTaxIdentifierType;
         BuyerTaxRegistrationNumber = buyerTaxRegistrationNumber;
         BuyerExemptionStatus = buyerExemptionStatus;
@@ -288,8 +312,11 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         ConfigScopeEpochSnapshot = configScopeEpochSnapshot;
         ReportingCurrencyCode = reportingCurrencyCode;
         ExchangeRate = exchangeRate;
+        FxRateRecordId = fxRateRecordId;
+        FxSourceAuthority = fxSourceAuthority;
         FxEffectiveDateUtc = fxEffectiveDateUtc;
         SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
+        IsLegacyPreMdm32 = false;
 
         if (resolvedTaxRatePercentage.HasValue)
         {

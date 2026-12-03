@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Features.Reference;
 using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Reference;
@@ -328,6 +329,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
 
         decimal exchangeRate = 1m;
         Guid? fxRateRecordId = null;
+        string? fxSourceAuthority = null;
         DateTime? fxEffectiveDateUtc = null;
         if (!string.Equals(txCurrency, reportingCurrency, StringComparison.OrdinalIgnoreCase))
         {
@@ -340,20 +342,26 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
                 asOf,
                 cancellationToken: cancellationToken);
             exchangeRate = fx.EffectiveUnitRate;
-            fxEffectiveDateUtc = asOf;
-            fxRateRecordId = await _db.FxRateRecords
-                .AsNoTracking()
-                .Where(r => r.IsActive
-                            && r.ApprovalStatus == FxRateApprovalStatus.VerifiedApproved
-                            && r.BaseCurrencyCode == txCurrency
-                            && r.QuoteCurrencyCode == reportingCurrency
-                            && r.EffectiveFromUtc <= asOf
-                            && (!r.EffectiveToUtc.HasValue || r.EffectiveToUtc.Value > asOf))
-                .OrderByDescending(r => r.EffectiveFromUtc)
-                .ThenByDescending(r => r.ConfigRevision)
-                .Select(r => (Guid?)r.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+            fxRateRecordId = fx.SourceRecordId;
+            fxSourceAuthority = fx.SourceAuthority;
+            fxEffectiveDateUtc = fx.EffectiveDateUtc;
         }
+
+        var sellerAddress = FormatAddress(
+            legalEntity.RegisteredAddressLine1,
+            legalEntity.RegisteredAddressLine2,
+            legalEntity.RegisteredCity,
+            legalEntity.RegisteredStateOrProvince,
+            legalEntity.RegisteredPostalCode,
+            sellerCountry);
+
+        var buyerAddress = FormatAddress(
+            client.BillingAddressLine1,
+            client.BillingAddressLine2,
+            client.BillingCity,
+            client.BillingStateOrProvince,
+            client.BillingPostalCode,
+            client.BillingCountryCode);
 
         var staleEvicted = countryDiag.StaleCacheEvicted || leDiag.StaleCacheEvicted || clientDiag.StaleCacheEvicted;
         var resolved = new ResolvedFinancialConfiguration(
@@ -367,12 +375,15 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             SellerCountryCode: sellerCountry,
             SellerTaxIdentifierType: legalEntity.TaxIdentifierType,
             SellerTaxRegistrationNumber: legalEntity.TaxRegistrationNumber,
+            SellerAddressSnapshot: sellerAddress ?? string.Empty,
             IsCbmsMandated: legalEntity.IsCbmsMandated,
             LegalEntityConfigRevision: legalEntity.ConfigRevision,
             ClientTaxProfileId: selectedProfile?.Id,
             ClientTaxProfileConfigRevision: selectedProfile?.ConfigRevision,
+            BuyerLegalNameSnapshot: client.CompanyName,
+            BuyerAddressSnapshot: buyerAddress,
             BuyerTaxIdentifierType: selectedProfile?.TaxIdentifierType,
-            BuyerTaxRegistrationNumber: selectedProfile?.TaxRegistrationNumber,
+            BuyerTaxRegistrationNumber: selectedProfile?.TaxRegistrationNumber ?? client.TaxRegistrationNumber,
             BuyerExemptionStatus: selectedProfile?.ExemptionStatus ?? TaxExemptionStatus.Taxable,
             BuyerExemptionCertificateNumber: selectedProfile?.ExemptionCertificateNumber,
             TaxJurisdictionId: jurisdiction?.Id,
@@ -393,6 +404,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             ReportingCurrencyCode: reportingCurrency,
             ExchangeRate: exchangeRate,
             FxRateRecordId: fxRateRecordId,
+            FxSourceAuthority: fxSourceAuthority,
             FxEffectiveDateUtc: fxEffectiveDateUtc,
             CountryEpoch: countryDiag.AuthoritativeEpoch,
             LegalEntityEpoch: leDiag.AuthoritativeEpoch,
@@ -434,15 +446,47 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
         if (!string.IsNullOrWhiteSpace(requestedPolicyCode))
         {
             var normCode = requestedPolicyCode.Trim().ToUpperInvariant();
-            return effectivePolicies
+            var explicitMatches = effectivePolicies
                 .Where(p => string.Equals(p.PolicyCode, normCode, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(p => p.Version)
-                .FirstOrDefault();
+                .ToList();
+            if (explicitMatches.Count == 0)
+            {
+                return null;
+            }
+
+            var chosen = explicitMatches[0];
+            if (!EvaluateCombinedPredicate(chosen.ApplicabilityPredicateJson, operationObligation, normActivity, out var isUnsupported))
+            {
+                throw new DomainException(
+                    isUnsupported
+                        ? $"Compliance policy '{chosen.PolicyCode}' has an invalid or unsupported applicability predicate."
+                        : $"Compliance policy '{chosen.PolicyCode}' is not applicable to '{operationObligation}' / '{normActivity ?? "GENERAL"}'.",
+                    isUnsupported ? "UNSUPPORTED_COMPLIANCE_PREDICATE" : "INCOMPATIBLE_COMPLIANCE_POLICY_APPLICABILITY");
+            }
+
+            return chosen;
         }
 
-        var obligationMatches = effectivePolicies
-            .Where(p => MatchesObligationPredicate(p.ApplicabilityPredicateJson, operationObligation, normActivity))
-            .ToList();
+        var obligationMatches = new List<CountryCompliancePolicy>();
+        foreach (var p in effectivePolicies)
+        {
+            if (IsGeneralPredicate(p.ApplicabilityPredicateJson))
+            {
+                continue;
+            }
+
+            if (EvaluateCombinedPredicate(p.ApplicabilityPredicateJson, operationObligation, normActivity, out var isUnsupported))
+            {
+                obligationMatches.Add(p);
+            }
+            else if (isUnsupported && requireCompliancePolicy)
+            {
+                throw new DomainException(
+                    $"Compliance policy '{p.PolicyCode}' has an invalid or unsupported applicability predicate.",
+                    "UNSUPPORTED_COMPLIANCE_PREDICATE");
+            }
+        }
 
         if (obligationMatches.Count > 0)
         {
@@ -481,37 +525,104 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
         return null;
     }
 
-    private static bool MatchesObligationPredicate(string? predicateJson, string operationObligation, string? normActivity)
+    private static bool EvaluateCombinedPredicate(string? predicateJson, string operationObligation, string? normActivity, out bool isUnsupported)
     {
-        if (string.IsNullOrWhiteSpace(predicateJson)) return false;
+        isUnsupported = false;
+        if (IsGeneralPredicate(predicateJson))
+        {
+            return true;
+        }
+
         try
         {
-            using var doc = JsonDocument.Parse(predicateJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            foreach (var propName in new[] { "obligation", "documentType", "operationType" })
+            using var doc = JsonDocument.Parse(predicateJson!);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
-                if (doc.RootElement.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String)
+                isUnsupported = true;
+                return false;
+            }
+
+            bool hasSupportedCondition = false;
+            bool hasOtherProperties = false;
+
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name is "obligation" or "documentType" or "operationType")
                 {
-                    var val = prop.GetString()?.Trim().ToUpperInvariant();
-                    if (val == operationObligation ||
-                        (operationObligation == "BILLING" && (val is "INVOICE" or "CBMS")) ||
-                        (operationObligation == "TRANSPORT" && (val is "SHIPMENT" or "BOL" or "VCTS")))
+                    if (prop.Value.ValueKind != JsonValueKind.String)
                     {
-                        return true;
+                        isUnsupported = true;
+                        return false;
                     }
+                    hasSupportedCondition = true;
+                    var val = prop.Value.GetString()?.Trim().ToUpperInvariant();
+                    var matchesObligation = val == operationObligation ||
+                        (operationObligation == "BILLING" && (val is "INVOICE" or "CBMS")) ||
+                        (operationObligation == "TRANSPORT" && (val is "SHIPMENT" or "BOL" or "VCTS"));
+                    if (!matchesObligation)
+                    {
+                        return false;
+                    }
+                }
+                else if (prop.Name == "activityCategory")
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String)
+                    {
+                        isUnsupported = true;
+                        return false;
+                    }
+                    hasSupportedCondition = true;
+                    if (normActivity == null || !string.Equals(prop.Value.GetString()?.Trim(), normActivity, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    hasOtherProperties = true;
                 }
             }
 
-            if (normActivity != null && doc.RootElement.TryGetProperty("activityCategory", out var actProp) && actProp.ValueKind == JsonValueKind.String)
+            if (hasOtherProperties)
             {
-                return string.Equals(actProp.GetString()?.Trim(), normActivity, StringComparison.OrdinalIgnoreCase);
+                if (!ReferenceMappings.TryParsePredicate(predicateJson, out var parsed, out _) || parsed == null)
+                {
+                    isUnsupported = true;
+                    return false;
+                }
+
+                if (parsed.RequiredBusinessClassifications.Count > 0 ||
+                    parsed.ExemptBusinessClassifications.Count > 0 ||
+                    parsed.RequiredCargoClasses.Count > 0 ||
+                    parsed.ExemptCargoClasses.Count > 0)
+                {
+                    isUnsupported = true;
+                    return false;
+                }
             }
+
+            if (!hasSupportedCondition)
+            {
+                isUnsupported = true;
+                return false;
+            }
+
+            return true;
         }
         catch (JsonException)
         {
+            isUnsupported = true;
             return false;
         }
-        return false;
+    }
+
+    private static string? FormatAddress(string? line1, string? line2, string? city, string? state, string? postal, string? country)
+    {
+        var parts = new[] { line1, line2, city, state, postal, country }
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!.Trim())
+            .ToArray();
+        return parts.Length == 0 ? null : string.Join(", ", parts);
     }
 
     private static bool IsGeneralPredicate(string? predicateJson)
