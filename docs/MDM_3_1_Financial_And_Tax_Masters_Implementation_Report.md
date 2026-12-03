@@ -1,9 +1,11 @@
 # MDM-3.1 — Financial & Tax Master Foundations Implementation Report
 
+- **Status:** **Accepted & Closed** (December 3, 2026 — including R01–R03, C01, and final micro-correction)
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Accepted Baseline:** `6e244daaf316f4cf12004ac9983bcdee981855f2`
-- **Verified Implementation SHA:** `29526a13e51c14fadc48372926d34927ffd9abdc`
-- **Verified CI Run:** [GitHub Actions Run #47048189103](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47048189103) (`completed` / `success` across all 3 jobs)
+- **Initial Implementation SHA:** `29526a13e51c14fadc48372926d34927ffd9abdc` (CI Run [#47048189103](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47048189103))
+- **Final Accepted Implementation Baseline:** `946a8ab0d4a1f28a6fadae92639754a5f96066dc`
+- **Final Verified CI Run:** [GitHub Actions Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451) (`3/3` jobs passed: `.NET` `1,543/1,543`, `PG-118` passed, `Live Playwright` `2/2`)
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 
 ---

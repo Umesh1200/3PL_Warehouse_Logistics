@@ -1,9 +1,11 @@
 # MDM-3.1 — Targeted Acceptance Remediation Report (R01–R03)
 
+- **Status:** **Accepted & Closed** (December 3, 2026 — superseded into final accepted MDM-3.1 baseline)
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Remediation Baseline:** `ebfa50790cd2b24ea38f86449e69f48c71c1b2fc`
-- **Verified Implementation SHA:** `2f933abbba39b0bd9f886f91814f43c08ed2ef57`
-- **Verified CI Run:** [GitHub Actions Run #47051260562](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47051260562) (`completed` / `success` across all 3 jobs)
+- **Remediation Implementation SHA:** `2f933abbba39b0bd9f886f91814f43c08ed2ef57` (CI Run [#47051260562](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47051260562))
+- **Final Accepted Implementation Baseline:** `946a8ab0d4a1f28a6fadae92639754a5f96066dc`
+- **Final Verified CI Run:** [GitHub Actions Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451) (`3/3` jobs passed: `.NET` `1,543/1,543`, `PG-118` passed, `Live Playwright` `2/2`)
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 
 ---

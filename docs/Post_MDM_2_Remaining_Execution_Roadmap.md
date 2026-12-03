@@ -2,8 +2,8 @@
 
 - **Baseline:** `6e244daaf316f4cf12004ac9983bcdee981855f2` (Verified Implementation `e92353450f72646497d0ac4a254886576bfd8257`, [CI Run #47039899133](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47039899133))
 - **Branch:** `feature/phase-7-enterprise-frontend`
-- **Status:** **MDM-3.1 AUTHORIZED — ROADMAP RECONCILED**
-- **Preserved Closed Baselines:** `MDM-0`, `MDM-1`, `MDM-2` (`MDM-2.0`–`MDM-2.7`), `Phase 6.5`–`6.8`, `Phase 7.1`–`7.3`, `Phase 7.4.1`–`7.4.6`
+- **Status:** **MDM-3.1 ACCEPTED & CLOSED — AWAITING AUTHORIZATION FOR MDM-3.2**
+- **Preserved Closed Baselines:** `MDM-0`, `MDM-1`, `MDM-2` (`MDM-2.0`–`MDM-2.7`), `MDM-3.1` (`946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451): `.NET` `1,543/1,543`, `PG-118`, `Live Playwright` `2/2`), `Phase 6.5`–`6.8`, `Phase 7.1`–`7.3`, `Phase 7.4.1`–`7.4.6`
 
 ---
 
@@ -100,6 +100,7 @@ flowchart LR
 
 ---
 
-## 5. Immediate Authorized Task
+## 5. Closed & Next Pending Stage
 
-- **`MDM-3.1` — Financial & Tax Master Foundations** (`TaxJurisdiction`, `TaxRateRule`, `ClientTaxProfile`, effective-dated non-overlap, tenant isolation, RBAC, configuration scope/epoch/outbox integration, and one scoped additive migration).
+- **Closed:** **`MDM-3.1` — Financial & Tax Master Foundations** (`Accepted & Closed` at `946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451)).
+- **Next Pending (requires separate authorization):** **`MDM-3.2` — Tax Resolution & Immutable Snapshots**.
