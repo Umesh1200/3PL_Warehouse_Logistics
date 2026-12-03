@@ -94,7 +94,7 @@ public static class Mdm32PostgresCheck
             act.Rate(100m, 500m, "NPR");
             db.BillableActivities.Add(act);
 
-            var legacyInv = Invoice.Create(cli.Id, period.Id, "INV-PG32-LEGACY", t1.AddDays(2), 30, "NPR", fac.Id, 0.05m);
+            var legacyInv = Invoice.Create(cli.Id, period.Id, "INV-PG32-LEGACY", t1.AddDays(2), 30, "NPR", null, 0.05m);
             legacyInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Legacy", 1m, "UNIT", 100m, 100m));
             db.Invoices.Add(legacyInv);
             legacyInvoiceId = legacyInv.Id;
