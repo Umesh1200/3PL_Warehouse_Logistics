@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -15,6 +16,7 @@ using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Infrastructure;
 using Warehouse3PL.Infrastructure.Authentication;
 using Warehouse3PL.Infrastructure.Caching;
 using Warehouse3PL.Infrastructure.Persistence;
@@ -169,21 +171,19 @@ public static class Mdm32PostgresCheck
 
     private static ServiceCollection BuildServices(string conn, ICacheService cache)
     {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = conn,
+                ["Cache:EnableDistributedCache"] = "false",
+            })
+            .Build();
         var services = new ServiceCollection();
-        services.AddHttpContextAccessor();
-        services.AddMemoryCache();
         services.AddLogging();
-        services.AddSingleton<IDateTimeProvider, Pg32Clock>();
+        services.AddApplicationServices();
+        services.AddInfrastructureServices(config);
         services.AddSingleton(cache);
-        services.AddScoped<ITenantProvider, TenantProvider>();
         services.AddScoped<ICurrentUserContext>(_ => new Pg32User(Guid.NewGuid()));
-        services.AddScoped<AuditableEntityInterceptor>();
-        services.AddScoped<IConfigurationConsistencyService, ConfigurationConsistencyService>();
-        services.AddScoped<IFxRateProvider, FxRateProvider>();
-        services.AddScoped<IFxConversionService, FxConversionService>();
-        services.AddScoped<IFinancialConfigurationResolver, FinancialConfigurationResolver>();
-        services.AddDbContext<ApplicationDbContext>(o => o.UseNpgsql(conn));
-        services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
         return services;
     }
 
