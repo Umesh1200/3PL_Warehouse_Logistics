@@ -97,6 +97,7 @@ internal static class Mdm25PostgresCheck
             await migrator.MigrateAsync(Mdm25MicroPatchMigration);
             await migrator.MigrateAsync(PreMdm25Migration);
             await migrator.MigrateAsync(Mdm25MicroPatchMigration);
+            await migrator.MigrateAsync();
         }
         Console.WriteLine("  [PASS] PG-92: MDM-2.5 + R01-R04 + F01-F04 + C01-C02 migration upgrade, clean rollback, and re-upgrade succeeded");
 

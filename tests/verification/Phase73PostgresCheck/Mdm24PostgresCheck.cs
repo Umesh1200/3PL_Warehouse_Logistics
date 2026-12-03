@@ -79,6 +79,7 @@ VALUES (@pid, @ca, @f, 'FEFO', TRUE, FALSE, 5, FALSE, TRUE, NOW(), 1);",
                     ("@pid", legacyPolicyId), ("@ca", clientAId), ("@f", facId));
 
                 await migrator.MigrateAsync(Mdm24Migration);
+                await migrator.MigrateAsync();
 
                 // Verify legacy client-owned policy preserved as ClientOverride (NOT promoted to FacilityDefault)
                 await using var checkCmd = new NpgsqlCommand(
@@ -240,6 +241,7 @@ VALUES (@pp, @ca, 'FacilityDefault', @f, 'Invalid', 'Serpentine', 'Discrete', TR
                 try
                 {
                     await migrator.MigrateAsync(Mdm24Migration);
+                await migrator.MigrateAsync();
                 }
                 catch (PostgresException ex) when (ex.MessageText.Contains("MDM-2.4 migration preflight failed"))
                 {
