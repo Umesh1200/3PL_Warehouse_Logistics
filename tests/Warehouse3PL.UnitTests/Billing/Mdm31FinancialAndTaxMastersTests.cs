@@ -92,9 +92,13 @@ public sealed class Mdm31FinancialAndTaxMastersTests
     public async Task RealHttp_TaxMasters_LifecycleOverlapIsolationAndConfigSync()
     {
         var dbName = $"mdm31-tax-{Guid.NewGuid():N}";
+        var facKtmId = Guid.NewGuid();
+        var facOrdId = Guid.NewGuid();
         var clientAId = Guid.NewGuid();
         var clientBId = Guid.NewGuid();
         var staffUserId = Guid.NewGuid();
+        var facStaffUserId = Guid.NewGuid();
+        var revokedStaffUserId = Guid.NewGuid();
         var clientAUserId = Guid.NewGuid();
         var driverUserId = Guid.NewGuid();
         var npDivId = Guid.NewGuid();
@@ -114,6 +118,7 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         builder.Services.AddScoped<AuditableEntityInterceptor>();
         builder.Services.AddScoped<IConfigurationConsistencyService, ConfigurationConsistencyService>();
         builder.Services.AddScoped<CompliancePlatformAuthorization>();
+        builder.Services.AddScoped<PartnerMasterAuthorization>();
         builder.Services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(dbName));
         builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
         builder.Services.AddApplicationServices();
@@ -159,17 +164,28 @@ public sealed class Mdm31FinancialAndTaxMastersTests
             db.LegalEntities.AddRange(
                 LegalEntity.Create("LE-NP", "Himalayan 3PL Pvt Ltd", null, "NP", TaxIdentifierType.PAN, "601234567", "Ring Road", null, "Kathmandu", "Bagmati", "44600", true, null, "NPR", npLeId),
                 LegalEntity.Create("LE-US", "Nexus 3PL LLC", null, "US", TaxIdentifierType.EIN, "12-3456789", "100 Main St", null, "Chicago", "IL", "60601", false, null, "USD", usLeId));
+            db.Facilities.AddRange(
+                new Facility { Id = facKtmId, FacilityCode = "FAC-KTM", Name = "KTM", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true },
+                new Facility { Id = facOrdId, FacilityCode = "FAC-ORD", Name = "ORD", CountryCode = "US", Timezone = "America/Chicago", IsActive = true });
             db.Clients.AddRange(
                 new Client { Id = clientAId, AccountCode = "CLI-A", NormalizedAccountCode = "CLI-A", CompanyName = "Client A", Currency = "NPR", Status = ClientStatus.Active },
                 new Client { Id = clientBId, AccountCode = "CLI-B", NormalizedAccountCode = "CLI-B", CompanyName = "Client B", Currency = "USD", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.AddRange(
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = facKtmId, Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = clientBId, FacilityId = facOrdId, Status = FacilityAccessStatus.Active });
             db.Users.AddRange(
                 new User { Id = staffUserId, Email = "staff@3pl.test", FirstName = "Staff", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active },
+                new User { Id = facStaffUserId, Email = "facstaff@3pl.test", FirstName = "Fac", LastName = "Staff", UserType = UserType.Staff, AssignedFacilityId = facKtmId, Status = UserStatus.Active },
+                new User { Id = revokedStaffUserId, Email = "revoked@3pl.test", FirstName = "Revoked", LastName = "Staff", UserType = UserType.Staff, Status = UserStatus.Active, IsDeleted = true },
                 new User { Id = clientAUserId, Email = "clienta@3pl.test", FirstName = "Client", LastName = "A", UserType = UserType.Client, ClientId = clientAId, Status = UserStatus.Active },
                 new User { Id = driverUserId, Email = "driver@3pl.test", FirstName = "Driver", LastName = "User", UserType = UserType.Driver, Status = UserStatus.Active });
 
             var staffRole = new Role { Id = 1, RoleName = "TaxAdmin" };
             db.Roles.Add(staffRole);
-            db.UserRoles.Add(new UserRole { UserId = staffUserId, RoleId = staffRole.Id });
+            db.UserRoles.AddRange(
+                new UserRole { UserId = staffUserId, RoleId = staffRole.Id },
+                new UserRole { UserId = facStaffUserId, RoleId = staffRole.Id },
+                new UserRole { UserId = revokedStaffUserId, RoleId = staffRole.Id });
             foreach (var perm in new[]
             {
                 Permissions.Global.ComplianceView,
@@ -193,6 +209,10 @@ public sealed class Mdm31FinancialAndTaxMastersTests
 
         var staffJwt = IssueJwt(staffUserId, UserType.Staff, null,
             [Permissions.Global.ComplianceView, Permissions.Global.ComplianceManage, Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Clients.View, Permissions.Clients.Edit]);
+        var facStaffJwt = IssueJwt(facStaffUserId, UserType.Staff, null,
+            [Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Clients.View, Permissions.Clients.Edit]);
+        var revokedStaffJwt = IssueJwt(revokedStaffUserId, UserType.Staff, null,
+            [Permissions.Global.ComplianceView, Permissions.Global.ComplianceManage, Permissions.Billing.View, Permissions.Billing.ManageRates]);
         var clientAJwt = IssueJwt(clientAUserId, UserType.Client, clientAId,
             [Permissions.Billing.View, Permissions.Clients.View]);
         var driverJwt = IssueJwt(driverUserId, UserType.Driver, null,
@@ -346,7 +366,7 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         Assert.Equal(1, JsonDocument.Parse(await clientARead.Content.ReadAsStringAsync()).RootElement.GetArrayLength());
 
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientBId}", clientAJwt)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles/{profBId}", clientAJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles/{profBId}", clientAJwt)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Post, "/api/v1/tax-jurisdictions", clientAJwt, new { })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Post, "/api/v1/tax-rate-rules", driverJwt, new { })).StatusCode);
 
@@ -360,11 +380,84 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         // Rule1 soft-delete works
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/tax-rate-rules/{rule1Id}", staffJwt)).StatusCode);
 
-        // 5. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted for Country, LegalEntity, Client, Global
+        // 5. R01: Revoked Staff, facility-scoped Staff cross-client rejection, and conflicting scope headers
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, "/api/v1/client-tax-profiles", revokedStaffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientBId}", facStaffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt, null, headerTenantId: clientBId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt, null, headerFacilityId: facOrdId)).StatusCode);
+
+        // 6. R02 & R03: Jurisdiction country change blocked while dependents exist; stale ConfigRevision -> 409; jurisdiction move invalidates both countries
+        var badCountryChange = await SendAsync(http, HttpMethod.Put, $"/api/v1/tax-jurisdictions/{npJurId}", staffJwt, new
+        {
+            jurisdictionCode = "NP-NAT",
+            name = "Nepal National VAT",
+            countryCode = "US",
+            administrativeDivisionId = (Guid?)null,
+            jurisdictionLevel = TaxJurisdictionLevel.National,
+            taxAuthorityName = "IRD",
+            defaultCurrencyCode = "USD",
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badCountryChange.StatusCode);
+
+        var staleJurUpdate = await SendAsync(http, HttpMethod.Put, $"/api/v1/tax-jurisdictions/{npJurId}", staffJwt, new
+        {
+            jurisdictionCode = "NP-NAT",
+            name = "Stale",
+            countryCode = "NP",
+            administrativeDivisionId = (Guid?)null,
+            jurisdictionLevel = TaxJurisdictionLevel.National,
+            taxAuthorityName = "IRD",
+            defaultCurrencyCode = "NPR",
+            expectedConfigRevision = 999L,
+        });
+        Assert.Equal(HttpStatusCode.Conflict, staleJurUpdate.StatusCode);
+
+        // Move a standalone rule from NP to US -> both NP and US Country scopes invalidated
+        var moveRuleResp = await SendAsync(http, HttpMethod.Post, "/api/v1/tax-rate-rules", staffJwt, new
+        {
+            taxJurisdictionId = npJurId,
+            legalEntityId = (Guid?)null,
+            ruleCode = "MOVE-RULE",
+            ruleName = "Movable Rule",
+            taxType = TaxType.ServiceTax,
+            exemptionTreatment = TaxExemptionStatus.Taxable,
+            calculationBasis = TaxCalculationBasis.NetAmount,
+            ratePercentage = 5.0m,
+            applicableActivityCategory = (string?)null,
+            effectiveFromUtc = t1,
+            effectiveToUtc = (DateTime?)null,
+            statutoryReference = "Move Test",
+        });
+        Assert.Equal(HttpStatusCode.Created, moveRuleResp.StatusCode);
+        var moveRuleJson = JsonDocument.Parse(await moveRuleResp.Content.ReadAsStringAsync()).RootElement;
+        var moveRuleId = moveRuleJson.GetProperty("id").GetGuid();
+        var moveRev = moveRuleJson.GetProperty("configRevision").GetInt64();
+
+        var movedResp = await SendAsync(http, HttpMethod.Put, $"/api/v1/tax-rate-rules/{moveRuleId}", staffJwt, new
+        {
+            taxJurisdictionId = usJurId,
+            legalEntityId = (Guid?)null,
+            ruleCode = "MOVE-RULE",
+            ruleName = "Moved To US",
+            taxType = TaxType.ServiceTax,
+            exemptionTreatment = TaxExemptionStatus.Taxable,
+            calculationBasis = TaxCalculationBasis.NetAmount,
+            ratePercentage = 6.0m,
+            applicableActivityCategory = (string?)null,
+            effectiveFromUtc = t1,
+            effectiveToUtc = (DateTime?)null,
+            statutoryReference = "Move Test",
+            expectedConfigRevision = moveRev,
+        });
+        Assert.Equal(HttpStatusCode.OK, movedResp.StatusCode);
+
+        // 7. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted for Country (NP & US), LegalEntity, Client, Global
         using var verifyScope = app.Services.CreateScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var epochs = await verifyDb.ConfigurationScopeEpochs.AsNoTracking().ToListAsync();
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP");
+        Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US");
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.LegalEntity && e.ScopeKey == npLeId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Client && e.ScopeKey == clientAId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Global && e.ScopeKey == "GLOBAL");
@@ -392,10 +485,19 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
-    private static async Task<HttpResponseMessage> SendAsync(HttpClient http, HttpMethod method, string url, string jwt, object? body = null)
+    private static async Task<HttpResponseMessage> SendAsync(
+        HttpClient http,
+        HttpMethod method,
+        string url,
+        string jwt,
+        object? body = null,
+        Guid? headerTenantId = null,
+        Guid? headerFacilityId = null)
     {
         using var req = new HttpRequestMessage(method, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        if (headerTenantId.HasValue) req.Headers.Add("X-Tenant-Id", headerTenantId.Value.ToString());
+        if (headerFacilityId.HasValue) req.Headers.Add("X-Facility-Id", headerFacilityId.Value.ToString());
         if (body != null)
         {
             req.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");

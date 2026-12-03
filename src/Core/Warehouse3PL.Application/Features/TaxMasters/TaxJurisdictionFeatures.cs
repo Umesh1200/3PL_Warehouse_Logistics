@@ -239,40 +239,62 @@ public sealed class UpdateTaxJurisdictionCommandHandler : IRequestHandler<Update
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        var entity = await _db.TaxJurisdictions
-            .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
-
-        if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+        return await _db.ExecuteInTransactionAsync(async () =>
         {
-            throw new ConcurrencyException($"TaxJurisdiction '{entity.JurisdictionCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
-        }
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                request.Id,
+                "LOCK",
+                cancellationToken);
 
-        var normCode = request.JurisdictionCode.Trim().ToUpperInvariant();
-        var normCountry = request.CountryCode.Trim().ToUpperInvariant();
-        var normCurrency = request.DefaultCurrencyCode.Trim().ToUpperInvariant();
+            var entity = await _db.TaxJurisdictions
+                .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
 
-        await CreateTaxJurisdictionCommandHandler.ValidateReferenceIntegrityAsync(_db, normCountry, normCurrency, request.AdministrativeDivisionId, cancellationToken);
+            if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+            {
+                throw new ConcurrencyException($"TaxJurisdiction '{entity.JurisdictionCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
+            }
 
-        var dup = await _db.TaxJurisdictions
-            .AsNoTracking()
-            .AnyAsync(j => j.Id != entity.Id && j.JurisdictionCode == normCode, cancellationToken);
-        if (dup)
-        {
-            throw new ConcurrencyException($"TaxJurisdiction with code '{normCode}' already exists.");
-        }
+            var normCode = request.JurisdictionCode.Trim().ToUpperInvariant();
+            var normCountry = request.CountryCode.Trim().ToUpperInvariant();
+            var normCurrency = request.DefaultCurrencyCode.Trim().ToUpperInvariant();
 
-        entity.UpdateDetails(
-            normCode,
-            request.Name,
-            normCountry,
-            request.AdministrativeDivisionId,
-            request.JurisdictionLevel,
-            request.TaxAuthorityName,
-            normCurrency);
+            if (!string.Equals(entity.CountryCode, normCountry, StringComparison.OrdinalIgnoreCase))
+            {
+                var hasRules = await _db.TaxRateRules.AsNoTracking()
+                    .AnyAsync(r => r.TaxJurisdictionId == entity.Id, cancellationToken);
+                var hasProfiles = await _db.ClientTaxProfiles.AsNoTracking()
+                    .IgnoreQueryFilters()
+                    .AnyAsync(p => p.TaxJurisdictionId == entity.Id && !p.IsDeleted, cancellationToken);
+                if (hasRules || hasProfiles)
+                {
+                    throw new InvalidDomainStateException($"Cannot change CountryCode of TaxJurisdiction '{entity.JurisdictionCode}' while dependent TaxRateRules or ClientTaxProfiles exist.");
+                }
+            }
 
-        await _db.SaveChangesAsync(cancellationToken);
-        return entity.ToDto();
+            await CreateTaxJurisdictionCommandHandler.ValidateReferenceIntegrityAsync(_db, normCountry, normCurrency, request.AdministrativeDivisionId, cancellationToken);
+
+            var dup = await _db.TaxJurisdictions
+                .AsNoTracking()
+                .AnyAsync(j => j.Id != entity.Id && j.JurisdictionCode == normCode, cancellationToken);
+            if (dup)
+            {
+                throw new ConcurrencyException($"TaxJurisdiction with code '{normCode}' already exists.");
+            }
+
+            entity.UpdateDetails(
+                normCode,
+                request.Name,
+                normCountry,
+                request.AdministrativeDivisionId,
+                request.JurisdictionLevel,
+                request.TaxAuthorityName,
+                normCurrency);
+
+            await _db.SaveChangesAsync(cancellationToken);
+            return entity.ToDto();
+        }, cancellationToken);
     }
 }
 
@@ -294,27 +316,41 @@ public sealed class UpdateTaxJurisdictionStatusCommandHandler : IRequestHandler<
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        var entity = await _db.TaxJurisdictions
-            .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
-
-        if (!request.IsActive)
+        return await _db.ExecuteInTransactionAsync(async () =>
         {
-            var hasActiveRules = await _db.TaxRateRules.AsNoTracking()
-                .AnyAsync(r => r.TaxJurisdictionId == entity.Id && r.IsActive, cancellationToken);
-            var hasActiveProfiles = await _db.ClientTaxProfiles.AsNoTracking()
-                .IgnoreQueryFilters()
-                .AnyAsync(p => p.TaxJurisdictionId == entity.Id && !p.IsDeleted && p.IsActive, cancellationToken);
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                request.Id,
+                "LOCK",
+                cancellationToken);
 
-            if (hasActiveRules || hasActiveProfiles)
+            var entity = await _db.TaxJurisdictions
+                .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
+
+            if (!request.IsActive)
             {
-                throw new InvalidDomainStateException($"Cannot deactivate TaxJurisdiction '{entity.JurisdictionCode}' while active TaxRateRules or ClientTaxProfiles reference it.");
-            }
-        }
+                var hasActiveRules = await _db.TaxRateRules.AsNoTracking()
+                    .AnyAsync(r => r.TaxJurisdictionId == entity.Id && r.IsActive, cancellationToken);
+                var hasActiveProfiles = await _db.ClientTaxProfiles.AsNoTracking()
+                    .IgnoreQueryFilters()
+                    .AnyAsync(p => p.TaxJurisdictionId == entity.Id && !p.IsDeleted && p.IsActive, cancellationToken);
 
-        entity.SetActive(request.IsActive);
-        await _db.SaveChangesAsync(cancellationToken);
-        return entity.ToDto();
+                if (hasActiveRules || hasActiveProfiles)
+                {
+                    throw new InvalidDomainStateException($"Cannot deactivate TaxJurisdiction '{entity.JurisdictionCode}' while active TaxRateRules or ClientTaxProfiles reference it.");
+                }
+            }
+            else if (!entity.IsActive)
+            {
+                await CreateTaxJurisdictionCommandHandler.ValidateReferenceIntegrityAsync(
+                    _db, entity.CountryCode, entity.DefaultCurrencyCode, entity.AdministrativeDivisionId, cancellationToken);
+            }
+
+            entity.SetActive(request.IsActive);
+            await _db.SaveChangesAsync(cancellationToken);
+            return entity.ToDto();
+        }, cancellationToken);
     }
 }
 
@@ -336,23 +372,32 @@ public sealed class DeleteTaxJurisdictionCommandHandler : IRequestHandler<Delete
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        var entity = await _db.TaxJurisdictions
-            .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
-
-        var hasRules = await _db.TaxRateRules.AsNoTracking()
-            .AnyAsync(r => r.TaxJurisdictionId == entity.Id, cancellationToken);
-        var hasProfiles = await _db.ClientTaxProfiles.AsNoTracking()
-            .IgnoreQueryFilters()
-            .AnyAsync(p => p.TaxJurisdictionId == entity.Id && !p.IsDeleted, cancellationToken);
-
-        if (hasRules || hasProfiles)
+        return await _db.ExecuteInTransactionAsync(async () =>
         {
-            throw new InvalidDomainStateException($"Cannot delete TaxJurisdiction '{entity.JurisdictionCode}' because TaxRateRules or ClientTaxProfiles reference it. Deactivate child records first.");
-        }
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                request.Id,
+                "LOCK",
+                cancellationToken);
 
-        _db.TaxJurisdictions.Remove(entity);
-        await _db.SaveChangesAsync(cancellationToken);
-        return Unit.Value;
+            var entity = await _db.TaxJurisdictions
+                .FirstOrDefaultAsync(j => j.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(TaxJurisdiction), request.Id);
+
+            var hasRules = await _db.TaxRateRules.AsNoTracking()
+                .AnyAsync(r => r.TaxJurisdictionId == entity.Id, cancellationToken);
+            var hasProfiles = await _db.ClientTaxProfiles.AsNoTracking()
+                .IgnoreQueryFilters()
+                .AnyAsync(p => p.TaxJurisdictionId == entity.Id && !p.IsDeleted, cancellationToken);
+
+            if (hasRules || hasProfiles)
+            {
+                throw new InvalidDomainStateException($"Cannot delete TaxJurisdiction '{entity.JurisdictionCode}' because TaxRateRules or ClientTaxProfiles reference it. Deactivate child records first.");
+            }
+
+            _db.TaxJurisdictions.Remove(entity);
+            await _db.SaveChangesAsync(cancellationToken);
+            return Unit.Value;
+        }, cancellationToken);
     }
 }

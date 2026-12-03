@@ -240,7 +240,41 @@ public static class Mdm31PostgresCheck
             }
             db.ChangeTracker.Clear();
 
-            // 3. Verify ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted on live PG16
+            // 3. Concurrent Barrier(2) overlapping TaxRateRule creation -> exact 1 winner (201), 1 conflict (409), 0 HTTP 500s
+            using (var ruleBarrier = new Barrier(2))
+            {
+                var raceTasks = Enumerable.Range(0, 2).Select(idx => Task.Run(async () =>
+                {
+                    ruleBarrier.SignalAndWait();
+                    using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v1/tax-rate-rules");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", staffJwt);
+                    req.Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        taxJurisdictionId = jurId,
+                        legalEntityId = (Guid?)null,
+                        ruleCode = $"RACE-{idx}-{Guid.NewGuid():N}"[..16],
+                        ruleName = $"Race Rule {idx}",
+                        taxType = TaxType.Excise,
+                        exemptionTreatment = TaxExemptionStatus.Taxable,
+                        calculationBasis = TaxCalculationBasis.NetAmount,
+                        ratePercentage = 7.5m,
+                        applicableActivityCategory = "RACE_CAT",
+                        effectiveFromUtc = fromUtc,
+                        effectiveToUtc = (DateTime?)null,
+                        statutoryReference = "Concurrency Check",
+                    }), Encoding.UTF8, "application/json");
+                    using var res = await http.SendAsync(req);
+                    return res.StatusCode;
+                })).ToArray();
+                var raceStatuses = await Task.WhenAll(raceTasks);
+                if (raceStatuses.Count(s => s == HttpStatusCode.Created) != 1 ||
+                    raceStatuses.Count(s => s == HttpStatusCode.Conflict) != 1)
+                {
+                    throw new InvalidOperationException($"PG-118 concurrent rule race expected [201,409]; got [{string.Join(",", raceStatuses.Select(s => (int)s))}]");
+                }
+            }
+
+            // 4. Verify ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted on live PG16
             var epochs = await db.ConfigurationScopeEpochs.AsNoTracking().ToListAsync();
             if (!epochs.Any(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP") ||
                 !epochs.Any(e => e.ScopeType == ConfigurationScopeType.LegalEntity && e.ScopeKey == leNpId.ToString("D").ToUpperInvariant()) ||

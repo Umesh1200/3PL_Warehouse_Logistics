@@ -83,6 +83,7 @@ public class TaxRateRuleConfiguration : IEntityTypeConfiguration<TaxRateRule>
         builder.Property(r => r.ConfigRevision)
             .HasColumnName("config_revision")
             .HasDefaultValue(1L)
+            .IsConcurrencyToken()
             .IsRequired();
 
         builder.Property(r => r.IsActive)

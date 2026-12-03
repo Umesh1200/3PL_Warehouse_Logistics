@@ -73,44 +73,189 @@ public sealed class UpdateClientTaxProfileCommandValidator : AbstractValidator<U
     }
 }
 
+internal static class ClientTaxProfileAuthorizationHelper
+{
+    private static readonly string[] PlatformFinancialReadPerms =
+    [
+        Permissions.Global.ComplianceView,
+        Permissions.Global.ComplianceManage,
+        Permissions.Billing.View,
+        Permissions.Billing.ManageRates
+    ];
+
+    private static readonly string[] PlatformFinancialMutatePerms =
+    [
+        Permissions.Global.ComplianceManage,
+        Permissions.Billing.ManageRates
+    ];
+
+    private static readonly string[] StaffReadPerms =
+    [
+        Permissions.Clients.View,
+        Permissions.Billing.View,
+        Permissions.Billing.ManageRates,
+        Permissions.Global.ComplianceView,
+        Permissions.Global.ComplianceManage
+    ];
+
+    private static readonly string[] StaffMutatePerms =
+    [
+        Permissions.Billing.ManageRates,
+        Permissions.Clients.Edit,
+        Permissions.Global.ComplianceManage
+    ];
+
+    private static readonly string[] ClientReadPerms =
+    [
+        Permissions.Billing.View,
+        Permissions.Clients.View
+    ];
+
+    public static async Task<PartnerMasterAuthorization.AuthorizedRecordScope> AuthorizeReadAsync(
+        PartnerMasterAuthorization partnerAuth,
+        ICurrentUserContext currentUser,
+        Guid? requestedClientId,
+        CancellationToken cancellationToken)
+    {
+        var caller = await partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
+        partnerAuth.EnsureNoConflictingTenantHeader(requestedClientId);
+
+        if (caller.UserType == UserType.Client)
+        {
+            return await partnerAuth.AuthorizeRecordAccessAsync(
+                requestedClientId,
+                allowClientSelf: true,
+                PartnerAccessMode.Read,
+                StaffReadPerms,
+                ClientReadPerms,
+                cancellationToken);
+        }
+
+        EnsureStaffHasAnyPermission(caller, currentUser, StaffReadPerms);
+
+        if (caller.IsSuperAdmin)
+        {
+            return new PartnerMasterAuthorization.AuthorizedRecordScope(
+                caller,
+                requestedClientId is { } rc && rc != Guid.Empty ? rc : currentUser.RequestedTenantId,
+                null);
+        }
+
+        if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+        {
+            // Preserve explicitly authorized platform-wide financial administration without a facility assignment.
+            if (HasAnyDbBackedPermission(caller, currentUser, PlatformFinancialReadPerms))
+            {
+                return new PartnerMasterAuthorization.AuthorizedRecordScope(
+                    caller,
+                    requestedClientId is { } rc && rc != Guid.Empty ? rc : currentUser.RequestedTenantId,
+                    null);
+            }
+
+            throw new ForbiddenException("Non-SuperAdmin Staff user lacks assigned facility scope or platform-wide financial permission.");
+        }
+
+        return await partnerAuth.AuthorizeRecordAccessAsync(
+            requestedClientId,
+            allowClientSelf: false,
+            PartnerAccessMode.Read,
+            StaffReadPerms,
+            ClientReadPerms,
+            cancellationToken);
+    }
+
+    public static async Task<Guid> AuthorizeMutateAsync(
+        PartnerMasterAuthorization partnerAuth,
+        ICurrentUserContext currentUser,
+        Guid targetClientId,
+        CancellationToken cancellationToken)
+    {
+        var caller = await partnerAuth.VerifyAuthenticatedCallerAsync(cancellationToken);
+        partnerAuth.EnsureNoConflictingTenantHeader(targetClientId);
+
+        if (caller.UserType == UserType.Client)
+        {
+            throw new ForbiddenException("Client accounts are not permitted to mutate ClientTaxProfiles.");
+        }
+
+        EnsureStaffHasAnyPermission(caller, currentUser, StaffMutatePerms);
+
+        if (caller.IsSuperAdmin)
+        {
+            return targetClientId;
+        }
+
+        if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)
+        {
+            if (HasAnyDbBackedPermission(caller, currentUser, PlatformFinancialMutatePerms))
+            {
+                return targetClientId;
+            }
+
+            throw new ForbiddenException("Non-SuperAdmin Staff user lacks assigned facility scope or platform-wide financial administration permission.");
+        }
+
+        var (_, resolvedClientId) = await partnerAuth.ResolveAuthorizedClientScopeAsync(
+            targetClientId,
+            allowClientSelf: false,
+            cancellationToken,
+            StaffMutatePerms,
+            null,
+            PartnerAccessMode.Mutate);
+
+        return resolvedClientId;
+    }
+
+    private static void EnsureStaffHasAnyPermission(
+        PartnerMasterAuthorization.VerifiedCaller caller,
+        ICurrentUserContext currentUser,
+        string[] allowedPermissions)
+    {
+        if (caller.IsSuperAdmin) return;
+        if (!HasAnyDbBackedPermission(caller, currentUser, allowedPermissions))
+        {
+            throw new ForbiddenException(
+                $"Active Staff user lacks required database-verified permission ({string.Join(" or ", allowedPermissions)}).");
+        }
+    }
+
+    private static bool HasAnyDbBackedPermission(
+        PartnerMasterAuthorization.VerifiedCaller caller,
+        ICurrentUserContext currentUser,
+        string[] allowedPermissions)
+        => allowedPermissions.Any(p => caller.Permissions.Contains(p) && currentUser.HasPermission(p));
+}
+
 public sealed class GetClientTaxProfilesQueryHandler : IRequestHandler<GetClientTaxProfilesQuery, IReadOnlyList<ClientTaxProfileDto>>
 {
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUserContext _currentUser;
-    private readonly ITenantProvider _tenantProvider;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
     public GetClientTaxProfilesQueryHandler(
         IApplicationDbContext db,
         ICurrentUserContext currentUser,
-        ITenantProvider tenantProvider)
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
         _currentUser = currentUser;
-        _tenantProvider = tenantProvider;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<IReadOnlyList<ClientTaxProfileDto>> Handle(GetClientTaxProfilesQuery request, CancellationToken cancellationToken)
     {
-        var query = _db.ClientTaxProfiles.AsNoTracking().AsQueryable();
+        var scope = await ClientTaxProfileAuthorizationHelper.AuthorizeReadAsync(
+            _partnerAuth, _currentUser, request.ClientId, cancellationToken);
 
-        if (_currentUser.UserType != UserType.Staff)
+        var query = _db.ClientTaxProfiles.IgnoreQueryFilters().AsNoTracking().Where(p => !p.IsDeleted);
+
+        if (scope.ScopedClientId.HasValue)
         {
-            if (!_tenantProvider.TenantId.HasValue || _tenantProvider.TenantId.Value == Guid.Empty)
-            {
-                throw new ForbiddenException("Tenant context is required to read client tax profiles.");
-            }
-
-            if (request.ClientId.HasValue && request.ClientId.Value != _tenantProvider.TenantId.Value)
-            {
-                throw new ForbiddenException("Cross-tenant access to ClientTaxProfiles is forbidden.");
-            }
-
-            var scopedTenant = _tenantProvider.TenantId.Value;
-            query = query.Where(p => p.ClientId == scopedTenant);
+            query = query.Where(p => p.ClientId == scope.ScopedClientId.Value);
         }
-        else if (request.ClientId.HasValue)
+        else if (scope.AllowedClientIdsQuery != null)
         {
-            query = query.Where(p => p.ClientId == request.ClientId.Value);
+            query = query.Where(p => scope.AllowedClientIdsQuery.Contains(p.ClientId));
         }
 
         if (request.TaxJurisdictionId.HasValue)
@@ -138,32 +283,32 @@ public sealed class GetClientTaxProfileByIdQueryHandler : IRequestHandler<GetCli
 {
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUserContext _currentUser;
-    private readonly ITenantProvider _tenantProvider;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
     public GetClientTaxProfileByIdQueryHandler(
         IApplicationDbContext db,
         ICurrentUserContext currentUser,
-        ITenantProvider tenantProvider)
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
         _currentUser = currentUser;
-        _tenantProvider = tenantProvider;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<ClientTaxProfileDto?> Handle(GetClientTaxProfileByIdQuery request, CancellationToken cancellationToken)
     {
         var entity = await _db.ClientTaxProfiles
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Id == request.Id, cancellationToken);
+            .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken);
 
-        if (entity == null) return null;
-
-        if (_currentUser.UserType != UserType.Staff &&
-            (!_tenantProvider.TenantId.HasValue || entity.ClientId != _tenantProvider.TenantId.Value))
+        if (entity == null)
         {
-            throw new ForbiddenException("Cross-tenant access to ClientTaxProfile is forbidden.");
+            await ClientTaxProfileAuthorizationHelper.AuthorizeReadAsync(_partnerAuth, _currentUser, null, cancellationToken);
+            return null;
         }
 
+        await ClientTaxProfileAuthorizationHelper.AuthorizeReadAsync(_partnerAuth, _currentUser, entity.ClientId, cancellationToken);
         return entity.ToDto();
     }
 }
@@ -171,24 +316,32 @@ public sealed class GetClientTaxProfileByIdQueryHandler : IRequestHandler<GetCli
 public sealed class CreateClientTaxProfileCommandHandler : IRequestHandler<CreateClientTaxProfileCommand, ClientTaxProfileDto>
 {
     private readonly IApplicationDbContext _db;
-    private readonly CompliancePlatformAuthorization _auth;
+    private readonly ICurrentUserContext _currentUser;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
-    public CreateClientTaxProfileCommandHandler(IApplicationDbContext db, CompliancePlatformAuthorization auth)
+    public CreateClientTaxProfileCommandHandler(
+        IApplicationDbContext db,
+        ICurrentUserContext currentUser,
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
-        _auth = auth;
+        _currentUser = currentUser;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<ClientTaxProfileDto> Handle(CreateClientTaxProfileCommand request, CancellationToken cancellationToken)
     {
-        await _auth.RequireVerifiedStaffPermissionAsync(
-            cancellationToken,
-            Permissions.Billing.ManageRates,
-            Permissions.Clients.Edit,
-            Permissions.Global.ComplianceManage);
+        await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+            _partnerAuth, _currentUser, request.ClientId, cancellationToken);
 
         return await _db.ExecuteInTransactionAsync(async () =>
         {
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                request.TaxJurisdictionId,
+                "LOCK",
+                cancellationToken);
+
             await ValidateReferencesAsync(_db, request.ClientId, request.TaxJurisdictionId, request.CountryCode, cancellationToken);
 
             var entity = ClientTaxProfile.Create(
@@ -265,22 +418,21 @@ public sealed class CreateClientTaxProfileCommandHandler : IRequestHandler<Creat
 public sealed class UpdateClientTaxProfileCommandHandler : IRequestHandler<UpdateClientTaxProfileCommand, ClientTaxProfileDto>
 {
     private readonly IApplicationDbContext _db;
-    private readonly CompliancePlatformAuthorization _auth;
+    private readonly ICurrentUserContext _currentUser;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
-    public UpdateClientTaxProfileCommandHandler(IApplicationDbContext db, CompliancePlatformAuthorization auth)
+    public UpdateClientTaxProfileCommandHandler(
+        IApplicationDbContext db,
+        ICurrentUserContext currentUser,
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
-        _auth = auth;
+        _currentUser = currentUser;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<ClientTaxProfileDto> Handle(UpdateClientTaxProfileCommand request, CancellationToken cancellationToken)
     {
-        await _auth.RequireVerifiedStaffPermissionAsync(
-            cancellationToken,
-            Permissions.Billing.ManageRates,
-            Permissions.Clients.Edit,
-            Permissions.Global.ComplianceManage);
-
         return await _db.ExecuteInTransactionAsync(async () =>
         {
             var entity = await _db.ClientTaxProfiles
@@ -288,33 +440,53 @@ public sealed class UpdateClientTaxProfileCommandHandler : IRequestHandler<Updat
                 .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
 
-            if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+            await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+                _partnerAuth, _currentUser, entity.ClientId, cancellationToken);
+
+            var lockIds = new[] { entity.TaxJurisdictionId, request.TaxJurisdictionId }
+                .Distinct()
+                .OrderBy(id => id)
+                .ToArray();
+            var heldLocks = new List<IAsyncDisposable>(lockIds.Length);
+            try
             {
-                throw new ConcurrencyException($"ClientTaxProfile '{entity.Id}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
+                foreach (var lid in lockIds)
+                {
+                    heldLocks.Add(await _db.AcquireScopedIdempotencyLockAsync("TAX_JURISDICTION_LIFECYCLE", lid, "LOCK", cancellationToken));
+                }
+
+                if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+                {
+                    throw new ConcurrencyException($"ClientTaxProfile '{entity.Id}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
+                }
+
+                await CreateClientTaxProfileCommandHandler.ValidateReferencesAsync(_db, entity.ClientId, request.TaxJurisdictionId, request.CountryCode, cancellationToken);
+
+                entity.UpdateDetails(
+                    entity.ClientId,
+                    request.TaxJurisdictionId,
+                    request.CountryCode,
+                    request.TaxIdentifierType,
+                    request.TaxRegistrationNumber,
+                    request.ExemptionStatus,
+                    request.ExemptionCertificateNumber,
+                    request.ExemptionCertificateExpiresAtUtc,
+                    request.EffectiveFromUtc,
+                    request.EffectiveToUtc,
+                    request.IsDefaultForJurisdiction);
+
+                if (entity.IsActive)
+                {
+                    await CreateClientTaxProfileCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeProfileId: entity.Id, cancellationToken);
+                }
+
+                await _db.SaveChangesAsync(cancellationToken);
+                return entity.ToDto();
             }
-
-            await CreateClientTaxProfileCommandHandler.ValidateReferencesAsync(_db, entity.ClientId, request.TaxJurisdictionId, request.CountryCode, cancellationToken);
-
-            entity.UpdateDetails(
-                entity.ClientId,
-                request.TaxJurisdictionId,
-                request.CountryCode,
-                request.TaxIdentifierType,
-                request.TaxRegistrationNumber,
-                request.ExemptionStatus,
-                request.ExemptionCertificateNumber,
-                request.ExemptionCertificateExpiresAtUtc,
-                request.EffectiveFromUtc,
-                request.EffectiveToUtc,
-                request.IsDefaultForJurisdiction);
-
-            if (entity.IsActive)
+            finally
             {
-                await CreateClientTaxProfileCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeProfileId: entity.Id, cancellationToken);
+                foreach (var l in heldLocks) await l.DisposeAsync();
             }
-
-            await _db.SaveChangesAsync(cancellationToken);
-            return entity.ToDto();
         }, cancellationToken);
     }
 }
@@ -322,61 +494,76 @@ public sealed class UpdateClientTaxProfileCommandHandler : IRequestHandler<Updat
 public sealed class UpdateClientTaxProfileStatusCommandHandler : IRequestHandler<UpdateClientTaxProfileStatusCommand, ClientTaxProfileDto>
 {
     private readonly IApplicationDbContext _db;
-    private readonly CompliancePlatformAuthorization _auth;
+    private readonly ICurrentUserContext _currentUser;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
-    public UpdateClientTaxProfileStatusCommandHandler(IApplicationDbContext db, CompliancePlatformAuthorization auth)
+    public UpdateClientTaxProfileStatusCommandHandler(
+        IApplicationDbContext db,
+        ICurrentUserContext currentUser,
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
-        _auth = auth;
+        _currentUser = currentUser;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<ClientTaxProfileDto> Handle(UpdateClientTaxProfileStatusCommand request, CancellationToken cancellationToken)
     {
-        await _auth.RequireVerifiedStaffPermissionAsync(
-            cancellationToken,
-            Permissions.Billing.ManageRates,
-            Permissions.Clients.Edit,
-            Permissions.Global.ComplianceManage);
-
-        var entity = await _db.ClientTaxProfiles
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
-
-        if (request.IsActive && !entity.IsActive)
+        return await _db.ExecuteInTransactionAsync(async () =>
         {
-            await CreateClientTaxProfileCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeProfileId: entity.Id, cancellationToken);
-        }
+            var entity = await _db.ClientTaxProfiles
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
 
-        entity.SetActive(request.IsActive);
-        await _db.SaveChangesAsync(cancellationToken);
-        return entity.ToDto();
+            await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+                _partnerAuth, _currentUser, entity.ClientId, cancellationToken);
+
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                entity.TaxJurisdictionId,
+                "LOCK",
+                cancellationToken);
+
+            if (request.IsActive && !entity.IsActive)
+            {
+                await CreateClientTaxProfileCommandHandler.ValidateReferencesAsync(
+                    _db, entity.ClientId, entity.TaxJurisdictionId, entity.CountryCode, cancellationToken);
+                await CreateClientTaxProfileCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeProfileId: entity.Id, cancellationToken);
+            }
+
+            entity.SetActive(request.IsActive);
+            await _db.SaveChangesAsync(cancellationToken);
+            return entity.ToDto();
+        }, cancellationToken);
     }
 }
 
 public sealed class DeleteClientTaxProfileCommandHandler : IRequestHandler<DeleteClientTaxProfileCommand, Unit>
 {
     private readonly IApplicationDbContext _db;
-    private readonly CompliancePlatformAuthorization _auth;
+    private readonly ICurrentUserContext _currentUser;
+    private readonly PartnerMasterAuthorization _partnerAuth;
 
-    public DeleteClientTaxProfileCommandHandler(IApplicationDbContext db, CompliancePlatformAuthorization auth)
+    public DeleteClientTaxProfileCommandHandler(
+        IApplicationDbContext db,
+        ICurrentUserContext currentUser,
+        PartnerMasterAuthorization partnerAuth)
     {
         _db = db;
-        _auth = auth;
+        _currentUser = currentUser;
+        _partnerAuth = partnerAuth;
     }
 
     public async Task<Unit> Handle(DeleteClientTaxProfileCommand request, CancellationToken cancellationToken)
     {
-        await _auth.RequireVerifiedStaffPermissionAsync(
-            cancellationToken,
-            Permissions.Billing.ManageRates,
-            Permissions.Clients.Edit,
-            Permissions.Global.ComplianceManage);
-
         var entity = await _db.ClientTaxProfiles
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
+
+        await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+            _partnerAuth, _currentUser, entity.ClientId, cancellationToken);
 
         _db.ClientTaxProfiles.Remove(entity);
         await _db.SaveChangesAsync(cancellationToken);

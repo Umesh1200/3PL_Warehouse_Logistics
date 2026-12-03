@@ -143,6 +143,21 @@ internal static class ConfigurationScopeMapper
                     {
                         Register(ConfigurationScopeType.Country, NormalizeCountry(ruleCountry), nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
                     }
+                    if (entry.State == EntityState.Modified &&
+                        entry.OriginalValues[nameof(Domain.Entities.Billing.TaxRateRule.TaxJurisdictionId)] is Guid origJurId &&
+                        origJurId != Guid.Empty &&
+                        origJurId != taxRateRule.TaxJurisdictionId)
+                    {
+                        var origRuleCountry = entry.Context.Set<Domain.Entities.Billing.TaxJurisdiction>()
+                            .IgnoreQueryFilters().AsNoTracking()
+                            .Where(j => j.Id == origJurId)
+                            .Select(j => j.CountryCode)
+                            .FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(origRuleCountry))
+                        {
+                            Register(ConfigurationScopeType.Country, NormalizeCountry(origRuleCountry), nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
+                        }
+                    }
                     Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
                     break;
 

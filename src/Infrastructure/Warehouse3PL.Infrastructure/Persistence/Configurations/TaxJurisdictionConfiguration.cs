@@ -53,6 +53,7 @@ public class TaxJurisdictionConfiguration : IEntityTypeConfiguration<TaxJurisdic
         builder.Property(j => j.ConfigRevision)
             .HasColumnName("config_revision")
             .HasDefaultValue(1L)
+            .IsConcurrencyToken()
             .IsRequired();
 
         builder.Property(j => j.IsActive)

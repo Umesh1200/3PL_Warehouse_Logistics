@@ -181,6 +181,12 @@ public sealed class CreateTaxRateRuleCommandHandler : IRequestHandler<CreateTaxR
 
         return await _db.ExecuteInTransactionAsync(async () =>
         {
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                request.TaxJurisdictionId,
+                "LOCK",
+                cancellationToken);
+
             await ValidateReferencesAsync(_db, request.TaxJurisdictionId, request.LegalEntityId, cancellationToken);
 
             var entity = TaxRateRule.Create(
@@ -284,41 +290,58 @@ public sealed class UpdateTaxRateRuleCommandHandler : IRequestHandler<UpdateTaxR
                 .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
 
-            if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+            var lockIds = new[] { entity.TaxJurisdictionId, request.TaxJurisdictionId }
+                .Distinct()
+                .OrderBy(id => id)
+                .ToArray();
+            var heldLocks = new List<IAsyncDisposable>(lockIds.Length);
+            try
             {
-                throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
+                foreach (var lid in lockIds)
+                {
+                    heldLocks.Add(await _db.AcquireScopedIdempotencyLockAsync("TAX_JURISDICTION_LIFECYCLE", lid, "LOCK", cancellationToken));
+                }
+
+                if (request.ExpectedConfigRevision.HasValue && entity.ConfigRevision != request.ExpectedConfigRevision.Value)
+                {
+                    throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
+                }
+
+                await CreateTaxRateRuleCommandHandler.ValidateReferencesAsync(_db, request.TaxJurisdictionId, request.LegalEntityId, cancellationToken);
+
+                entity.UpdateDetails(
+                    request.TaxJurisdictionId,
+                    request.LegalEntityId,
+                    request.RuleCode,
+                    request.RuleName,
+                    request.TaxType,
+                    request.ExemptionTreatment,
+                    request.CalculationBasis,
+                    request.RatePercentage,
+                    request.ApplicableActivityCategory,
+                    request.EffectiveFromUtc,
+                    request.EffectiveToUtc,
+                    request.StatutoryReference);
+
+                var dupCode = await _db.TaxRateRules.AsNoTracking()
+                    .AnyAsync(r => r.Id != entity.Id && r.TaxJurisdictionId == entity.TaxJurisdictionId && r.RuleCode == entity.RuleCode, cancellationToken);
+                if (dupCode)
+                {
+                    throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' already exists in TaxJurisdiction '{entity.TaxJurisdictionId}'.");
+                }
+
+                if (entity.IsActive)
+                {
+                    await CreateTaxRateRuleCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeRuleId: entity.Id, cancellationToken);
+                }
+
+                await _db.SaveChangesAsync(cancellationToken);
+                return entity.ToDto();
             }
-
-            await CreateTaxRateRuleCommandHandler.ValidateReferencesAsync(_db, request.TaxJurisdictionId, request.LegalEntityId, cancellationToken);
-
-            entity.UpdateDetails(
-                request.TaxJurisdictionId,
-                request.LegalEntityId,
-                request.RuleCode,
-                request.RuleName,
-                request.TaxType,
-                request.ExemptionTreatment,
-                request.CalculationBasis,
-                request.RatePercentage,
-                request.ApplicableActivityCategory,
-                request.EffectiveFromUtc,
-                request.EffectiveToUtc,
-                request.StatutoryReference);
-
-            var dupCode = await _db.TaxRateRules.AsNoTracking()
-                .AnyAsync(r => r.Id != entity.Id && r.TaxJurisdictionId == entity.TaxJurisdictionId && r.RuleCode == entity.RuleCode, cancellationToken);
-            if (dupCode)
+            finally
             {
-                throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' already exists in TaxJurisdiction '{entity.TaxJurisdictionId}'.");
+                foreach (var l in heldLocks) await l.DisposeAsync();
             }
-
-            if (entity.IsActive)
-            {
-                await CreateTaxRateRuleCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeRuleId: entity.Id, cancellationToken);
-            }
-
-            await _db.SaveChangesAsync(cancellationToken);
-            return entity.ToDto();
         }, cancellationToken);
     }
 }
@@ -341,18 +364,28 @@ public sealed class UpdateTaxRateRuleStatusCommandHandler : IRequestHandler<Upda
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        var entity = await _db.TaxRateRules
-            .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
-
-        if (request.IsActive && !entity.IsActive)
+        return await _db.ExecuteInTransactionAsync(async () =>
         {
-            await CreateTaxRateRuleCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeRuleId: entity.Id, cancellationToken);
-        }
+            var entity = await _db.TaxRateRules
+                .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
 
-        entity.SetActive(request.IsActive);
-        await _db.SaveChangesAsync(cancellationToken);
-        return entity.ToDto();
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                entity.TaxJurisdictionId,
+                "LOCK",
+                cancellationToken);
+
+            if (request.IsActive && !entity.IsActive)
+            {
+                await CreateTaxRateRuleCommandHandler.ValidateReferencesAsync(_db, entity.TaxJurisdictionId, entity.LegalEntityId, cancellationToken);
+                await CreateTaxRateRuleCommandHandler.EnsureNoActiveOverlapAsync(_db, entity, excludeRuleId: entity.Id, cancellationToken);
+            }
+
+            entity.SetActive(request.IsActive);
+            await _db.SaveChangesAsync(cancellationToken);
+            return entity.ToDto();
+        }, cancellationToken);
     }
 }
 

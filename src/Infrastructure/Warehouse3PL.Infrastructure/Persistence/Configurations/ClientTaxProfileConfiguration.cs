@@ -69,6 +69,7 @@ public class ClientTaxProfileConfiguration : IEntityTypeConfiguration<ClientTaxP
         builder.Property(p => p.ConfigRevision)
             .HasColumnName("config_revision")
             .HasDefaultValue(1L)
+            .IsConcurrencyToken()
             .IsRequired();
 
         builder.Property(p => p.IsActive)
