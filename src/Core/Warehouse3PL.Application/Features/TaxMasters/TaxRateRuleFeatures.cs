@@ -334,6 +334,38 @@ public sealed class UpdateTaxRateRuleCommandHandler : IRequestHandler<UpdateTaxR
                     throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' was modified concurrently (expected revision {request.ExpectedConfigRevision.Value}, actual {entity.ConfigRevision}).");
                 }
 
+                var normReqFrom = TaxRateRule.NormalizeUtc(request.EffectiveFromUtc);
+                var normReqTo = request.EffectiveToUtc.HasValue ? TaxRateRule.NormalizeUtc(request.EffectiveToUtc.Value) : (DateTime?)null;
+                var normReqRate = decimal.Round(request.RatePercentage, 4, MidpointRounding.AwayFromZero);
+                var normReqActivity = string.IsNullOrWhiteSpace(request.ApplicableActivityCategory)
+                    ? null
+                    : request.ApplicableActivityCategory.Trim().ToUpperInvariant();
+
+                var windowOrScopeChanged =
+                    entity.EffectiveFromUtc != normReqFrom ||
+                    entity.EffectiveToUtc != normReqTo ||
+                    entity.RatePercentage != normReqRate ||
+                    entity.TaxType != request.TaxType ||
+                    entity.ExemptionTreatment != request.ExemptionTreatment ||
+                    entity.CalculationBasis != request.CalculationBasis ||
+                    entity.TaxJurisdictionId != request.TaxJurisdictionId ||
+                    entity.LegalEntityId != request.LegalEntityId ||
+                    !string.Equals(entity.ApplicableActivityCategory, normReqActivity, StringComparison.Ordinal);
+
+                if (windowOrScopeChanged)
+                {
+                    var usedByFinalizedInvoice = await _db.Invoices
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .AnyAsync(i => i.TaxRateRuleId == entity.Id && (i.Status != InvoiceStatus.Draft || i.IsFinancialSnapshotLocked), cancellationToken);
+                    if (usedByFinalizedInvoice)
+                    {
+                        throw new DomainException(
+                            $"TaxRateRule '{entity.RuleCode}' is referenced by finalized invoice snapshots; its effective window, rate, and scope cannot be modified retroactively.",
+                            "TAX_RULE_USED_BY_FINALIZED_INVOICE");
+                    }
+                }
+
                 await CreateTaxRateRuleCommandHandler.ValidateReferencesAsync(_db, request.TaxJurisdictionId, request.LegalEntityId, cancellationToken);
 
                 entity.UpdateDetails(
@@ -461,6 +493,17 @@ public sealed class DeleteTaxRateRuleCommandHandler : IRequestHandler<DeleteTaxR
         var entity = await _db.TaxRateRules
             .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
+
+        var referencedByInvoice = await _db.Invoices
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(i => i.TaxRateRuleId == entity.Id, cancellationToken);
+        if (referencedByInvoice)
+        {
+            throw new DomainException(
+                $"TaxRateRule '{entity.RuleCode}' is referenced by invoice snapshots and cannot be deleted; deactivate it instead.",
+                "TAX_RULE_REFERENCED_BY_INVOICE");
+        }
 
         _db.TaxRateRules.Remove(entity);
         await _db.SaveChangesAsync(cancellationToken);

@@ -33,6 +33,15 @@ public class OutboundOrderLineConfiguration : IEntityTypeConfiguration<OutboundO
         builder.Property(l => l.IsDeleted).HasColumnName("is_deleted").IsRequired();
         builder.Property(l => l.DeletedAt).HasColumnName("deleted_at");
         builder.Property(l => l.DeletedBy).HasColumnName("deleted_by");
+        builder.Property(l => l.IssuingLegalEntityId).HasColumnName("issuing_legal_entity_id");
+        builder.Property(l => l.IssuingLegalCode).HasColumnName("issuing_legal_code").HasMaxLength(50);
+        builder.Property(l => l.IssuingCountryCode).HasColumnName("issuing_country_code").HasMaxLength(2);
+        builder.Property(l => l.LegalEntityConfigRevision).HasColumnName("legal_entity_config_revision");
+        builder.Property(l => l.TransactionCurrencyCode).HasColumnName("transaction_currency_code").HasMaxLength(3);
+        builder.Property(l => l.TaxTreatmentSnapshot).HasColumnName("tax_treatment_snapshot").HasConversion<string>().HasMaxLength(32);
+        builder.Property(l => l.ClientTaxProfileId).HasColumnName("client_tax_profile_id");
+        builder.Property(l => l.ClientTaxProfileConfigRevision).HasColumnName("client_tax_profile_config_revision");
+        builder.Property(l => l.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
         builder.HasQueryFilter(l => !l.IsDeleted);
 
         // Indexes

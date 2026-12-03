@@ -99,6 +99,19 @@ public class BillOfLadingConfiguration : IEntityTypeConfiguration<BillOfLading>
             .HasColumnName("issued_at_utc")
             .IsRequired();
 
+        builder.Property(b => b.IssuingLegalEntityId).HasColumnName("issuing_legal_entity_id");
+        builder.Property(b => b.IssuingLegalCode).HasColumnName("issuing_legal_code").HasMaxLength(50);
+        builder.Property(b => b.IssuingLegalName).HasColumnName("issuing_legal_name").HasMaxLength(200);
+        builder.Property(b => b.IssuingTaxRegistrationNumber).HasColumnName("issuing_tax_registration_number").HasMaxLength(64);
+        builder.Property(b => b.IssuingCountryCode).HasColumnName("issuing_country_code").HasMaxLength(2);
+        builder.Property(b => b.LegalEntityConfigRevision).HasColumnName("legal_entity_config_revision");
+        builder.Property(b => b.BuyerTaxRegistrationNumber).HasColumnName("buyer_tax_registration_number").HasMaxLength(64);
+        builder.Property(b => b.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3);
+        builder.Property(b => b.CompliancePolicyId).HasColumnName("compliance_policy_id");
+        builder.Property(b => b.CompliancePolicyCode).HasColumnName("compliance_policy_code").HasMaxLength(64);
+        builder.Property(b => b.CompliancePolicyVersion).HasColumnName("compliance_policy_version");
+        builder.Property(b => b.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
+
         builder.HasOne(b => b.Shipment)
             .WithMany()
             .HasForeignKey(b => b.ShipmentId)

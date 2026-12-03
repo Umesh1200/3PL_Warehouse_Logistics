@@ -49,6 +49,20 @@ public class BillOfLading : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public string? VoidReason { get; set; }
     public DateTime? VoidedAtUtc { get; set; }
 
+    // Legal & Compliance Snapshot (MDM-3.2)
+    public Guid? IssuingLegalEntityId { get; set; }
+    public string? IssuingLegalCode { get; set; }
+    public string? IssuingLegalName { get; set; }
+    public string? IssuingTaxRegistrationNumber { get; set; }
+    public string? IssuingCountryCode { get; set; }
+    public long? LegalEntityConfigRevision { get; set; }
+    public string? BuyerTaxRegistrationNumber { get; set; }
+    public string? CurrencyCode { get; set; }
+    public Guid? CompliancePolicyId { get; set; }
+    public string? CompliancePolicyCode { get; set; }
+    public int? CompliancePolicyVersion { get; set; }
+    public DateTime? SnapshotCapturedAtUtc { get; set; }
+
     // Soft delete
     public bool IsDeleted { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -62,6 +76,39 @@ public class BillOfLading : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public BillOfLading()
     {
         Id = Guid.NewGuid();
+    }
+
+    public void CaptureIssuanceSnapshot(
+        Guid issuingLegalEntityId,
+        string issuingLegalCode,
+        string issuingLegalName,
+        string issuingTaxRegistrationNumber,
+        string issuingCountryCode,
+        long legalEntityConfigRevision,
+        string? buyerTaxRegistrationNumber,
+        string currencyCode,
+        Guid? compliancePolicyId,
+        string? compliancePolicyCode,
+        int? compliancePolicyVersion,
+        DateTime? capturedAtUtc = null)
+    {
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            throw new InvalidDomainStateException($"Issuance snapshot for Bill of Lading '{BolNumber}' is already finalized.");
+        }
+
+        IssuingLegalEntityId = issuingLegalEntityId;
+        IssuingLegalCode = issuingLegalCode;
+        IssuingLegalName = issuingLegalName;
+        IssuingTaxRegistrationNumber = issuingTaxRegistrationNumber;
+        IssuingCountryCode = issuingCountryCode;
+        LegalEntityConfigRevision = legalEntityConfigRevision;
+        BuyerTaxRegistrationNumber = buyerTaxRegistrationNumber;
+        CurrencyCode = currencyCode;
+        CompliancePolicyId = compliancePolicyId;
+        CompliancePolicyCode = compliancePolicyCode;
+        CompliancePolicyVersion = compliancePolicyVersion;
+        SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
     }
 
     public void Void(string reason)

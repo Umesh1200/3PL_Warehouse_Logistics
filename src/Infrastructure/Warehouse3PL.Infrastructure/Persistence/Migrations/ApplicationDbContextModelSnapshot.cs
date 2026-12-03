@@ -5814,6 +5814,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("client_id");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L)
@@ -6455,13 +6456,50 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("approved_by_user_id");
 
+                    b.Property<decimal?>("BaseCurrencyTotalAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("base_currency_total_amount");
+
                     b.Property<Guid>("BillingPeriodId")
                         .HasColumnType("uuid")
                         .HasColumnName("billing_period_id");
 
+                    b.Property<string>("BuyerExemptionCertificateNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("buyer_exemption_certificate_number");
+
+                    b.Property<string>("BuyerExemptionStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("buyer_exemption_status");
+
+                    b.Property<string>("BuyerTaxIdentifierType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("buyer_tax_identifier_type");
+
+                    b.Property<long?>("BuyerTaxProfileConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("buyer_tax_profile_config_revision");
+
+                    b.Property<Guid?>("BuyerTaxProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("buyer_tax_profile_id");
+
+                    b.Property<string>("BuyerTaxRegistrationNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("buyer_tax_registration_number");
+
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<long?>("ConfigScopeEpochSnapshot")
+                        .HasColumnType("bigint")
+                        .HasColumnName("config_scope_epoch_snapshot");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -6486,9 +6524,18 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("due_date");
 
+                    b.Property<decimal?>("ExchangeRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("numeric(18,8)")
+                        .HasColumnName("exchange_rate");
+
                     b.Property<Guid?>("FacilityId")
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
+
+                    b.Property<DateTime?>("FxEffectiveDateUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("fx_effective_date_utc");
 
                     b.Property<DateTime>("InvoiceDate")
                         .HasColumnType("timestamp with time zone")
@@ -6500,6 +6547,16 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("invoice_number");
 
+                    b.Property<bool?>("IsCbmsMandatedSnapshot")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_cbms_mandated_snapshot");
+
+                    b.Property<bool>("IsFinancialSnapshotLocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_financial_snapshot_locked");
+
                     b.Property<DateTime?>("IssuedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("issued_at_utc");
@@ -6507,6 +6564,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("IssuedByUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("issued_by_user_id");
+
+                    b.Property<long?>("LegalEntityConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("legal_entity_config_revision");
+
+                    b.Property<Guid?>("LegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("legal_entity_id");
 
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
@@ -6531,6 +6596,40 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("replacement_invoice_id");
 
+                    b.Property<string>("ReportingCurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("reporting_currency_code");
+
+                    b.Property<string>("SellerCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("seller_country_code");
+
+                    b.Property<string>("SellerLegalCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("seller_legal_code");
+
+                    b.Property<string>("SellerLegalName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("seller_legal_name");
+
+                    b.Property<string>("SellerTaxIdentifierType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("seller_tax_identifier_type");
+
+                    b.Property<string>("SellerTaxRegistrationNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("seller_tax_registration_number");
+
+                    b.Property<DateTime?>("SnapshotCapturedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("snapshot_captured_at_utc");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -6547,10 +6646,41 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("tax_amount");
 
+                    b.Property<string>("TaxCalculationBasis")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("tax_calculation_basis");
+
+                    b.Property<string>("TaxJurisdictionCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("tax_jurisdiction_code");
+
+                    b.Property<long?>("TaxJurisdictionConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("tax_jurisdiction_config_revision");
+
+                    b.Property<Guid?>("TaxJurisdictionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_jurisdiction_id");
+
                     b.Property<decimal>("TaxRate")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("tax_rate");
+
+                    b.Property<string>("TaxRateRuleCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("tax_rate_rule_code");
+
+                    b.Property<long?>("TaxRateRuleConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("tax_rate_rule_config_revision");
+
+                    b.Property<Guid?>("TaxRateRuleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_rate_rule_id");
 
                     b.Property<decimal>("TotalAmount")
                         .HasPrecision(18, 4)
@@ -6589,6 +6719,9 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ReplacementInvoiceId")
                         .HasDatabaseName("ix_invoices_replacement_invoice_id");
+
+                    b.HasIndex("TaxRateRuleId")
+                        .HasDatabaseName("ix_invoices_tax_rate_rule_id");
 
                     b.HasIndex("ClientId", "InvoiceNumber")
                         .IsUnique()
@@ -7570,6 +7703,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("administrative_division_id");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L)
@@ -7683,6 +7817,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("calculation_basis");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L)
@@ -13401,6 +13536,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("bol_number");
 
+                    b.Property<string>("BuyerTaxRegistrationNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("buyer_tax_registration_number");
+
                     b.Property<string>("CarrierCode")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -13416,6 +13556,19 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
+
+                    b.Property<string>("CompliancePolicyCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("compliance_policy_code");
+
+                    b.Property<Guid?>("CompliancePolicyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("compliance_policy_id");
+
+                    b.Property<int?>("CompliancePolicyVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("compliance_policy_version");
 
                     b.Property<string>("ConsigneeAddressSnapshot")
                         .IsRequired()
@@ -13435,6 +13588,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
+
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
 
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
@@ -13468,6 +13626,34 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("IssuedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("issued_at_utc");
+
+                    b.Property<string>("IssuingCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("issuing_country_code");
+
+                    b.Property<string>("IssuingLegalCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("issuing_legal_code");
+
+                    b.Property<Guid?>("IssuingLegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("issuing_legal_entity_id");
+
+                    b.Property<string>("IssuingLegalName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("issuing_legal_name");
+
+                    b.Property<string>("IssuingTaxRegistrationNumber")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("issuing_tax_registration_number");
+
+                    b.Property<long?>("LegalEntityConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("legal_entity_config_revision");
 
                     b.Property<string>("PackageTrackingNumbers")
                         .IsRequired()
@@ -13507,6 +13693,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
                         .HasColumnName("shipper_name");
+
+                    b.Property<DateTime?>("SnapshotCapturedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("snapshot_captured_at_utc");
 
                     b.Property<string>("SpecialInstructions")
                         .HasColumnType("text")
@@ -14915,6 +15105,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("line_id");
 
+                    b.Property<long?>("ClientTaxProfileConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("client_tax_profile_config_revision");
+
+                    b.Property<Guid?>("ClientTaxProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_tax_profile_id");
+
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
@@ -14927,9 +15125,27 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<string>("IssuingCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("issuing_country_code");
+
+                    b.Property<string>("IssuingLegalCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("issuing_legal_code");
+
+                    b.Property<Guid?>("IssuingLegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("issuing_legal_entity_id");
+
                     b.Property<Guid>("ItemId")
                         .HasColumnType("uuid")
                         .HasColumnName("item_id");
+
+                    b.Property<long?>("LegalEntityConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("legal_entity_config_revision");
 
                     b.Property<int>("LineNumber")
                         .HasColumnType("integer")
@@ -14972,11 +15188,25 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("required_lot_number");
 
+                    b.Property<DateTime?>("SnapshotCapturedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("snapshot_captured_at_utc");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("status");
+
+                    b.Property<string>("TaxTreatmentSnapshot")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("tax_treatment_snapshot");
+
+                    b.Property<string>("TransactionCurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("transaction_currency_code");
 
                     b.Property<long>("Version")
                         .IsConcurrencyToken()
@@ -17537,6 +17767,19 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");
 
+                    b.Property<string>("CompliancePolicyCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("compliance_policy_code");
+
+                    b.Property<Guid?>("CompliancePolicyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("compliance_policy_id");
+
+                    b.Property<int?>("CompliancePolicyVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("compliance_policy_version");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -17544,6 +17787,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
+
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
 
                     b.Property<string>("CustodyStatus")
                         .IsRequired()
@@ -17589,6 +17837,34 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<string>("IssuingCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("issuing_country_code");
+
+                    b.Property<string>("IssuingLegalCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("issuing_legal_code");
+
+                    b.Property<Guid?>("IssuingLegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("issuing_legal_entity_id");
+
+                    b.Property<string>("IssuingLegalName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("issuing_legal_name");
+
+                    b.Property<long?>("LegalEntityConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("legal_entity_config_revision");
+
+                    b.Property<string>("OriginFacilityCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("origin_facility_country_code");
+
                     b.Property<string>("SealNumber")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -17599,6 +17875,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("shipment_number");
+
+                    b.Property<DateTime?>("SnapshotCapturedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("snapshot_captured_at_utc");
 
                     b.Property<Guid?>("StagingLocationId")
                         .HasColumnType("uuid")

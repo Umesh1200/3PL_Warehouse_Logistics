@@ -36,6 +36,36 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
     public decimal CreditedAmount { get; set; }
     public decimal OutstandingBalance { get; set; }
 
+    // Financial Configuration & Immutable Snapshot (MDM-3.2)
+    public Guid? LegalEntityId { get; set; }
+    public string? SellerLegalCode { get; set; }
+    public string? SellerLegalName { get; set; }
+    public TaxIdentifierType? SellerTaxIdentifierType { get; set; }
+    public string? SellerTaxRegistrationNumber { get; set; }
+    public string? SellerCountryCode { get; set; }
+    public bool? IsCbmsMandatedSnapshot { get; set; }
+    public long? LegalEntityConfigRevision { get; set; }
+    public Guid? BuyerTaxProfileId { get; set; }
+    public long? BuyerTaxProfileConfigRevision { get; set; }
+    public TaxIdentifierType? BuyerTaxIdentifierType { get; set; }
+    public string? BuyerTaxRegistrationNumber { get; set; }
+    public TaxExemptionStatus? BuyerExemptionStatus { get; set; }
+    public string? BuyerExemptionCertificateNumber { get; set; }
+    public Guid? TaxJurisdictionId { get; set; }
+    public string? TaxJurisdictionCode { get; set; }
+    public long? TaxJurisdictionConfigRevision { get; set; }
+    public Guid? TaxRateRuleId { get; set; }
+    public string? TaxRateRuleCode { get; set; }
+    public long? TaxRateRuleConfigRevision { get; set; }
+    public TaxCalculationBasis? TaxCalculationBasis { get; set; }
+    public long? ConfigScopeEpochSnapshot { get; set; }
+    public string? ReportingCurrencyCode { get; set; }
+    public decimal? ExchangeRate { get; set; }
+    public DateTime? FxEffectiveDateUtc { get; set; }
+    public decimal? BaseCurrencyTotalAmount { get; set; }
+    public DateTime? SnapshotCapturedAtUtc { get; set; }
+    public bool IsFinancialSnapshotLocked { get; set; }
+
     // Lifecycle Auditing
     public DateTime? ApprovedAtUtc { get; set; }
     public Guid? ApprovedByUserId { get; set; }
@@ -189,6 +219,80 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         Status = InvoiceStatus.Issued;
         IssuedAtUtc = issuedAtUtc ?? DateTime.UtcNow;
         IssuedByUserId = issuedByUserId;
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            IsFinancialSnapshotLocked = true;
+        }
+    }
+
+    public void ApplyFinancialSnapshot(
+        Guid legalEntityId,
+        string sellerLegalCode,
+        string sellerLegalName,
+        TaxIdentifierType sellerTaxIdentifierType,
+        string sellerTaxRegistrationNumber,
+        string sellerCountryCode,
+        bool isCbmsMandated,
+        long legalEntityConfigRevision,
+        Guid? buyerTaxProfileId,
+        long? buyerTaxProfileConfigRevision,
+        TaxIdentifierType? buyerTaxIdentifierType,
+        string? buyerTaxRegistrationNumber,
+        TaxExemptionStatus buyerExemptionStatus,
+        string? buyerExemptionCertificateNumber,
+        Guid? taxJurisdictionId,
+        string? taxJurisdictionCode,
+        long? taxJurisdictionConfigRevision,
+        Guid? taxRateRuleId,
+        string? taxRateRuleCode,
+        long? taxRateRuleConfigRevision,
+        TaxCalculationBasis? taxCalculationBasis,
+        decimal? resolvedTaxRatePercentage,
+        long configScopeEpochSnapshot,
+        string reportingCurrencyCode,
+        decimal exchangeRate,
+        DateTime? fxEffectiveDateUtc,
+        DateTime? capturedAtUtc = null)
+    {
+        if (IsFinancialSnapshotLocked || Status != InvoiceStatus.Draft)
+        {
+            throw new InvalidDomainStateException($"Cannot modify financial snapshot on invoice '{InvoiceNumber}' in '{Status}' status.");
+        }
+
+        LegalEntityId = legalEntityId;
+        SellerLegalCode = sellerLegalCode;
+        SellerLegalName = sellerLegalName;
+        SellerTaxIdentifierType = sellerTaxIdentifierType;
+        SellerTaxRegistrationNumber = sellerTaxRegistrationNumber;
+        SellerCountryCode = sellerCountryCode;
+        IsCbmsMandatedSnapshot = isCbmsMandated;
+        LegalEntityConfigRevision = legalEntityConfigRevision;
+        BuyerTaxProfileId = buyerTaxProfileId;
+        BuyerTaxProfileConfigRevision = buyerTaxProfileConfigRevision;
+        BuyerTaxIdentifierType = buyerTaxIdentifierType;
+        BuyerTaxRegistrationNumber = buyerTaxRegistrationNumber;
+        BuyerExemptionStatus = buyerExemptionStatus;
+        BuyerExemptionCertificateNumber = buyerExemptionCertificateNumber;
+        TaxJurisdictionId = taxJurisdictionId;
+        TaxJurisdictionCode = taxJurisdictionCode;
+        TaxJurisdictionConfigRevision = taxJurisdictionConfigRevision;
+        TaxRateRuleId = taxRateRuleId;
+        TaxRateRuleCode = taxRateRuleCode;
+        TaxRateRuleConfigRevision = taxRateRuleConfigRevision;
+        TaxCalculationBasis = taxCalculationBasis;
+        ConfigScopeEpochSnapshot = configScopeEpochSnapshot;
+        ReportingCurrencyCode = reportingCurrencyCode;
+        ExchangeRate = exchangeRate;
+        FxEffectiveDateUtc = fxEffectiveDateUtc;
+        SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
+
+        if (resolvedTaxRatePercentage.HasValue)
+        {
+            TaxRate = decimal.Round(resolvedTaxRatePercentage.Value / 100m, 4, MidpointRounding.AwayFromZero);
+        }
+
+        CalculateTotals();
+        BaseCurrencyTotalAmount = decimal.Round(TotalAmount * exchangeRate, 4, MidpointRounding.AwayFromZero);
     }
 
     /// <summary>

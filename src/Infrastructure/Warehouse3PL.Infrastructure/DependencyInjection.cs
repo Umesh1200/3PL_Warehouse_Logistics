@@ -92,6 +92,7 @@ public static class DependencyInjection
         services.AddScoped<IHandlingActivityIngestionService, Warehouse3PL.Infrastructure.Services.Billing.HandlingActivityIngestionService>();
         services.AddScoped<IFreightMarginEngineService, Warehouse3PL.Infrastructure.Services.Billing.FreightMarginEngineService>();
         services.AddScoped<IBillingRunService, Warehouse3PL.Infrastructure.Services.Billing.BillingRunService>();
+        services.AddScoped<IFinancialConfigurationResolver, Warehouse3PL.Infrastructure.Services.Billing.FinancialConfigurationResolver>();
         services.AddScoped<IInvoiceService, Warehouse3PL.Infrastructure.Services.Billing.InvoiceService>();
         services.AddScoped<IAccountsReceivableService, Warehouse3PL.Infrastructure.Services.Billing.AccountsReceivableService>();
         services.AddScoped<IDisputeManagementService, Warehouse3PL.Infrastructure.Services.Billing.DisputeManagementService>();

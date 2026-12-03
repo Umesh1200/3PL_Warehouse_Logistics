@@ -104,6 +104,18 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.Property(s => s.DispatchedAtUtc)
             .HasColumnName("dispatched_at_utc");
 
+        builder.Property(s => s.IssuingLegalEntityId).HasColumnName("issuing_legal_entity_id");
+        builder.Property(s => s.IssuingLegalCode).HasColumnName("issuing_legal_code").HasMaxLength(50);
+        builder.Property(s => s.IssuingLegalName).HasColumnName("issuing_legal_name").HasMaxLength(200);
+        builder.Property(s => s.IssuingCountryCode).HasColumnName("issuing_country_code").HasMaxLength(2);
+        builder.Property(s => s.LegalEntityConfigRevision).HasColumnName("legal_entity_config_revision");
+        builder.Property(s => s.OriginFacilityCountryCode).HasColumnName("origin_facility_country_code").HasMaxLength(2);
+        builder.Property(s => s.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3);
+        builder.Property(s => s.CompliancePolicyId).HasColumnName("compliance_policy_id");
+        builder.Property(s => s.CompliancePolicyCode).HasColumnName("compliance_policy_code").HasMaxLength(64);
+        builder.Property(s => s.CompliancePolicyVersion).HasColumnName("compliance_policy_version");
+        builder.Property(s => s.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
+
         builder.Property(s => s.Version)
             .HasColumnName("version")
             .IsConcurrencyToken()

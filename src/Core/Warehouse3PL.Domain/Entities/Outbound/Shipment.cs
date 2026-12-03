@@ -42,6 +42,19 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
 
     public uint Version { get; set; } = 1;
 
+    // Dispatch Legal & Compliance Snapshot (MDM-3.2)
+    public Guid? IssuingLegalEntityId { get; set; }
+    public string? IssuingLegalCode { get; set; }
+    public string? IssuingLegalName { get; set; }
+    public string? IssuingCountryCode { get; set; }
+    public long? LegalEntityConfigRevision { get; set; }
+    public string? OriginFacilityCountryCode { get; set; }
+    public string? CurrencyCode { get; set; }
+    public Guid? CompliancePolicyId { get; set; }
+    public string? CompliancePolicyCode { get; set; }
+    public int? CompliancePolicyVersion { get; set; }
+    public DateTime? SnapshotCapturedAtUtc { get; set; }
+
     // Soft delete
     public bool IsDeleted { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -61,6 +74,37 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public Shipment()
     {
         Id = Guid.NewGuid();
+    }
+
+    public void CaptureDispatchSnapshot(
+        Guid issuingLegalEntityId,
+        string issuingLegalCode,
+        string issuingLegalName,
+        string issuingCountryCode,
+        long legalEntityConfigRevision,
+        string? originFacilityCountryCode,
+        string currencyCode,
+        Guid? compliancePolicyId,
+        string? compliancePolicyCode,
+        int? compliancePolicyVersion,
+        DateTime? capturedAtUtc = null)
+    {
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            throw new InvalidDomainStateException($"Dispatch snapshot for shipment '{ShipmentNumber}' is already finalized.");
+        }
+
+        IssuingLegalEntityId = issuingLegalEntityId;
+        IssuingLegalCode = issuingLegalCode;
+        IssuingLegalName = issuingLegalName;
+        IssuingCountryCode = issuingCountryCode;
+        LegalEntityConfigRevision = legalEntityConfigRevision;
+        OriginFacilityCountryCode = originFacilityCountryCode;
+        CurrencyCode = currencyCode;
+        CompliancePolicyId = compliancePolicyId;
+        CompliancePolicyCode = compliancePolicyCode;
+        CompliancePolicyVersion = compliancePolicyVersion;
+        SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
     }
 
     /// <summary>

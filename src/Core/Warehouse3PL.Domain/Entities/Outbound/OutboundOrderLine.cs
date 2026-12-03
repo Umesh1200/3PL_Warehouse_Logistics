@@ -31,6 +31,17 @@ public class OutboundOrderLine : BaseEntity<Guid>, ISoftDeletable
 
     public uint Version { get; set; } = 1;
 
+    // Fulfillment Legal & Tax Treatment Snapshot (MDM-3.2)
+    public Guid? IssuingLegalEntityId { get; set; }
+    public string? IssuingLegalCode { get; set; }
+    public string? IssuingCountryCode { get; set; }
+    public long? LegalEntityConfigRevision { get; set; }
+    public string? TransactionCurrencyCode { get; set; }
+    public TaxExemptionStatus? TaxTreatmentSnapshot { get; set; }
+    public Guid? ClientTaxProfileId { get; set; }
+    public long? ClientTaxProfileConfigRevision { get; set; }
+    public DateTime? SnapshotCapturedAtUtc { get; set; }
+
     // Soft delete
     public bool IsDeleted { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -47,6 +58,33 @@ public class OutboundOrderLine : BaseEntity<Guid>, ISoftDeletable
     public OutboundOrderLine()
     {
         Id = Guid.NewGuid();
+    }
+
+    public void CaptureFulfillmentSnapshotIfUnset(
+        Guid issuingLegalEntityId,
+        string issuingLegalCode,
+        string issuingCountryCode,
+        long legalEntityConfigRevision,
+        string transactionCurrencyCode,
+        TaxExemptionStatus taxTreatmentSnapshot,
+        Guid? clientTaxProfileId,
+        long? clientTaxProfileConfigRevision,
+        DateTime? capturedAtUtc = null)
+    {
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            return;
+        }
+
+        IssuingLegalEntityId = issuingLegalEntityId;
+        IssuingLegalCode = issuingLegalCode;
+        IssuingCountryCode = issuingCountryCode;
+        LegalEntityConfigRevision = legalEntityConfigRevision;
+        TransactionCurrencyCode = transactionCurrencyCode;
+        TaxTreatmentSnapshot = taxTreatmentSnapshot;
+        ClientTaxProfileId = clientTaxProfileId;
+        ClientTaxProfileConfigRevision = clientTaxProfileConfigRevision;
+        SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
     }
 
     public void Allocate(decimal quantity)

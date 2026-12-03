@@ -17,13 +17,16 @@ public class BillingRunService : IBillingRunService
 {
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<BillingRunService> _logger;
+    private readonly IFinancialConfigurationResolver? _financialResolver;
 
     public BillingRunService(
         IApplicationDbContext dbContext,
-        ILogger<BillingRunService> logger)
+        ILogger<BillingRunService> logger,
+        IFinancialConfigurationResolver? financialResolver = null)
     {
         _dbContext = dbContext;
         _logger = logger;
+        _financialResolver = financialResolver;
     }
 
     public async Task<BillingRunResult> ExecuteBillingRunAsync(
@@ -210,6 +213,70 @@ public class BillingRunService : IBillingRunService
                     {
                         act.AssignBillingPeriod(period.Id);
                     }
+                }
+            }
+
+            if (_financialResolver != null)
+            {
+                bool shouldResolve = request.LegalEntityId.HasValue || request.TaxJurisdictionId.HasValue;
+                if (!shouldResolve && group.Key.FacilityId.HasValue)
+                {
+                    var facLegalId = await _dbContext.Facilities.AsNoTracking()
+                        .Where(f => f.Id == group.Key.FacilityId.Value && !f.IsDeleted && f.IsActive)
+                        .Select(f => f.DefaultLegalEntityId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (facLegalId.HasValue)
+                    {
+                        shouldResolve = await _dbContext.TaxRateRules.IgnoreQueryFilters().AsNoTracking()
+                            .AnyAsync(r => !r.IsDeleted && r.IsActive, cancellationToken);
+                    }
+                }
+
+                if (shouldResolve)
+                {
+                    var activityCategory = group.Select(a => a.ActivityType.ToString()).Distinct().Count() == 1
+                        ? group.First().ActivityType.ToString().ToUpperInvariant()
+                        : null;
+                    var resolved = await _financialResolver.ResolveAsync(
+                        new FinancialResolutionRequest(
+                            ClientId: request.ClientId,
+                            FacilityId: group.Key.FacilityId ?? request.FacilityId,
+                            LegalEntityId: request.LegalEntityId,
+                            TaxJurisdictionId: request.TaxJurisdictionId,
+                            ActivityCategory: activityCategory,
+                            EffectiveAtUtc: now,
+                            TransactionCurrencyCode: group.Key.Currency,
+                            RequireTaxRule: true),
+                        cancellationToken);
+                    var cfg = resolved.EffectiveValue!;
+                    invoice.ApplyFinancialSnapshot(
+                        legalEntityId: cfg.LegalEntityId,
+                        sellerLegalCode: cfg.LegalCode,
+                        sellerLegalName: cfg.LegalName,
+                        sellerTaxIdentifierType: cfg.SellerTaxIdentifierType,
+                        sellerTaxRegistrationNumber: cfg.SellerTaxRegistrationNumber,
+                        sellerCountryCode: cfg.SellerCountryCode,
+                        isCbmsMandated: cfg.IsCbmsMandated,
+                        legalEntityConfigRevision: cfg.LegalEntityConfigRevision,
+                        buyerTaxProfileId: cfg.ClientTaxProfileId,
+                        buyerTaxProfileConfigRevision: cfg.ClientTaxProfileConfigRevision,
+                        buyerTaxIdentifierType: cfg.BuyerTaxIdentifierType,
+                        buyerTaxRegistrationNumber: cfg.BuyerTaxRegistrationNumber,
+                        buyerExemptionStatus: cfg.BuyerExemptionStatus,
+                        buyerExemptionCertificateNumber: cfg.BuyerExemptionCertificateNumber,
+                        taxJurisdictionId: cfg.TaxJurisdictionId,
+                        taxJurisdictionCode: cfg.TaxJurisdictionCode,
+                        taxJurisdictionConfigRevision: cfg.TaxJurisdictionConfigRevision,
+                        taxRateRuleId: cfg.TaxRateRuleId,
+                        taxRateRuleCode: cfg.TaxRateRuleCode,
+                        taxRateRuleConfigRevision: cfg.TaxRateRuleConfigRevision,
+                        taxCalculationBasis: cfg.TaxCalculationBasis,
+                        resolvedTaxRatePercentage: cfg.TaxRatePercentage,
+                        configScopeEpochSnapshot: cfg.CountryEpoch,
+                        reportingCurrencyCode: cfg.ReportingCurrencyCode,
+                        exchangeRate: cfg.ExchangeRate,
+                        fxEffectiveDateUtc: cfg.FxEffectiveDateUtc,
+                        capturedAtUtc: now);
                 }
             }
 

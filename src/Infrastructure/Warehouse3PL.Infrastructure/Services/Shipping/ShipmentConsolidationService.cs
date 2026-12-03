@@ -22,13 +22,16 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
 {
     private readonly IApplicationDbContext _context;
     private readonly ILogger<ShipmentConsolidationService> _logger;
+    private readonly IFinancialConfigurationResolver? _financialResolver;
 
     public ShipmentConsolidationService(
         IApplicationDbContext context,
-        ILogger<ShipmentConsolidationService> logger)
+        ILogger<ShipmentConsolidationService> logger,
+        IFinancialConfigurationResolver? financialResolver = null)
     {
         _context = context;
         _logger = logger;
+        _financialResolver = financialResolver;
     }
 
     public async Task<CreateShipmentResult> CreateShipmentAsync(
@@ -777,6 +780,33 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                 IssuedAtUtc = issuedAtUtc
             };
 
+            if (_financialResolver != null && facility.DefaultLegalEntityId.HasValue)
+            {
+                var resolved = await _financialResolver.ResolveAsync(
+                    new FinancialResolutionRequest(
+                        ClientId: shipment.ClientId,
+                        FacilityId: shipment.FacilityId,
+                        LegalEntityId: facility.DefaultLegalEntityId,
+                        EffectiveAtUtc: issuedAtUtc,
+                        TransactionCurrencyCode: facility.DefaultCurrencyCode,
+                        RequireTaxRule: false),
+                    cancellationToken);
+                var cfg = resolved.EffectiveValue!;
+                bol.CaptureIssuanceSnapshot(
+                    issuingLegalEntityId: cfg.LegalEntityId,
+                    issuingLegalCode: cfg.LegalCode,
+                    issuingLegalName: cfg.LegalName,
+                    issuingTaxRegistrationNumber: cfg.SellerTaxRegistrationNumber,
+                    issuingCountryCode: cfg.SellerCountryCode,
+                    legalEntityConfigRevision: cfg.LegalEntityConfigRevision,
+                    buyerTaxRegistrationNumber: cfg.BuyerTaxRegistrationNumber,
+                    currencyCode: cfg.TransactionCurrencyCode,
+                    compliancePolicyId: cfg.CompliancePolicyId,
+                    compliancePolicyCode: cfg.CompliancePolicyCode,
+                    compliancePolicyVersion: cfg.CompliancePolicyVersion,
+                    capturedAtUtc: issuedAtUtc);
+            }
+
             _context.BillsOfLading.Add(bol);
             shipment.BillOfLadingNumber = bol.BolNumber;
             if (!string.IsNullOrWhiteSpace(effectiveTrailer)) shipment.TrailerNumber = effectiveTrailer;
@@ -1123,6 +1153,33 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             shipment.DispatchedAtUtc = custody.TransferredAtUtc;
             shipment.Version++;
 
+            ResolvedFinancialConfiguration? dispatchFinCfg = null;
+            if (_financialResolver != null && shipment.Facility?.DefaultLegalEntityId != null)
+            {
+                var resolved = await _financialResolver.ResolveAsync(
+                    new FinancialResolutionRequest(
+                        ClientId: shipment.ClientId,
+                        FacilityId: shipment.FacilityId,
+                        LegalEntityId: shipment.Facility.DefaultLegalEntityId,
+                        EffectiveAtUtc: custody.TransferredAtUtc,
+                        TransactionCurrencyCode: shipment.Facility.DefaultCurrencyCode,
+                        RequireTaxRule: false),
+                    cancellationToken);
+                dispatchFinCfg = resolved.EffectiveValue!;
+                shipment.CaptureDispatchSnapshot(
+                    issuingLegalEntityId: dispatchFinCfg.LegalEntityId,
+                    issuingLegalCode: dispatchFinCfg.LegalCode,
+                    issuingLegalName: dispatchFinCfg.LegalName,
+                    issuingCountryCode: dispatchFinCfg.SellerCountryCode,
+                    legalEntityConfigRevision: dispatchFinCfg.LegalEntityConfigRevision,
+                    originFacilityCountryCode: shipment.Facility.CountryCode,
+                    currencyCode: dispatchFinCfg.TransactionCurrencyCode,
+                    compliancePolicyId: dispatchFinCfg.CompliancePolicyId,
+                    compliancePolicyCode: dispatchFinCfg.CompliancePolicyCode,
+                    compliancePolicyVersion: dispatchFinCfg.CompliancePolicyVersion,
+                    capturedAtUtc: custody.TransferredAtUtc);
+            }
+
             var fp = ComputeDispatchFingerprint(
                 shipment.Id,
                 custody.DriverName,
@@ -1176,6 +1233,22 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     var activeLines = order.Lines
                         .Where(l => !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled)
                         .ToList();
+                    if (dispatchFinCfg != null)
+                    {
+                        foreach (var activeLine in activeLines)
+                        {
+                            activeLine.CaptureFulfillmentSnapshotIfUnset(
+                                issuingLegalEntityId: dispatchFinCfg.LegalEntityId,
+                                issuingLegalCode: dispatchFinCfg.LegalCode,
+                                issuingCountryCode: dispatchFinCfg.SellerCountryCode,
+                                legalEntityConfigRevision: dispatchFinCfg.LegalEntityConfigRevision,
+                                transactionCurrencyCode: dispatchFinCfg.TransactionCurrencyCode,
+                                taxTreatmentSnapshot: dispatchFinCfg.BuyerExemptionStatus,
+                                clientTaxProfileId: dispatchFinCfg.ClientTaxProfileId,
+                                clientTaxProfileConfigRevision: dispatchFinCfg.ClientTaxProfileConfigRevision,
+                                capturedAtUtc: custody.TransferredAtUtc);
+                        }
+                    }
                     var dispatchedQtyByLine = dispatchedPackages
                         .SelectMany(p => p.Lines)
                         .GroupBy(pl => pl.OutboundOrderLineId)
