@@ -302,9 +302,9 @@ internal static class Mdm16PostgresCheck
                 await snapDb.SaveChangesAsync();
                 var bolJsonUs = "{\"country\":\"USA\"}";
                 await snapDb.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT INTO shipments (id, client_id, facility_id, shipment_number, carrier_code, carrier_service_level, status, delivery_status, total_packages_count, total_weight_kg, total_volume_cm3, custody_status, bill_of_lading_number, version, is_deleted, created_at)
+                    INSERT INTO shipments (shipment_id, client_id, facility_id, shipment_number, carrier_code, carrier_service_level, status, delivery_status, total_packages_count, total_weight_kg, total_volume_cm3, custody_status, bill_of_lading_number, version, is_deleted, created_at)
                     VALUES ({closedShipmentId}, {clientUsId}, {facUsId}, 'PG16-SHP-1', 'UPS', 'StandardGround', 'Dispatched', 'PendingHandover', 0, 0, 0, 'Unassigned', 'PG16-BOL-1', 1, false, NOW());
-                    INSERT INTO bills_of_lading (id, client_id, facility_id, shipment_id, bol_number, revision_number, carrier_code, carrier_name, service_level, total_package_count, total_gross_weight_kg, total_volume_cm3, shipper_name, shipper_address_snapshot, consignee_name, consignee_address_snapshot, package_tracking_numbers, document_snapshot_json, prepared_by_user_id, issued_at_utc, is_voided, is_deleted, created_at)
+                    INSERT INTO bills_of_lading (bol_id, client_id, facility_id, shipment_id, bol_number, revision_number, carrier_code, carrier_name, service_level, total_package_count, total_gross_weight_kg, total_volume_cm3, shipper_name, shipper_address_snapshot, consignee_name, consignee_address_snapshot, package_tracking_numbers, document_snapshot_json, prepared_by_user_id, issued_at_utc, is_voided, is_deleted, created_at)
                     VALUES ({closedBolId}, {clientUsId}, {facUsId}, {closedShipmentId}, 'PG16-BOL-1', 1, 'UPS', 'UPS', 'StandardGround', 0, 0, 0, '', '', 'Consignee', '999 Legacy Way, Chicago IL, USA', '', {bolJsonUs}, {Guid.Empty}, NOW(), false, false, NOW());
                     """);
                 snapDb.BillingPeriods.Add(new BillingPeriod
@@ -318,7 +318,7 @@ internal static class Mdm16PostgresCheck
                 });
                 await snapDb.SaveChangesAsync();
                 await snapDb.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT INTO invoices (id, client_id, facility_id, billing_period_id, invoice_number, status, invoice_date, due_date, payment_terms_days, currency, subtotal_amount, tax_rate, tax_amount, total_amount, paid_amount, credited_amount, outstanding_balance, created_at)
+                    INSERT INTO invoices (invoice_id, client_id, facility_id, billing_period_id, invoice_number, status, invoice_date, due_date, payment_terms_days, currency, subtotal_amount, tax_rate, tax_amount, total_amount, paid_amount, credited_amount, outstanding_balance, created_at)
                     VALUES ({closedInvoiceId}, {clientUsId}, {facUsId}, {bpId}, 'PG16-INV-1', 'Issued', {DateTime.UtcNow.AddDays(-2)}, {DateTime.UtcNow.AddDays(28)}, 30, 'USD', 0, 0, 0, 0, 0, 0, 0, NOW());
                     """);
             }
@@ -1466,7 +1466,7 @@ internal static class Mdm16PostgresCheck
                 snapDb.HandlingUnits.Add(new HandlingUnit { Id = huSame, ClientId = clientId, FacilityId = facId, LpnCode = "F03R1-HU-SAME", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.Available });
                 await snapDb.SaveChangesAsync();
                 await snapDb.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT INTO shipments (id, client_id, facility_id, shipment_number, carrier_code, carrier_service_level, status, delivery_status, total_packages_count, total_weight_kg, total_volume_cm3, custody_status, bill_of_lading_number, version, is_deleted, created_at)
+                    INSERT INTO shipments (shipment_id, client_id, facility_id, shipment_number, carrier_code, carrier_service_level, status, delivery_status, total_packages_count, total_weight_kg, total_volume_cm3, custody_status, bill_of_lading_number, version, is_deleted, created_at)
                     VALUES ({shipSameId}, {clientId}, {facId}, 'F03R1-SHP-1', 'DHL', 'StandardGround', 'Dispatched', 'PendingHandover', 0, 0, 0, 'Unassigned', 'F03R1-BOL-1', 1, false, NOW());
                     """);
                 snapDb.Packages.Add(new Package { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OutboundOrderId = ordSameId, ShipmentId = shipSameId, HandlingUnitId = huSame, PackageNumber = "F03R1-PKG-SAME", Status = PackageStatus.Packed, PackedAtUtc = DateTime.UtcNow });
@@ -1474,9 +1474,9 @@ internal static class Mdm16PostgresCheck
                 await snapDb.SaveChangesAsync();
                 var bolJsonNp = "{\"country\":\"NP\"}";
                 await snapDb.Database.ExecuteSqlInterpolatedAsync($"""
-                    INSERT INTO bills_of_lading (id, client_id, facility_id, shipment_id, bol_number, revision_number, carrier_code, carrier_name, service_level, total_package_count, total_gross_weight_kg, total_volume_cm3, shipper_name, shipper_address_snapshot, consignee_name, consignee_address_snapshot, package_tracking_numbers, document_snapshot_json, prepared_by_user_id, issued_at_utc, is_voided, is_deleted, created_at)
+                    INSERT INTO bills_of_lading (bol_id, client_id, facility_id, shipment_id, bol_number, revision_number, carrier_code, carrier_name, service_level, total_package_count, total_gross_weight_kg, total_volume_cm3, shipper_name, shipper_address_snapshot, consignee_name, consignee_address_snapshot, package_tracking_numbers, document_snapshot_json, prepared_by_user_id, issued_at_utc, is_voided, is_deleted, created_at)
                     VALUES ({bolSameId}, {clientId}, {facId}, {shipSameId}, 'F03R1-BOL-1', 1, 'DHL', 'DHL', 'StandardGround', 0, 0, 0, '', '', 'Nepal Consignee', 'Amended Nepal Consignee, Kathmandu 44600, NP', '', {bolJsonNp}, {Guid.Empty}, NOW(), false, false, NOW());
-                    INSERT INTO invoices (id, client_id, facility_id, billing_period_id, invoice_number, status, invoice_date, due_date, payment_terms_days, currency, subtotal_amount, tax_rate, tax_amount, total_amount, paid_amount, credited_amount, outstanding_balance, created_at)
+                    INSERT INTO invoices (invoice_id, client_id, facility_id, billing_period_id, invoice_number, status, invoice_date, due_date, payment_terms_days, currency, subtotal_amount, tax_rate, tax_amount, total_amount, paid_amount, credited_amount, outstanding_balance, created_at)
                     VALUES ({invSameId}, {clientId}, {facId}, {bpId}, 'F03R1-INV-1', 'Issued', {DateTime.UtcNow}, {DateTime.UtcNow.AddDays(30)}, 30, 'NPR', 0, 0, 0, 0, 0, 0, 0, NOW());
                     """);
             }
