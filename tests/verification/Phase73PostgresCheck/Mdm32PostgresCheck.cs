@@ -142,6 +142,13 @@ public static class Mdm32PostgresCheck
             var db = billScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var resolver = billScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
             var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver);
+            try
+            {
+                await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, TaxRate: 0.05m));
+                throw new Exception("Expected REQUEST_TAX_RATE_OVERRIDE_PROHIBITED rejection.");
+            }
+            catch (DomainException ex) when (ex.Code == "REQUEST_TAX_RATE_OVERRIDE_PROHIBITED") { }
+
             var res = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, LegalEntityId: leId, TaxJurisdictionId: jurId));
             newInvoiceId = res.InvoiceSummaries.Single().InvoiceId;
 
@@ -150,13 +157,6 @@ public static class Mdm32PostgresCheck
             await invSvc.IssueInvoiceAsync(newInvoiceId, staffId);
             await invSvc.ApproveInvoiceAsync(legacyInvoiceId, staffId);
             await invSvc.IssueInvoiceAsync(legacyInvoiceId, staffId);
-
-            try
-            {
-                await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, TaxRate: 0.05m));
-                throw new Exception("Expected REQUEST_TAX_RATE_OVERRIDE_PROHIBITED rejection.");
-            }
-            catch (DomainException ex) when (ex.Code == "REQUEST_TAX_RATE_OVERRIDE_PROHIBITED") { }
 
             var unSnapInv = Invoice.Create(clientId, periodId, "INV-PG32-UNSNAP", t1.AddDays(3), 30, "NPR", facId, 0m);
             unSnapInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "No snap", 1m, "UNIT", 100m, 100m));
