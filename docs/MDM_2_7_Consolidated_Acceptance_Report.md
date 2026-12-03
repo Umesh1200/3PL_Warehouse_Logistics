@@ -1,9 +1,11 @@
 # MDM-2.7 — Consolidated Security, Operational & UI Acceptance Report
 
+- **Status:** **ACCEPTED & CLOSED**
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Accepted MDM-2.6 Baseline:** `183c6ca7b5f86e76e08e7a48192cabc2981e3202`
 - **Remediation Baseline (MDM-2.7-C01):** `be76bbe605a2fc701a39c63f75a6e164424fee97`
 - **Verified Implementation SHA:** `e92353450f72646497d0ac4a254886576bfd8257`
+- **Documentation Baseline:** `b3c3287219c6fe592d7cc4c837d29ac6157980e8`
 - **Verified CI Run:** [GitHub Actions Run #47039899133](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47039899133) (`completed` / `success` across all 3 jobs)
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **New Database Migrations:** None (`0` new migrations; all MDM-2.1–MDM-2.6 accepted migrations preserved)
@@ -34,7 +36,7 @@ During MDM-2.7 discovery and F01–F04 remediation, three real production defect
 | **A07** | Frontend unit, contract & mocked E2E regression baseline | `tsc --noEmit && vite build`, `npx vitest run`, `npx playwright test` | TypeScript compilation + Vite bundle (`2,223` modules), `122 / 122` Vitest tests (`14` files), `36 / 36` mocked Playwright E2E + visual audits | Local Node / Chromium | **Passed** (`8.48s` build, `28.47s` Vitest, `2.5m` Playwright) | Local (`e923534` touched only `Mdm27PostgresCheck.cs`) | Mocked backend for unit/visual suites; live backend covered by A08 |
 | **A08** | Live-backend dual-facility operational browser E2E & responsive checks | [`mdm27-live-ops.spec.ts`](file:///c:/Code/3PL_Warehouse_Logistics/src/UI/Nexus3PLFrontend/e2e-live/mdm27-live-ops.spec.ts) + [`mdm26-live-admin.spec.ts`](file:///c:/Code/3PL_Warehouse_Logistics/src/UI/Nexus3PLFrontend/e2e-live/mdm26-live-admin.spec.ts) | Explicit `FAC-ORD1` selection -> Receiving (`start -> scan 20u -> complete`) -> Putaway (`generate -> RF confirm`) -> Stock on Hand -> Outbound Order (`create -> allocate -> persisted Allocated`) -> Pick Wave (`generate -> release`) -> Picking RF (`claim`) -> Packing -> Shipment Consolidation (`create Draft`) -> Dispatch Board -> `FAC-KTM-*` switch (`orders-empty` isolation) -> 4-viewport checks | Live WebApi + PG 16 + Redis 7 + Chromium | **Passed** (`2 / 2` in `35.6s`: `mdm26` `19.4s`, `mdm27` `14.0s`) | Run `#47039899133` (`e923534`) | Visual screenshots uploaded to CI artifacts (`mdm26-live-e2e-artifacts`) |
 | **A09** | Cold vs warm schema latency & EF SQL query-count telemetry | `EfQueryCounter` + `Stopwatch` in `VerifyFacilityOperationalLifecycleAsync` (`PG-115`) | `FAC-KTM1`: `SchemaCold=34ms(0q)`, `SchemaWarmAvg=5.6ms(0q)`, `AllocMs=227`, `WaveMs=168`, `RepEvalMs=149`, `TotalMs=4653`; `FAC-ORD1`: `SchemaCold=5ms(0q)`, `SchemaWarmAvg=4.6ms(0q)`, `AllocMs=25`, `WaveMs=15`, `RepEvalMs=21`, `TotalMs=776` | Live WebApi + PG 16 + Redis 7 | **Passed** | Run `#47039899133` (`e923534`) | `0q` on `/schemas` reflects L1/Redis cache hit warmed during startup/prior requests; single-runner CI timing |
-| **A10** | Repository hygiene, zero migrations & traceability documentation | `git diff`, `git ls-remote`, report review | `main` & `origin/main` preserved at `a198f020`; `docs/Phase6_7_8_Discovery.md` & `mapnav/` preserved; zero new migrations; A01–A10 matrix & technical debt documented | Git + CI | **Passed** | Run `#47039899133` (`e923534`) | Formal closure awaits independent acceptance review |
+| **A10** | Repository hygiene, zero migrations & traceability documentation | `git diff`, `git ls-remote`, report review | `main` & `origin/main` preserved at `a198f020`; `docs/Phase6_7_8_Discovery.md` & `mapnav/` preserved; zero new migrations; A01–A10 matrix & technical debt documented | Git + CI | **Passed** | Run `#47039899133` (`e923534`) | Accepted & Closed |
 
 ---
 
@@ -83,6 +85,6 @@ During MDM-2.7 discovery and F01–F04 remediation, three real production defect
 
 ---
 
-## 6. Submission for Independent Acceptance Review
+## 6. Independent Acceptance Decision & Formal Closure
 
-All MDM-2.7 F01–F04 and C01 remediation items and A01–A10 verification gates are green on [CI Run #47039899133](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47039899133) (`e92353450f72646497d0ac4a254886576bfd8257`). MDM-2.7 and MDM-2 are submitted for independent acceptance review and are not self-closed.
+Independent review accepts **MDM-2.7-C01** and the consolidated **F01–F04** remediation against verified implementation `e92353450f72646497d0ac4a254886576bfd8257` (documentation baseline `b3c3287219c6fe592d7cc4c837d29ac6157980e8`, [CI Run #47039899133](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47039899133) — `3 / 3` jobs passed). With project-owner approval of the documented verification and schema technical debt deferrals (preserved in Section 4 for future stages), **MDM-2.7** is formally **Accepted & Closed**.
