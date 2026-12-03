@@ -26,6 +26,9 @@ public interface IApplicationDbContext
     DbSet<ClientFacilityAccess> ClientFacilityAccesses { get; }
     DbSet<Facility> Facilities { get; }
     DbSet<LegalEntity> LegalEntities { get; }
+    DbSet<TaxJurisdiction> TaxJurisdictions { get; }
+    DbSet<TaxRateRule> TaxRateRules { get; }
+    DbSet<ClientTaxProfile> ClientTaxProfiles { get; }
     DbSet<WarehouseZone> WarehouseZones { get; }
     DbSet<Location> Locations { get; }
     DbSet<LocationLock> LocationLocks { get; }

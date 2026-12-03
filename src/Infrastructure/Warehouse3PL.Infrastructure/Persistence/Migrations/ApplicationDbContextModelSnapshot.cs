@@ -5802,6 +5802,128 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("client_freight_agreements", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.ClientTaxProfile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_tax_profile_id");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("config_revision");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
+
+                    b.Property<DateTime?>("ExemptionCertificateExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("exemption_certificate_expires_at_utc");
+
+                    b.Property<string>("ExemptionCertificateNumber")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("exemption_certificate_number");
+
+                    b.Property<string>("ExemptionStatus")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("exemption_status");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDefaultForJurisdiction")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_default_for_jurisdiction");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("TaxIdentifierType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("tax_identifier_type");
+
+                    b.Property<Guid>("TaxJurisdictionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_jurisdiction_id");
+
+                    b.Property<string>("TaxRegistrationNumber")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("tax_registration_number");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_client_tax_profiles");
+
+                    b.HasIndex("CountryCode")
+                        .HasDatabaseName("ix_client_tax_profiles_country_code");
+
+                    b.HasIndex("TaxJurisdictionId")
+                        .HasDatabaseName("ix_client_tax_profiles_tax_jurisdiction_id");
+
+                    b.HasIndex("ClientId", "TaxJurisdictionId", "IsActive", "EffectiveFromUtc")
+                        .HasDatabaseName("ix_client_tax_profiles_client_id_tax_jurisdiction_id_is_active")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("client_tax_profiles", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_client_tax_profiles_effective_window", "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+                        });
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CreditNote", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7434,6 +7556,247 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_storage_billing_policies_client_facility");
 
                     b.ToTable("storage_billing_policies", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.TaxJurisdiction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_jurisdiction_id");
+
+                    b.Property<Guid?>("AdministrativeDivisionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("administrative_division_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("config_revision");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("DefaultCurrencyCode")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("default_currency_code");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("JurisdictionCode")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("jurisdiction_code");
+
+                    b.Property<string>("JurisdictionLevel")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("jurisdiction_level");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("TaxAuthorityName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("tax_authority_name");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_tax_jurisdictions");
+
+                    b.HasIndex("AdministrativeDivisionId")
+                        .HasDatabaseName("ix_tax_jurisdictions_administrative_division_id");
+
+                    b.HasIndex("JurisdictionCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_tax_jurisdictions_jurisdiction_code")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("CountryCode", "AdministrativeDivisionId", "IsActive")
+                        .HasDatabaseName("ix_tax_jurisdictions_country_code_administrative_division_id_i")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("tax_jurisdictions", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.TaxRateRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_rate_rule_id");
+
+                    b.Property<string>("ApplicableActivityCategory")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("applicable_activity_category");
+
+                    b.Property<string>("CalculationBasis")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("calculation_basis");
+
+                    b.Property<long>("ConfigRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("config_revision");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
+
+                    b.Property<string>("ExemptionTreatment")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("exemption_treatment");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_deleted");
+
+                    b.Property<Guid?>("LegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("legal_entity_id");
+
+                    b.Property<decimal>("RatePercentage")
+                        .HasPrecision(9, 4)
+                        .HasColumnType("numeric(9,4)")
+                        .HasColumnName("rate_percentage");
+
+                    b.Property<string>("RuleCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("rule_code");
+
+                    b.Property<string>("RuleName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("rule_name");
+
+                    b.Property<string>("StatutoryReference")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("statutory_reference");
+
+                    b.Property<Guid>("TaxJurisdictionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tax_jurisdiction_id");
+
+                    b.Property<string>("TaxType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("tax_type");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_tax_rate_rules");
+
+                    b.HasIndex("LegalEntityId")
+                        .HasDatabaseName("ix_tax_rate_rules_legal_entity_id");
+
+                    b.HasIndex("TaxJurisdictionId", "RuleCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_tax_rate_rules_tax_jurisdiction_id_rule_code")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("TaxJurisdictionId", "LegalEntityId", "TaxType", "IsActive", "EffectiveFromUtc")
+                        .HasDatabaseName("ix_tax_rate_rules_tax_jurisdiction_id_legal_entity_id_tax_type")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("tax_rate_rules", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_tax_rate_rules_effective_window", "effective_to_utc IS NULL OR effective_to_utc > effective_from_utc");
+
+                            t.HasCheckConstraint("ck_tax_rate_rules_exempt_zero_rate", "exemption_treatment NOT IN ('ZeroRated', 'Exempt') OR rate_percentage = 0");
+
+                            t.HasCheckConstraint("ck_tax_rate_rules_rate_bounds", "rate_percentage >= 0 AND rate_percentage <= 100");
+                        });
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.Item", b =>
@@ -20505,6 +20868,36 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("Facility");
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.ClientTaxProfile", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_client_tax_profiles_clients_client_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Reference.CountryProfile", "CountryProfile")
+                        .WithMany()
+                        .HasForeignKey("CountryCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_client_tax_profiles_country_profiles_country_code");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Billing.TaxJurisdiction", "TaxJurisdiction")
+                        .WithMany("ClientTaxProfiles")
+                        .HasForeignKey("TaxJurisdictionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_client_tax_profiles_tax_jurisdictions_tax_jurisdiction_id");
+
+                    b.Navigation("Client");
+
+                    b.Navigation("CountryProfile");
+
+                    b.Navigation("TaxJurisdiction");
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CreditNote", b =>
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
@@ -20889,6 +21282,46 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("Client");
 
                     b.Navigation("Facility");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.TaxJurisdiction", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Reference.AdministrativeDivision", "AdministrativeDivision")
+                        .WithMany()
+                        .HasForeignKey("AdministrativeDivisionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_tax_jurisdictions_administrative_divisions_administrative_d");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Reference.CountryProfile", "CountryProfile")
+                        .WithMany()
+                        .HasForeignKey("CountryCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_tax_jurisdictions_country_profiles_country_code");
+
+                    b.Navigation("AdministrativeDivision");
+
+                    b.Navigation("CountryProfile");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.TaxRateRule", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.LegalEntity", "LegalEntity")
+                        .WithMany()
+                        .HasForeignKey("LegalEntityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_tax_rate_rules_legal_entities_legal_entity_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Billing.TaxJurisdiction", "TaxJurisdiction")
+                        .WithMany("RateRules")
+                        .HasForeignKey("TaxJurisdictionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_tax_rate_rules_tax_jurisdictions_tax_jurisdiction_id");
+
+                    b.Navigation("LegalEntity");
+
+                    b.Navigation("TaxJurisdiction");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.Item", b =>
@@ -24377,6 +24810,13 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.RateCardSchedule", b =>
                 {
                     b.Navigation("Lines");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.TaxJurisdiction", b =>
+                {
+                    b.Navigation("ClientTaxProfiles");
+
+                    b.Navigation("RateRules");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Catalog.Item", b =>

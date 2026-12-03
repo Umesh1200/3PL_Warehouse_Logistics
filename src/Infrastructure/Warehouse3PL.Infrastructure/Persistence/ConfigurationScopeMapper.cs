@@ -127,6 +127,31 @@ internal static class ConfigurationScopeMapper
                     Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(LegalEntity), legalEntity.Id.ToString("D"));
                     break;
 
+                case Domain.Entities.Billing.TaxJurisdiction taxJurisdiction:
+                    RegisterCountryBothStates(entry, nameof(Domain.Entities.Billing.TaxJurisdiction.CountryCode), taxJurisdiction.CountryCode, nameof(Domain.Entities.Billing.TaxJurisdiction), taxJurisdiction.Id.ToString("D"));
+                    Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(Domain.Entities.Billing.TaxJurisdiction), taxJurisdiction.Id.ToString("D"));
+                    break;
+
+                case Domain.Entities.Billing.TaxRateRule taxRateRule:
+                    RegisterGuidBothStates(entry, ConfigurationScopeType.LegalEntity, nameof(Domain.Entities.Billing.TaxRateRule.LegalEntityId), taxRateRule.LegalEntityId, nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
+                    var ruleCountry = taxRateRule.TaxJurisdiction?.CountryCode ?? entry.Context.Set<Domain.Entities.Billing.TaxJurisdiction>()
+                        .IgnoreQueryFilters().AsNoTracking()
+                        .Where(j => j.Id == taxRateRule.TaxJurisdictionId)
+                        .Select(j => j.CountryCode)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(ruleCountry))
+                    {
+                        Register(ConfigurationScopeType.Country, NormalizeCountry(ruleCountry), nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
+                    }
+                    Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(Domain.Entities.Billing.TaxRateRule), taxRateRule.Id.ToString("D"));
+                    break;
+
+                case Domain.Entities.Billing.ClientTaxProfile clientTaxProfile:
+                    RegisterGuidBothStates(entry, ConfigurationScopeType.Client, nameof(Domain.Entities.Billing.ClientTaxProfile.ClientId), clientTaxProfile.ClientId, nameof(Domain.Entities.Billing.ClientTaxProfile), clientTaxProfile.Id.ToString("D"));
+                    RegisterCountryBothStates(entry, nameof(Domain.Entities.Billing.ClientTaxProfile.CountryCode), clientTaxProfile.CountryCode, nameof(Domain.Entities.Billing.ClientTaxProfile), clientTaxProfile.Id.ToString("D"));
+                    Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(Domain.Entities.Billing.ClientTaxProfile), clientTaxProfile.Id.ToString("D"));
+                    break;
+
                 case FxRateRecord fxRate:
                     Register(ConfigurationScopeType.Global, GlobalScopeKey, nameof(FxRateRecord), fxRate.Id.ToString("D"));
                     break;

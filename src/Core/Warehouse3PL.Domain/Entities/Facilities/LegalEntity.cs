@@ -184,7 +184,7 @@ public class LegalEntity : AuditableEntity<Guid>, ISoftDeletable
         }
     }
 
-    private static string ValidateTaxRegistration(
+    public static string ValidateTaxRegistration(
         string normalizedCountryCode,
         TaxIdentifierType taxType,
         string taxRegistrationNumber)
