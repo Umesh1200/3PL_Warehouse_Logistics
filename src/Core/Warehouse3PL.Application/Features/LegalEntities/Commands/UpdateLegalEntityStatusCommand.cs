@@ -49,6 +49,17 @@ public sealed class UpdateLegalEntityStatusCommandHandler
                         "LEGAL_ENTITY_IN_USE_BY_ACTIVE_FACILITY",
                         $"Cannot deactivate LegalEntity '{entity.LegalCode}' while it is bound as DefaultLegalEntityId on one or more active facilities.");
                 }
+
+                bool referencedByActiveTaxRule = await _db.TaxRateRules
+                    .AsNoTracking()
+                    .AnyAsync(r => r.IsActive && r.LegalEntityId == entity.Id, cancellationToken);
+
+                if (referencedByActiveTaxRule)
+                {
+                    throw new ConcurrencyException(
+                        "LEGAL_ENTITY_IN_USE_BY_ACTIVE_TAX_RULE",
+                        $"Cannot deactivate LegalEntity '{entity.LegalCode}' while active TaxRateRules reference it.");
+                }
             }
 
             entity.SetActiveStatus(request.IsActive);
@@ -94,6 +105,17 @@ public sealed class DeleteLegalEntityCommandHandler : IRequestHandler<DeleteLega
                 throw new ConcurrencyException(
                     "LEGAL_ENTITY_REFERENCED_BY_FACILITY",
                     $"Cannot delete LegalEntity '{entity.LegalCode}' because one or more facilities reference it.");
+            }
+
+            bool referencedByTaxRule = await _db.TaxRateRules
+                .AsNoTracking()
+                .AnyAsync(r => r.LegalEntityId == entity.Id, cancellationToken);
+
+            if (referencedByTaxRule)
+            {
+                throw new ConcurrencyException(
+                    "LEGAL_ENTITY_REFERENCED_BY_TAX_RULE",
+                    $"Cannot delete LegalEntity '{entity.LegalCode}' because one or more TaxRateRules reference it.");
             }
 
             entity.UpdatedBy = staffUserId;

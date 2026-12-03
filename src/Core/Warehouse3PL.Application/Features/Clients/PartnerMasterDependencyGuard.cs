@@ -232,6 +232,17 @@ public static class PartnerMasterDependencyGuard
                 $"Cannot transition client '{accountCode}' to '{targetStatus}' while active facility accesses exist. Suspend or revoke facility assignments first.",
                 "CLIENT_DEACTIVATION_BLOCKED_FACILITY_ACCESS");
         }
+
+        var hasActiveTaxProfiles = await db.ClientTaxProfiles
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(p => p.ClientId == clientId && !p.IsDeleted && p.IsActive, ct);
+        if (hasActiveTaxProfiles)
+        {
+            throw new DomainException(
+                $"Cannot transition client '{accountCode}' to '{targetStatus}' while active ClientTaxProfiles exist. Deactivate client tax profiles first.",
+                "CLIENT_DEACTIVATION_BLOCKED_TAX_PROFILE");
+        }
     }
 
     public static async Task EnsureClientFacilityAccessCanBeRestrictedAsync(

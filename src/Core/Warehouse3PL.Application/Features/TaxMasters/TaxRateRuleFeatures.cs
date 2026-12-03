@@ -179,7 +179,11 @@ public sealed class CreateTaxRateRuleCommandHandler : IRequestHandler<CreateTaxR
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        return await _db.ExecuteInTransactionAsync(async () =>
+        var lockLegalIds = request.LegalEntityId.HasValue && request.LegalEntityId.Value != Guid.Empty
+            ? new[] { request.LegalEntityId.Value }
+            : Array.Empty<Guid>();
+
+        Task<TaxRateRuleDto> ExecuteCoreAsync() => _db.ExecuteInTransactionAsync(async () =>
         {
             await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
                 "TAX_JURISDICTION_LIFECYCLE",
@@ -216,6 +220,10 @@ public sealed class CreateTaxRateRuleCommandHandler : IRequestHandler<CreateTaxR
             await _db.SaveChangesAsync(cancellationToken);
             return entity.ToDto();
         }, cancellationToken);
+
+        return lockLegalIds.Length > 0
+            ? await _db.ExecuteWithLegalEntityLocksAsync(lockLegalIds, ExecuteCoreAsync, cancellationToken)
+            : await ExecuteCoreAsync();
     }
 
     internal static async Task ValidateReferencesAsync(
@@ -284,13 +292,27 @@ public sealed class UpdateTaxRateRuleCommandHandler : IRequestHandler<UpdateTaxR
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        return await _db.ExecuteInTransactionAsync(async () =>
+        var existingMeta = await _db.TaxRateRules
+            .AsNoTracking()
+            .Where(r => r.Id == request.Id)
+            .Select(r => new { r.TaxJurisdictionId, r.LegalEntityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
+
+        var lockLegalIds = new[] { existingMeta.LegalEntityId, request.LegalEntityId }
+            .Where(id => id.HasValue && id.Value != Guid.Empty)
+            .Select(id => id!.Value)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToArray();
+
+        Task<TaxRateRuleDto> ExecuteCoreAsync() => _db.ExecuteInTransactionAsync(async () =>
         {
             var entity = await _db.TaxRateRules
                 .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
 
-            var lockIds = new[] { entity.TaxJurisdictionId, request.TaxJurisdictionId }
+            var lockIds = new[] { existingMeta.TaxJurisdictionId, entity.TaxJurisdictionId, request.TaxJurisdictionId }
                 .Distinct()
                 .OrderBy(id => id)
                 .ToArray();
@@ -343,6 +365,10 @@ public sealed class UpdateTaxRateRuleCommandHandler : IRequestHandler<UpdateTaxR
                 foreach (var l in heldLocks) await l.DisposeAsync();
             }
         }, cancellationToken);
+
+        return lockLegalIds.Length > 0
+            ? await _db.ExecuteWithLegalEntityLocksAsync(lockLegalIds, ExecuteCoreAsync, cancellationToken)
+            : await ExecuteCoreAsync();
     }
 }
 
@@ -364,7 +390,18 @@ public sealed class UpdateTaxRateRuleStatusCommandHandler : IRequestHandler<Upda
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        return await _db.ExecuteInTransactionAsync(async () =>
+        var existingMeta = await _db.TaxRateRules
+            .AsNoTracking()
+            .Where(r => r.Id == request.Id)
+            .Select(r => new { r.LegalEntityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
+
+        var lockLegalIds = existingMeta.LegalEntityId.HasValue && existingMeta.LegalEntityId.Value != Guid.Empty
+            ? new[] { existingMeta.LegalEntityId.Value }
+            : Array.Empty<Guid>();
+
+        Task<TaxRateRuleDto> ExecuteCoreAsync() => _db.ExecuteInTransactionAsync(async () =>
         {
             var entity = await _db.TaxRateRules
                 .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
@@ -386,6 +423,10 @@ public sealed class UpdateTaxRateRuleStatusCommandHandler : IRequestHandler<Upda
             await _db.SaveChangesAsync(cancellationToken);
             return entity.ToDto();
         }, cancellationToken);
+
+        return lockLegalIds.Length > 0
+            ? await _db.ExecuteWithLegalEntityLocksAsync(lockLegalIds, ExecuteCoreAsync, cancellationToken)
+            : await ExecuteCoreAsync();
     }
 }
 

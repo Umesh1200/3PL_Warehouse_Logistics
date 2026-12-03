@@ -181,9 +181,11 @@ public sealed class Mdm31FinancialAndTaxMastersTests
                 new User { Id = driverUserId, Email = "driver@3pl.test", FirstName = "Driver", LastName = "User", UserType = UserType.Driver, Status = UserStatus.Active });
 
             var staffRole = new Role { Id = 1, RoleName = "TaxAdmin" };
-            db.Roles.Add(staffRole);
+            var superAdminRole = new Role { Id = 3, RoleName = "SuperAdmin" };
+            db.Roles.AddRange(staffRole, superAdminRole);
             db.UserRoles.AddRange(
                 new UserRole { UserId = staffUserId, RoleId = staffRole.Id },
+                new UserRole { UserId = staffUserId, RoleId = superAdminRole.Id },
                 new UserRole { UserId = facStaffUserId, RoleId = staffRole.Id },
                 new UserRole { UserId = revokedStaffUserId, RoleId = staffRole.Id });
             foreach (var perm in new[]
@@ -193,7 +195,9 @@ public sealed class Mdm31FinancialAndTaxMastersTests
                 Permissions.Billing.View,
                 Permissions.Billing.ManageRates,
                 Permissions.Clients.View,
-                Permissions.Clients.Edit
+                Permissions.Clients.Edit,
+                Permissions.Clients.Delete,
+                Permissions.Global.ManageLegalEntities
             })
             {
                 db.RolePermissions.Add(new RolePermission { RoleId = staffRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
@@ -208,7 +212,7 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         }
 
         var staffJwt = IssueJwt(staffUserId, UserType.Staff, null,
-            [Permissions.Global.ComplianceView, Permissions.Global.ComplianceManage, Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Clients.View, Permissions.Clients.Edit]);
+            [Permissions.Global.ComplianceView, Permissions.Global.ComplianceManage, Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Clients.View, Permissions.Clients.Edit, Permissions.Clients.Delete, Permissions.Global.ManageLegalEntities]);
         var facStaffJwt = IssueJwt(facStaffUserId, UserType.Staff, null,
             [Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Clients.View, Permissions.Clients.Edit]);
         var revokedStaffJwt = IssueJwt(revokedStaffUserId, UserType.Staff, null,
@@ -325,6 +329,7 @@ public sealed class Mdm31FinancialAndTaxMastersTests
             isDefaultForJurisdiction = true,
         });
         Assert.Equal(HttpStatusCode.Created, profAResp.StatusCode);
+        var profAId = JsonDocument.Parse(await profAResp.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetGuid();
 
         // Overlapping profile for same client & jurisdiction -> 409 Conflict
         var overlapProfResp = await SendAsync(http, HttpMethod.Post, "/api/v1/client-tax-profiles", staffJwt, new
@@ -380,10 +385,43 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         // Rule1 soft-delete works
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/tax-rate-rules/{rule1Id}", staffJwt)).StatusCode);
 
-        // 5. R01: Revoked Staff, facility-scoped Staff cross-client rejection, and conflicting scope headers
+        // 5. R01: Revoked Staff, facility-scoped Staff cross-client rejection, rejected cross-client mutations, and conflicting scope headers
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, "/api/v1/client-tax-profiles", revokedStaffJwt)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientBId}", facStaffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Post, "/api/v1/client-tax-profiles", facStaffJwt, new
+        {
+            clientId = clientBId,
+            taxJurisdictionId = usJurId,
+            countryCode = "US",
+            taxIdentifierType = TaxIdentifierType.EIN,
+            taxRegistrationNumber = "98-0000001",
+            exemptionStatus = TaxExemptionStatus.Taxable,
+            exemptionCertificateNumber = (string?)null,
+            exemptionCertificateExpiresAtUtc = (DateTime?)null,
+            effectiveFromUtc = t2.AddYears(1),
+            effectiveToUtc = (DateTime?)null,
+            isDefaultForJurisdiction = false,
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Put, $"/api/v1/client-tax-profiles/{profBId}", facStaffJwt, new
+        {
+            taxJurisdictionId = usJurId,
+            countryCode = "US",
+            taxIdentifierType = TaxIdentifierType.EIN,
+            taxRegistrationNumber = "98-0000002",
+            exemptionStatus = TaxExemptionStatus.Taxable,
+            exemptionCertificateNumber = (string?)null,
+            exemptionCertificateExpiresAtUtc = (DateTime?)null,
+            effectiveFromUtc = t1,
+            effectiveToUtc = (DateTime?)null,
+            isDefaultForJurisdiction = true,
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/client-tax-profiles/{profBId}/status", facStaffJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/client-tax-profiles/{profBId}", facStaffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Post, "/api/v1/client-tax-profiles", clientAJwt, new { clientId = clientAId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Put, $"/api/v1/client-tax-profiles/{profAId}", clientAJwt, new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/client-tax-profiles/{profAId}/status", clientAJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/client-tax-profiles/{profAId}", clientAJwt)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt, null, headerTenantId: clientBId)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(http, HttpMethod.Get, $"/api/v1/client-tax-profiles?clientId={clientAId}", facStaffJwt, null, headerFacilityId: facOrdId)).StatusCode);
 
@@ -434,6 +472,22 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         var moveRuleId = moveRuleJson.GetProperty("id").GetGuid();
         var moveRev = moveRuleJson.GetProperty("configRevision").GetInt64();
 
+        // Capture NP and US ConfigurationScopeEpoch before moving MOVE-RULE
+        long beforeNpEpoch;
+        long beforeUsEpoch;
+        using (var preMoveScope = app.Services.CreateScope())
+        {
+            var preDb = preMoveScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            beforeNpEpoch = await preDb.ConfigurationScopeEpochs.AsNoTracking()
+                .Where(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP")
+                .Select(e => e.CurrentEpoch)
+                .FirstAsync();
+            beforeUsEpoch = await preDb.ConfigurationScopeEpochs.AsNoTracking()
+                .Where(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US")
+                .Select(e => e.CurrentEpoch)
+                .FirstAsync();
+        }
+
         var movedResp = await SendAsync(http, HttpMethod.Put, $"/api/v1/tax-rate-rules/{moveRuleId}", staffJwt, new
         {
             taxJurisdictionId = usJurId,
@@ -452,12 +506,89 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         });
         Assert.Equal(HttpStatusCode.OK, movedResp.StatusCode);
 
-        // 7. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted for Country (NP & US), LegalEntity, Client, Global
+        // 6b. C01: LegalEntity & Client parent lifecycle protection against dependent tax records + child reactivation blocks
+        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/legal-entities/{npLeId}/status", staffJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/legal-entities/{npLeId}", staffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await SendAsync(http, HttpMethod.Put, $"/api/v1/legal-entities/{npLeId}", staffJwt, new
+        {
+            legalCode = "LE-NP",
+            legalName = "Himalayan 3PL Pvt Ltd",
+            registrationNumber = (string?)null,
+            countryCode = "US",
+            taxIdentifierType = TaxIdentifierType.PAN,
+            taxRegistrationNumber = "601234567",
+            registeredAddressLine1 = "Ring Road",
+            registeredAddressLine2 = (string?)null,
+            registeredCity = "Kathmandu",
+            registeredStateOrProvince = "Bagmati",
+            registeredPostalCode = "44600",
+            isCbmsMandated = true,
+            iroSoftwarePermitRef = (string?)null,
+            defaultCurrencyCode = "NPR",
+        })).StatusCode);
+
+        // Client deactivation blocked specifically by active ClientTaxProfile (after clearing facility access)
+        using (var cleanupScope = app.Services.CreateScope())
+        {
+            var cleanupDb = cleanupScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var accesses = await cleanupDb.ClientFacilityAccesses
+                .IgnoreQueryFilters()
+                .Where(a => a.ClientId == clientBId)
+                .ToListAsync();
+            cleanupDb.ClientFacilityAccesses.RemoveRange(accesses);
+            await cleanupDb.SaveChangesAsync();
+        }
+        var clientBDeactivateBlocked = await SendAsync(http, HttpMethod.Delete, $"/api/v1/clients/{clientBId}", staffJwt);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, clientBDeactivateBlocked.StatusCode);
+        Assert.Contains("ClientTaxProfiles", await clientBDeactivateBlocked.Content.ReadAsStringAsync());
+
+        // Child reactivation blocked when parent TaxJurisdiction or Client is inactive
+        var tempJurResp = await SendAsync(http, HttpMethod.Post, "/api/v1/tax-jurisdictions", staffJwt, new
+        {
+            jurisdictionCode = "US-TEMP",
+            name = "US Temp Tax",
+            countryCode = "US",
+            administrativeDivisionId = (Guid?)null,
+            jurisdictionLevel = TaxJurisdictionLevel.StateOrProvince,
+            taxAuthorityName = "State Revenue",
+            defaultCurrencyCode = "USD",
+        });
+        Assert.Equal(HttpStatusCode.Created, tempJurResp.StatusCode);
+        var tempJurId = JsonDocument.Parse(await tempJurResp.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetGuid();
+
+        var tempRuleResp = await SendAsync(http, HttpMethod.Post, "/api/v1/tax-rate-rules", staffJwt, new
+        {
+            taxJurisdictionId = tempJurId,
+            legalEntityId = usLeId,
+            ruleCode = "TEMP-RULE",
+            ruleName = "Temp Rule",
+            taxType = TaxType.SalesTax,
+            exemptionTreatment = TaxExemptionStatus.Taxable,
+            calculationBasis = TaxCalculationBasis.NetAmount,
+            ratePercentage = 7.0m,
+            applicableActivityCategory = (string?)null,
+            effectiveFromUtc = t1,
+            effectiveToUtc = (DateTime?)null,
+            statutoryReference = "Temp",
+        });
+        Assert.Equal(HttpStatusCode.Created, tempRuleResp.StatusCode);
+        var tempRuleId = JsonDocument.Parse(await tempRuleResp.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/tax-rate-rules/{tempRuleId}/status", staffJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/tax-jurisdictions/{tempJurId}/status", staffJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/tax-rate-rules/{tempRuleId}/status", staffJwt, new { isActive = true })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/client-tax-profiles/{profBId}/status", staffJwt, new { isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/clients/{clientBId}", staffJwt)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/client-tax-profiles/{profBId}/status", staffJwt, new { isActive = true })).StatusCode);
+
+        // 7. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted & incremented for Country (NP & US), LegalEntity, Client, Global
         using var verifyScope = app.Services.CreateScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var epochs = await verifyDb.ConfigurationScopeEpochs.AsNoTracking().ToListAsync();
-        Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP");
-        Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US");
+        var afterNpEpoch = epochs.Single(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP").CurrentEpoch;
+        var afterUsEpoch = epochs.Single(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US").CurrentEpoch;
+        Assert.True(afterNpEpoch > beforeNpEpoch, $"Expected NP epoch to increment ({beforeNpEpoch} -> {afterNpEpoch}).");
+        Assert.True(afterUsEpoch > beforeUsEpoch, $"Expected US epoch to increment ({beforeUsEpoch} -> {afterUsEpoch}).");
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.LegalEntity && e.ScopeKey == npLeId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Client && e.ScopeKey == clientAId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Global && e.ScopeKey == "GLOBAL");

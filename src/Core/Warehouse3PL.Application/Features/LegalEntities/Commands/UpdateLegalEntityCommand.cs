@@ -114,6 +114,19 @@ public sealed class UpdateLegalEntityCommandHandler : IRequestHandler<UpdateLega
                     "LEGAL_ENTITY_COUNTRY_CHANGE_BLOCKED_BY_BOUND_FACILITY");
             }
 
+            if (!string.Equals(entity.CountryCode.Trim(), normalizedCountry, StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasTaxRules = await _db.TaxRateRules
+                    .AsNoTracking()
+                    .AnyAsync(r => r.LegalEntityId == entity.Id, cancellationToken);
+                if (hasTaxRules)
+                {
+                    throw new DomainException(
+                        $"Cannot change LegalEntity '{entity.LegalCode}' country to '{normalizedCountry}' while dependent TaxRateRules exist.",
+                        "LEGAL_ENTITY_COUNTRY_CHANGE_BLOCKED_BY_TAX_RULE");
+                }
+            }
+
             if (entity.IsCbmsMandated && !request.IsCbmsMandated && boundFacilities.Count > 0)
             {
                 var boundFacilityIds = boundFacilities.Select(f => f.Id).ToList();

@@ -334,7 +334,7 @@ public sealed class CreateClientTaxProfileCommandHandler : IRequestHandler<Creat
         await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
             _partnerAuth, _currentUser, request.ClientId, cancellationToken);
 
-        return await _db.ExecuteInTransactionAsync(async () =>
+        return await _db.ExecuteWithClientLifecycleLockAsync(request.ClientId, () => _db.ExecuteInTransactionAsync(async () =>
         {
             await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
                 "TAX_JURISDICTION_LIFECYCLE",
@@ -362,7 +362,7 @@ public sealed class CreateClientTaxProfileCommandHandler : IRequestHandler<Creat
             _db.ClientTaxProfiles.Add(entity);
             await _db.SaveChangesAsync(cancellationToken);
             return entity.ToDto();
-        }, cancellationToken);
+        }, cancellationToken), cancellationToken);
     }
 
     internal static async Task ValidateReferencesAsync(
@@ -433,15 +433,23 @@ public sealed class UpdateClientTaxProfileCommandHandler : IRequestHandler<Updat
 
     public async Task<ClientTaxProfileDto> Handle(UpdateClientTaxProfileCommand request, CancellationToken cancellationToken)
     {
-        return await _db.ExecuteInTransactionAsync(async () =>
+        var targetClientId = await _db.ClientTaxProfiles
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(p => !p.IsDeleted && p.Id == request.Id)
+            .Select(p => (Guid?)p.ClientId)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
+
+        await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+            _partnerAuth, _currentUser, targetClientId, cancellationToken);
+
+        return await _db.ExecuteWithClientLifecycleLockAsync(targetClientId, () => _db.ExecuteInTransactionAsync(async () =>
         {
             var entity = await _db.ClientTaxProfiles
                 .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
-
-            await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
-                _partnerAuth, _currentUser, entity.ClientId, cancellationToken);
 
             var lockIds = new[] { entity.TaxJurisdictionId, request.TaxJurisdictionId }
                 .Distinct()
@@ -487,7 +495,7 @@ public sealed class UpdateClientTaxProfileCommandHandler : IRequestHandler<Updat
             {
                 foreach (var l in heldLocks) await l.DisposeAsync();
             }
-        }, cancellationToken);
+        }, cancellationToken), cancellationToken);
     }
 }
 
@@ -509,15 +517,23 @@ public sealed class UpdateClientTaxProfileStatusCommandHandler : IRequestHandler
 
     public async Task<ClientTaxProfileDto> Handle(UpdateClientTaxProfileStatusCommand request, CancellationToken cancellationToken)
     {
-        return await _db.ExecuteInTransactionAsync(async () =>
+        var targetClientId = await _db.ClientTaxProfiles
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(p => !p.IsDeleted && p.Id == request.Id)
+            .Select(p => (Guid?)p.ClientId)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
+
+        await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
+            _partnerAuth, _currentUser, targetClientId, cancellationToken);
+
+        return await _db.ExecuteWithClientLifecycleLockAsync(targetClientId, () => _db.ExecuteInTransactionAsync(async () =>
         {
             var entity = await _db.ClientTaxProfiles
                 .IgnoreQueryFilters()
                 .FirstOrDefaultAsync(p => !p.IsDeleted && p.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ClientTaxProfile), request.Id);
-
-            await ClientTaxProfileAuthorizationHelper.AuthorizeMutateAsync(
-                _partnerAuth, _currentUser, entity.ClientId, cancellationToken);
 
             await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
                 "TAX_JURISDICTION_LIFECYCLE",
@@ -535,7 +551,7 @@ public sealed class UpdateClientTaxProfileStatusCommandHandler : IRequestHandler
             entity.SetActive(request.IsActive);
             await _db.SaveChangesAsync(cancellationToken);
             return entity.ToDto();
-        }, cancellationToken);
+        }, cancellationToken), cancellationToken);
     }
 }
 
