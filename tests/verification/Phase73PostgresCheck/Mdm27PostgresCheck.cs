@@ -1319,14 +1319,9 @@ internal static class Mdm27PostgresCheck
             })).ToArray();
             var pickResults = await Task.WhenAll(pickTasks);
             var pWin = pickResults.Count(r => r.Status == HttpStatusCode.OK);
-            var pValidOutcome = pickResults.All(r =>
-                r.Status == HttpStatusCode.OK ||
-                r.Status == HttpStatusCode.BadRequest ||
-                r.Status == HttpStatusCode.Conflict ||
-                r.Status == HttpStatusCode.UnprocessableEntity);
-            if (pWin < 1 || !pValidOutcome)
+            if (pWin != 2)
             {
-                throw new InvalidOperationException($"PG-117B Pick Confirm race expected >=1 winner (200) & zero 500s (idempotent replay or domain rejection); got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");
+                throw new InvalidOperationException($"PG-117B Pick Confirm race expected both identical confirmation requests to return 200 (1 winner + 1 idempotent replay); got [{string.Join(",", pickResults.Select(r => (int)r.Status))}]");
             }
         }
 
@@ -1341,27 +1336,101 @@ internal static class Mdm27PostgresCheck
             }
         }
 
-        // PG-117C: Shipment Consolidation vs Dispatch Barrier(2) race -> 0 HTTP 500s, consistent final state
+        // PG-117C: Shipment Consolidation vs Dispatch Barrier(2) race -> genuinely dispatch-ready shipment + active-label eligible Pkg2
         Guid shipId;
+        Guid pkg1Id;
         Guid pkg2Id;
         using (var shipSeed = sp.CreateScope())
         {
             var db = shipSeed.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var stgId = await db.Locations.IgnoreQueryFilters().Where(l => l.FacilityId == facilityId && l.LocationCode.StartsWith("STG-")).Select(l => l.Id).FirstAsync();
             var custId = await db.Customers.IgnoreQueryFilters().Where(c => c.ClientId == clientId).Select(c => c.Id).FirstAsync();
-            var ship = new Shipment { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, ShipmentNumber = $"CONC-SHP-{Guid.NewGuid():N}"[..16], CarrierCode = "UPS", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.ReadyForDispatch, StagingLocationId = stgId, Version = 1 };
+            var trk1 = $"1Z{Guid.NewGuid():N}"[..16];
+            var trk2 = $"1Z{Guid.NewGuid():N}"[..16];
+            var ship = new Shipment
+            {
+                Id = Guid.NewGuid(),
+                ClientId = clientId,
+                FacilityId = facilityId,
+                ShipmentNumber = $"CONC-SHP-{Guid.NewGuid():N}"[..16],
+                CarrierCode = "UPS",
+                CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+                Status = ShipmentStatus.ReadyForDispatch,
+                StagingLocationId = stgId,
+                TotalPackagesCount = 1,
+                TotalWeightKg = 10m,
+                Version = 1,
+            };
+            var hu1 = new HandlingUnit { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, LpnCode = $"CONC-PKG1-{Guid.NewGuid():N}"[..16], UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse, CurrentLocationId = stgId };
             var hu2 = new HandlingUnit { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, LpnCode = $"CONC-PKG2-{Guid.NewGuid():N}"[..16], UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse, CurrentLocationId = stgId };
-            var ord2 = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, CustomerId = custId, OrderNumber = $"CONC-O2-{Guid.NewGuid():N}"[..16], Status = OutboundOrderStatus.InProgress, OrderDateUtc = DateTime.UtcNow };
-            var pkg2 = new Package { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facilityId, OutboundOrderId = ord2.Id, HandlingUnitId = hu2.Id, PackageNumber = $"PKG2-{Guid.NewGuid():N}"[..16], Status = PackageStatus.LabelPrinted, CurrentLocationId = stgId };
+            var ord1 = new OutboundOrder
+            {
+                Id = Guid.NewGuid(),
+                ClientId = clientId,
+                FacilityId = facilityId,
+                CustomerId = custId,
+                OrderNumber = $"CONC-O1-{Guid.NewGuid():N}"[..16],
+                Status = OutboundOrderStatus.InProgress,
+                OrderDateUtc = DateTime.UtcNow,
+                CustomerName = "Conc Consignee 1",
+                DestinationAddress = "100 Dispatch Way, Kathmandu, NP",
+            };
+            var ord2 = new OutboundOrder
+            {
+                Id = Guid.NewGuid(),
+                ClientId = clientId,
+                FacilityId = facilityId,
+                CustomerId = custId,
+                OrderNumber = $"CONC-O2-{Guid.NewGuid():N}"[..16],
+                Status = OutboundOrderStatus.InProgress,
+                OrderDateUtc = DateTime.UtcNow,
+                CustomerName = "Conc Consignee 2",
+                DestinationAddress = "200 Dispatch Way, Kathmandu, NP",
+            };
+            var pkg1 = new Package
+            {
+                Id = Guid.NewGuid(),
+                ClientId = clientId,
+                FacilityId = facilityId,
+                OutboundOrderId = ord1.Id,
+                HandlingUnitId = hu1.Id,
+                ShipmentId = ship.Id,
+                PackageNumber = $"PKG1-{Guid.NewGuid():N}"[..16],
+                CarrierCode = "UPS",
+                TrackingNumber = trk1,
+                GrossWeightKg = 10m,
+                Status = PackageStatus.Loaded,
+                CurrentLocationId = stgId,
+            };
+            var pkg2 = new Package
+            {
+                Id = Guid.NewGuid(),
+                ClientId = clientId,
+                FacilityId = facilityId,
+                OutboundOrderId = ord2.Id,
+                HandlingUnitId = hu2.Id,
+                PackageNumber = $"PKG2-{Guid.NewGuid():N}"[..16],
+                CarrierCode = "UPS",
+                TrackingNumber = trk2,
+                GrossWeightKg = 10m,
+                Status = PackageStatus.LabelPrinted,
+                CurrentLocationId = stgId,
+            };
+            pkg1Id = pkg1.Id;
             pkg2Id = pkg2.Id;
             shipId = ship.Id;
-            db.OutboundOrders.Add(ord2);
-            db.HandlingUnits.Add(hu2);
-            db.Packages.Add(pkg2);
+            db.OutboundOrders.AddRange(ord1, ord2);
+            db.HandlingUnits.AddRange(hu1, hu2);
             db.Shipments.Add(ship);
-            db.ShippingLabels.Add(new ShippingLabel { Id = Guid.NewGuid(), PackageId = pkg2.Id, CarrierCode = "UPS", TrackingNumber = $"1Z{Guid.NewGuid():N}"[..16], LabelFormat = "ZPL", Status = ShippingLabelStatus.Printed });
+            db.Packages.AddRange(pkg1, pkg2);
+            db.ShippingLabels.AddRange(
+                new ShippingLabel { Id = Guid.NewGuid(), PackageId = pkg1.Id, CarrierCode = "UPS", TrackingNumber = trk1, LabelFormat = "ZPL", Status = ShippingLabelStatus.Printed },
+                new ShippingLabel { Id = Guid.NewGuid(), PackageId = pkg2.Id, CarrierCode = "UPS", TrackingNumber = trk2, LabelFormat = "ZPL", Status = ShippingLabelStatus.Printed });
             await db.SaveChangesAsync();
         }
+
+        // Issue genuine active Bill of Lading so shipment is 100% dispatch-ready
+        await SendJsonAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipId}/bol", superJwt, new { trailerNumber = "TRL-C", sealNumber = "SEAL-C" }, facilityId, clientId);
 
         using (var shipBarrier = new Barrier(2))
         {
@@ -1376,17 +1445,25 @@ internal static class Mdm27PostgresCheck
                 return await SendRawAsync(http, HttpMethod.Post, $"/api/v1/outbound/shipments/{shipId}/dispatch", superJwt, new { driverName = "Conc Driver", driverSignature = "SIG", trailerNumber = "TRL-C", sealNumber = "SEAL-C" }, facilityId, clientId);
             });
             var shipRes = await Task.WhenAll(addTask, dispTask);
+            var addStatus = shipRes[0].Status;
+            var dispStatus = shipRes[1].Status;
             if (shipRes.Any(r => (int)r.Status >= 500))
             {
-                throw new InvalidOperationException($"PG-117C produced HTTP 500: add={(int)shipRes[0].Status}, disp={(int)shipRes[1].Status}");
+                throw new InvalidOperationException($"PG-117C produced HTTP 500: add={(int)addStatus}, disp={(int)dispStatus}");
+            }
+            if (dispStatus != HttpStatusCode.OK || addStatus != HttpStatusCode.UnprocessableEntity)
+            {
+                throw new InvalidOperationException($"PG-117C expected Dispatch=200 and AddPackage=422 (active BOL/Dispatched domain rejection); got Add={(int)addStatus} ({shipRes[0].Raw}), Disp={(int)dispStatus} ({shipRes[1].Raw})");
             }
             using var verifyShipScope = sp.CreateScope();
             var db = verifyShipScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var sh = await db.Shipments.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == shipId);
-            var attached = await db.Packages.IgnoreQueryFilters().AnyAsync(p => p.Id == pkg2Id && p.ShipmentId == shipId);
-            if (sh.Status == ShipmentStatus.Dispatched && attached)
+            var pkg1Attached = await db.Packages.IgnoreQueryFilters().AnyAsync(p => p.Id == pkg1Id && p.ShipmentId == shipId);
+            var pkg2Attached = await db.Packages.IgnoreQueryFilters().AnyAsync(p => p.Id == pkg2Id && p.ShipmentId == shipId);
+            var custodyExists = await db.ShipmentCustodyTransfers.IgnoreQueryFilters().AnyAsync(c => c.ShipmentId == shipId && c.CustodyStatus == ShipmentCustodyStatus.Confirmed);
+            if (sh.Status != ShipmentStatus.Dispatched || !pkg1Attached || pkg2Attached || !custodyExists || sh.TotalPackagesCount != 1)
             {
-                throw new InvalidOperationException("PG-117C invariant violated: unloaded Pkg2 was attached to a Dispatched shipment.");
+                throw new InvalidOperationException($"PG-117C persisted state mismatch: Status={sh.Status}, Pkg1Attached={pkg1Attached}, Pkg2Attached={pkg2Attached}, Custody={custodyExists}, Count={sh.TotalPackagesCount}");
             }
         }
     }
