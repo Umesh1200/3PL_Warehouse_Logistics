@@ -312,6 +312,11 @@ public sealed class UpdateTaxRateRuleCommandHandler : IRequestHandler<UpdateTaxR
                 .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
 
+            if (entity.LegalEntityId != existingMeta.LegalEntityId)
+            {
+                throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' legal-entity lock scope changed concurrently.");
+            }
+
             var lockIds = new[] { existingMeta.TaxJurisdictionId, entity.TaxJurisdictionId, request.TaxJurisdictionId }
                 .Distinct()
                 .OrderBy(id => id)
@@ -406,6 +411,11 @@ public sealed class UpdateTaxRateRuleStatusCommandHandler : IRequestHandler<Upda
             var entity = await _db.TaxRateRules
                 .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
+
+            if (entity.LegalEntityId != existingMeta.LegalEntityId)
+            {
+                throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' legal-entity lock scope changed concurrently.");
+            }
 
             await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
                 "TAX_JURISDICTION_LIFECYCLE",

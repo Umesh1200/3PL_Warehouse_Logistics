@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -16,6 +17,7 @@ using Warehouse3PL.Application;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Common.Services;
+using Warehouse3PL.Application.Features.TaxMasters;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
@@ -506,6 +508,22 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         });
         Assert.Equal(HttpStatusCode.OK, movedResp.StatusCode);
 
+        // Immediately verify NP and US ConfigurationScopeEpoch incremented by MOVE-RULE before any later mutations
+        using (var postMoveScope = app.Services.CreateScope())
+        {
+            var postMoveDb = postMoveScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var afterNpEpoch = await postMoveDb.ConfigurationScopeEpochs.AsNoTracking()
+                .Where(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP")
+                .Select(e => e.CurrentEpoch)
+                .FirstAsync();
+            var afterUsEpoch = await postMoveDb.ConfigurationScopeEpochs.AsNoTracking()
+                .Where(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US")
+                .Select(e => e.CurrentEpoch)
+                .FirstAsync();
+            Assert.True(afterNpEpoch > beforeNpEpoch, $"Expected NP epoch to increment ({beforeNpEpoch} -> {afterNpEpoch}).");
+            Assert.True(afterUsEpoch > beforeUsEpoch, $"Expected US epoch to increment ({beforeUsEpoch} -> {afterUsEpoch}).");
+        }
+
         // 6b. C01: LegalEntity & Client parent lifecycle protection against dependent tax records + child reactivation blocks
         Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/legal-entities/{npLeId}/status", staffJwt, new { isActive = false })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/legal-entities/{npLeId}", staffJwt)).StatusCode);
@@ -581,14 +599,12 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(http, HttpMethod.Delete, $"/api/v1/clients/{clientBId}", staffJwt)).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await SendAsync(http, HttpMethod.Patch, $"/api/v1/client-tax-profiles/{profBId}/status", staffJwt, new { isActive = true })).StatusCode);
 
-        // 7. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted & incremented for Country (NP & US), LegalEntity, Client, Global
+        // 7. ConfigurationScopeEpoch & ConfigurationInvalidationEvent emitted for Country (NP & US), LegalEntity, Client, Global
         using var verifyScope = app.Services.CreateScope();
         var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var epochs = await verifyDb.ConfigurationScopeEpochs.AsNoTracking().ToListAsync();
-        var afterNpEpoch = epochs.Single(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP").CurrentEpoch;
-        var afterUsEpoch = epochs.Single(e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US").CurrentEpoch;
-        Assert.True(afterNpEpoch > beforeNpEpoch, $"Expected NP epoch to increment ({beforeNpEpoch} -> {afterNpEpoch}).");
-        Assert.True(afterUsEpoch > beforeUsEpoch, $"Expected US epoch to increment ({beforeUsEpoch} -> {afterUsEpoch}).");
+        Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "NP");
+        Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Country && e.ScopeKey == "US");
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.LegalEntity && e.ScopeKey == npLeId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Client && e.ScopeKey == clientAId.ToString("D").ToUpperInvariant());
         Assert.Contains(epochs, e => e.ScopeType == ConfigurationScopeType.Global && e.ScopeKey == "GLOBAL");
@@ -597,6 +613,167 @@ public sealed class Mdm31FinancialAndTaxMastersTests
         Assert.Contains(outbox, e => e.EntityType == nameof(TaxJurisdiction));
         Assert.Contains(outbox, e => e.EntityType == nameof(TaxRateRule));
         Assert.Contains(outbox, e => e.EntityType == nameof(ClientTaxProfile));
+    }
+
+    [Fact]
+    public async Task TaxRateRule_UpdateAndStatus_RejectsStaleLegalEntityLockScopeWithConflict()
+    {
+        var dbName = $"mdm31-stale-{Guid.NewGuid():N}";
+        var staffUserId = Guid.NewGuid();
+        var le1Id = Guid.NewGuid();
+        var le2Id = Guid.NewGuid();
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var services = new ServiceCollection();
+        services.AddHttpContextAccessor();
+        services.AddMemoryCache();
+        services.AddSingleton<IDateTimeProvider, Mdm31Clock>();
+        services.AddSingleton<ICacheService, Mdm31NoopCacheService>();
+        services.AddScoped<ITenantProvider, TenantProvider>();
+        services.AddScoped<ICurrentUserContext>(_ => new Mdm31StaffCurrentUser(staffUserId));
+        services.AddScoped<AuditableEntityInterceptor>();
+        services.AddScoped<IConfigurationConsistencyService, ConfigurationConsistencyService>();
+        services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(dbName));
+        services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+
+        await using var provider = services.BuildServiceProvider();
+
+        TaxJurisdiction jur;
+        TaxRateRule rule;
+        using (var seedScope = provider.CreateScope())
+        {
+            var seedDb = seedScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            seedDb.CountryProfiles.Add(CountryProfile.Create("NP", "NPL", "524", "Nepal", "NPR", "Asia/Kathmandu", AddressSchemaType.NepalProvinceDistrictPalika, @"^\d{5}$", null, PrimaryCalendarSystem.BikramSambatDual, FiscalCalendarSystem.BikramSambat, 4));
+            seedDb.Currencies.Add(new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs.", MinorUnits = 2, IsActive = true });
+            seedDb.LegalEntities.AddRange(
+                LegalEntity.Create("LE-1", "Entity One", null, "NP", TaxIdentifierType.PAN, "601111111", "Addr 1", null, "KTM", "Bagmati", "44600", true, null, "NPR", le1Id),
+                LegalEntity.Create("LE-2", "Entity Two", null, "NP", TaxIdentifierType.PAN, "602222222", "Addr 2", null, "KTM", "Bagmati", "44600", true, null, "NPR", le2Id));
+            jur = TaxJurisdiction.Create("NP-NAT", "Nepal VAT", "NP", null, TaxJurisdictionLevel.National, "IRD", "NPR");
+            seedDb.TaxJurisdictions.Add(jur);
+            rule = TaxRateRule.Create(jur.Id, le1Id, "STALE-RULE", "Original Name", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 13.0m, null, t1, null, "Ref");
+            seedDb.TaxRateRules.Add(rule);
+            seedDb.Users.Add(new User { Id = staffUserId, Email = "stale@3pl.test", FirstName = "Stale", LastName = "Tester", UserType = UserType.Staff, Status = UserStatus.Active });
+            var role = new Role { Id = 1, RoleName = "TaxAdmin" };
+            seedDb.Roles.Add(role);
+            seedDb.UserRoles.Add(new UserRole { UserId = staffUserId, RoleId = role.Id });
+            seedDb.RolePermissions.Add(new RolePermission { RoleId = role.Id, PermissionKey = Permissions.Billing.ManageRates, AccessLevel = AccessLevel.Admin });
+            await seedDb.SaveChangesAsync();
+        }
+
+        // 1. UpdateTaxRateRuleCommandHandler detects concurrent LegalEntityId change after acquiring locks
+        using (var updateScope = provider.CreateScope())
+        {
+            var updateDb = updateScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var currentUser = updateScope.ServiceProvider.GetRequiredService<ICurrentUserContext>();
+            var proxy = StaleScopeDbProxy.Create(updateDb, async () =>
+            {
+                using var concurrentScope = provider.CreateScope();
+                var concurrentDb = concurrentScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var target = await concurrentDb.TaxRateRules.FirstAsync(r => r.Id == rule.Id);
+                target.UpdateDetails(jur.Id, le2Id, "STALE-RULE", "Original Name", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 13.0m, null, t1, null, "Ref");
+                await concurrentDb.SaveChangesAsync();
+            });
+            var handler = new UpdateTaxRateRuleCommandHandler(proxy, new CompliancePlatformAuthorization(proxy, currentUser));
+            await Assert.ThrowsAsync<ConcurrencyException>(() => handler.Handle(
+                new UpdateTaxRateRuleCommand(
+                    rule.Id, jur.Id, le1Id, "STALE-RULE", "Overwritten Name", TaxType.VAT,
+                    TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 15.0m, null,
+                    t1, null, "Ref", null),
+                CancellationToken.None));
+        }
+
+        // 2. UpdateTaxRateRuleStatusCommandHandler detects concurrent LegalEntityId change after acquiring locks
+        using (var statusScope = provider.CreateScope())
+        {
+            var statusDb = statusScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var currentUser = statusScope.ServiceProvider.GetRequiredService<ICurrentUserContext>();
+            var proxy = StaleScopeDbProxy.Create(statusDb, async () =>
+            {
+                using var concurrentScope = provider.CreateScope();
+                var concurrentDb = concurrentScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var target = await concurrentDb.TaxRateRules.FirstAsync(r => r.Id == rule.Id);
+                target.UpdateDetails(jur.Id, le1Id, "STALE-RULE", "Original Name", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 13.0m, null, t1, null, "Ref");
+                await concurrentDb.SaveChangesAsync();
+            });
+            var handler = new UpdateTaxRateRuleStatusCommandHandler(proxy, new CompliancePlatformAuthorization(proxy, currentUser));
+            await Assert.ThrowsAsync<ConcurrencyException>(() => handler.Handle(
+                new UpdateTaxRateRuleStatusCommand(rule.Id, false),
+                CancellationToken.None));
+        }
+
+        using var verifyScope = provider.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var persisted = await verifyDb.TaxRateRules.AsNoTracking().SingleAsync(r => r.Id == rule.Id);
+        Assert.Equal("Original Name", persisted.RuleName);
+        Assert.True(persisted.IsActive);
+    }
+
+    public class StaleScopeDbProxy : DispatchProxy
+    {
+        private IApplicationDbContext _inner = null!;
+        private Func<Task> _onBeforeLegalEntityLockAction = null!;
+
+        public static IApplicationDbContext Create(IApplicationDbContext inner, Func<Task> onBeforeLegalEntityLockAction)
+        {
+            var proxy = Create<IApplicationDbContext, StaleScopeDbProxy>();
+            var typed = (StaleScopeDbProxy)(object)proxy;
+            typed._inner = inner;
+            typed._onBeforeLegalEntityLockAction = onBeforeLegalEntityLockAction;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IApplicationDbContext.ExecuteWithLegalEntityLocksAsync))
+            {
+                return InvokeLockedAsync(targetMethod, args!);
+            }
+
+            return targetMethod?.Invoke(_inner, args);
+        }
+
+        private object InvokeLockedAsync(MethodInfo targetMethod, object?[] args)
+        {
+            var resultType = targetMethod.GetGenericArguments()[0];
+            var helper = typeof(StaleScopeDbProxy)
+                .GetMethod(nameof(ExecuteInterceptedAsync), BindingFlags.NonPublic | BindingFlags.Instance)!
+                .MakeGenericMethod(resultType);
+            return helper.Invoke(this, [args[0], args[1], args[2], args[3]])!;
+        }
+
+        private async Task<TResult> ExecuteInterceptedAsync<TResult>(
+            IReadOnlyCollection<Guid> legalEntityIds,
+            Func<Task<TResult>> action,
+            CancellationToken cancellationToken,
+            Guid? lockFacilityId)
+        {
+            return await _inner.ExecuteWithLegalEntityLocksAsync(
+                legalEntityIds,
+                async () =>
+                {
+                    await _onBeforeLegalEntityLockAction();
+                    return await action();
+                },
+                cancellationToken,
+                lockFacilityId);
+        }
+    }
+
+    private sealed class Mdm31StaffCurrentUser(Guid userId) : ICurrentUserContext
+    {
+        public Guid? UserId => userId;
+        public string? Email => "stale@3pl.test";
+        public Guid? TenantId => null;
+        public Guid? FacilityId => null;
+        public Guid? RequestedFacilityId => null;
+        public UserType? UserType => Domain.Enums.UserType.Staff;
+        public IReadOnlyList<string> Roles => Array.Empty<string>();
+        public IReadOnlyList<string> Permissions => [Domain.Constants.Permissions.Billing.ManageRates];
+        public bool IsAuthenticated => true;
+        public bool IsStaff => true;
+        public bool IsSuperAdmin => false;
+        public bool HasPermission(string permission) => Permissions.Contains(permission);
+        public bool IsInRole(string role) => false;
     }
 
     private static string IssueJwt(Guid userId, UserType userType, Guid? tenantId, string[] permissions)
