@@ -15,7 +15,8 @@ public sealed record FinancialResolutionRequest(
     DateTime? EffectiveAtUtc = null,
     string? TransactionCurrencyCode = null,
     bool RequireTaxRule = true,
-    bool RequireCompliancePolicy = false);
+    bool RequireCompliancePolicy = false,
+    string? CompliancePolicyCode = null);
 
 /// <summary>
 /// Deterministically resolved financial, tax, legal-entity, compliance, and FX configuration snapshot metadata.

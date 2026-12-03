@@ -16,13 +16,16 @@ public class InvoiceService : IInvoiceService
 {
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<InvoiceService> _logger;
+    private readonly IFinancialConfigurationResolver? _financialResolver;
 
     public InvoiceService(
         IApplicationDbContext dbContext,
-        ILogger<InvoiceService> logger)
+        ILogger<InvoiceService> logger,
+        IFinancialConfigurationResolver? financialResolver = null)
     {
         _dbContext = dbContext;
         _logger = logger;
+        _financialResolver = financialResolver;
     }
 
     public async Task<InvoiceDto?> GetInvoiceByIdAsync(
@@ -41,20 +44,74 @@ public class InvoiceService : IInvoiceService
         Guid approvedByUserId,
         CancellationToken cancellationToken = default)
     {
-        var invoice = await _dbContext.Invoices
-            .Include(i => i.Lines)
-            .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+        var meta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.LegalEntityId, i.TaxJurisdictionId, i.TaxRateRuleId, i.FacilityId, i.SnapshotCapturedAtUtc })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (invoice == null)
+        if (!meta.SnapshotCapturedAtUtc.HasValue && _financialResolver != null)
         {
-            throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+            var hasConfiguredFacilityLegal = meta.FacilityId.HasValue && await _dbContext.Facilities
+                .AsNoTracking()
+                .AnyAsync(f => f.Id == meta.FacilityId.Value && !f.IsDeleted && f.DefaultLegalEntityId != null, cancellationToken);
+            if (meta.LegalEntityId.HasValue || hasConfiguredFacilityLegal)
+            {
+                throw new DomainException(
+                    "Invoice requires an authoritative financial configuration snapshot before approval.",
+                    "FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL");
+            }
         }
 
-        invoice.Approve(approvedByUserId);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        Task<InvoiceDto> ExecuteCoreAsync() => _dbContext.ExecuteInTransactionAsync(async () =>
+        {
+            IAsyncDisposable? jurLock = null;
+            try
+            {
+                if (meta.TaxJurisdictionId.HasValue)
+                {
+                    jurLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                        "TAX_JURISDICTION_LIFECYCLE",
+                        meta.TaxJurisdictionId.Value,
+                        "LOCK",
+                        cancellationToken);
+                }
 
-        _logger.LogInformation("Invoice '{InvoiceNumber}' approved by user {UserId}.", invoice.InvoiceNumber, approvedByUserId);
-        return MapToDto(invoice);
+                var invoice = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+
+                if (invoice.TaxRateRuleId.HasValue)
+                {
+                    var rule = await _dbContext.TaxRateRules
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(r => r.Id == invoice.TaxRateRuleId.Value && !r.IsDeleted, cancellationToken);
+                    if (rule == null || !rule.IsActive ||
+                        (invoice.TaxRateRuleConfigRevision.HasValue && rule.ConfigRevision != invoice.TaxRateRuleConfigRevision.Value))
+                    {
+                        throw new ConcurrencyException(
+                            $"TaxRateRule '{invoice.TaxRateRuleCode ?? invoice.TaxRateRuleId.Value.ToString()}' changed concurrently before invoice approval.");
+                    }
+                }
+
+                invoice.Approve(approvedByUserId);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Invoice '{InvoiceNumber}' approved by user {UserId}.", invoice.InvoiceNumber, approvedByUserId);
+                return MapToDto(invoice);
+            }
+            finally
+            {
+                if (jurLock != null) await jurLock.DisposeAsync();
+            }
+        }, cancellationToken);
+
+        return meta.LegalEntityId.HasValue
+            ? await _dbContext.ExecuteWithLegalEntityLocksAsync(new[] { meta.LegalEntityId.Value }, ExecuteCoreAsync, cancellationToken)
+            : await ExecuteCoreAsync();
     }
 
     public async Task<InvoiceDto> IssueInvoiceAsync(

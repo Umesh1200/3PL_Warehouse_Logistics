@@ -490,23 +490,48 @@ public sealed class DeleteTaxRateRuleCommandHandler : IRequestHandler<DeleteTaxR
             Permissions.Global.ComplianceManage,
             Permissions.Billing.ManageRates);
 
-        var entity = await _db.TaxRateRules
-            .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
+        var meta = await _db.TaxRateRules
+            .AsNoTracking()
+            .Where(r => r.Id == request.Id)
+            .Select(r => new { r.Id, r.TaxJurisdictionId, r.LegalEntityId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
 
-        var referencedByInvoice = await _db.Invoices
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .AnyAsync(i => i.TaxRateRuleId == entity.Id, cancellationToken);
-        if (referencedByInvoice)
+        Task<Unit> ExecuteCoreAsync() => _db.ExecuteInTransactionAsync(async () =>
         {
-            throw new DomainException(
-                $"TaxRateRule '{entity.RuleCode}' is referenced by invoice snapshots and cannot be deleted; deactivate it instead.",
-                "TAX_RULE_REFERENCED_BY_INVOICE");
-        }
+            await using var jurLock = await _db.AcquireScopedIdempotencyLockAsync(
+                "TAX_JURISDICTION_LIFECYCLE",
+                meta.TaxJurisdictionId,
+                "LOCK",
+                cancellationToken);
 
-        _db.TaxRateRules.Remove(entity);
-        await _db.SaveChangesAsync(cancellationToken);
-        return Unit.Value;
+            var entity = await _db.TaxRateRules
+                .FirstOrDefaultAsync(r => r.Id == request.Id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(TaxRateRule), request.Id);
+
+            if (entity.LegalEntityId != meta.LegalEntityId)
+            {
+                throw new ConcurrencyException($"TaxRateRule '{entity.RuleCode}' legal-entity lock scope changed concurrently.");
+            }
+
+            var referencedByInvoice = await _db.Invoices
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(i => i.TaxRateRuleId == entity.Id, cancellationToken);
+            if (referencedByInvoice)
+            {
+                throw new DomainException(
+                    $"TaxRateRule '{entity.RuleCode}' is referenced by invoice snapshots and cannot be deleted; deactivate it instead.",
+                    "TAX_RULE_REFERENCED_BY_INVOICE");
+            }
+
+            _db.TaxRateRules.Remove(entity);
+            await _db.SaveChangesAsync(cancellationToken);
+            return Unit.Value;
+        }, cancellationToken);
+
+        return meta.LegalEntityId.HasValue && meta.LegalEntityId.Value != Guid.Empty
+            ? await _db.ExecuteWithLegalEntityLocksAsync(new[] { meta.LegalEntityId.Value }, ExecuteCoreAsync, cancellationToken)
+            : await ExecuteCoreAsync();
     }
 }

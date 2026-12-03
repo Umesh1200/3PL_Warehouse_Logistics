@@ -146,14 +146,23 @@ public class BillingRunService : IBillingRunService
             ? period.Client.AccountCode
             : "CLI";
 
+        if (_financialResolver != null && request.TaxRate != 0m)
+        {
+            throw new DomainException(
+                "Request-supplied TaxRate cannot override mandatory authoritative financial tax configuration.",
+                "REQUEST_TAX_RATE_OVERRIDE_PROHIBITED");
+        }
+
         // 3. Group activities by Currency and (if not consolidated) Facility
         var activityGroups = eligibleActivities
             .GroupBy(a => new
             {
-                Currency = string.IsNullOrWhiteSpace(a.Currency) ? "USD" : a.Currency.Trim().ToUpperInvariant(),
+                Currency = _financialResolver != null
+                    ? (string.IsNullOrWhiteSpace(a.Currency) ? null : a.Currency.Trim().ToUpperInvariant())
+                    : (string.IsNullOrWhiteSpace(a.Currency) ? "USD" : a.Currency.Trim().ToUpperInvariant()),
                 FacilityId = request.ConsolidateByFacility ? (Guid?)null : a.FacilityId
             })
-            .OrderBy(g => g.Key.Currency, StringComparer.Ordinal)
+            .OrderBy(g => g.Key.Currency ?? string.Empty, StringComparer.Ordinal)
             .ThenBy(g => g.Key.FacilityId ?? Guid.Empty)
             .ToList();
 
@@ -173,15 +182,80 @@ public class BillingRunService : IBillingRunService
             var group = activityGroups[groupIndex];
             var invoiceNumber = allocatedNumbers[groupIndex];
 
+            ResolvedFinancialConfiguration? resolvedCfg = null;
+            if (_financialResolver != null)
+            {
+                var groupFacilityIds = group.Select(a => a.FacilityId).Distinct().ToList();
+                var targetLegalEntityId = request.LegalEntityId;
+                if (!targetLegalEntityId.HasValue)
+                {
+                    var facLegalIds = await _dbContext.Facilities.AsNoTracking()
+                        .Where(f => groupFacilityIds.Contains(f.Id) && !f.IsDeleted && f.IsActive)
+                        .Select(f => f.DefaultLegalEntityId)
+                        .Distinct()
+                        .ToListAsync(cancellationToken);
+
+                    if (facLegalIds.Count > 1)
+                    {
+                        throw new DomainException(
+                            "Consolidated billing group spans facilities with different issuing LegalEntities.",
+                            "MIXED_LEGAL_ENTITY_BILLING_GROUP");
+                    }
+
+                    targetLegalEntityId = facLegalIds.FirstOrDefault();
+                }
+
+                var distinctActivityCategories = group
+                    .Select(a => a.ActivityType.ToString().ToUpperInvariant())
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(x => x, StringComparer.Ordinal)
+                    .ToList();
+
+                var resolvedFacilityId = group.Key.FacilityId
+                    ?? (groupFacilityIds.Count == 1 ? groupFacilityIds[0] : request.FacilityId);
+
+                foreach (var actCat in distinctActivityCategories)
+                {
+                    var resolved = await _financialResolver.ResolveAsync(
+                        new FinancialResolutionRequest(
+                            ClientId: request.ClientId,
+                            FacilityId: resolvedFacilityId,
+                            LegalEntityId: targetLegalEntityId,
+                            TaxJurisdictionId: request.TaxJurisdictionId,
+                            ActivityCategory: actCat,
+                            EffectiveAtUtc: now,
+                            TransactionCurrencyCode: group.Key.Currency,
+                            RequireTaxRule: true),
+                        cancellationToken);
+                    var candidate = resolved.EffectiveValue!;
+                    if (resolvedCfg == null)
+                    {
+                        resolvedCfg = candidate;
+                    }
+                    else if (resolvedCfg.TaxRateRuleId != candidate.TaxRateRuleId ||
+                             resolvedCfg.TaxJurisdictionId != candidate.TaxJurisdictionId ||
+                             resolvedCfg.TaxType != candidate.TaxType ||
+                             resolvedCfg.TaxCalculationBasis != candidate.TaxCalculationBasis ||
+                             resolvedCfg.TaxExemptionTreatment != candidate.TaxExemptionTreatment ||
+                             resolvedCfg.TaxRatePercentage != candidate.TaxRatePercentage)
+                    {
+                        throw new DomainException(
+                            $"Mixed activity types in billing group resolve to incompatible tax configurations ('{resolvedCfg.TaxRateRuleCode}' vs '{candidate.TaxRateRuleCode}').",
+                            "INCOMPATIBLE_MIXED_ACTIVITY_TAX_GROUP");
+                    }
+                }
+            }
+
+            var invoiceCurrency = resolvedCfg?.TransactionCurrencyCode ?? group.Key.Currency ?? "USD";
             var invoice = Invoice.Create(
                 clientId: request.ClientId,
                 billingPeriodId: period.Id,
                 invoiceNumber: invoiceNumber,
                 invoiceDate: now.Date,
                 paymentTermsDays: request.PaymentTermsDays,
-                currency: group.Key.Currency,
+                currency: invoiceCurrency,
                 facilityId: group.Key.FacilityId,
-                taxRate: request.TaxRate,
+                taxRate: _financialResolver != null ? 0m : request.TaxRate,
                 notes: $"Billing run for period {period.PeriodCode} ({period.StartDateUtc:yyyy-MM-dd} to {period.EndDateUtc:yyyy-MM-dd})");
 
             int lineNumber = 1;
@@ -216,68 +290,36 @@ public class BillingRunService : IBillingRunService
                 }
             }
 
-            if (_financialResolver != null)
+            if (resolvedCfg != null)
             {
-                bool shouldResolve = request.LegalEntityId.HasValue || request.TaxJurisdictionId.HasValue;
-                if (!shouldResolve && group.Key.FacilityId.HasValue)
-                {
-                    var facLegalId = await _dbContext.Facilities.AsNoTracking()
-                        .Where(f => f.Id == group.Key.FacilityId.Value && !f.IsDeleted && f.IsActive)
-                        .Select(f => f.DefaultLegalEntityId)
-                        .FirstOrDefaultAsync(cancellationToken);
-                    if (facLegalId.HasValue)
-                    {
-                        shouldResolve = await _dbContext.TaxRateRules.IgnoreQueryFilters().AsNoTracking()
-                            .AnyAsync(r => !r.IsDeleted && r.IsActive, cancellationToken);
-                    }
-                }
-
-                if (shouldResolve)
-                {
-                    var activityCategory = group.Select(a => a.ActivityType.ToString()).Distinct().Count() == 1
-                        ? group.First().ActivityType.ToString().ToUpperInvariant()
-                        : null;
-                    var resolved = await _financialResolver.ResolveAsync(
-                        new FinancialResolutionRequest(
-                            ClientId: request.ClientId,
-                            FacilityId: group.Key.FacilityId ?? request.FacilityId,
-                            LegalEntityId: request.LegalEntityId,
-                            TaxJurisdictionId: request.TaxJurisdictionId,
-                            ActivityCategory: activityCategory,
-                            EffectiveAtUtc: now,
-                            TransactionCurrencyCode: group.Key.Currency,
-                            RequireTaxRule: true),
-                        cancellationToken);
-                    var cfg = resolved.EffectiveValue!;
-                    invoice.ApplyFinancialSnapshot(
-                        legalEntityId: cfg.LegalEntityId,
-                        sellerLegalCode: cfg.LegalCode,
-                        sellerLegalName: cfg.LegalName,
-                        sellerTaxIdentifierType: cfg.SellerTaxIdentifierType,
-                        sellerTaxRegistrationNumber: cfg.SellerTaxRegistrationNumber,
-                        sellerCountryCode: cfg.SellerCountryCode,
-                        isCbmsMandated: cfg.IsCbmsMandated,
-                        legalEntityConfigRevision: cfg.LegalEntityConfigRevision,
-                        buyerTaxProfileId: cfg.ClientTaxProfileId,
-                        buyerTaxProfileConfigRevision: cfg.ClientTaxProfileConfigRevision,
-                        buyerTaxIdentifierType: cfg.BuyerTaxIdentifierType,
-                        buyerTaxRegistrationNumber: cfg.BuyerTaxRegistrationNumber,
-                        buyerExemptionStatus: cfg.BuyerExemptionStatus,
-                        buyerExemptionCertificateNumber: cfg.BuyerExemptionCertificateNumber,
-                        taxJurisdictionId: cfg.TaxJurisdictionId,
-                        taxJurisdictionCode: cfg.TaxJurisdictionCode,
-                        taxJurisdictionConfigRevision: cfg.TaxJurisdictionConfigRevision,
-                        taxRateRuleId: cfg.TaxRateRuleId,
-                        taxRateRuleCode: cfg.TaxRateRuleCode,
-                        taxRateRuleConfigRevision: cfg.TaxRateRuleConfigRevision,
-                        taxCalculationBasis: cfg.TaxCalculationBasis,
-                        resolvedTaxRatePercentage: cfg.TaxRatePercentage,
-                        configScopeEpochSnapshot: cfg.CountryEpoch,
-                        reportingCurrencyCode: cfg.ReportingCurrencyCode,
-                        exchangeRate: cfg.ExchangeRate,
-                        fxEffectiveDateUtc: cfg.FxEffectiveDateUtc,
-                        capturedAtUtc: now);
-                }
+                invoice.ApplyFinancialSnapshot(
+                    legalEntityId: resolvedCfg.LegalEntityId,
+                    sellerLegalCode: resolvedCfg.LegalCode,
+                    sellerLegalName: resolvedCfg.LegalName,
+                    sellerTaxIdentifierType: resolvedCfg.SellerTaxIdentifierType,
+                    sellerTaxRegistrationNumber: resolvedCfg.SellerTaxRegistrationNumber,
+                    sellerCountryCode: resolvedCfg.SellerCountryCode,
+                    isCbmsMandated: resolvedCfg.IsCbmsMandated,
+                    legalEntityConfigRevision: resolvedCfg.LegalEntityConfigRevision,
+                    buyerTaxProfileId: resolvedCfg.ClientTaxProfileId,
+                    buyerTaxProfileConfigRevision: resolvedCfg.ClientTaxProfileConfigRevision,
+                    buyerTaxIdentifierType: resolvedCfg.BuyerTaxIdentifierType,
+                    buyerTaxRegistrationNumber: resolvedCfg.BuyerTaxRegistrationNumber,
+                    buyerExemptionStatus: resolvedCfg.BuyerExemptionStatus,
+                    buyerExemptionCertificateNumber: resolvedCfg.BuyerExemptionCertificateNumber,
+                    taxJurisdictionId: resolvedCfg.TaxJurisdictionId,
+                    taxJurisdictionCode: resolvedCfg.TaxJurisdictionCode,
+                    taxJurisdictionConfigRevision: resolvedCfg.TaxJurisdictionConfigRevision,
+                    taxRateRuleId: resolvedCfg.TaxRateRuleId,
+                    taxRateRuleCode: resolvedCfg.TaxRateRuleCode,
+                    taxRateRuleConfigRevision: resolvedCfg.TaxRateRuleConfigRevision,
+                    taxCalculationBasis: resolvedCfg.TaxCalculationBasis,
+                    resolvedTaxRatePercentage: resolvedCfg.TaxRatePercentage,
+                    configScopeEpochSnapshot: resolvedCfg.CountryEpoch,
+                    reportingCurrencyCode: resolvedCfg.ReportingCurrencyCode,
+                    exchangeRate: resolvedCfg.ExchangeRate,
+                    fxEffectiveDateUtc: resolvedCfg.FxEffectiveDateUtc,
+                    capturedAtUtc: now);
             }
 
             createdInvoices.Add(invoice);

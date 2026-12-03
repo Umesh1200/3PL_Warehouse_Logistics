@@ -1235,8 +1235,25 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                         .ToList();
                     if (dispatchFinCfg != null)
                     {
+                        var thisShipmentPackages = order.Packages
+                            .Where(p => !p.IsDeleted && p.ShipmentId == shipment.Id)
+                            .ToList();
+                        var thisShipmentLineIds = thisShipmentPackages
+                            .SelectMany(p => p.Lines)
+                            .Select(pl => pl.OutboundOrderLineId)
+                            .ToHashSet();
+                        var hasPackageLinesForThisShipment = thisShipmentPackages.Any(p => p.Lines.Count > 0);
+
                         foreach (var activeLine in activeLines)
                         {
+                            var isRepresentedInDispatchedPackages = hasPackageLinesForThisShipment
+                                ? thisShipmentLineIds.Contains(activeLine.Id)
+                                : activeLine.QuantityShipped > 0;
+                            if (!isRepresentedInDispatchedPackages)
+                            {
+                                continue;
+                            }
+
                             activeLine.CaptureFulfillmentSnapshotIfUnset(
                                 issuingLegalEntityId: dispatchFinCfg.LegalEntityId,
                                 issuingLegalCode: dispatchFinCfg.LegalCode,

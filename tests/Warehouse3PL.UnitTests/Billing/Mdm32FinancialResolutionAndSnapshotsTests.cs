@@ -22,6 +22,7 @@ using Warehouse3PL.Infrastructure.Persistence.Interceptors;
 using Warehouse3PL.Infrastructure.Services.Analytics;
 using Warehouse3PL.Infrastructure.Services.Billing;
 using Warehouse3PL.Infrastructure.Services.Reference;
+using Warehouse3PL.Infrastructure.Services.Shipping;
 using Xunit;
 
 namespace Warehouse3PL.UnitTests.Billing;
@@ -92,9 +93,11 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
                 ClientTaxProfile.Create(c2.Id, npJur.Id, "NP", TaxIdentifierType.PAN, null, TaxExemptionStatus.Exempt, "EX-2026-01", t2, t1, null, true),
                 ClientTaxProfile.Create(c3.Id, npJur.Id, "NP", TaxIdentifierType.PAN, null, TaxExemptionStatus.Exempt, "EX-OLD", t1.AddDays(10), t1, null, true));
 
-            var policy = CountryCompliancePolicy.CreateDraft("NP", "NP-CBMS-POL", 1, "Nepal CBMS Policy", "IRD-2082", "Notice-1", "{}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
-            policy.Approve(Guid.NewGuid(), t1, "Verified");
-            db.CountryCompliancePolicies.Add(policy);
+            var policyBilling = CountryCompliancePolicy.CreateDraft("NP", "NP-CBMS-POL", 1, "Nepal CBMS Policy", "IRD-2082", "Notice-1", "{\"obligation\":\"BILLING\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            policyBilling.Approve(Guid.NewGuid(), t1, "Verified");
+            var policyTransport = CountryCompliancePolicy.CreateDraft("NP", "NP-VCTS-POL", 5, "Nepal VCTS Policy", "DRI-2082", "Notice-2", "{\"obligation\":\"TRANSPORT\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            policyTransport.Approve(Guid.NewGuid(), t1, "Verified");
+            db.CountryCompliancePolicies.AddRange(policyBilling, policyTransport);
 
             await db.SaveChangesAsync();
         }
@@ -149,6 +152,204 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
         var badCurrency = await Assert.ThrowsAsync<DomainException>(() =>
             resolver.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, null, null, null, t1.AddDays(5), "EUR")));
         Assert.Equal("INACTIVE_OR_UNKNOWN_CURRENCY", badCurrency.Code);
+
+        // 9. R03: Non-tax transportation selects TRANSPORT policy (even if higher version) and is not blocked by expired tax exemption cert
+        var transportRes = await resolver.ResolveAsync(new FinancialResolutionRequest(clientExpiredExemptId, facKtmId, null, null, null, t1.AddDays(20), RequireTaxRule: false));
+        Assert.Equal("NP-VCTS-POL", transportRes.EffectiveValue!.CompliancePolicyCode);
+        Assert.Equal(5, transportRes.EffectiveValue.CompliancePolicyVersion);
+
+        // 10. R01: Unsupported TaxCalculationBasis (PerUnit) and TaxExemptionStatus (ReverseCharge) rejected
+        using (var unsupScope = sp.CreateScope())
+        {
+            var udb = unsupScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var uJur = TaxJurisdiction.Create("NP-UNSUP", "Nepal Unsup", "NP", null, TaxJurisdictionLevel.Local, "Local", "NPR");
+            udb.TaxJurisdictions.Add(uJur);
+            udb.TaxRateRules.AddRange(
+                TaxRateRule.Create(uJur.Id, npLeId, "PER-UNIT", "Per Unit", TaxType.Excise, TaxExemptionStatus.Taxable, TaxCalculationBasis.PerUnit, 5.0m, null, t1, null, "Ref"),
+                TaxRateRule.Create(uJur.Id, npLeId, "REV-CHG", "Reverse Charge", TaxType.VAT, TaxExemptionStatus.ReverseCharge, TaxCalculationBasis.NetAmount, 13.0m, null, t1, null, "Ref"));
+            await udb.SaveChangesAsync();
+
+            var uRes = unsupScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
+            var exBasis = await Assert.ThrowsAsync<DomainException>(() =>
+                uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, uJur.Id, null, t1.AddDays(1))));
+            Assert.Equal("UNSUPPORTED_TAX_CALCULATION_BASIS", exBasis.Code);
+        }
+    }
+
+    [Fact]
+    public async Task BillingRun_And_Approval_EnforceMandatoryConfigMixedActivityRejectionAndLockCoordination()
+    {
+        var dbName = $"mdm32-r01r02-{Guid.NewGuid():N}";
+        await using var sp = BuildServices(dbName, new NoopCacheService()).BuildServiceProvider();
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Guid staffId, leId, jurId, strRuleId, facId, clientId, mixedPeriodId, cleanPeriodId;
+
+        using (var scope = sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.CountryProfiles.Add(CountryProfile.Create("NP", "NPL", "524", "Nepal", "NPR", "Asia/Kathmandu", AddressSchemaType.NepalProvinceDistrictPalika, @"^\d{5}$", null, PrimaryCalendarSystem.BikramSambatDual, FiscalCalendarSystem.BikramSambat, 4));
+            db.Currencies.Add(new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs.", MinorUnits = 2, IsActive = true });
+            var le = LegalEntity.Create("LE-NP", "Himalayan 3PL", null, "NP", TaxIdentifierType.PAN, "601234567", "Ring Rd", null, "KTM", "Bagmati", "44600", true, null, "NPR");
+            db.LegalEntities.Add(le);
+            leId = le.Id;
+            var fac = new Facility { FacilityCode = "FAC-1", Name = "F1", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, DefaultCurrencyCode = "NPR", IsActive = true };
+            db.Facilities.Add(fac);
+            facId = fac.Id;
+            var cli = new Client { AccountCode = "CLI-1", NormalizedAccountCode = "CLI-1", CompanyName = "Client 1", Currency = "NPR", Status = ClientStatus.Active };
+            db.Clients.Add(cli);
+            clientId = cli.Id;
+            var jur = TaxJurisdiction.Create("NP-NAT", "Nepal National", "NP", null, TaxJurisdictionLevel.National, "IRD", "NPR");
+            db.TaxJurisdictions.Add(jur);
+            jurId = jur.Id;
+
+            var strRule = TaxRateRule.Create(jur.Id, le.Id, "STR-VAT", "Storage Rate", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 13.0m, "STORAGEPALLETDAY", t1, null, "Ref");
+            var pickRule = TaxRateRule.Create(jur.Id, le.Id, "PICK-SVC", "Pick Rate", TaxType.ServiceTax, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 5.0m, "PICKUNIT", t1, null, "Ref");
+            db.TaxRateRules.AddRange(strRule, pickRule);
+            strRuleId = strRule.Id;
+
+            var pMixed = BillingPeriod.Create(cli.Id, "2026-MIX", "Mixed Period", t1, t1.AddMonths(1));
+            var pClean = BillingPeriod.Create(cli.Id, "2026-CLN", "Clean Period", t1.AddMonths(1), t1.AddMonths(2));
+            db.BillingPeriods.AddRange(pMixed, pClean);
+            mixedPeriodId = pMixed.Id;
+            cleanPeriodId = pClean.Id;
+
+            var a1 = BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.StoragePalletDay, "Snap", Guid.NewGuid(), "S-1", 10m, "PALLET", t1.AddDays(1), "K-MIX-1", "Storage", pMixed.Id);
+            a1.Rate(100m, 1000m, "NPR");
+            var a2 = BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.PickUnit, "Pick", Guid.NewGuid(), "P-1", 10m, "UNIT", t1.AddDays(2), "K-MIX-2", "Pick", pMixed.Id);
+            a2.Rate(10m, 100m, "NPR");
+            var aClean = BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.StoragePalletDay, "Snap", Guid.NewGuid(), "S-2", 5m, "PALLET", t1.AddMonths(1).AddDays(1), "K-CLN-1", "Storage", pClean.Id);
+            aClean.Rate(100m, 500m, "NPR");
+            db.BillableActivities.AddRange(a1, a2, aClean);
+
+            staffId = Guid.NewGuid();
+            db.Users.Add(new User { Id = staffId, Email = "admin@3pl.test", FirstName = "Admin", LastName = "User", UserType = UserType.Staff, Status = UserStatus.Active });
+            var role = new Role { Id = 1, RoleName = "TaxAdmin" };
+            db.Roles.Add(role);
+            db.UserRoles.Add(new UserRole { UserId = staffId, RoleId = role.Id });
+            db.RolePermissions.Add(new RolePermission { RoleId = role.Id, PermissionKey = Permissions.Billing.ManageRates, AccessLevel = AccessLevel.Admin });
+            await db.SaveChangesAsync();
+        }
+
+        using var runScope = sp.CreateScope();
+        var dbRun = runScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var resolver = runScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
+        var billingRun = new BillingRunService(dbRun, NullLogger<BillingRunService>.Instance, resolver);
+
+        // Request-supplied TaxRate cannot override mandatory configuration
+        var exOverride = await Assert.ThrowsAsync<DomainException>(() =>
+            billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, cleanPeriodId, staffId, facId, TaxRate: 0.05m)));
+        Assert.Equal("REQUEST_TAX_RATE_OVERRIDE_PROHIBITED", exOverride.Code);
+
+        // Mixed-activity group resolving to incompatible rules is rejected
+        var exMixed = await Assert.ThrowsAsync<DomainException>(() =>
+            billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, mixedPeriodId, staffId, facId)));
+        Assert.Equal("INCOMPATIBLE_MIXED_ACTIVITY_TAX_GROUP", exMixed.Code);
+
+        // DryRun matches committed billing totals
+        var dryRes = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, cleanPeriodId, staffId, facId, DryRun: true));
+        var realRes = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, cleanPeriodId, staffId, facId, DryRun: false));
+        Assert.Equal(dryRes.TotalInvoicedAmount, realRes.TotalInvoicedAmount);
+        var invId = realRes.InvoiceSummaries.Single().InvoiceId;
+
+        // Un-snapshotted draft invoice on configured facility cannot be approved
+        var unSnapInv = Invoice.Create(clientId, cleanPeriodId, "INV-UNSNAP-1", t1.AddMonths(1).AddDays(2), 30, "NPR", facId, 0m);
+        unSnapInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "No snap", 1m, "UNIT", 100m, 100m));
+        dbRun.Invoices.Add(unSnapInv);
+        await dbRun.SaveChangesAsync();
+
+        var invSvc = new InvoiceService(dbRun, NullLogger<InvoiceService>.Instance, resolver);
+        var exNoSnap = await Assert.ThrowsAsync<DomainException>(() => invSvc.ApproveInvoiceAsync(unSnapInv.Id, staffId));
+        Assert.Equal("FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL", exNoSnap.Code);
+
+        // Concurrent rule change before approval is rejected with ConcurrencyException
+        var rule = await dbRun.TaxRateRules.FirstAsync(r => r.Id == strRuleId);
+        rule.UpdateDetails(jurId, leId, "STR-VAT", "Changed Before Approval", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 14.0m, "STORAGEPALLETDAY", t1, null, "Ref");
+        await dbRun.SaveChangesAsync();
+        await Assert.ThrowsAsync<ConcurrencyException>(() => invSvc.ApproveInvoiceAsync(invId, staffId));
+    }
+
+    [Fact]
+    public async Task Transportation_BolAndPartialDispatch_CaptureOnlyDispatchedLines()
+    {
+        var dbName = $"mdm32-r03-disp-{Guid.NewGuid():N}";
+        await using var sp = BuildServices(dbName, new NoopCacheService()).BuildServiceProvider();
+        var t1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Guid clientId, facId, driverId, staffId, shipmentId, line1Id, line2Id;
+
+        using (var scope = sp.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.CountryProfiles.Add(CountryProfile.Create("NP", "NPL", "524", "Nepal", "NPR", "Asia/Kathmandu", AddressSchemaType.NepalProvinceDistrictPalika, @"^\d{5}$", null, PrimaryCalendarSystem.BikramSambatDual, FiscalCalendarSystem.BikramSambat, 4));
+            db.Currencies.Add(new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs.", MinorUnits = 2, IsActive = true });
+            var le = LegalEntity.Create("LE-NP", "Himalayan 3PL", null, "NP", TaxIdentifierType.PAN, "601234567", "Ring Rd", null, "KTM", "Bagmati", "44600", true, null, "NPR");
+            db.LegalEntities.Add(le);
+            var fac = new Facility { FacilityCode = "FAC-1", Name = "F1", CountryCode = "NP", Timezone = "Asia/Kathmandu", AddressLine1 = "Ring Rd", City = "KTM", DefaultLegalEntityId = le.Id, DefaultCurrencyCode = "NPR", IsActive = true };
+            db.Facilities.Add(fac);
+            facId = fac.Id;
+            var cli = new Client { AccountCode = "CLI-1", NormalizedAccountCode = "CLI-1", CompanyName = "Client 1", Currency = "NPR", Status = ClientStatus.Active };
+            db.Clients.Add(cli);
+            clientId = cli.Id;
+
+            var vctsPol = CountryCompliancePolicy.CreateDraft("NP", "NP-VCTS-POL", 2, "Nepal VCTS", "DRI-VCTS-2082", "Official-Notice-2082", "{\"obligation\":\"TRANSPORT\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            vctsPol.Approve(Guid.NewGuid(), t1, "Verified");
+            db.CountryCompliancePolicies.Add(vctsPol);
+
+            var item = new Item { ClientId = cli.Id, Sku = "SKU-1", NormalizedSku = "SKU-1", Status = ItemStatus.Active };
+            db.Items.Add(item);
+            var order = new OutboundOrder { ClientId = cli.Id, FacilityId = fac.Id, OrderNumber = "ORD-PART-1", Status = OutboundOrderStatus.InProgress };
+            var l1 = new OutboundOrderLine { OutboundOrderId = order.Id, ItemId = item.Id, LineNumber = 1, QuantityOrdered = 5m, QuantityAllocated = 5m, QuantityShipped = 5m, Status = OutboundOrderLineStatus.Allocated };
+            var l2 = new OutboundOrderLine { OutboundOrderId = order.Id, ItemId = item.Id, LineNumber = 2, QuantityOrdered = 5m, QuantityAllocated = 5m, QuantityShipped = 0m, Status = OutboundOrderLineStatus.Allocated };
+            order.Lines.Add(l1);
+            order.Lines.Add(l2);
+            db.OutboundOrders.Add(order);
+            line1Id = l1.Id;
+            line2Id = l2.Id;
+
+            var shp = new Shipment { ClientId = cli.Id, FacilityId = fac.Id, ShipmentNumber = "SHP-PART-1", CarrierCode = "LOCAL", Status = ShipmentStatus.ReadyForDispatch, CustodyStatus = ShipmentCustodyStatus.PendingHandover };
+            db.Shipments.Add(shp);
+            shipmentId = shp.Id;
+
+            var hu = new HandlingUnit { ClientId = cli.Id, FacilityId = fac.Id, LpnCode = "HU-PART-1", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse };
+            db.HandlingUnits.Add(hu);
+            var pkg = new Package { ClientId = cli.Id, FacilityId = fac.Id, OutboundOrderId = order.Id, ShipmentId = shp.Id, HandlingUnitId = hu.Id, PackageNumber = "PKG-PART-1", Status = PackageStatus.Loaded, GrossWeightKg = 5m };
+            pkg.Lines.Add(new PackageLine { PackageId = pkg.Id, OutboundOrderLineId = l1.Id, ItemId = item.Id, Quantity = 5m });
+            db.Packages.Add(pkg);
+
+            driverId = Guid.NewGuid();
+            staffId = Guid.NewGuid();
+            db.Users.AddRange(
+                new User { Id = driverId, Email = "drv@3pl.test", FirstName = "D", LastName = "R", UserType = UserType.Driver, AssignedFacilityId = fac.Id, Status = UserStatus.Active },
+                new User { Id = staffId, Email = "stf@3pl.test", FirstName = "S", LastName = "T", UserType = UserType.Staff, Status = UserStatus.Active });
+            var driverRole = new Role { Id = 2, RoleName = "Driver" };
+            db.Roles.Add(driverRole);
+            db.UserRoles.Add(new UserRole { UserId = driverId, RoleId = driverRole.Id });
+            shp.AssignedDriverUserId = driverId;
+            await db.SaveChangesAsync();
+        }
+
+        using var execScope = sp.CreateScope();
+        var execDb = execScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var resolver = execScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
+        var svc = new ShipmentConsolidationService(execDb, NullLogger<ShipmentConsolidationService>.Instance, resolver);
+
+        var bolRes = await svc.GenerateBillOfLadingAsync(new GenerateBolRequest { ShipmentId = shipmentId, UserId = staffId, TrailerNumber = "TR-1", SealNumber = "SL-1" });
+        Assert.NotNull(bolRes);
+        var dispRes = await svc.ConfirmDispatchAsync(new ConfirmDispatchCustodyRequest { ShipmentId = shipmentId, AuthorizedUserId = staffId, DriverName = "Driver One", DriverLicenseNumber = "DL-123", DriverSignature = "Signed", TrailerNumber = "TR-1", SealNumber = "SL-1", AssignedDriverUserId = driverId, IdempotencyKey = "Idemp-1" });
+        Assert.NotNull(dispRes);
+
+        var bol = await execDb.BillsOfLading.AsNoTracking().SingleAsync(b => b.ShipmentId == shipmentId);
+        Assert.Equal("LE-NP", bol.IssuingLegalCode);
+        Assert.Equal("NP-VCTS-POL", bol.CompliancePolicyCode);
+
+        var shpRow = await execDb.Shipments.AsNoTracking().SingleAsync(s => s.Id == shipmentId);
+        Assert.Equal("LE-NP", shpRow.IssuingLegalCode);
+        Assert.Equal("NP-VCTS-POL", shpRow.CompliancePolicyCode);
+
+        var persistedL1 = await execDb.OutboundOrderLines.AsNoTracking().SingleAsync(l => l.Id == line1Id);
+        var persistedL2 = await execDb.OutboundOrderLines.AsNoTracking().SingleAsync(l => l.Id == line2Id);
+        Assert.NotNull(persistedL1.SnapshotCapturedAtUtc);
+        Assert.Equal("LE-NP", persistedL1.IssuingLegalCode);
+        Assert.Null(persistedL2.SnapshotCapturedAtUtc);
     }
 
     [Fact]

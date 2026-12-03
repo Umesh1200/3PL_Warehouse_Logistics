@@ -204,6 +204,10 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
         Status = InvoiceStatus.Approved;
         ApprovedAtUtc = approvedAtUtc ?? DateTime.UtcNow;
         ApprovedByUserId = approvedByUserId;
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            IsFinancialSnapshotLocked = true;
+        }
     }
 
     /// <summary>
@@ -216,13 +220,14 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
             throw new InvalidDomainStateException($"Cannot issue an invoice in '{Status}' status. Invoice must be Approved before issuance.");
         }
 
+        if (SnapshotCapturedAtUtc.HasValue && !IsFinancialSnapshotLocked)
+        {
+            throw new InvalidDomainStateException($"Cannot issue invoice '{InvoiceNumber}' because its financial snapshot is not frozen.");
+        }
+
         Status = InvoiceStatus.Issued;
         IssuedAtUtc = issuedAtUtc ?? DateTime.UtcNow;
         IssuedByUserId = issuedByUserId;
-        if (SnapshotCapturedAtUtc.HasValue)
-        {
-            IsFinancialSnapshotLocked = true;
-        }
     }
 
     public void ApplyFinancialSnapshot(

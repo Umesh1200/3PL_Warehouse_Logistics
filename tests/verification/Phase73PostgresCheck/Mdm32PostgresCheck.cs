@@ -145,11 +145,29 @@ public static class Mdm32PostgresCheck
             var res = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, LegalEntityId: leId, TaxJurisdictionId: jurId));
             newInvoiceId = res.InvoiceSummaries.Single().InvoiceId;
 
-            var invSvc = new InvoiceService(db, NullLogger<InvoiceService>.Instance);
+            var invSvc = new InvoiceService(db, NullLogger<InvoiceService>.Instance, resolver);
             await invSvc.ApproveInvoiceAsync(newInvoiceId, staffId);
             await invSvc.IssueInvoiceAsync(newInvoiceId, staffId);
             await invSvc.ApproveInvoiceAsync(legacyInvoiceId, staffId);
             await invSvc.IssueInvoiceAsync(legacyInvoiceId, staffId);
+
+            try
+            {
+                await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, TaxRate: 0.05m));
+                throw new Exception("Expected REQUEST_TAX_RATE_OVERRIDE_PROHIBITED rejection.");
+            }
+            catch (DomainException ex) when (ex.Code == "REQUEST_TAX_RATE_OVERRIDE_PROHIBITED") { }
+
+            var unSnapInv = Invoice.Create(clientId, periodId, "INV-PG32-UNSNAP", t1.AddDays(3), 30, "NPR", facId, 0m);
+            unSnapInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "No snap", 1m, "UNIT", 100m, 100m));
+            db.Invoices.Add(unSnapInv);
+            await db.SaveChangesAsync();
+            try
+            {
+                await invSvc.ApproveInvoiceAsync(unSnapInv.Id, staffId);
+                throw new Exception("Expected FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL rejection.");
+            }
+            catch (DomainException ex) when (ex.Code == "FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL") { }
 
             var auth = new CompliancePlatformAuthorization(db, new Pg32User(staffId));
             try

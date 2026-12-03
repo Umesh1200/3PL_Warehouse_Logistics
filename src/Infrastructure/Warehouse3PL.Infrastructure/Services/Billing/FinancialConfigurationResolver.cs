@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
@@ -155,7 +156,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             {
                 selectedProfile = defaults[0];
             }
-            else
+            else if (request.RequireTaxRule)
             {
                 throw new DomainException(
                     $"Multiple active ClientTaxProfiles match Client '{client.AccountCode}' in country '{sellerCountry}' at '{asOf:O}'.",
@@ -163,7 +164,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             }
         }
 
-        if (selectedProfile != null && selectedProfile.ExemptionStatus == TaxExemptionStatus.Exempt)
+        if (request.RequireTaxRule && selectedProfile != null && selectedProfile.ExemptionStatus == TaxExemptionStatus.Exempt)
         {
             var hasValidCert = !string.IsNullOrWhiteSpace(selectedProfile.ExemptionCertificateNumber)
                 && (!selectedProfile.ExemptionCertificateExpiresAtUtc.HasValue || selectedProfile.ExemptionCertificateExpiresAtUtc.Value > asOf);
@@ -181,7 +182,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
         if (targetJurId.HasValue)
         {
             jurisdiction = countryDiag.Value.Jurisdictions.FirstOrDefault(j => j.Id == targetJurId.Value);
-            if (jurisdiction == null)
+            if (jurisdiction == null && request.RequireTaxRule)
             {
                 var existsOtherCountry = await _db.TaxJurisdictions
                     .IgnoreQueryFilters()
@@ -202,11 +203,11 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             {
                 jurisdiction = candidates[0];
             }
-            else if (candidates.Count > 1)
+            else if (candidates.Count > 1 && request.RequireTaxRule)
             {
                 throw new DomainException($"Multiple active TaxJurisdictions exist for country '{sellerCountry}'; specify TaxJurisdictionId or configure a ClientTaxProfile.", "AMBIGUOUS_TAX_JURISDICTION");
             }
-            else if (request.RequireTaxRule)
+            else if (candidates.Count == 0 && request.RequireTaxRule)
             {
                 throw new DomainException($"No active TaxJurisdiction is configured for country '{sellerCountry}'.", "MISSING_TAX_JURISDICTION");
             }
@@ -254,6 +255,22 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             }
 
             selectedRule = topMatches[0];
+            if (selectedRule.CalculationBasis != TaxCalculationBasis.NetAmount)
+            {
+                throw new DomainException(
+                    $"TaxCalculationBasis '{selectedRule.CalculationBasis}' on TaxRateRule '{selectedRule.RuleCode}' is not supported by invoice calculation.",
+                    "UNSUPPORTED_TAX_CALCULATION_BASIS");
+            }
+
+            if (selectedRule.ExemptionTreatment == TaxExemptionStatus.ReverseCharge ||
+                ((selectedRule.ExemptionTreatment == TaxExemptionStatus.ZeroRated || selectedRule.ExemptionTreatment == TaxExemptionStatus.Exempt) &&
+                 selectedRule.RatePercentage != 0m))
+            {
+                throw new DomainException(
+                    $"TaxExemptionTreatment '{selectedRule.ExemptionTreatment}' with rate {selectedRule.RatePercentage}% on TaxRateRule '{selectedRule.RuleCode}' is not supported.",
+                    "UNSUPPORTED_TAX_EXEMPTION_TREATMENT");
+            }
+
             matchTier = bestTier switch
             {
                 4 => "ENTITY_AND_ACTIVITY",
@@ -263,11 +280,18 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             };
         }
 
-        // 8. CountryCompliancePolicy resolution
-        var activePolicy = countryDiag.Value.Policies
+        // 8. CountryCompliancePolicy resolution by obligation, applicability, and effective date
+        var effectivePolicies = countryDiag.Value.Policies
             .Where(p => p.EffectiveFromUtc <= asOf && (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value > asOf))
-            .OrderByDescending(p => p.Version)
-            .FirstOrDefault();
+            .ToList();
+        var activePolicy = SelectApplicablePolicy(
+            effectivePolicies,
+            request.CompliancePolicyCode,
+            request.RequireTaxRule ? "BILLING" : "TRANSPORT",
+            normActivity,
+            request.RequireCompliancePolicy,
+            sellerCountry,
+            asOf);
 
         if (request.RequireCompliancePolicy && activePolicy == null)
         {
@@ -317,6 +341,18 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
                 cancellationToken: cancellationToken);
             exchangeRate = fx.EffectiveUnitRate;
             fxEffectiveDateUtc = asOf;
+            fxRateRecordId = await _db.FxRateRecords
+                .AsNoTracking()
+                .Where(r => r.IsActive
+                            && r.ApprovalStatus == FxRateApprovalStatus.VerifiedApproved
+                            && r.BaseCurrencyCode == txCurrency
+                            && r.QuoteCurrencyCode == reportingCurrency
+                            && r.EffectiveFromUtc <= asOf
+                            && (!r.EffectiveToUtc.HasValue || r.EffectiveToUtc.Value > asOf))
+                .OrderByDescending(r => r.EffectiveFromUtc)
+                .ThenByDescending(r => r.ConfigRevision)
+                .Select(r => (Guid?)r.Id)
+                .FirstOrDefaultAsync(cancellationToken);
         }
 
         var staleEvicted = countryDiag.StaleCacheEvicted || leDiag.StaleCacheEvicted || clientDiag.StaleCacheEvicted;
@@ -384,6 +420,112 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             ApprovalStatus: activePolicy?.ApprovalStatus.ToString(),
             SourceEntityCode: selectedRule?.RuleCode ?? legalEntity.LegalCode,
             ConfigRevision: selectedRule?.ConfigRevision ?? legalEntity.ConfigRevision);
+    }
+
+    private static CountryCompliancePolicy? SelectApplicablePolicy(
+        List<CountryCompliancePolicy> effectivePolicies,
+        string? requestedPolicyCode,
+        string operationObligation,
+        string? normActivity,
+        bool requireCompliancePolicy,
+        string sellerCountry,
+        DateTime asOf)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedPolicyCode))
+        {
+            var normCode = requestedPolicyCode.Trim().ToUpperInvariant();
+            return effectivePolicies
+                .Where(p => string.Equals(p.PolicyCode, normCode, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(p => p.Version)
+                .FirstOrDefault();
+        }
+
+        var obligationMatches = effectivePolicies
+            .Where(p => MatchesObligationPredicate(p.ApplicabilityPredicateJson, operationObligation, normActivity))
+            .ToList();
+
+        if (obligationMatches.Count > 0)
+        {
+            var distinctCodes = obligationMatches.Select(p => p.PolicyCode).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (distinctCodes.Count == 1)
+            {
+                return obligationMatches.OrderByDescending(p => p.Version).First();
+            }
+
+            if (requireCompliancePolicy)
+            {
+                throw new DomainException(
+                    $"Multiple active CountryCompliancePolicies match obligation '{operationObligation}' in country '{sellerCountry}' at '{asOf:O}'.",
+                    "AMBIGUOUS_COMPLIANCE_POLICY");
+            }
+            return null;
+        }
+
+        // General/unscoped policies (empty/{}) apply only if there is a single distinct PolicyCode
+        var generalPolicies = effectivePolicies
+            .Where(p => IsGeneralPredicate(p.ApplicabilityPredicateJson))
+            .ToList();
+        var generalCodes = generalPolicies.Select(p => p.PolicyCode).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (generalCodes.Count == 1)
+        {
+            return generalPolicies.OrderByDescending(p => p.Version).First();
+        }
+
+        if (generalCodes.Count > 1 && requireCompliancePolicy)
+        {
+            throw new DomainException(
+                $"Multiple general CountryCompliancePolicies exist for country '{sellerCountry}' at '{asOf:O}'; specify CompliancePolicyCode.",
+                "AMBIGUOUS_COMPLIANCE_POLICY");
+        }
+
+        return null;
+    }
+
+    private static bool MatchesObligationPredicate(string? predicateJson, string operationObligation, string? normActivity)
+    {
+        if (string.IsNullOrWhiteSpace(predicateJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(predicateJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            foreach (var propName in new[] { "obligation", "documentType", "operationType" })
+            {
+                if (doc.RootElement.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String)
+                {
+                    var val = prop.GetString()?.Trim().ToUpperInvariant();
+                    if (val == operationObligation ||
+                        (operationObligation == "BILLING" && (val is "INVOICE" or "CBMS")) ||
+                        (operationObligation == "TRANSPORT" && (val is "SHIPMENT" or "BOL" or "VCTS")))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if (normActivity != null && doc.RootElement.TryGetProperty("activityCategory", out var actProp) && actProp.ValueKind == JsonValueKind.String)
+            {
+                return string.Equals(actProp.GetString()?.Trim(), normActivity, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        return false;
+    }
+
+    private static bool IsGeneralPredicate(string? predicateJson)
+    {
+        if (string.IsNullOrWhiteSpace(predicateJson)) return true;
+        try
+        {
+            using var doc = JsonDocument.Parse(predicateJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && !doc.RootElement.EnumerateObject().Any();
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static int ComputeSpecificityTier(TaxRateRule rule, Guid legalEntityId, string? normActivity)
