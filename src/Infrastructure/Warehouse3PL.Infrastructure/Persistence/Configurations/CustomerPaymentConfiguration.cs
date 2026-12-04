@@ -69,6 +69,10 @@ public class CustomerPaymentConfiguration : IEntityTypeConfiguration<CustomerPay
             .HasColumnName("notes")
             .HasMaxLength(1000);
 
+        builder.Property(p => p.IdempotencyKey)
+            .HasColumnName("idempotency_key")
+            .HasMaxLength(128);
+
         // Auditing
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(p => p.CreatedBy).HasColumnName("created_by");
@@ -81,6 +85,11 @@ public class CustomerPaymentConfiguration : IEntityTypeConfiguration<CustomerPay
 
         builder.HasIndex(p => new { p.ClientId, p.PaymentReference })
             .HasDatabaseName("ix_customer_payments_client_ref");
+
+        builder.HasIndex(p => new { p.ClientId, p.IdempotencyKey })
+            .HasDatabaseName("ix_customer_payments_client_idempotency")
+            .IsUnique()
+            .HasFilter("idempotency_key IS NOT NULL");
 
         // Relationships
         builder.HasOne(p => p.Client)

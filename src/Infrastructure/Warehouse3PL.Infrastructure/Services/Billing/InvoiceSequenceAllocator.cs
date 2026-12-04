@@ -22,7 +22,10 @@ internal static class InvoiceSequenceAllocator
         string prefix,
         string clientCode,
         int count,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? fiscalYearLabel = null,
+        string? countryCode = null,
+        Guid? legalEntityId = null)
     {
         if (count <= 0)
         {
@@ -30,6 +33,8 @@ internal static class InvoiceSequenceAllocator
         }
 
         var normalizedPrefix = NormalizePrefix(prefix);
+        var resolvedLabel = string.IsNullOrWhiteSpace(fiscalYearLabel) ? fiscalYear.ToString() : fiscalYearLabel.Trim();
+        var resolvedCountry = string.IsNullOrWhiteSpace(countryCode) ? null : countryCode.Trim().ToUpperInvariant();
         InvoiceSequence sequence;
 
         if (!dbContext.IsRelationalDatabase)
@@ -41,7 +46,7 @@ internal static class InvoiceSequenceAllocator
                          s.FiscalYear == fiscalYear &&
                          s.Prefix == normalizedPrefix,
                     cancellationToken)
-                ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, cancellationToken);
+                ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, legalEntityId, cancellationToken);
         }
         else
         {
@@ -58,8 +63,8 @@ internal static class InvoiceSequenceAllocator
             {
                 var createdAt = DateTime.UtcNow;
                 await appDb.Database.ExecuteSqlInterpolatedAsync(
-                    $@"INSERT INTO invoice_sequences (sequence_id, client_id, fiscal_year, prefix, last_sequence_number, created_at)
-                       VALUES ({Guid.NewGuid()}, {clientId}, {fiscalYear}, {normalizedPrefix}, 0, {createdAt})
+                    $@"INSERT INTO invoice_sequences (sequence_id, client_id, fiscal_year, fiscal_year_label, country_code, legal_entity_id, prefix, last_sequence_number, created_at)
+                       VALUES ({Guid.NewGuid()}, {clientId}, {fiscalYear}, {resolvedLabel}, {resolvedCountry}, {legalEntityId}, {normalizedPrefix}, 0, {createdAt})
                        ON CONFLICT (client_id, fiscal_year, prefix) DO NOTHING",
                     cancellationToken);
 
@@ -82,7 +87,7 @@ internal static class InvoiceSequenceAllocator
                 {
                     var lockedRows = await appDb.InvoiceSequences
                         .FromSqlInterpolated(
-                            $@"SELECT sequence_id, client_id, fiscal_year, prefix, last_sequence_number, created_at, created_by, updated_at, updated_by
+                            $@"SELECT sequence_id, client_id, fiscal_year, fiscal_year_label, country_code, legal_entity_id, prefix, last_sequence_number, created_at, created_by, updated_at, updated_by
                                FROM invoice_sequences
                                WHERE client_id = {clientId} AND fiscal_year = {fiscalYear} AND prefix = {normalizedPrefix}
                                FOR UPDATE")
@@ -101,8 +106,21 @@ internal static class InvoiceSequenceAllocator
                              s.FiscalYear == fiscalYear &&
                              s.Prefix == normalizedPrefix,
                         cancellationToken)
-                    ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, cancellationToken);
+                    ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, legalEntityId, cancellationToken);
             }
+        }
+
+        if (string.IsNullOrWhiteSpace(sequence.FiscalYearLabel))
+        {
+            sequence.FiscalYearLabel = resolvedLabel;
+        }
+        if (string.IsNullOrWhiteSpace(sequence.CountryCode) && resolvedCountry != null)
+        {
+            sequence.CountryCode = resolvedCountry;
+        }
+        if (!sequence.LegalEntityId.HasValue && legalEntityId.HasValue)
+        {
+            sequence.LegalEntityId = legalEntityId;
         }
 
         var numbers = new string[count];
@@ -121,7 +139,10 @@ internal static class InvoiceSequenceAllocator
         string prefix,
         string clientCode,
         int count,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? fiscalYearLabel = null,
+        string? countryCode = null,
+        Guid? legalEntityId = null)
     {
         if (count <= 0)
         {
@@ -129,17 +150,24 @@ internal static class InvoiceSequenceAllocator
         }
 
         var normalizedPrefix = NormalizePrefix(prefix);
-        var existingLastNumber = await dbContext.InvoiceSequences
+        var resolvedLabel = string.IsNullOrWhiteSpace(fiscalYearLabel) ? fiscalYear.ToString() : fiscalYearLabel.Trim();
+        var existing = await dbContext.InvoiceSequences
             .AsNoTracking()
             .IgnoreQueryFilters()
             .Where(s => s.ClientId == clientId &&
                         s.FiscalYear == fiscalYear &&
                         s.Prefix == normalizedPrefix)
-            .Select(s => (int?)s.LastSequenceNumber)
-            .FirstOrDefaultAsync(cancellationToken) ?? 0;
+            .Select(s => new { s.LastSequenceNumber, s.FiscalYearLabel })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var previewSequence = InvoiceSequence.Create(clientId, fiscalYear, normalizedPrefix);
-        previewSequence.LastSequenceNumber = existingLastNumber;
+        var previewSequence = InvoiceSequence.Create(
+            clientId,
+            fiscalYear,
+            normalizedPrefix,
+            existing?.FiscalYearLabel ?? resolvedLabel,
+            countryCode,
+            legalEntityId);
+        previewSequence.LastSequenceNumber = existing?.LastSequenceNumber ?? 0;
 
         var numbers = new string[count];
         for (int i = 0; i < count; i++)
@@ -155,9 +183,12 @@ internal static class InvoiceSequenceAllocator
         Guid clientId,
         int fiscalYear,
         string normalizedPrefix,
+        string? fiscalYearLabel,
+        string? countryCode,
+        Guid? legalEntityId,
         CancellationToken cancellationToken)
     {
-        var sequence = InvoiceSequence.Create(clientId, fiscalYear, normalizedPrefix);
+        var sequence = InvoiceSequence.Create(clientId, fiscalYear, normalizedPrefix, fiscalYearLabel, countryCode, legalEntityId);
         await dbContext.InvoiceSequences.AddAsync(sequence, cancellationToken);
         return sequence;
     }

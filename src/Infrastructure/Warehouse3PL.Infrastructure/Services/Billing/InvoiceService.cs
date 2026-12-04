@@ -108,25 +108,75 @@ public class InvoiceService : IInvoiceService
             : await ExecuteCoreAsync();
     }
 
+    public async Task<IReadOnlyList<InvoiceDto>> GetInvoicesAsync(
+        Guid clientId,
+        Guid? facilityId = null,
+        Guid? billingPeriodId = null,
+        InvoiceStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.Invoices
+            .AsNoTracking()
+            .Include(i => i.Lines)
+            .Where(i => i.ClientId == clientId);
+
+        if (facilityId.HasValue)
+        {
+            query = query.Where(i => i.FacilityId == facilityId.Value);
+        }
+        if (billingPeriodId.HasValue)
+        {
+            query = query.Where(i => i.BillingPeriodId == billingPeriodId.Value);
+        }
+        if (status.HasValue)
+        {
+            query = query.Where(i => i.Status == status.Value);
+        }
+
+        var items = await query
+            .OrderByDescending(i => i.InvoiceDate)
+            .ThenByDescending(i => i.CreatedAt)
+            .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 200))
+            .Take(Math.Clamp(pageSize, 1, 200))
+            .ToListAsync(cancellationToken);
+
+        return items.Select(MapToDto).ToList();
+    }
+
     public async Task<InvoiceDto> IssueInvoiceAsync(
         Guid invoiceId,
         Guid issuedByUserId,
         CancellationToken cancellationToken = default)
     {
-        var invoice = await _dbContext.Invoices
-            .Include(i => i.Lines)
-            .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+        var meta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (invoice == null)
-        {
-            throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-        }
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: meta.ClientId,
+            fiscalYear: meta.InvoiceDate.Year,
+            prefix: "INV",
+            invoiceId: invoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
+            {
+                var invoice = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        invoice.Issue(issuedByUserId);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
+                invoice.Issue(issuedByUserId);
+                await _dbContext.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("Invoice '{InvoiceNumber}' issued by user {UserId}.", invoice.InvoiceNumber, issuedByUserId);
-        return MapToDto(invoice);
+                _logger.LogInformation("Invoice '{InvoiceNumber}' issued by user {UserId}.", invoice.InvoiceNumber, issuedByUserId);
+                return MapToDto(invoice);
+            });
     }
 
     public async Task<InvoiceDto> VoidInvoiceAsync(
@@ -136,42 +186,104 @@ public class InvoiceService : IInvoiceService
         Guid? replacementInvoiceId = null,
         CancellationToken cancellationToken = default)
     {
-        var invoice = await _dbContext.Invoices
-            .Include(i => i.Lines)
-            .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+        var meta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (invoice == null)
-        {
-            throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-        }
-
-        invoice.Void(voidedByUserId, reason, replacementInvoiceId);
-
-        // Release linked activities back to Rated status so they can be re-evaluated or re-billed
-        var activityIds = invoice.Lines
-            .Where(l => l.BillableActivityId.HasValue)
-            .Select(l => l.BillableActivityId!.Value)
-            .ToList();
-
-        if (activityIds.Count > 0)
-        {
-            var activities = await _dbContext.BillableActivities
-                .Where(a => activityIds.Contains(a.Id))
-                .ToListAsync(cancellationToken);
-
-            foreach (var act in activities)
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: meta.ClientId,
+            fiscalYear: meta.InvoiceDate.Year,
+            prefix: "INV",
+            invoiceId: invoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
             {
-                act.Status = BillableActivityStatus.Rated;
-                act.InvoiceId = null;
-                act.InvoiceLineId = null;
-                act.InvoicedAtUtc = null;
-            }
+                var invoice = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
+
+                if (invoice.IsCbmsMandatedSnapshot == true && invoice.Status != InvoiceStatus.Draft)
+                {
+                    throw new DomainException(
+                        $"Issued CBMS-mandated invoice '{invoice.InvoiceNumber}' is permanently immutable and cannot be voided. Issue a Credit Note instead.",
+                        "CBMS_ISSUED_INVOICE_IMMUTABLE");
+                }
+
+                invoice.Void(voidedByUserId, reason, replacementInvoiceId);
+
+                // Release linked activities back to Rated status so they can be re-evaluated or re-billed
+                var activityIds = invoice.Lines
+                    .Where(l => l.BillableActivityId.HasValue)
+                    .Select(l => l.BillableActivityId!.Value)
+                    .ToList();
+
+                if (activityIds.Count > 0)
+                {
+                    var activities = await _dbContext.BillableActivities
+                        .Where(a => activityIds.Contains(a.Id))
+                        .ToListAsync(cancellationToken);
+
+                    foreach (var act in activities)
+                    {
+                        act.Status = BillableActivityStatus.Rated;
+                        act.InvoiceId = null;
+                        act.InvoiceLineId = null;
+                        act.InvoicedAtUtc = null;
+                    }
+                }
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Invoice '{InvoiceNumber}' voided. Reason: {Reason}", invoice.InvoiceNumber, reason);
+                return MapToDto(invoice);
+            });
+    }
+
+    public async Task<CreditNoteDto?> GetCreditNoteByIdAsync(
+        Guid creditNoteId,
+        CancellationToken cancellationToken = default)
+    {
+        var cn = await _dbContext.CreditNotes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken);
+        return cn == null ? null : MapToCreditNoteDto(cn);
+    }
+
+    public async Task<IReadOnlyList<CreditNoteDto>> GetCreditNotesAsync(
+        Guid clientId,
+        Guid? originalInvoiceId = null,
+        CreditNoteStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.CreditNotes
+            .AsNoTracking()
+            .Where(c => c.ClientId == clientId);
+
+        if (originalInvoiceId.HasValue)
+        {
+            query = query.Where(c => c.OriginalInvoiceId == originalInvoiceId.Value);
+        }
+        if (status.HasValue)
+        {
+            query = query.Where(c => c.Status == status.Value);
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        var items = await query
+            .OrderByDescending(c => c.IssueDate)
+            .ThenByDescending(c => c.CreatedAt)
+            .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 200))
+            .Take(Math.Clamp(pageSize, 1, 200))
+            .ToListAsync(cancellationToken);
 
-        _logger.LogInformation("Invoice '{InvoiceNumber}' voided. Reason: {Reason}", invoice.InvoiceNumber, reason);
-        return MapToDto(invoice);
+        return items.Select(MapToCreditNoteDto).ToList();
     }
 
     public async Task<CreditNoteDto> CreateCreditNoteAsync(
@@ -184,11 +296,19 @@ public class InvoiceService : IInvoiceService
         }
 
         var issueDate = request.IssueDate ?? DateTime.UtcNow.Date;
-        var fiscalYear = issueDate.Year;
+        var invMeta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == request.OriginalInvoiceId && i.ClientId == request.ClientId)
+            .Select(i => new { i.Id, i.SellerCountryCode, i.LegalEntityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), request.OriginalInvoiceId);
+
+        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+            _dbContext, invMeta.SellerCountryCode, invMeta.LegalEntityId, issueDate, cancellationToken);
 
         return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
             clientId: request.ClientId,
-            fiscalYear: fiscalYear,
+            fiscalYear: fiscalScope.FiscalYear,
             prefix: "CRN",
             invoiceId: request.OriginalInvoiceId,
             cancellationToken: cancellationToken,
@@ -199,6 +319,8 @@ public class InvoiceService : IInvoiceService
                     .Include(i => i.Lines)
                     .FirstOrDefaultAsync(i => i.Id == request.OriginalInvoiceId && i.ClientId == request.ClientId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(Invoice), request.OriginalInvoiceId);
+
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
 
                 if (invoice.Status == InvoiceStatus.Draft || invoice.Status == InvoiceStatus.Voided)
                 {
@@ -224,7 +346,8 @@ public class InvoiceService : IInvoiceService
                     : "CLI";
 
                 var allocatedNumbers = await InvoiceSequenceAllocator.AllocateNumbersAsync(
-                    _dbContext, request.ClientId, fiscalYear, "CRN", clientCode, count: 1, cancellationToken);
+                    _dbContext, request.ClientId, fiscalScope.FiscalYear, "CRN", clientCode, count: 1, cancellationToken,
+                    fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId);
                 var creditNoteNumber = allocatedNumbers[0];
 
                 var creditNote = CreditNote.Create(
@@ -253,20 +376,33 @@ public class InvoiceService : IInvoiceService
         Guid creditNoteId,
         CancellationToken cancellationToken = default)
     {
-        var creditNote = await _dbContext.CreditNotes
-            .Include(c => c.Lines)
-            .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken);
+        var meta = await _dbContext.CreditNotes
+            .AsNoTracking()
+            .Where(c => c.Id == creditNoteId)
+            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoiceId, c.IssueDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
-        if (creditNote == null)
-        {
-            throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
-        }
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: meta.ClientId,
+            fiscalYear: meta.IssueDate.Year,
+            prefix: "CRN",
+            invoiceId: meta.OriginalInvoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
+            {
+                var creditNote = await _dbContext.CreditNotes
+                    .Include(c => c.Lines)
+                    .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
-        creditNote.Issue();
-        await _dbContext.SaveChangesAsync(cancellationToken);
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(creditNote, cancellationToken);
+                creditNote.Issue();
+                await _dbContext.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("Credit note '{CreditNoteNumber}' formally issued.", creditNote.CreditNoteNumber);
-        return MapToCreditNoteDto(creditNote);
+                _logger.LogInformation("Credit note '{CreditNoteNumber}' formally issued.", creditNote.CreditNoteNumber);
+                return MapToCreditNoteDto(creditNote);
+            });
     }
 
     public async Task<CreditNoteDto> ApplyCreditNoteToInvoiceAsync(
@@ -275,39 +411,89 @@ public class InvoiceService : IInvoiceService
         decimal amount,
         CancellationToken cancellationToken = default)
     {
-        var creditNote = await _dbContext.CreditNotes
-            .Include(c => c.Lines)
-            .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken);
+        var meta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (creditNote == null)
-        {
-            throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
-        }
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: meta.ClientId,
+            fiscalYear: meta.InvoiceDate.Year,
+            prefix: "INV",
+            invoiceId: invoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
+            {
+                var creditNote = await _dbContext.CreditNotes
+                    .Include(c => c.Lines)
+                    .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
-        var invoice = await _dbContext.Invoices
-            .Include(i => i.Lines)
-            .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+                var invoice = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (invoice == null)
-        {
-            throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-        }
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(creditNote, cancellationToken);
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
 
-        if (!string.Equals(creditNote.Currency, invoice.Currency, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ValidationException(nameof(amount), $"Currency mismatch: Credit note currency '{creditNote.Currency}' does not match invoice currency '{invoice.Currency}'.");
-        }
+                if (creditNote.ClientId != invoice.ClientId)
+                {
+                    throw new UnauthorizedException("Credit note and target invoice belong to different client tenants.");
+                }
 
-        creditNote.Apply(amount);
-        invoice.ApplyCredit(amount);
+                if (!string.Equals(creditNote.Currency, invoice.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ValidationException(nameof(amount), $"Currency mismatch: Credit note currency '{creditNote.Currency}' does not match invoice currency '{invoice.Currency}'.");
+                }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+                creditNote.Apply(amount);
+                invoice.ApplyCredit(amount);
 
-        _logger.LogInformation(
-            "Credit note '{CreditNoteNumber}' applied amount {Amount} to Invoice '{InvoiceNumber}'. Outstanding balance: {Balance}",
-            creditNote.CreditNoteNumber, amount, invoice.InvoiceNumber, invoice.OutstandingBalance);
+                await _dbContext.SaveChangesAsync(cancellationToken);
 
-        return MapToCreditNoteDto(creditNote);
+                _logger.LogInformation(
+                    "Credit note '{CreditNoteNumber}' applied amount {Amount} to Invoice '{InvoiceNumber}'. Outstanding balance: {Balance}",
+                    creditNote.CreditNoteNumber, amount, invoice.InvoiceNumber, invoice.OutstandingBalance);
+
+                return MapToCreditNoteDto(creditNote);
+            });
+    }
+
+    public async Task<CreditNoteDto> VoidCreditNoteAsync(
+        Guid creditNoteId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        var meta = await _dbContext.CreditNotes
+            .AsNoTracking()
+            .Where(c => c.Id == creditNoteId)
+            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoiceId, c.IssueDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
+
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: meta.ClientId,
+            fiscalYear: meta.IssueDate.Year,
+            prefix: "CRN",
+            invoiceId: meta.OriginalInvoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
+            {
+                var creditNote = await _dbContext.CreditNotes
+                    .Include(c => c.Lines)
+                    .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
+
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(creditNote, cancellationToken);
+                creditNote.Void(reason);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Credit note '{CreditNoteNumber}' voided. Reason: {Reason}", creditNote.CreditNoteNumber, reason);
+                return MapToCreditNoteDto(creditNote);
+            });
     }
 
     private static InvoiceDto MapToDto(Invoice i)

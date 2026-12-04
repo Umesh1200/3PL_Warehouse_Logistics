@@ -10,7 +10,8 @@ public record RecordCustomerPaymentRequest(
     DateTime? PaymentDate = null,
     string Currency = "USD",
     string? Notes = null,
-    bool AutoAllocate = false);
+    bool AutoAllocate = false,
+    string? IdempotencyKey = null);
 
 public record PaymentAllocationDto(
     Guid Id,
@@ -73,6 +74,14 @@ public record CustomerStatementDto(
 /// </summary>
 public interface IAccountsReceivableService
 {
+    Task<CustomerPaymentDto?> GetPaymentByIdAsync(Guid paymentId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CustomerPaymentDto>> GetPaymentsAsync(
+        Guid clientId,
+        string? currency = null,
+        bool? isReversed = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default);
     Task<CustomerPaymentDto> RecordPaymentAsync(RecordCustomerPaymentRequest request, CancellationToken cancellationToken = default);
     Task<PaymentAllocationDto> AllocatePaymentAsync(Guid paymentId, Guid invoiceId, decimal amount, string? notes = null, CancellationToken cancellationToken = default);
     Task<CustomerPaymentDto> ReversePaymentAsync(Guid paymentId, string reason, CancellationToken cancellationToken = default);

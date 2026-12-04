@@ -54,15 +54,36 @@ public class BillingRunService : IBillingRunService
         var periodHeader = await _dbContext.BillingPeriods
             .AsNoTracking()
             .Where(p => p.Id == request.BillingPeriodId && p.ClientId == request.ClientId)
-            .Select(p => new { p.Id, p.EndDateUtc })
+            .Select(p => new { p.Id, p.EndDateUtc, p.FacilityId })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(BillingPeriod), request.BillingPeriodId);
 
-        var fiscalYear = periodHeader.EndDateUtc.Year;
+        var targetLeId = request.LegalEntityId;
+        if (!targetLeId.HasValue && (request.FacilityId ?? periodHeader.FacilityId) is Guid facId)
+        {
+            targetLeId = await _dbContext.Facilities
+                .AsNoTracking()
+                .Where(f => f.Id == facId)
+                .Select(f => f.DefaultLegalEntityId)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        string? countryCode = null;
+        if (targetLeId.HasValue)
+        {
+            countryCode = await _dbContext.LegalEntities
+                .AsNoTracking()
+                .Where(le => le.Id == targetLeId.Value)
+                .Select(le => le.CountryCode)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+            _dbContext, countryCode, targetLeId, periodHeader.EndDateUtc, cancellationToken);
 
         return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
             clientId: request.ClientId,
-            fiscalYear: fiscalYear,
+            fiscalYear: fiscalScope.FiscalYear,
             prefix: "INV",
             billingPeriodId: request.BillingPeriodId,
             cancellationToken: cancellationToken,
@@ -212,12 +233,36 @@ public class BillingRunService : IBillingRunService
             .ThenBy(g => g.Key.FacilityId ?? Guid.Empty)
             .ToList();
 
-        var fiscalYear = period.EndDateUtc.Year;
+        var targetLeId = request.LegalEntityId;
+        if (!targetLeId.HasValue && (request.FacilityId ?? period.FacilityId) is Guid facIdForSeq)
+        {
+            targetLeId = await _dbContext.Facilities
+                .AsNoTracking()
+                .Where(f => f.Id == facIdForSeq)
+                .Select(f => f.DefaultLegalEntityId)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        string? countryCodeForSeq = null;
+        if (targetLeId.HasValue)
+        {
+            countryCodeForSeq = await _dbContext.LegalEntities
+                .AsNoTracking()
+                .Where(le => le.Id == targetLeId.Value)
+                .Select(le => le.CountryCode)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+            _dbContext, countryCodeForSeq, targetLeId, period.EndDateUtc, cancellationToken);
+
         var allocatedNumbers = request.DryRun
             ? await InvoiceSequenceAllocator.PreviewNumbersAsync(
-                _dbContext, request.ClientId, fiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken)
+                _dbContext, request.ClientId, fiscalScope.FiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken,
+                fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId)
             : await InvoiceSequenceAllocator.AllocateNumbersAsync(
-                _dbContext, request.ClientId, fiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken);
+                _dbContext, request.ClientId, fiscalScope.FiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken,
+                fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId);
 
         var createdInvoices = new List<Invoice>(activityGroups.Count);
         var summaries = new List<InvoiceSummaryDto>(activityGroups.Count);

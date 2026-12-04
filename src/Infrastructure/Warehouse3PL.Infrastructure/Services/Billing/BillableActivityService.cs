@@ -97,6 +97,12 @@ public class BillableActivityService : IBillableActivityService
             }
 
             // 4. Construct Immutable Aggregate Record
+            var clientCurrency = await _context.Clients
+                .AsNoTracking()
+                .Where(c => c.Id == request.ClientId)
+                .Select(c => c.Currency)
+                .FirstOrDefaultAsync(cancellationToken);
+
             var activity = BillableActivity.Create(
                 request.ClientId,
                 request.FacilityId,
@@ -111,6 +117,11 @@ public class BillableActivityService : IBillableActivityService
                 request.Description ?? $"{request.ActivityType} from {request.SourceType}",
                 resolvedPeriodId,
                 request.MetadataJson);
+
+            if (!string.IsNullOrWhiteSpace(clientCurrency))
+            {
+                activity.Currency = clientCurrency.Trim().ToUpperInvariant();
+            }
 
             _context.BillableActivities.Add(activity);
             await _context.SaveChangesAsync(cancellationToken);

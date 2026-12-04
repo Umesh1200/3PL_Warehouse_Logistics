@@ -84,12 +84,29 @@ public record CreditNoteDto(
 public interface IInvoiceService
 {
     Task<InvoiceDto?> GetInvoiceByIdAsync(Guid invoiceId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<InvoiceDto>> GetInvoicesAsync(
+        Guid clientId,
+        Guid? facilityId = null,
+        Guid? billingPeriodId = null,
+        InvoiceStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default);
     Task<InvoiceDto> ApproveInvoiceAsync(Guid invoiceId, Guid approvedByUserId, CancellationToken cancellationToken = default);
     Task<InvoiceDto> IssueInvoiceAsync(Guid invoiceId, Guid issuedByUserId, CancellationToken cancellationToken = default);
     Task<InvoiceDto> VoidInvoiceAsync(Guid invoiceId, Guid voidedByUserId, string reason, Guid? replacementInvoiceId = null, CancellationToken cancellationToken = default);
 
+    Task<CreditNoteDto?> GetCreditNoteByIdAsync(Guid creditNoteId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CreditNoteDto>> GetCreditNotesAsync(
+        Guid clientId,
+        Guid? originalInvoiceId = null,
+        CreditNoteStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default);
     Task<CreditNoteDto> CreateCreditNoteAsync(CreateCreditNoteRequest request, CancellationToken cancellationToken = default);
     Task<CreditNoteDto> IssueCreditNoteAsync(Guid creditNoteId, CancellationToken cancellationToken = default);
     Task<CreditNoteDto> ApplyCreditNoteToInvoiceAsync(Guid creditNoteId, Guid invoiceId, decimal amount, CancellationToken cancellationToken = default);
+    Task<CreditNoteDto> VoidCreditNoteAsync(Guid creditNoteId, string reason, CancellationToken cancellationToken = default);
 }
 

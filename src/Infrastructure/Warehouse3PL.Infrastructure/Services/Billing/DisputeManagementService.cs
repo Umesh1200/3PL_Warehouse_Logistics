@@ -105,15 +105,17 @@ public class DisputeManagementService : IDisputeManagementService
         var disputeMeta = await _dbContext.InvoiceDisputes
             .AsNoTracking()
             .Where(d => d.Id == request.DisputeId)
-            .Select(d => new { d.Id, d.ClientId, d.InvoiceId })
+            .Select(d => new { d.Id, d.ClientId, d.InvoiceId, d.Invoice.SellerCountryCode, d.Invoice.LegalEntityId })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(InvoiceDispute), request.DisputeId);
 
-        var fiscalYear = DateTime.UtcNow.Year;
+        var resolveDate = DateTime.UtcNow.Date;
+        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+            _dbContext, disputeMeta.SellerCountryCode, disputeMeta.LegalEntityId, resolveDate, cancellationToken);
 
         return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
             clientId: disputeMeta.ClientId,
-            fiscalYear: fiscalYear,
+            fiscalYear: fiscalScope.FiscalYear,
             prefix: "CRN",
             invoiceId: disputeMeta.InvoiceId,
             disputeId: request.DisputeId,
@@ -168,7 +170,8 @@ public class DisputeManagementService : IDisputeManagementService
                         : "CLI";
 
                     var allocatedNumbers = await InvoiceSequenceAllocator.AllocateNumbersAsync(
-                        _dbContext, dispute.ClientId, fiscalYear, "CRN", clientCode, count: 1, cancellationToken);
+                        _dbContext, dispute.ClientId, fiscalScope.FiscalYear, "CRN", clientCode, count: 1, cancellationToken,
+                        fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId);
                     var creditNoteNumber = allocatedNumbers[0];
 
                     var creditNote = CreditNote.Create(
@@ -227,9 +230,40 @@ public class DisputeManagementService : IDisputeManagementService
         CancellationToken cancellationToken = default)
     {
         var dispute = await _dbContext.InvoiceDisputes
+            .AsNoTracking()
             .FirstOrDefaultAsync(d => d.Id == disputeId, cancellationToken);
 
         return dispute == null ? null : MapToDto(dispute);
+    }
+
+    public async Task<IReadOnlyList<InvoiceDisputeDto>> GetDisputesAsync(
+        Guid clientId,
+        Guid? invoiceId = null,
+        DisputeStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.InvoiceDisputes
+            .AsNoTracking()
+            .Where(d => d.ClientId == clientId);
+
+        if (invoiceId.HasValue)
+        {
+            query = query.Where(d => d.InvoiceId == invoiceId.Value);
+        }
+        if (status.HasValue)
+        {
+            query = query.Where(d => d.Status == status.Value);
+        }
+
+        var items = await query
+            .OrderByDescending(d => d.SubmittedAtUtc)
+            .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 200))
+            .Take(Math.Clamp(pageSize, 1, 200))
+            .ToListAsync(cancellationToken);
+
+        return items.Select(MapToDto).ToList();
     }
 
     private static InvoiceDisputeDto MapToDto(InvoiceDispute d)

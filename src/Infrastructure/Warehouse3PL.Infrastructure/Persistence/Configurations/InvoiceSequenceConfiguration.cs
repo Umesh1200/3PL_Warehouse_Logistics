@@ -23,6 +23,17 @@ public class InvoiceSequenceConfiguration : IEntityTypeConfiguration<InvoiceSequ
             .HasColumnName("fiscal_year")
             .IsRequired();
 
+        builder.Property(s => s.FiscalYearLabel)
+            .HasColumnName("fiscal_year_label")
+            .HasMaxLength(16);
+
+        builder.Property(s => s.CountryCode)
+            .HasColumnName("country_code")
+            .HasMaxLength(2);
+
+        builder.Property(s => s.LegalEntityId)
+            .HasColumnName("legal_entity_id");
+
         builder.Property(s => s.Prefix)
             .HasColumnName("prefix")
             .HasMaxLength(10)

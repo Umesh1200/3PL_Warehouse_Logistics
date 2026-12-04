@@ -26,64 +26,184 @@ public class AccountsReceivableService : IAccountsReceivableService
         _logger = logger;
     }
 
+    public async Task<CustomerPaymentDto?> GetPaymentByIdAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken = default)
+    {
+        var payment = await _dbContext.CustomerPayments
+            .AsNoTracking()
+            .Include(p => p.Allocations)
+            .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken);
+
+        return payment == null ? null : MapToPaymentDto(payment);
+    }
+
+    public async Task<IReadOnlyList<CustomerPaymentDto>> GetPaymentsAsync(
+        Guid clientId,
+        string? currency = null,
+        bool? isReversed = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.CustomerPayments
+            .AsNoTracking()
+            .Include(p => p.Allocations)
+            .Where(p => p.ClientId == clientId);
+
+        if (!string.IsNullOrWhiteSpace(currency))
+        {
+            var normalizedCurrency = currency.Trim().ToUpperInvariant();
+            query = query.Where(p => p.Currency == normalizedCurrency);
+        }
+
+        if (isReversed.HasValue)
+        {
+            query = query.Where(p => p.IsReversed == isReversed.Value);
+        }
+
+        var items = await query
+            .OrderByDescending(p => p.PaymentDate)
+            .ThenByDescending(p => p.CreatedAt)
+            .Skip((Math.Max(1, page) - 1) * Math.Clamp(pageSize, 1, 200))
+            .Take(Math.Clamp(pageSize, 1, 200))
+            .ToListAsync(cancellationToken);
+
+        return items.Select(MapToPaymentDto).ToList();
+    }
+
     public async Task<CustomerPaymentDto> RecordPaymentAsync(
         RecordCustomerPaymentRequest request,
         CancellationToken cancellationToken = default)
     {
-        var client = await _dbContext.Clients
-            .FirstOrDefaultAsync(c => c.Id == request.ClientId, cancellationToken);
+        var clientExists = await _dbContext.Clients
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == request.ClientId, cancellationToken);
 
-        if (client == null)
+        if (!clientExists)
         {
             throw new EntityNotFoundException(nameof(Client), request.ClientId);
         }
 
-        var payment = CustomerPayment.Create(
-            clientId: request.ClientId,
-            paymentReference: request.PaymentReference,
-            totalAmount: request.TotalAmount,
-            method: request.PaymentMethod,
-            paymentDate: request.PaymentDate ?? DateTime.UtcNow.Date,
-            currency: request.Currency,
-            notes: request.Notes);
+        var normalizedKey = string.IsNullOrWhiteSpace(request.IdempotencyKey) ? null : request.IdempotencyKey.Trim();
+        var normalizedCurrency = string.IsNullOrWhiteSpace(request.Currency) ? "USD" : request.Currency.Trim().ToUpperInvariant();
 
-        await _dbContext.CustomerPayments.AddAsync(payment, cancellationToken);
-
-        if (request.AutoAllocate)
+        if (normalizedKey != null)
         {
-            // Auto-allocate against open invoices chronologically (FIFO by DueDate)
-            var openInvoices = await _dbContext.Invoices
-                .Where(i => i.ClientId == request.ClientId &&
-                            i.Currency == payment.Currency &&
-                            i.OutstandingBalance > 0 &&
-                            (i.Status == InvoiceStatus.Issued || i.Status == InvoiceStatus.PartiallyPaid || i.Status == InvoiceStatus.Disputed))
-                .OrderBy(i => i.DueDate)
-                .ThenBy(i => i.InvoiceDate)
-                .ToListAsync(cancellationToken);
+            var existingPreLock = await _dbContext.CustomerPayments
+                .AsNoTracking()
+                .Include(p => p.Allocations)
+                .FirstOrDefaultAsync(p => p.ClientId == request.ClientId && p.IdempotencyKey == normalizedKey, cancellationToken);
 
-            foreach (var inv in openInvoices)
+            if (existingPreLock != null)
             {
-                if (payment.UnallocatedAmount <= 0)
-                {
-                    break;
-                }
-
-                var allocAmount = decimal.Min(payment.UnallocatedAmount, inv.OutstandingBalance);
-                if (allocAmount > 0)
-                {
-                    payment.Allocate(inv.Id, allocAmount, "Auto-allocated FIFO");
-                    inv.ApplyPayment(allocAmount);
-                }
+                return MapToPaymentDto(existingPreLock);
             }
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        return await _dbContext.ExecuteInTransactionAsync(async () =>
+        {
+            IAsyncDisposable? idempLock = null;
+            var heldInvoiceLocks = new List<IAsyncDisposable>();
+            try
+            {
+                if (normalizedKey != null)
+                {
+                    idempLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                        "CUSTOMER_PAYMENT_IDEM", request.ClientId, normalizedKey, cancellationToken);
 
-        _logger.LogInformation(
-            "Customer payment '{PaymentReference}' recorded for Client {ClientId}. Amount: {Amount} {Currency}, Unallocated: {Unallocated}",
-            payment.PaymentReference, payment.ClientId, payment.TotalAmount, payment.Currency, payment.UnallocatedAmount);
+                    var existingInLock = await _dbContext.CustomerPayments
+                        .AsNoTracking()
+                        .Include(p => p.Allocations)
+                        .FirstOrDefaultAsync(p => p.ClientId == request.ClientId && p.IdempotencyKey == normalizedKey, cancellationToken);
 
-        return MapToPaymentDto(payment);
+                    if (existingInLock != null)
+                    {
+                        return MapToPaymentDto(existingInLock);
+                    }
+                }
+
+                var payment = CustomerPayment.Create(
+                    clientId: request.ClientId,
+                    paymentReference: request.PaymentReference,
+                    totalAmount: request.TotalAmount,
+                    method: request.PaymentMethod,
+                    paymentDate: request.PaymentDate ?? DateTime.UtcNow.Date,
+                    currency: normalizedCurrency,
+                    notes: request.Notes,
+                    idempotencyKey: normalizedKey);
+
+                await _dbContext.CustomerPayments.AddAsync(payment, cancellationToken);
+
+                if (request.AutoAllocate)
+                {
+                    var candidateInvoiceIds = await _dbContext.Invoices
+                        .AsNoTracking()
+                        .Where(i => i.ClientId == request.ClientId &&
+                                    i.Currency == payment.Currency &&
+                                    i.OutstandingBalance > 0 &&
+                                    (i.Status == InvoiceStatus.Issued || i.Status == InvoiceStatus.PartiallyPaid || i.Status == InvoiceStatus.Disputed))
+                        .OrderBy(i => i.Id)
+                        .Select(i => i.Id)
+                        .ToListAsync(cancellationToken);
+
+                    foreach (var invId in candidateInvoiceIds)
+                    {
+                        heldInvoiceLocks.Add(await _dbContext.AcquireScopedIdempotencyLockAsync(
+                            "AR_INVOICE", request.ClientId, invId.ToString("N"), cancellationToken));
+                    }
+
+                    var openInvoices = await _dbContext.Invoices
+                        .Include(i => i.Lines)
+                        .Where(i => candidateInvoiceIds.Contains(i.Id))
+                        .OrderBy(i => i.DueDate)
+                        .ThenBy(i => i.InvoiceDate)
+                        .ThenBy(i => i.Id)
+                        .ToListAsync(cancellationToken);
+
+                    foreach (var inv in openInvoices)
+                    {
+                        await _dbContext.ReloadTrackedEntityIfUnchangedAsync(inv, cancellationToken);
+                        if (payment.UnallocatedAmount <= 0)
+                        {
+                            break;
+                        }
+
+                        if (inv.OutstandingBalance <= 0 ||
+                            (inv.Status != InvoiceStatus.Issued && inv.Status != InvoiceStatus.PartiallyPaid && inv.Status != InvoiceStatus.Disputed))
+                        {
+                            continue;
+                        }
+
+                        var allocAmount = decimal.Min(payment.UnallocatedAmount, inv.OutstandingBalance);
+                        if (allocAmount > 0)
+                        {
+                            payment.Allocate(inv.Id, allocAmount, "Auto-allocated FIFO");
+                            inv.ApplyPayment(allocAmount);
+                        }
+                    }
+                }
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation(
+                    "Customer payment '{PaymentReference}' recorded for Client {ClientId}. Amount: {Amount} {Currency}, Unallocated: {Unallocated}",
+                    payment.PaymentReference, payment.ClientId, payment.TotalAmount, payment.Currency, payment.UnallocatedAmount);
+
+                return MapToPaymentDto(payment);
+            }
+            finally
+            {
+                for (var i = heldInvoiceLocks.Count - 1; i >= 0; i--)
+                {
+                    await heldInvoiceLocks[i].DisposeAsync();
+                }
+                if (idempLock != null)
+                {
+                    await idempLock.DisposeAsync();
+                }
+            }
+        }, cancellationToken);
     }
 
     public async Task<PaymentAllocationDto> AllocatePaymentAsync(
@@ -93,63 +213,93 @@ public class AccountsReceivableService : IAccountsReceivableService
         string? notes = null,
         CancellationToken cancellationToken = default)
     {
-        var payment = await _dbContext.CustomerPayments
-            .Include(p => p.Allocations)
-            .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken);
+        var paymentMeta = await _dbContext.CustomerPayments
+            .AsNoTracking()
+            .Where(p => p.Id == paymentId)
+            .Select(p => new { p.Id, p.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
 
-        if (payment == null)
+        var invoiceMeta = await _dbContext.Invoices
+            .AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+
+        if (paymentMeta.ClientId != invoiceMeta.ClientId)
         {
-            throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
+            throw new UnauthorizedException("Customer payment and target invoice belong to different client tenants.");
         }
 
-        if (payment.IsReversed)
-        {
-            throw new InvalidDomainStateException("Cannot allocate funds from a reversed payment.");
-        }
+        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
+            clientId: invoiceMeta.ClientId,
+            fiscalYear: invoiceMeta.InvoiceDate.Year,
+            prefix: "INV",
+            invoiceId: invoiceId,
+            cancellationToken: cancellationToken,
+            action: async () =>
+            {
+                await using var invoiceArLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                    "AR_INVOICE", invoiceMeta.ClientId, invoiceId.ToString("N"), cancellationToken);
 
-        var invoice = await _dbContext.Invoices
-            .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken);
+                await using var paymentLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                    "CUSTOMER_PAYMENT_ID", paymentMeta.ClientId, paymentId.ToString("N"), cancellationToken);
 
-        if (invoice == null)
-        {
-            throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-        }
+                var payment = await _dbContext.CustomerPayments
+                    .Include(p => p.Allocations)
+                    .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
 
-        if (!string.Equals(payment.Currency, invoice.Currency, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ValidationException(
-                nameof(amount),
-                $"Currency mismatch: Payment currency '{payment.Currency}' does not match invoice currency '{invoice.Currency}'.");
-        }
+                var invoice = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        if (amount > payment.UnallocatedAmount)
-        {
-            throw new InvalidDomainStateException(
-                $"Allocation amount ({amount}) exceeds payment unallocated balance ({payment.UnallocatedAmount}).");
-        }
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(payment, cancellationToken);
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
 
-        if (amount > invoice.OutstandingBalance)
-        {
-            throw new InvalidDomainStateException(
-                $"Allocation amount ({amount}) exceeds invoice remaining outstanding balance ({invoice.OutstandingBalance}).");
-        }
+                if (payment.IsReversed)
+                {
+                    throw new InvalidDomainStateException("Cannot allocate funds from a reversed payment.");
+                }
 
-        var allocation = payment.Allocate(invoice.Id, amount, notes);
-        invoice.ApplyPayment(amount);
+                if (!string.Equals(payment.Currency, invoice.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ValidationException(
+                        nameof(amount),
+                        $"Currency mismatch: Payment currency '{payment.Currency}' does not match invoice currency '{invoice.Currency}'.");
+                }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+                if (amount > payment.UnallocatedAmount)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Allocation amount ({amount}) exceeds payment unallocated balance ({payment.UnallocatedAmount}).");
+                }
 
-        _logger.LogInformation(
-            "Payment '{PaymentRef}' allocated {Amount} to Invoice '{InvoiceNumber}'. Invoice balance: {Balance}",
-            payment.PaymentReference, amount, invoice.InvoiceNumber, invoice.OutstandingBalance);
+                if (amount > invoice.OutstandingBalance)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Allocation amount ({amount}) exceeds invoice remaining outstanding balance ({invoice.OutstandingBalance}).");
+                }
 
-        return new PaymentAllocationDto(
-            Id: allocation.Id,
-            CustomerPaymentId: allocation.CustomerPaymentId,
-            InvoiceId: allocation.InvoiceId,
-            AllocatedAmount: allocation.AllocatedAmount,
-            AllocatedAtUtc: allocation.AllocatedAtUtc,
-            IsReversed: allocation.IsReversed);
+                var allocation = payment.Allocate(invoice.Id, amount, notes);
+                invoice.ApplyPayment(amount);
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation(
+                    "Payment '{PaymentRef}' allocated {Amount} to Invoice '{InvoiceNumber}'. Invoice balance: {Balance}",
+                    payment.PaymentReference, amount, invoice.InvoiceNumber, invoice.OutstandingBalance);
+
+                return new PaymentAllocationDto(
+                    Id: allocation.Id,
+                    CustomerPaymentId: allocation.CustomerPaymentId,
+                    InvoiceId: allocation.InvoiceId,
+                    AllocatedAmount: allocation.AllocatedAmount,
+                    AllocatedAtUtc: allocation.AllocatedAtUtc,
+                    IsReversed: allocation.IsReversed);
+            });
     }
 
     public async Task<CustomerPaymentDto> ReversePaymentAsync(
@@ -157,45 +307,91 @@ public class AccountsReceivableService : IAccountsReceivableService
         string reason,
         CancellationToken cancellationToken = default)
     {
-        var payment = await _dbContext.CustomerPayments
-            .Include(p => p.Allocations)
-            .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken);
+        var paymentMeta = await _dbContext.CustomerPayments
+            .AsNoTracking()
+            .Where(p => p.Id == paymentId)
+            .Select(p => new { p.Id, p.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
 
-        if (payment == null)
+        return await _dbContext.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
-        }
-
-        if (payment.IsReversed)
-        {
-            throw new InvalidDomainStateException("Customer payment is already reversed.");
-        }
-
-        // Retrieve affected invoices
-        var invoiceIds = payment.Allocations
-            .Where(a => !a.IsReversed)
-            .Select(a => a.InvoiceId)
-            .Distinct()
-            .ToList();
-
-        var invoices = await _dbContext.Invoices
-            .Where(i => invoiceIds.Contains(i.Id))
-            .ToListAsync(cancellationToken);
-
-        foreach (var alloc in payment.Allocations.Where(a => !a.IsReversed))
-        {
-            var inv = invoices.FirstOrDefault(i => i.Id == alloc.InvoiceId);
-            if (inv != null)
+            var heldInvoiceLocks = new List<IAsyncDisposable>();
+            IAsyncDisposable? paymentLock = null;
+            try
             {
-                inv.ReversePayment(alloc.AllocatedAmount);
+                var preInvoiceIds = await _dbContext.PaymentAllocations
+                    .AsNoTracking()
+                    .Where(a => a.CustomerPaymentId == paymentId && !a.IsReversed)
+                    .Select(a => a.InvoiceId)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToListAsync(cancellationToken);
+
+                foreach (var invId in preInvoiceIds)
+                {
+                    heldInvoiceLocks.Add(await _dbContext.AcquireScopedIdempotencyLockAsync(
+                        "AR_INVOICE", paymentMeta.ClientId, invId.ToString("N"), cancellationToken));
+                }
+
+                paymentLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                    "CUSTOMER_PAYMENT_ID", paymentMeta.ClientId, paymentId.ToString("N"), cancellationToken);
+
+                var payment = await _dbContext.CustomerPayments
+                    .Include(p => p.Allocations)
+                    .FirstOrDefaultAsync(p => p.Id == paymentId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
+
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(payment, cancellationToken);
+
+                if (payment.IsReversed)
+                {
+                    throw new InvalidDomainStateException("Customer payment is already reversed.");
+                }
+
+                var invoiceIds = payment.Allocations
+                    .Where(a => !a.IsReversed)
+                    .Select(a => a.InvoiceId)
+                    .Distinct()
+                    .ToList();
+
+                var invoices = await _dbContext.Invoices
+                    .Include(i => i.Lines)
+                    .Where(i => invoiceIds.Contains(i.Id))
+                    .ToListAsync(cancellationToken);
+
+                foreach (var inv in invoices)
+                {
+                    await _dbContext.ReloadTrackedEntityIfUnchangedAsync(inv, cancellationToken);
+                }
+
+                foreach (var alloc in payment.Allocations.Where(a => !a.IsReversed))
+                {
+                    var inv = invoices.FirstOrDefault(i => i.Id == alloc.InvoiceId);
+                    if (inv != null)
+                    {
+                        inv.ReversePayment(alloc.AllocatedAmount);
+                    }
+                }
+
+                payment.Reverse(reason);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Payment '{PaymentReference}' reversed. Reason: {Reason}", payment.PaymentReference, reason);
+                return MapToPaymentDto(payment);
             }
-        }
-
-        payment.Reverse(reason);
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation("Payment '{PaymentReference}' reversed. Reason: {Reason}", payment.PaymentReference, reason);
-        return MapToPaymentDto(payment);
+            finally
+            {
+                if (paymentLock != null)
+                {
+                    await paymentLock.DisposeAsync();
+                }
+                for (var i = heldInvoiceLocks.Count - 1; i >= 0; i--)
+                {
+                    await heldInvoiceLocks[i].DisposeAsync();
+                }
+            }
+        }, cancellationToken);
     }
 
     public async Task<CustomerStatementDto> GetCustomerStatementAsync(
