@@ -245,7 +245,7 @@ public static class Mdm33PostgresCheck
         using (var s121 = app.Services.CreateScope())
         {
             var db = s121.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var p121 = await db.BillingPeriods.AsNoTracking().FirstAsync(p => p.Id == cwPeriod.Id);
+            var p121 = await db.BillingPeriods.IgnoreQueryFilters().AsNoTracking().FirstAsync(p => p.Id == cwPeriod.Id);
             var a121 = await db.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == cwAct.BillableActivityId);
             var invCount121 = await db.Invoices.IgnoreQueryFilters().CountAsync(i => i.ClientId == clientId);
             if (p121.Status != BillingPeriodStatus.Open || a121.Status != BillableActivityStatus.Rated || a121.InvoiceId.HasValue || invCount121 != 1)
@@ -266,6 +266,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
                 await svc.RecordActivityAsync(new RecordBillableActivityRequest
                 {
@@ -290,6 +291,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
                 await svc.LockBillingPeriodAsync(p122!.Id);
             }
@@ -307,7 +309,7 @@ public static class Mdm33PostgresCheck
         using (var s122 = app.Services.CreateScope())
         {
             var db = s122.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var persistedP122 = await db.BillingPeriods.AsNoTracking().FirstAsync(p => p.Id == p122.Id);
+            var persistedP122 = await db.BillingPeriods.IgnoreQueryFilters().AsNoTracking().FirstAsync(p => p.Id == p122.Id);
             var attachedCount122 = await db.BillableActivities.IgnoreQueryFilters().CountAsync(a => a.BillingPeriodId == p122.Id);
             if (persistedP122.Status != BillingPeriodStatus.Locked)
                 throw new Exception($"PG-122 expected Locked period, got {persistedP122.Status}");
@@ -329,6 +331,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 await sc.ServiceProvider.GetRequiredService<IRateCardService>().ArchiveRateCardAsync(rc123!.Id);
             }
             catch (Exception ex) { archiveEx123 = ex; }
@@ -339,6 +342,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 var svc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
                 var s = await svc.AddScheduleAsync(rc123!.Id, fac2Id, t1.AddMonths(3), t1.AddMonths(4));
                 await svc.ActivateScheduleAsync(s.Id);
@@ -362,12 +366,14 @@ public static class Mdm33PostgresCheck
         {
             await gate124.Task;
             using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             return await sc.ServiceProvider.GetRequiredService<IRateCardService>().AddScheduleAsync(rc124.Id, facId, t1.AddMonths(6), t1.AddMonths(7));
         });
         var addB124 = Task.Run(async () =>
         {
             await gate124.Task;
             using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             return await sc.ServiceProvider.GetRequiredService<IRateCardService>().AddScheduleAsync(rc124.Id, fac2Id, t1.AddMonths(6), t1.AddMonths(7));
         });
         gate124.SetResult();
@@ -388,6 +394,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 await sc.ServiceProvider.GetRequiredService<IRateCardService>().AddLineAsync(
                     sched125.Id, BillableActivityType.Putaway, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 25m);
             }
@@ -399,6 +406,7 @@ public static class Mdm33PostgresCheck
             try
             {
                 using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
                 await sc.ServiceProvider.GetRequiredService<IRateCardService>().ArchiveScheduleAsync(sched125.Id);
             }
             catch (Exception ex) { archSchedEx125 = ex; }
