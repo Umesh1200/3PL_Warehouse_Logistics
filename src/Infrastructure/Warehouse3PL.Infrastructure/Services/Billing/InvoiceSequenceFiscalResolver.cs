@@ -60,7 +60,7 @@ public static class InvoiceSequenceFiscalResolver
 
         if (treatDateAsLocalCalendarDate)
         {
-            authoritativeDate = effectiveDateUtc.Date;
+            authoritativeDate = DateTime.SpecifyKind(effectiveDateUtc.Date, DateTimeKind.Utc);
             dateOnly = DateOnly.FromDateTime(authoritativeDate);
         }
         else
@@ -72,7 +72,7 @@ public static class InvoiceSequenceFiscalResolver
                 _ => DateTime.SpecifyKind(effectiveDateUtc, DateTimeKind.Utc)
             };
             var localTime = TimeZoneInfo.ConvertTimeFromUtc(utcInstant, tz);
-            authoritativeDate = localTime.Date;
+            authoritativeDate = DateTime.SpecifyKind(localTime.Date, DateTimeKind.Utc);
             dateOnly = DateOnly.FromDateTime(localTime);
         }
 

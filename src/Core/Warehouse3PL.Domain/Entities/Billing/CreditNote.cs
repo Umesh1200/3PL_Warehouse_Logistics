@@ -82,7 +82,7 @@ public class CreditNote : AuditableEntity<Guid>, ITenantEntity
             DisputeId = disputeId,
             CreditNoteNumber = creditNoteNumber.Trim().ToUpperInvariant(),
             Status = CreditNoteStatus.Draft,
-            IssueDate = issueDate == default ? DateTime.UtcNow.Date : issueDate.Date,
+            IssueDate = issueDate == default ? DateTime.UtcNow.Date : DateTime.SpecifyKind(issueDate.Date, DateTimeKind.Utc),
             Currency = normalizedCurrency,
             Reason = reason.Trim()
         };
