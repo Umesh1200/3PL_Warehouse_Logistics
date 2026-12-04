@@ -66,7 +66,7 @@ public class RatingEngineService : IRatingEngineService
         }
 
         // Precedence Resolution: Exact Facility Schedule Line -> Client-Wide Fallback Line -> Missing Rate
-        var (schedule, line) = await _rateCardService.GetEffectiveRateLineAsync(
+        var (resolvedSchedule, resolvedLine) = await _rateCardService.GetEffectiveRateLineAsync(
             activity.ClientId,
             activity.FacilityId,
             activity.ActivityType,
@@ -74,7 +74,7 @@ public class RatingEngineService : IRatingEngineService
             activity.Currency,
             cancellationToken);
 
-        if (schedule == null || line == null)
+        if (resolvedSchedule == null || resolvedLine == null)
         {
             _logger.LogWarning(
                 "No contractual rate found for Client '{ClientId}', Facility '{FacilityId}', Activity '{ActivityType}' at '{OccurredAtUtc:O}'. Activity remains PendingRating.",
@@ -86,34 +86,80 @@ public class RatingEngineService : IRatingEngineService
         }
 
         // Strict Currency Guard
-        if (!string.Equals(schedule.Currency, activity.Currency, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(resolvedSchedule.Currency, activity.Currency, StringComparison.OrdinalIgnoreCase))
         {
             throw new ValidationException(nameof(activity.Currency),
-                $"Currency mismatch: Billable activity currency '{activity.Currency}' does not match rate card agreement currency '{schedule.Currency}'.");
+                $"Currency mismatch: Billable activity currency '{activity.Currency}' does not match rate card agreement currency '{resolvedSchedule.Currency}'.");
         }
 
-        // Evaluate Volume Tier Calculation (Graduated, AllUnits, or FlatRate)
-        var ratingResult = line.CalculateRating(activity.Quantity);
+        var effectiveScope = resolvedSchedule.FacilityId ?? resolvedSchedule.RateCard?.DefaultFacilityId;
+        var scheduleId = resolvedSchedule.Id;
+        var rateCardId = resolvedSchedule.RateCardId;
+        var scheduleCurrency = resolvedSchedule.Currency;
 
-        // Apply Immutable Pricing Snapshot
-        activity.Rate(
-            unitPrice: ratingResult.UnitPrice,
-            totalAmount: ratingResult.TotalAmount,
-            currency: schedule.Currency,
-            rateCardId: schedule.RateCardId,
-            rateCardTierId: ratingResult.MatchedTierId,
-            rateCardVersion: schedule.Version,
-            ratedByUserId: ratedByUserId,
-            ratedAtUtc: DateTime.UtcNow,
-            rateCardScheduleId: schedule.Id);
+        return await _context.ExecuteInTransactionAsync(async () =>
+        {
+            // Deterministic lock order: Level 1 (RateCard aggregate) -> Level 2 (Effective facility/currency scope)
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", activity.ClientId, rateCardId.ToString("N"), cancellationToken);
 
-        await _context.SaveChangesAsync(cancellationToken);
+            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_SCHEDULE", activity.ClientId, $"{effectiveScope?.ToString("N") ?? "ALL"}:{scheduleCurrency}", cancellationToken);
 
-        _logger.LogInformation(
-            "Successfully rated Activity '{ActivityId}' ({ActivityType}, Qty: {Qty}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency} via Schedule v{Version}.",
-            activity.Id, activity.ActivityType, activity.Quantity, activity.UnitPrice, activity.TotalAmount, activity.Currency, schedule.Version);
+            // Fresh post-lock revalidation of activity, schedule, and parent RateCard
+            await _context.ReloadTrackedEntityIfUnchangedAsync(activity, cancellationToken);
+            if (activity.Status == BillableActivityStatus.Rated)
+            {
+                return activity;
+            }
+            if (activity.Status == BillableActivityStatus.Invoiced || activity.Status == BillableActivityStatus.Cancelled)
+            {
+                throw new InvalidDomainStateException($"Cannot rate a {activity.Status} billable activity.");
+            }
 
-        return activity;
+            var freshSchedule = await _context.RateCardSchedules
+                .AsNoTracking()
+                .Include(s => s.RateCard)
+                .Include(s => s.Lines)
+                    .ThenInclude(l => l.Tiers)
+                .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+
+            if (freshSchedule == null ||
+                freshSchedule.Status != RateCardStatus.Active ||
+                freshSchedule.RateCard.Status != RateCardStatus.Active ||
+                !freshSchedule.IsEffectiveAt(activity.OccurredAtUtc))
+            {
+                throw new InvalidDomainStateException(
+                    $"RateCardSchedule '{scheduleId}' is no longer active or effective for Activity '{activityId}'.");
+            }
+
+            var freshLine = freshSchedule.FindLine(activity.ActivityType)
+                ?? throw new InvalidDomainStateException(
+                    $"No applicable active commercial rate card line found for ActivityType '{activity.ActivityType}'.");
+
+            // Evaluate Volume Tier Calculation (Graduated, AllUnits, or FlatRate)
+            var ratingResult = freshLine.CalculateRating(activity.Quantity);
+
+            // Apply Immutable Pricing Snapshot
+            activity.Rate(
+                unitPrice: ratingResult.UnitPrice,
+                totalAmount: ratingResult.TotalAmount,
+                currency: freshSchedule.Currency,
+                rateCardId: freshSchedule.RateCardId,
+                rateCardTierId: ratingResult.MatchedTierId,
+                rateCardVersion: freshSchedule.Version,
+                ratedByUserId: ratedByUserId,
+                ratedAtUtc: DateTime.UtcNow,
+                rateCardScheduleId: freshSchedule.Id);
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation(
+                "Successfully rated Activity '{ActivityId}' ({ActivityType}, Qty: {Qty}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency} via Schedule v{Version}.",
+                activity.Id, activity.ActivityType, activity.Quantity, activity.UnitPrice, activity.TotalAmount, activity.Currency, freshSchedule.Version);
+
+            return activity;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

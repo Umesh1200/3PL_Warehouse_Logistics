@@ -311,5 +311,6 @@ public interface IApplicationDbContext
     bool IsRelationalDatabase { get; }
     bool HasActiveTransaction { get; }
     void ClearChangeTracker();
+    Task ReloadTrackedEntityIfUnchangedAsync<TEntity>(TEntity entity, CancellationToken cancellationToken = default) where TEntity : class;
     bool AllowExplicitAuditTimestamps { get; set; }
 }

@@ -655,4 +655,35 @@ public class Mdm33BillingAndRateCardApisTests
         var facARes = await facARun.Content.ReadFromJsonAsync<BillingRunResult>();
         Assert.Equal(1, facARes!.TotalActivitiesInvoicedCount);
     }
+
+    [Fact]
+    public async Task C01_RateCardService_ReloadsTrackedEntitiesPostLock_WithoutClearingPendingChanges()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        var tFrom = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 8, 31, 23, 59, 59, DateTimeKind.Utc);
+
+        using var scA = fix.App.Services.CreateScope();
+        scA.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+        var dbA = scA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var svcA = scA.ServiceProvider.GetRequiredService<IRateCardService>();
+
+        var rc = await svcA.CreateRateCardAsync(fix.ClientAId, "RC-C01-STALE", "Stale Test", "USD");
+        var sched = await svcA.AddScheduleAsync(rc.Id, fix.FacAId, tFrom, tTo);
+
+        // Stage an unrelated Added entity in Context A to ensure post-lock reload never clears ChangeTracker
+        var pendingRc = RateCard.Create(fix.ClientAId, "RC-C01-PENDING", "Pending", "USD");
+        dbA.RateCards.Add(pendingRc);
+
+        using (var scB = fix.App.Services.CreateScope())
+        {
+            scB.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+            await scB.ServiceProvider.GetRequiredService<IRateCardService>().ArchiveRateCardAsync(rc.Id);
+        }
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() => svcA.ActivateScheduleAsync(sched.Id));
+        Assert.Equal(EntityState.Added, dbA.Entry(pendingRc).State);
+    }
 }

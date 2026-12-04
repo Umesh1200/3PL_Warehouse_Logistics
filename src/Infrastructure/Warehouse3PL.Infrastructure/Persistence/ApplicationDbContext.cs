@@ -3162,6 +3162,17 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         });
     }
 
+    public async Task ReloadTrackedEntityIfUnchangedAsync<TEntity>(
+        TEntity entity,
+        CancellationToken cancellationToken = default) where TEntity : class
+    {
+        var entry = Entry(entity);
+        if (entry.State == EntityState.Unchanged)
+        {
+            await entry.ReloadAsync(cancellationToken);
+        }
+    }
+
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         base.OnConfiguring(optionsBuilder);

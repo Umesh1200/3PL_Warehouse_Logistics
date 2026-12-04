@@ -327,6 +327,7 @@ public class BillableActivityService : IBillableActivityService
                     .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
+                await _context.ReloadTrackedEntityIfUnchangedAsync(period, cancellationToken);
                 period.Lock(DateTime.UtcNow);
                 await _context.SaveChangesAsync(cancellationToken);
 
@@ -361,6 +362,7 @@ public class BillableActivityService : IBillableActivityService
                     .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
+                await _context.ReloadTrackedEntityIfUnchangedAsync(period, cancellationToken);
                 period.Reopen();
                 await _context.SaveChangesAsync(cancellationToken);
 
@@ -395,6 +397,7 @@ public class BillableActivityService : IBillableActivityService
                     .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
+                await _context.ReloadTrackedEntityIfUnchangedAsync(period, cancellationToken);
                 period.Close(DateTime.UtcNow);
                 await _context.SaveChangesAsync(cancellationToken);
 

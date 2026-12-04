@@ -115,9 +115,9 @@ public class RateCardService : IRateCardService
 
             // Revalidate parent rate card state and allocate next version atomically under Level 1 lock
             var lockedRateCard = await _context.RateCards
-                .Include(rc => rc.Schedules)
                 .FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(lockedRateCard, cancellationToken);
 
             if (lockedRateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
             {
@@ -126,6 +126,7 @@ public class RateCardService : IRateCardService
 
             // Check for active schedule overlaps using normalized effective facility scope (Schedule.FacilityId ?? RateCard.DefaultFacilityId)
             var overlappingActive = await _context.RateCardSchedules
+                .AsNoTracking()
                 .Include(s => s.RateCard)
                 .Where(s =>
                     s.ClientId == lockedRateCard.ClientId &&
@@ -148,7 +149,22 @@ public class RateCardService : IRateCardService
                     $"overlaps with an existing active schedule for facility scope '{(effectiveFacilityScope.HasValue ? effectiveFacilityScope.Value.ToString() : "Client-Wide")}'.");
             }
 
-            var schedule = lockedRateCard.AddSchedule(facilityId, effectiveFromUtc, effectiveToUtc, minimumMonthlySpend, notes);
+            var maxVersion = await _context.RateCardSchedules
+                .AsNoTracking()
+                .Where(s => s.RateCardId == rateCardId)
+                .Select(s => (int?)s.Version)
+                .MaxAsync(cancellationToken) ?? 0;
+
+            var schedule = RateCardSchedule.Create(
+                lockedRateCard.ClientId,
+                lockedRateCard.Id,
+                facilityId,
+                maxVersion + 1,
+                effectiveFromUtc,
+                effectiveToUtc,
+                lockedRateCard.Currency,
+                minimumMonthlySpend,
+                notes);
 
             _context.RateCardSchedules.Add(schedule);
             await _context.SaveChangesAsync(cancellationToken);
@@ -196,6 +212,8 @@ public class RateCardService : IRateCardService
                     .ThenInclude(l => l.Tiers)
                 .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(schedule, cancellationToken);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(schedule.RateCard, cancellationToken);
 
             if (schedule.RateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
             {
@@ -208,10 +226,19 @@ public class RateCardService : IRateCardService
             }
 
             if (schedule.Status == RateCardStatus.Active &&
-                await _context.BillableActivities.AnyAsync(a => a.RateCardScheduleId == scheduleId, cancellationToken))
+                await _context.BillableActivities.AsNoTracking().AnyAsync(a => a.RateCardScheduleId == scheduleId, cancellationToken))
             {
                 throw new InvalidDomainStateException(
                     $"Cannot modify active schedule v{schedule.Version} because it is already referenced by historical billable activities.");
+            }
+
+            if (await _context.RateCardLines.AsNoTracking().AnyAsync(
+                    l => l.RateCardScheduleId == scheduleId &&
+                         l.ActivityType == activityType &&
+                         l.UnitOfMeasure == unitOfMeasure,
+                    cancellationToken))
+            {
+                throw new InvalidDomainStateException($"A rate line for activity type '{activityType}' ({unitOfMeasure}) already exists in schedule v{schedule.Version}.");
             }
 
             var line = schedule.AddLine(activityType, unitOfMeasure, rateModel, tierModel, baseRate, minimumCharge);
@@ -253,6 +280,7 @@ public class RateCardService : IRateCardService
 
             var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(rateCard, cancellationToken);
 
             rateCard.Activate();
             await _context.SaveChangesAsync(cancellationToken);
@@ -292,6 +320,8 @@ public class RateCardService : IRateCardService
                 .Include(s => s.RateCard)
                 .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(lockedSchedule, cancellationToken);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(lockedSchedule.RateCard, cancellationToken);
 
             if (lockedSchedule.RateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
             {
@@ -308,6 +338,7 @@ public class RateCardService : IRateCardService
             // Re-verify no overlapping active schedule exists under lock using normalized effective facility scope
             var queryEnd = lockedSchedule.EffectiveToUtc ?? DateTime.MaxValue;
             var existingOverlaps = await _context.RateCardSchedules
+                .AsNoTracking()
                 .Include(s => s.RateCard)
                 .Where(s =>
                     s.Id != scheduleId &&
@@ -529,6 +560,7 @@ public class RateCardService : IRateCardService
 
             var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(rateCard, cancellationToken);
             rateCard.Supercede();
             await _context.SaveChangesAsync(cancellationToken);
             return rateCard;
@@ -551,6 +583,7 @@ public class RateCardService : IRateCardService
 
             var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(rateCard, cancellationToken);
             rateCard.Archive();
             await _context.SaveChangesAsync(cancellationToken);
             return rateCard;
@@ -577,6 +610,7 @@ public class RateCardService : IRateCardService
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(schedule, cancellationToken);
             if (schedule.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
             {
                 throw new InvalidDomainStateException($"Cannot expire a {schedule.Status} schedule.");
@@ -607,6 +641,7 @@ public class RateCardService : IRateCardService
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(schedule, cancellationToken);
             schedule.Supercede(supercededAtUtc);
             await _context.SaveChangesAsync(cancellationToken);
             return schedule;
@@ -633,6 +668,7 @@ public class RateCardService : IRateCardService
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+            await _context.ReloadTrackedEntityIfUnchangedAsync(schedule, cancellationToken);
             schedule.Archive();
             await _context.SaveChangesAsync(cancellationToken);
             return schedule;

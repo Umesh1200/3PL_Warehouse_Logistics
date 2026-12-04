@@ -18,6 +18,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Infrastructure;
@@ -233,6 +234,19 @@ public static class Mdm33PostgresCheck
         var cwAct = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG121", quantity = 2m, unitOfMeasure = "PALLET", occurredAtUtc = tCwStart.AddDays(5), idempotencyKey = "PG121-ACT-1", billingPeriodId = cwPeriod!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
         await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{cwAct!.BillableActivityId}/rate", adminJwt));
 
+        List<(Guid Id, int NextSequence)> seqBefore121;
+        using (var s121Pre = app.Services.CreateScope())
+        {
+            var dbPre = s121Pre.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            seqBefore121 = (await dbPre.InvoiceSequences.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => s.ClientId == clientId)
+                .OrderBy(s => s.Id)
+                .Select(s => new { s.Id, s.LastSequenceNumber })
+                .ToListAsync())
+                .Select(x => (x.Id, x.LastSequenceNumber))
+                .ToList();
+        }
+
         // Scoped preview is allowed (read-only), committed run is rejected (403)
         var cwPreview = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs/preview", facStaffJwt, new { clientId, billingPeriodId = cwPeriod.Id, facilityId = facId, legalEntityId = leId, taxJurisdictionId = jurId }));
         if (!cwPreview.IsSuccessStatusCode)
@@ -242,27 +256,61 @@ public static class Mdm33PostgresCheck
         if (cwCommitByFacStaff.StatusCode != HttpStatusCode.Forbidden)
             throw new Exception($"PG-121 expected 403 for facility-scoped Staff committed billing on client-wide period, got {cwCommitByFacStaff.StatusCode}");
 
+        var cwCommitOmittedFac = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", facStaffJwt, new { clientId, billingPeriodId = cwPeriod.Id, legalEntityId = leId, taxJurisdictionId = jurId }));
+        if (cwCommitOmittedFac.StatusCode != HttpStatusCode.Forbidden)
+            throw new Exception($"PG-121 expected 403 for facility-scoped Staff committed billing with omitted facilityId, got {cwCommitOmittedFac.StatusCode}");
+
         using (var s121 = app.Services.CreateScope())
         {
             var db = s121.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var p121 = await db.BillingPeriods.IgnoreQueryFilters().AsNoTracking().FirstAsync(p => p.Id == cwPeriod.Id);
             var a121 = await db.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == cwAct.BillableActivityId);
             var invCount121 = await db.Invoices.IgnoreQueryFilters().CountAsync(i => i.ClientId == clientId);
+            var seqAfter121 = (await db.InvoiceSequences.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => s.ClientId == clientId)
+                .OrderBy(s => s.Id)
+                .Select(s => new { s.Id, s.LastSequenceNumber })
+                .ToListAsync())
+                .Select(x => (x.Id, x.LastSequenceNumber))
+                .ToList();
             if (p121.Status != BillingPeriodStatus.Open || a121.Status != BillableActivityStatus.Rated || a121.InvoiceId.HasValue || invCount121 != 1)
                 throw new Exception("PG-121 state mutated after rejected committed billing run.");
+            if (!seqBefore121.SequenceEqual(seqAfter121))
+                throw new Exception("PG-121 invoice sequence mutated after rejected committed billing run.");
         }
-        Console.WriteLine("  [PASS] PG-121: Facility-scoped Staff rejected from sealing client-wide period; preview allowed and persisted state preserved.");
+        Console.WriteLine("  [PASS] PG-121: Facility-scoped Staff rejected from sealing client-wide period; preview allowed, invoice sequence & state preserved.");
 
-        // PG-122: Activity attachment races against period locking & billing execution across independent scopes
+        // PG-122: Activity attachment races against forced period-lock winner & committed billing execution across independent scopes
         var t122Start = t1.AddMonths(2);
         var t122End = t1.AddMonths(3);
         var p122 = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG122", name = "PG122", startDateUtc = t122Start, endDateUtc = t122End }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
-        var gate122 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lockAcquired122 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? attachEx122 = null;
         Exception? lockEx122 = null;
+        var lockTask122 = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+                await db.ExecuteWithInvoiceSequenceLockAsync(clientId, t122End.Year, "INV", async () =>
+                {
+                    lockAcquired122.SetResult();
+                    await Task.Delay(250);
+                    return await svc.LockBillingPeriodAsync(p122!.Id);
+                }, billingPeriodId: p122!.Id);
+            }
+            catch (Exception ex)
+            {
+                lockAcquired122.TrySetResult();
+                lockEx122 = ex;
+            }
+        });
+        await lockAcquired122.Task;
         var attachTask122 = Task.Run(async () =>
         {
-            await gate122.Task;
             try
             {
                 using var sc = app.Services.CreateScope();
@@ -285,22 +333,11 @@ public static class Mdm33PostgresCheck
             }
             catch (Exception ex) { attachEx122 = ex; }
         });
-        var lockTask122 = Task.Run(async () =>
-        {
-            await gate122.Task;
-            try
-            {
-                using var sc = app.Services.CreateScope();
-                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
-                var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
-                await svc.LockBillingPeriodAsync(p122!.Id);
-            }
-            catch (Exception ex) { lockEx122 = ex; }
-        });
-        gate122.SetResult();
         await Task.WhenAll(attachTask122, lockTask122);
         if (lockEx122 != null)
-            throw new Exception($"PG-122 lock failed unexpectedly: {lockEx122}");
+            throw new Exception($"PG-122 forced period-lock winner failed unexpectedly: {lockEx122}");
+        if (attachEx122 == null)
+            throw new Exception("PG-122 waiting attachment was expected to fail after forced period-lock winner committed!");
 
         var postLockResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG122-POST", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = t122Start.AddDays(6), idempotencyKey = "PG122-POST-LOCK", billingPeriodId = p122!.Id }));
         if (postLockResp.IsSuccessStatusCode)
@@ -311,14 +348,84 @@ public static class Mdm33PostgresCheck
             var db = s122.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var persistedP122 = await db.BillingPeriods.IgnoreQueryFilters().AsNoTracking().FirstAsync(p => p.Id == p122.Id);
             var attachedCount122 = await db.BillableActivities.IgnoreQueryFilters().CountAsync(a => a.BillingPeriodId == p122.Id);
-            if (persistedP122.Status != BillingPeriodStatus.Locked)
-                throw new Exception($"PG-122 expected Locked period, got {persistedP122.Status}");
-            if (attachEx122 == null && attachedCount122 != 1)
-                throw new Exception("PG-122 attach succeeded but activity not persisted.");
-            if (attachEx122 != null && attachedCount122 != 0)
-                throw new Exception("PG-122 attach failed yet activity was persisted in locked period.");
+            if (persistedP122.Status != BillingPeriodStatus.Locked || attachedCount122 != 0)
+                throw new Exception($"PG-122 expected Locked period with 0 activities, got {persistedP122.Status} and {attachedCount122}");
         }
-        Console.WriteLine("  [PASS] PG-122: Concurrent activity attachment vs period locking serialized cleanly with fresh post-lock validation.");
+
+        // PG-122b: Attachment vs forced committed billing execution winner
+        var t122bStart = t1.AddMonths(3);
+        var t122bEnd = t1.AddMonths(4);
+        var p122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG122B", name = "PG122B", startDateUtc = t122bStart, endDateUtc = t122bEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var act122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG122B-SEED", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = t122bStart.AddDays(2), idempotencyKey = "PG122B-SEED", billingPeriodId = p122b!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{act122b!.BillableActivityId}/rate", adminJwt));
+        var lockAcquired122b = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? attachEx122b = null;
+        Exception? billEx122b = null;
+        var billTask122b = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var runSvc = sc.ServiceProvider.GetRequiredService<IBillingRunService>();
+                await db.ExecuteWithInvoiceSequenceLockAsync(clientId, t122bEnd.Year, "INV", async () =>
+                {
+                    lockAcquired122b.SetResult();
+                    await Task.Delay(250);
+                    return await runSvc.ExecuteBillingRunAsync(new BillingRunRequest(
+                        clientId,
+                        p122b.Id,
+                        Guid.NewGuid(),
+                        FacilityId: facId,
+                        LegalEntityId: leId,
+                        TaxJurisdictionId: jurId));
+                }, billingPeriodId: p122b.Id);
+            }
+            catch (Exception ex)
+            {
+                lockAcquired122b.TrySetResult();
+                billEx122b = ex;
+            }
+        });
+        await lockAcquired122b.Task;
+        var attachTask122b = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+                await svc.RecordActivityAsync(new RecordBillableActivityRequest
+                {
+                    ClientId = clientId,
+                    FacilityId = facId,
+                    ActivityType = BillableActivityType.InboundReceiving,
+                    SourceType = "ReceivingSession",
+                    SourceId = Guid.NewGuid(),
+                    SourceReference = "REC-PG122B-RACE",
+                    Quantity = 1m,
+                    UnitOfMeasure = "PALLET",
+                    OccurredAtUtc = t122bStart.AddDays(5),
+                    IdempotencyKey = "PG122B-RACE-ACT",
+                    BillingPeriodId = p122b.Id
+                });
+            }
+            catch (Exception ex) { attachEx122b = ex; }
+        });
+        await Task.WhenAll(attachTask122b, billTask122b);
+        if (billEx122b != null)
+            throw new Exception($"PG-122b forced billing winner failed unexpectedly: {billEx122b}");
+        if (attachEx122b == null)
+            throw new Exception("PG-122b waiting attachment was expected to fail after committed billing execution sealed period!");
+        using (var s122b = app.Services.CreateScope())
+        {
+            var db = s122b.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var count122b = await db.BillableActivities.IgnoreQueryFilters().CountAsync(a => a.BillingPeriodId == p122b.Id);
+            if (count122b != 1)
+                throw new Exception($"PG-122b expected 1 seeded activity in sealed period, got {count122b}");
+        }
+        Console.WriteLine("  [PASS] PG-122: Concurrent activity attachment vs forced period-lock and billing execution serialized cleanly.");
 
         // PG-123: Parent rate-card archival races against explicit facility schedule creation & activation
         var rc123 = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG123", name = "PG123", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
@@ -356,7 +463,38 @@ public static class Mdm33PostgresCheck
         var postArchResp = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc123!.Id}/schedules", adminJwt, new { facilityId = fac2Id, effectiveFromUtc = t1.AddMonths(5), effectiveToUtc = t1.AddMonths(6) }));
         if (postArchResp.IsSuccessStatusCode)
             throw new Exception("PG-123 allowed schedule creation on archived RateCard!");
-        Console.WriteLine("  [PASS] PG-123: Parent RateCard archival vs schedule creation/activation serialized under RATE_CARD_AGGREGATE lock.");
+
+        // Stale-tracked-context verification: Context A creates schedule (retaining tracked RateCard & Schedule), Context B archives parent, Context A attempts activation -> rejected
+        var rc123b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG123B", name = "PG123B", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        Guid sched123bId;
+        using (var scA = app.Services.CreateScope())
+        {
+            scA.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var svcA = scA.ServiceProvider.GetRequiredService<IRateCardService>();
+            var schedA = await svcA.AddScheduleAsync(rc123b!.Id, fac2Id, t1.AddMonths(4), t1.AddMonths(5));
+            sched123bId = schedA.Id;
+
+            using (var scB = app.Services.CreateScope())
+            {
+                scB.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await scB.ServiceProvider.GetRequiredService<IRateCardService>().ArchiveRateCardAsync(rc123b.Id);
+            }
+
+            bool rejected123b = false;
+            try { await svcA.ActivateScheduleAsync(schedA.Id); }
+            catch (InvalidDomainStateException) { rejected123b = true; }
+            if (!rejected123b)
+                throw new Exception("PG-123 stale Context A activated schedule after Context B archived parent RateCard!");
+        }
+        using (var s123v = app.Services.CreateScope())
+        {
+            var db = s123v.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var persistedRc = await db.RateCards.IgnoreQueryFilters().AsNoTracking().FirstAsync(r => r.Id == rc123b!.Id);
+            var persistedSched = await db.RateCardSchedules.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == sched123bId);
+            if (persistedRc.Status != RateCardStatus.Archived || persistedSched.Status != RateCardStatus.Draft)
+                throw new Exception($"PG-123 persisted state invalid: RateCard={persistedRc.Status}, Schedule={persistedSched.Status}");
+        }
+        Console.WriteLine("  [PASS] PG-123: Parent RateCard archival vs schedule creation/activation serialized & stale-tracker activation rejected.");
 
         // PG-124: Concurrent schedule additions across different facilities under the same parent allocate distinct versions without lost writes
         var rc124 = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG124", name = "PG124", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
@@ -381,7 +519,17 @@ public static class Mdm33PostgresCheck
         var versions124 = res124.Select(s => s.Version).OrderBy(v => v).ToArray();
         if (versions124.Length != 2 || versions124[0] != 1 || versions124[1] != 2)
             throw new Exception($"PG-124 expected distinct sequential versions [1, 2], got [{string.Join(",", versions124)}]");
-        Console.WriteLine("  [PASS] PG-124: Concurrent schedule additions across different facilities allocated distinct versions [1, 2] with zero lost writes.");
+        using (var s124 = app.Services.CreateScope())
+        {
+            var db = s124.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var persisted124 = await db.RateCardSchedules.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => s.RateCardId == rc124.Id)
+                .OrderBy(s => s.Version)
+                .ToListAsync();
+            if (persisted124.Count != 2 || persisted124[0].Version != 1 || persisted124[1].Version != 2)
+                throw new Exception($"PG-124 DB persisted schedule verification failed: count={persisted124.Count}");
+        }
+        Console.WriteLine("  [PASS] PG-124: Concurrent schedule additions across different facilities allocated & persisted distinct versions [1, 2].");
 
         // PG-125: Pricing-line mutation races against schedule archival/supersession
         var sched125 = res124[0];
@@ -418,7 +566,78 @@ public static class Mdm33PostgresCheck
         var postArchLine = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc124.Id}/schedules/{sched125.Id}/lines", adminJwt, new { activityType = BillableActivityType.PickUnit, unitOfMeasure = "UNIT", rateModel = RateModelType.PerUnit, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 1m }));
         if (postArchLine.IsSuccessStatusCode)
             throw new Exception("PG-125 allowed adding pricing line to archived schedule!");
-        Console.WriteLine("  [PASS] PG-125: Pricing-line mutation vs schedule lifecycle archival serialized cleanly.");
+
+        // PG-125b: Historical pricing-line integrity against concurrent RateActivityAsync
+        var rc125b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125B", name = "PG125B", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125b!.Id}/activate", adminJwt));
+        var sched125b = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125b.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t1.AddMonths(7), effectiveToUtc = t1.AddMonths(8) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125b.Id}/schedules/{sched125b!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 12m }));
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125b.Id}/schedules/{sched125b.Id}/activate", adminJwt));
+
+        Guid act125bId;
+        using (var s125Seed = app.Services.CreateScope())
+        {
+            s125Seed.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var actSvc = s125Seed.ServiceProvider.GetRequiredService<IBillableActivityService>();
+            var act125b = await actSvc.RecordActivityAsync(new RecordBillableActivityRequest
+            {
+                ClientId = clientId,
+                FacilityId = facId,
+                ActivityType = BillableActivityType.InboundReceiving,
+                SourceType = "ReceivingSession",
+                SourceId = Guid.NewGuid(),
+                SourceReference = "REC-PG125B",
+                Quantity = 2m,
+                UnitOfMeasure = "PALLET",
+                OccurredAtUtc = t1.AddMonths(7).AddDays(2),
+                IdempotencyKey = "PG125B-UNRATED"
+            });
+            act125bId = act125b.BillableActivityId;
+        }
+
+        var gate125b = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? rateEx125b = null;
+        Exception? addLineEx125b = null;
+        var rateTask125b = Task.Run(async () =>
+        {
+            await gate125b.Task;
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IRatingEngineService>().RateActivityAsync(act125bId, sched125b.Id);
+            }
+            catch (Exception ex) { rateEx125b = ex; }
+        });
+        var addLineTask125b = Task.Run(async () =>
+        {
+            await gate125b.Task;
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IRateCardService>().AddLineAsync(
+                    sched125b.Id, BillableActivityType.Putaway, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 99m);
+            }
+            catch (Exception ex) { addLineEx125b = ex; }
+        });
+        gate125b.SetResult();
+        await Task.WhenAll(rateTask125b, addLineTask125b);
+        if (rateEx125b != null)
+            throw new Exception($"PG-125b rating failed unexpectedly: {rateEx125b}");
+
+        var postRateLineResp = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125b.Id}/schedules/{sched125b.Id}/lines", adminJwt, new { activityType = BillableActivityType.PickUnit, unitOfMeasure = "UNIT", rateModel = RateModelType.PerUnit, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 1m }));
+        if (postRateLineResp.IsSuccessStatusCode)
+            throw new Exception("PG-125b allowed adding pricing line to active schedule already referenced by rated activity!");
+
+        using (var s125Check = app.Services.CreateScope())
+        {
+            var db = s125Check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var ratedAct = await db.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == act125bId);
+            if (ratedAct.Status != BillableActivityStatus.Rated || ratedAct.RateCardScheduleId != sched125b.Id || ratedAct.UnitPrice != 12m)
+                throw new Exception($"PG-125b rated activity state mismatch: status={ratedAct.Status}, sched={ratedAct.RateCardScheduleId}, unitPrice={ratedAct.UnitPrice}");
+        }
+        Console.WriteLine("  [PASS] PG-125: Pricing-line mutation vs schedule lifecycle archival and concurrent RateActivityAsync serialized cleanly.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions, Guid? facilityId = null)

@@ -73,6 +73,8 @@ public class BillingRunService : IBillingRunService
                     .FirstOrDefaultAsync(p => p.Id == request.BillingPeriodId && p.ClientId == request.ClientId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(BillingPeriod), request.BillingPeriodId);
 
+                await _dbContext.ReloadTrackedEntityIfUnchangedAsync(period, cancellationToken);
+
                 return await ExecuteBillingRunCoreAsync(period, request, trackEntities: true, cancellationToken);
             });
     }
