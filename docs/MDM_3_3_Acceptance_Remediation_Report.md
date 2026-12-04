@@ -5,8 +5,8 @@
 **Prior Baseline:** `13f6ba5bb050bc60743c45e0f629f2b98a300f30`  
 **R01–R03 Implementation SHA:** `6c17ec34e989a114ed1d935c2a2b25294f621a7f` ([CI Run #47278381165](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47278381165))  
 **F01–F03 Final Implementation SHA:** `c43ff6ffb2f00dc6569010914aac7bed79a6ed14` (core F01–F03 implementation `5ebc6bcc32103bb3de5005d3b9869653abd35033` + `PG-121`–`PG-125` verification scope alignment `c43ff6ffb2f00dc6569010914aac7bed79a6ed14`)  
-**C01 Final Micro-Patch Implementation SHA:** `fc040ba55a8bb2c7312f1eb34d2c1a4b7aa78c9a` (initial C01 `105ba3894028c62c1700ea5c8f7e7629f9fb68de` + remaining rating consumer integration & storage fallback attribution `fc040ba55a8bb2c7312f1eb34d2c1a4b7aa78c9a`)  
-**Final Verified CI Run:** [GitHub Actions Run #47302345442](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47302345442) — `completed / success` (`3/3` jobs passed)  
+**C01 Final Micro-Patch Implementation SHA:** `d99923ced3e9fea58eb8e7aa1fa02399e205fbbe` (initial C01 `105ba3894028c62c1700ea5c8f7e7629f9fb68de` + rating consumer integration `fc040ba55a8bb2c7312f1eb34d2c1a4b7aa78c9a` + final transaction integrity closure `d99923ced3e9fea58eb8e7aa1fa02399e205fbbe`)  
+**Final Verified CI Run:** [GitHub Actions Run #47310178460](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47310178460) — `completed / success` (`3/3` jobs passed)  
 **Migrations Added:** `0` (all accepted migrations preserved unchanged)  
 **Status:** Submitted for MDM-3.3 Final Independent Acceptance Gate
 
@@ -116,6 +116,21 @@ All 5 deterministic concurrency tests in [`Mdm33PostgresCheck.cs`](file:///c:/Co
   - **Live Backend Playwright E2E (`144911983269`):** `2/2` passed (`37.7s`).
   - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
 
+### 4.4 Final Transaction Integrity Closure
+- **Atomic Batch Rating ([`RatingEngineService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RatingEngineService.cs)):**
+  - Restored atomic `RateActivitiesBatchAsync` commit semantics inside a single `ExecuteInTransactionAsync` (joining caller-owned transactions when `HasActiveTransaction == true`), while preserving missing-rate reporting and skipped-activity counts.
+  - Acquires all distinct `RATE_CARD_AGGREGATE` locks (sorted by `RateCardId`) before all distinct `RATE_CARD_SCHEDULE` locks (sorted by `EffectiveScope, Currency`), reloads tracked activities, revalidates effective pricing precedence under lock (with clean retry before mutation if precedence changes outside a caller-owned transaction), and commits once via `SaveChangesAsync`.
+- **Consolidated Billing-Period Attachment & Cross-Domain Lock Order ([`BillingPeriodAttachmentHelper.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillingPeriodAttachmentHelper.cs)):**
+  - Unified `BillingPeriod` resolution and post-lock validation (`ClientId`, `FacilityId`, `[StartDateUtc, EndDateUtc]`, and permitted status) across [`BillableActivityService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillableActivityService.cs), [`HandlingActivityIngestionService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/HandlingActivityIngestionService.cs), and [`StorageBillingService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/StorageBillingService.cs) (`ReconcilePeriodSpendCommitmentAsync`).
+  - `HandlingActivityIngestionService` now serializes period attachment under `ExecuteWithInvoiceSequenceLockAsync` (`Status == Open` only) before optional `AutoRate` (`BillingPeriod/INVSEQ -> RATE_CARD_AGGREGATE -> RATE_CARD_SCHEDULE`).
+  - `StorageBillingService.ReconcilePeriodSpendCommitmentAsync` now serializes under `ExecuteWithInvoiceSequenceLockAsync` -> `CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync`, explicitly permitting pre-close reconciliation for `Open` and `Locked` periods and rejecting `Closed` and `Invoiced` periods.
+- **Final Verified Closure Baseline (CI Run [#47310178460](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47310178460)):**
+  - **Unit Tests ([`Mdm33BillingAndRateCardApisTests.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/Warehouse3PL.UnitTests/Billing/Mdm33BillingAndRateCardApisTests.cs)):** Added `C01_BatchRating_RollsBackAtomically_WhenFailureOccursAfterFirstRatingCalculation` and `C01_HandlingIngestionAndMinSpend_EnforcePeriodAttachmentAndLockIntegrity`.
+  - **`.NET` Full Regression Suite (`144963230063`):** `1,556/1,556` passed (`0` failed, `0` skipped; `1 m 38 s` in CI).
+  - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144963230420`):** `PG-1` through `PG-125` passed, including `PG-122c` (handling ingestion vs forced period lock) and `PG-125h` (minimum-spend reconciliation on `Locked` vs `Closed` period).
+  - **Live Backend Playwright E2E (`144963230496`):** `2/2` passed (`30.3s`).
+  - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
+
 ### 4.3 Remaining Rating Consumer Integration & Storage Fallback Attribution
 - **Consolidated Transactional Rating Execution ([`CommercialRatingExecutor.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/CommercialRatingExecutor.cs)):**
   - Extracted shared `ExecuteWithRateScheduleLockAsync` and `RateSingleActivityAsync` enforcing `RATE_CARD_AGGREGATE` -> `RATE_CARD_SCHEDULE` lock ordering, fresh `.AsNoTracking()` schedule/rate-card revalidation, effective-precedence revalidation (with bounded retry outside caller-owned transactions so locks never invert or accumulate across multi-activity operations), currency validation, and `ReloadTrackedEntityIfUnchangedAsync` for caller-tracked entities.
@@ -129,4 +144,19 @@ All 5 deterministic concurrency tests in [`Mdm33PostgresCheck.cs`](file:///c:/Co
   - **`.NET` Full Regression Suite (`144936759704`):** `1,554/1,554` passed (`0` failed, `0` skipped; `1 m 22 s` in CI).
   - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144936759511`):** `PG-1` through `PG-125` passed (`ALL PHASE 7.3, 7.4.0A, 7.4.0B & 7.4.0C POSTGRESQL VERIFICATIONS PASSED CLEANLY!`).
   - **Live Backend Playwright E2E (`144936759908`):** `2/2` passed (`29.7s`).
+  - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
+
+### 4.4 Final Transaction Integrity Closure
+- **Atomic Batch Rating ([`RatingEngineService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RatingEngineService.cs)):**
+  - Restored atomic `RateActivitiesBatchAsync` commit semantics inside a single `ExecuteInTransactionAsync` (joining caller-owned transactions when `HasActiveTransaction == true`), while preserving missing-rate reporting and skipped-activity counts.
+  - Acquires all distinct `RATE_CARD_AGGREGATE` locks (sorted by `RateCardId`) before all distinct `RATE_CARD_SCHEDULE` locks (sorted by `EffectiveScope, Currency`), reloads tracked activities, revalidates effective pricing precedence under lock (with clean retry before mutation if precedence changes outside a caller-owned transaction), and commits once via `SaveChangesAsync`.
+- **Consolidated Billing-Period Attachment & Cross-Domain Lock Order ([`BillingPeriodAttachmentHelper.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillingPeriodAttachmentHelper.cs)):**
+  - Unified `BillingPeriod` resolution and post-lock validation (`ClientId`, `FacilityId`, `[StartDateUtc, EndDateUtc]`, and permitted status) across [`BillableActivityService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillableActivityService.cs), [`HandlingActivityIngestionService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/HandlingActivityIngestionService.cs), and [`StorageBillingService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/StorageBillingService.cs) (`ReconcilePeriodSpendCommitmentAsync`).
+  - `HandlingActivityIngestionService` now serializes period attachment under `ExecuteWithInvoiceSequenceLockAsync` (`Status == Open` only) before optional `AutoRate` (`BillingPeriod/INVSEQ -> RATE_CARD_AGGREGATE -> RATE_CARD_SCHEDULE`).
+  - `StorageBillingService.ReconcilePeriodSpendCommitmentAsync` now serializes under `ExecuteWithInvoiceSequenceLockAsync` -> `CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync`, explicitly permitting pre-close reconciliation for `Open` and `Locked` periods and rejecting `Closed` and `Invoiced` periods.
+- **Final Verified Closure Baseline (CI Run [#47310178460](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47310178460)):**
+  - **Unit Tests ([`Mdm33BillingAndRateCardApisTests.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/Warehouse3PL.UnitTests/Billing/Mdm33BillingAndRateCardApisTests.cs)):** Added `C01_BatchRating_RollsBackAtomically_WhenFailureOccursAfterFirstRatingCalculation` and `C01_HandlingIngestionAndMinSpend_EnforcePeriodAttachmentAndLockIntegrity`.
+  - **`.NET` Full Regression Suite (`144963230063`):** `1,556/1,556` passed (`0` failed, `0` skipped; `1 m 38 s` in CI).
+  - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144963230420`):** `PG-1` through `PG-125` passed, including `PG-122c` (handling ingestion vs forced period lock) and `PG-125h` (minimum-spend reconciliation on `Locked` vs `Closed` period).
+  - **Live Backend Playwright E2E (`144963230496`):** `2/2` passed (`30.3s`).
   - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
