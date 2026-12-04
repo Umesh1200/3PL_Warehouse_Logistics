@@ -1,11 +1,12 @@
 # MDM-3.2 — Consolidated Acceptance Remediation Report (R01–R03)
 
-**Date:** December 3, 2026  
+**Date:** December 4, 2026  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Remediation Baseline:** `661c44d961acc2a3919f97b68281b2f3f5166a02`  
-**Verified Implementation SHA:** `2b4b76340ba25f9d85c8ed75482f3164d2f95793`  
-**Verified CI Run:** [GitHub Actions Run #47130392991](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47130392991) (`3/3` jobs passed)  
-**Migrations Added:** `0` (accepted `20261203124120_Mdm32FinancialSnapshots` preserved unchanged)
+**Remediation Implementation SHA:** `2b4b76340ba25f9d85c8ed75482f3164d2f95793` ([CI Run #47130392991](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47130392991))  
+**Final Accepted Implementation SHA:** `5091979e9ca9d9078a80f7b84b9b6f89a92d6169` ([CI Run #47258955045](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47258955045) — `3/3` jobs passed: `.NET` `1,548/1,548`, `PG-119` + concurrency race, `Live Playwright` `2/2`)  
+**Status:** **Accepted & Closed** (completed with [MDM_3_2_C01_Correction_Report.md](file:///c:/Code/3PL_Warehouse_Logistics/docs/MDM_3_2_C01_Correction_Report.md))  
+**Migrations Added in R01–R03:** `0` (accepted `20261203124120_Mdm32FinancialSnapshots` preserved unchanged)
 
 ---
 

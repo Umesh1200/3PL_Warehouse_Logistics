@@ -1,11 +1,12 @@
 # MDM-3.2 — Financial Configuration Resolution & Immutable Snapshots Implementation Report
 
-**Date:** December 3, 2026  
+**Date:** December 4, 2026  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Accepted Baseline:** `3024c230d5cdfdded406f09d6cd6b9b55f8fee8e`  
-**Verified Implementation SHA:** `f82497b5a1f2dc3b3e5d86fb7024c379723e95ce`  
-**Verified CI Run:** [GitHub Actions Run #47119372570](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47119372570) (`3/3` jobs passed)  
-**Status:** Submitted for MDM-3.2 Independent Acceptance Gate
+**Initial Implementation SHA:** `f82497b5a1f2dc3b3e5d86fb7024c379723e95ce` ([CI Run #47119372570](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47119372570))  
+**Final Accepted Implementation SHA:** `5091979e9ca9d9078a80f7b84b9b6f89a92d6169`  
+**Final Verified CI Run:** [GitHub Actions Run #47258955045](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47258955045) (`3/3` jobs passed)  
+**Status:** **Accepted & Closed** (see also [MDM_3_2_Acceptance_Remediation_Report.md](file:///c:/Code/3PL_Warehouse_Logistics/docs/MDM_3_2_Acceptance_Remediation_Report.md) and [MDM_3_2_C01_Correction_Report.md](file:///c:/Code/3PL_Warehouse_Logistics/docs/MDM_3_2_C01_Correction_Report.md))
 
 ---
 
@@ -60,3 +61,7 @@
   - **`.NET Unit & Security Regression Tests` (`144298948841`):** `success` — `Failed: 0, Passed: 1546, Skipped: 0, Total: 1546`.
   - **`rollback-retry` (`144298949509`):** `success` — `PG-1` through `PG-119` passed, including `[PASS] PG-119: MDM-3.2 Financial configuration resolution, epoch-verified cache eviction, immutable snapshots, used-rule protection, and legacy compatibility passed.`
   - **`MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`144298949728`):** `success` — `2 passed`.
+- **Final Formal Closure Regression Baseline ([Run #47258955045](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47258955045) on `5091979e9ca9d9078a80f7b84b9b6f89a92d6169` — `3/3` jobs passed):**
+  - **`.NET`:** `1,548/1,548` passed.
+  - **PostgreSQL 16 + Redis 7:** `PG-119` passed, including concurrent invoice approval versus tax-rule mutation.
+  - **Live Playwright:** `2/2` passed.

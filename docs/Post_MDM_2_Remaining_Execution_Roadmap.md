@@ -2,8 +2,8 @@
 
 - **Baseline:** `6e244daaf316f4cf12004ac9983bcdee981855f2` (Verified Implementation `e92353450f72646497d0ac4a254886576bfd8257`, [CI Run #47039899133](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47039899133))
 - **Branch:** `feature/phase-7-enterprise-frontend`
-- **Status:** **MDM-3.1 ACCEPTED & CLOSED — AWAITING AUTHORIZATION FOR MDM-3.2**
-- **Preserved Closed Baselines:** `MDM-0`, `MDM-1`, `MDM-2` (`MDM-2.0`–`MDM-2.7`), `MDM-3.1` (`946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451): `.NET` `1,543/1,543`, `PG-118`, `Live Playwright` `2/2`), `Phase 6.5`–`6.8`, `Phase 7.1`–`7.3`, `Phase 7.4.1`–`7.4.6`
+- **Status:** **MDM-3.2 ACCEPTED & CLOSED — AWAITING AUTHORIZATION FOR MDM-3.3**
+- **Preserved Closed Baselines:** `MDM-0`, `MDM-1`, `MDM-2` (`MDM-2.0`–`MDM-2.7`), `MDM-3.1` (`946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451): `.NET` `1,543/1,543`, `PG-118`, `Live Playwright` `2/2`), `MDM-3.2` (`5091979e9ca9d9078a80f7b84b9b6f89a92d6169`, [CI Run #47258955045](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47258955045): `.NET` `1,548/1,548`, `PG-119` including concurrent invoice approval vs tax-rule mutation, `Live Playwright` `2/2`), `Phase 6.5`–`6.8`, `Phase 7.1`–`7.3`, `Phase 7.4.1`–`7.4.6`
 
 ---
 
@@ -102,5 +102,17 @@ flowchart LR
 
 ## 5. Closed & Next Pending Stage
 
-- **Closed:** **`MDM-3.1` — Financial & Tax Master Foundations** (`Accepted & Closed` at `946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451)).
-- **Next Pending (requires separate authorization):** **`MDM-3.2` — Tax Resolution & Immutable Snapshots**.
+- **Closed:**
+  - **`MDM-3.1` — Financial & Tax Master Foundations** (`Accepted & Closed` at `946a8ab0d4a1f28a6fadae92639754a5f96066dc`, [CI Run #47073674451](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47073674451)).
+  - **`MDM-3.2` — Tax Resolution & Immutable Snapshots** (`Accepted & Closed` at `5091979e9ca9d9078a80f7b84b9b6f89a92d6169`, [CI Run #47258955045](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47258955045): `.NET` `1,548/1,548`, `PG-119` including concurrent invoice approval vs tax-rule mutation, `Live Playwright` `2/2`).
+- **Next Pending (requires separate authorization):** **`MDM-3.3` — Billing & Rate Card APIs**.
+
+---
+
+## 6. Mandatory Phase 8 Deployment Checklist (Carry-Forward Gates)
+
+- **`TD-01` Prerequisite:** `StockOnHand` handling-unit uniqueness migration completed prior to `MDM-6` / `Phase 8`.
+- **`TD-02` Production KMS / Secrets Manager:** Replace local DataProtection / dev credential adapters for `ObjectStorageOptions`, `CarrierWebhookOptions`, and connector secrets.
+- **`TD-04` Cache & Outbox Operations:** Redis Sentinel/Cluster HA, OpenTelemetry/Prometheus alerts on `ConfigurationInvalidationEvent` dispatch lag/retry depth, and outbox retention cleanup.
+- **`TD-05` Country & Historical Quarantine Cleanup:** Operational steward resolution of any `PendingNormalization` / `HISTORICAL_PROVENANCE_REVIEW` quarantine records prior to cutover.
+- **Conditional `MDM-3.2` Legacy Migration Provenance Review (`20261203151537_Mdm32C01SnapshotProvenance`):** The `is_legacy_pre_mdm32 = TRUE` backfill for `snapshot_captured_at_utc IS NULL` assumes all unsnapshotted invoices at migration time predate `MDM-3.2`. In any environment where an intermediate `MDM-3.2` deployment generated unsnapshotted invoices prior to `C01`, operators MUST query `invoices` for `snapshot_captured_at_utc IS NULL AND created_at >= '<intermediate_mdm32_deploy_utc>'`, reset `is_legacy_pre_mdm32 = FALSE`, and complete snapshot/provenance remediation prior to approval rather than treating those records as genuine historical invoices.
