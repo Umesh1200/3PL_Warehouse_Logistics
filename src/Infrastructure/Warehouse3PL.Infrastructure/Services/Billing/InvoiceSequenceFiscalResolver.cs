@@ -37,7 +37,7 @@ internal static class InvoiceSequenceFiscalResolver
 
             if (bsMonth == null)
             {
-                if (!dbContext.IsRelationalDatabase && !await dbContext.BikramSambatCalendarMonths.AsNoTracking().AnyAsync(cancellationToken))
+                if (!await dbContext.BikramSambatCalendarMonths.AsNoTracking().AnyAsync(cancellationToken))
                 {
                     var fallbackYear = effectiveDateUtc.Year;
                     return new ResolvedFiscalSequenceScope(fallbackYear, fallbackYear.ToString(), "NP", legalEntityId);
