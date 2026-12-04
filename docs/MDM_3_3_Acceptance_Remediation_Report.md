@@ -5,7 +5,8 @@
 **Prior Baseline:** `13f6ba5bb050bc60743c45e0f629f2b98a300f30`  
 **R01–R03 Implementation SHA:** `6c17ec34e989a114ed1d935c2a2b25294f621a7f` ([CI Run #47278381165](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47278381165))  
 **F01–F03 Final Implementation SHA:** `c43ff6ffb2f00dc6569010914aac7bed79a6ed14` (core F01–F03 implementation `5ebc6bcc32103bb3de5005d3b9869653abd35033` + `PG-121`–`PG-125` verification scope alignment `c43ff6ffb2f00dc6569010914aac7bed79a6ed14`)  
-**Final Verified CI Run:** [GitHub Actions Run #47282975856](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47282975856) — `completed / success` (`3/3` jobs passed)  
+**C01 Final Micro-Patch Implementation SHA:** `105ba3894028c62c1700ea5c8f7e7629f9fb68de` (core C01 implementation `74de5d783a14d1660f8e7046069547d2574895f3` + `PG-122b` date boundary alignment `105ba3894028c62c1700ea5c8f7e7629f9fb68de`)  
+**Final Verified CI Run:** [GitHub Actions Run #47294915576](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47294915576) — `completed / success` (`3/3` jobs passed)  
 **Migrations Added:** `0` (all accepted migrations preserved unchanged)  
 **Status:** Submitted for MDM-3.3 Final Independent Acceptance Gate
 
@@ -86,3 +87,31 @@ All 5 deterministic concurrency tests in [`Mdm33PostgresCheck.cs`](file:///c:/Co
 - **Live Backend Playwright E2E (CI Job `144872802377`):** `2/2` passed (`30.7s`).
 - **Repository & Migration Preservation:** `0` new migrations added; all accepted migrations, `main` / `origin/main` (`a198f02090194ce4d59dec2941c89d519757f4b4`), and untracked `docs/Phase6_7_8_Discovery.md` / `mapnav/` preserved untouched. `MDM-3.4` has not been started.
 - **Remaining Contractual Limitation:** `RateCard.DefaultFacilityId` enforces facility-bound contracts during rating and storage billing, while client-wide contracts (`DefaultFacilityId == null`) still have no `RequiresFacilitySpecificPricing` boolean column in the current schema (lookup endpoints support `requireFacilitySpecific` query enforcement).
+
+---
+
+## 4. C01 Final Closure Micro-Patch
+
+### 4.1 Post-Lock Tracked Entity Reload & Rating Serialization
+- **[`IApplicationDbContext.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Core/Warehouse3PL.Application/Common/Interfaces/IApplicationDbContext.cs) & [`ApplicationDbContext.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/ApplicationDbContext.cs):**
+  - Added `ReloadTrackedEntityIfUnchangedAsync<TEntity>(TEntity entity, CancellationToken)` (`entry.State == EntityState.Unchanged` -> `await entry.ReloadAsync(...)`) so post-lock queries inside reused `DbContext` instances always validate against fresh committed database state without clearing `ChangeTracker` or discarding unrelated pending `Added`/`Modified` changes.
+- **[`RateCardService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RateCardService.cs):**
+  - Applied `ReloadTrackedEntityIfUnchangedAsync` inside locks across `AddScheduleAsync`, `AddLineAsync`, `ActivateRateCardAsync`, `ActivateScheduleAsync`, `SupercedeRateCardAsync`, `ArchiveRateCardAsync`, `ExpireScheduleAsync`, `SupercedeScheduleAsync`, and `ArchiveScheduleAsync`.
+  - Converted overlap, line-uniqueness, and historical `BillableActivities` checks inside locks to `.AsNoTracking()`, and computed authoritative `Version` in `AddScheduleAsync` from `RateCardSchedules.AsNoTracking().MaxAsync(...) + 1` to eliminate stale navigation-collection dependency.
+- **[`BillableActivityService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillableActivityService.cs), [`BillingRunService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillingRunService.cs) & [`RatingEngineService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RatingEngineService.cs):**
+  - Added post-lock `ReloadTrackedEntityIfUnchangedAsync` on `BillingPeriod` in `LockBillingPeriodAsync`, `ReopenBillingPeriodAsync`, `CloseBillingPeriodAsync`, and `ExecuteBillingRunAsync`.
+  - Serialized `RatingEngineService.RateActivityAsync` under `RATE_CARD_AGGREGATE` -> `RATE_CARD_SCHEDULE` locks inside `ExecuteInTransactionAsync` with `ReloadTrackedEntityIfUnchangedAsync(activity)` and fresh `.AsNoTracking()` schedule/rate-card validation.
+
+### 4.2 Extended PostgreSQL & Unit Regression Evidence (`C01`)
+- **[`Mdm33PostgresCheck.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/verification/Phase73PostgresCheck/Mdm33PostgresCheck.cs) (`PG-121`–`PG-125`):**
+  - **`PG-121`:** Verified explicit `InvoiceSequences` (`LastSequenceNumber`) preservation before and after rejected committed runs (both explicit and omitted `facilityId` for facility-scoped Staff).
+  - **`PG-122`:** Forced the period-lock winner (`LockBillingPeriodAsync`) and committed billing execution winner (`ExecuteBillingRunAsync`) before waiting `RecordActivityAsync` validation, confirming serialization and zero post-lock attachments.
+  - **`PG-123`:** Verified stale-tracked Context A (`AddScheduleAsync`) -> Context B (`ArchiveRateCardAsync`) -> Context A (`ActivateScheduleAsync`) is rejected (`InvalidDomainStateException`) with `RateCard == Archived` and `Schedule == Draft` persisted in PostgreSQL.
+  - **`PG-124`:** Verified both persisted `RateCardSchedule` rows and distinct versions `[1, 2]` in PostgreSQL.
+  - **`PG-125`:** Verified concurrent `RateActivityAsync` vs `AddLineAsync` and post-rating line mutation rejection while preserving historical `UnitPrice`.
+- **Unit Test ([`Mdm33BillingAndRateCardApisTests.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/Warehouse3PL.UnitTests/Billing/Mdm33BillingAndRateCardApisTests.cs)):** Added `C01_RateCardService_ReloadsTrackedEntitiesPostLock_WithoutClearingPendingChanges`, proving post-lock rejection alongside preserved `EntityState.Added` pending changes.
+- **Final Verified C01 Baseline (CI Run [#47294915576](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47294915576)):**
+  - **`.NET` Full Regression Suite (`144911982783`):** `1,553/1,553` passed (`0` failed, `0` skipped; `1 m 15 s` in CI).
+  - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144911983064`):** `PG-1` through `PG-125` passed (`ALL PHASE 7.3, 7.4.0A, 7.4.0B & 7.4.0C POSTGRESQL VERIFICATIONS PASSED CLEANLY!`).
+  - **Live Backend Playwright E2E (`144911983269`):** `2/2` passed (`37.7s`).
+  - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
