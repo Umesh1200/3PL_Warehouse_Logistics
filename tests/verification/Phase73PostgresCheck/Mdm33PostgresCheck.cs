@@ -28,9 +28,9 @@ using Warehouse3PL.WebApi.Middleware;
 
 public static class Mdm33PostgresCheck
 {
-    private const string JwtIssuer = "3PLWarehouseLogistics";
-    private const string JwtAudience = "3PLWarehouseLogisticsUsers";
-    private const string JwtSecret = "SuperSecretDevelopmentKeyAtLeast32CharsLongForHmacSha256!";
+    private const string JwtIssuer = "phase73-mdm33-check";
+    private const string JwtAudience = "phase73-mdm33-audience";
+    private const string JwtSecret = "Phase73PostgresCheck-Mdm33-Billing-Key-123456!";
 
     public static async Task RunAsync(string baseConnectionString)
     {
@@ -201,6 +201,7 @@ public static class Mdm33PostgresCheck
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, userId.ToString()),
+            new(ClaimTypes.NameIdentifier, userId.ToString()),
             new("user_type", UserType.Staff.ToString())
         };
         foreach (var r in roles) claims.Add(new Claim(ClaimTypes.Role, r));
