@@ -286,11 +286,11 @@ public class BillingRunService : IBillingRunService
 
                 if (!request.DryRun)
                 {
-                    act.MarkInvoiced(invoice.Id, line.Id, now);
                     if (act.BillingPeriodId == null)
                     {
                         act.AssignBillingPeriod(period.Id);
                     }
+                    act.MarkInvoiced(invoice.Id, line.Id, now);
                 }
             }
 

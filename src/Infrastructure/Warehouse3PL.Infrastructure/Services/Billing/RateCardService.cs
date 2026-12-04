@@ -87,38 +87,58 @@ public class RateCardService : IRateCardService
 
         ValidateTenantAccess(rateCard.ClientId);
 
-        // Check for active schedule overlaps for the exact client and facility scope across the database
-        var overlappingActive = await _context.RateCardSchedules
-            .Where(s =>
-                s.ClientId == rateCard.ClientId &&
-                s.FacilityId == facilityId &&
-                s.Status == RateCardStatus.Active &&
-                s.Currency == rateCard.Currency)
-            .ToListAsync(cancellationToken);
-
-        var queryEnd = effectiveToUtc ?? DateTime.MaxValue;
-        var hasOverlap = overlappingActive.Any(s =>
+        if (rateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
         {
-            var sEnd = s.EffectiveToUtc ?? DateTime.MaxValue;
-            return s.EffectiveFromUtc <= queryEnd && sEnd >= effectiveFromUtc;
-        });
-
-        if (hasOverlap)
-        {
-            throw new InvalidDomainStateException(
-                $"Cannot add schedule: date interval [{effectiveFromUtc:yyyy-MM-dd} to {effectiveToUtc:yyyy-MM-dd}] " +
-                $"overlaps with an existing active schedule for facility scope '{(facilityId.HasValue ? facilityId.Value.ToString() : "Client-Wide")}'.");
+            throw new InvalidDomainStateException($"Cannot add schedule to a {rateCard.Status} rate card.");
         }
 
-        var schedule = rateCard.AddSchedule(facilityId, effectiveFromUtc, effectiveToUtc, minimumMonthlySpend, notes);
+        if (rateCard.DefaultFacilityId.HasValue && facilityId.HasValue && facilityId.Value != rateCard.DefaultFacilityId.Value)
+        {
+            throw new InvalidDomainStateException(
+                $"Schedule facility '{facilityId.Value}' conflicts with rate card default facility '{rateCard.DefaultFacilityId.Value}'.");
+        }
 
-        _context.RateCardSchedules.Add(schedule);
-        await _context.SaveChangesAsync(cancellationToken);
+        return await _context.ExecuteInTransactionAsync(async () =>
+        {
+            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_SCHEDULE",
+                rateCard.ClientId,
+                $"{facilityId?.ToString() ?? "ALL"}:{rateCard.Currency}",
+                cancellationToken);
 
-        _logger.LogInformation("Added schedule v{Version} (ID: {Id}) to RateCard '{Code}'.",
-            schedule.Version, schedule.Id, rateCard.RateCardCode);
+            // Check for active schedule overlaps for the exact client and facility scope across the database
+            var overlappingActive = await _context.RateCardSchedules
+                .Where(s =>
+                    s.ClientId == rateCard.ClientId &&
+                    s.FacilityId == facilityId &&
+                    s.Status == RateCardStatus.Active &&
+                    s.Currency == rateCard.Currency)
+                .ToListAsync(cancellationToken);
 
-        return schedule;
+            var queryEnd = effectiveToUtc ?? DateTime.MaxValue;
+            var hasOverlap = overlappingActive.Any(s =>
+            {
+                var sEnd = s.EffectiveToUtc ?? DateTime.MaxValue;
+                return s.EffectiveFromUtc <= queryEnd && sEnd >= effectiveFromUtc;
+            });
+
+            if (hasOverlap)
+            {
+                throw new InvalidDomainStateException(
+                    $"Cannot add schedule: date interval [{effectiveFromUtc:yyyy-MM-dd} to {effectiveToUtc:yyyy-MM-dd}] " +
+                    $"overlaps with an existing active schedule for facility scope '{(facilityId.HasValue ? facilityId.Value.ToString() : "Client-Wide")}'.");
+            }
+
+            var schedule = rateCard.AddSchedule(facilityId, effectiveFromUtc, effectiveToUtc, minimumMonthlySpend, notes);
+
+            _context.RateCardSchedules.Add(schedule);
+            await _context.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation("Added schedule v{Version} (ID: {Id}) to RateCard '{Code}'.",
+                schedule.Version, schedule.Id, rateCard.RateCardCode);
+
+            return schedule;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -144,6 +164,18 @@ public class RateCardService : IRateCardService
         }
 
         ValidateTenantAccess(schedule.ClientId);
+
+        if (schedule.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
+        {
+            throw new InvalidDomainStateException($"Cannot add pricing lines to a {schedule.Status} schedule.");
+        }
+
+        if (schedule.Status == RateCardStatus.Active &&
+            await _context.BillableActivities.AnyAsync(a => a.RateCardScheduleId == scheduleId, cancellationToken))
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot modify active schedule v{schedule.Version} because it is already referenced by historical billable activities.");
+        }
 
         var line = schedule.AddLine(activityType, unitOfMeasure, rateModel, tierModel, baseRate, minimumCharge);
 
@@ -196,49 +228,78 @@ public class RateCardService : IRateCardService
 
         ValidateTenantAccess(schedule.ClientId);
 
-        // Verify no overlapping active schedule exists
-        var queryEnd = schedule.EffectiveToUtc ?? DateTime.MaxValue;
-        var existingOverlaps = await _context.RateCardSchedules
-            .Where(s =>
-                s.Id != scheduleId &&
-                s.ClientId == schedule.ClientId &&
-                s.FacilityId == schedule.FacilityId &&
-                s.Status == RateCardStatus.Active &&
-                s.Currency == schedule.Currency)
-            .ToListAsync(cancellationToken);
-
-        var hasOverlap = existingOverlaps.Any(s =>
+        if (schedule.RateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
         {
-            var sEnd = s.EffectiveToUtc ?? DateTime.MaxValue;
-            return s.EffectiveFromUtc <= queryEnd && sEnd >= schedule.EffectiveFromUtc;
-        });
-
-        if (hasOverlap)
-        {
-            throw new InvalidDomainStateException(
-                $"Cannot activate schedule v{schedule.Version}: overlaps with an already active schedule for the same scope.");
+            throw new InvalidDomainStateException($"Cannot activate schedule v{schedule.Version}: parent rate card is {schedule.RateCard.Status}.");
         }
 
-        schedule.Activate();
-        await _context.SaveChangesAsync(cancellationToken);
+        return await _context.ExecuteInTransactionAsync(async () =>
+        {
+            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_SCHEDULE",
+                schedule.ClientId,
+                $"{schedule.FacilityId?.ToString() ?? "ALL"}:{schedule.Currency}",
+                cancellationToken);
 
-        _logger.LogInformation("Activated Schedule v{Version} (ID: {Id}).", schedule.Version, schedule.Id);
-        return schedule;
+            // Re-verify no overlapping active schedule exists under lock
+            var queryEnd = schedule.EffectiveToUtc ?? DateTime.MaxValue;
+            var existingOverlaps = await _context.RateCardSchedules
+                .Where(s =>
+                    s.Id != scheduleId &&
+                    s.ClientId == schedule.ClientId &&
+                    s.FacilityId == schedule.FacilityId &&
+                    s.Status == RateCardStatus.Active &&
+                    s.Currency == schedule.Currency)
+                .ToListAsync(cancellationToken);
+
+            var hasOverlap = existingOverlaps.Any(s =>
+            {
+                var sEnd = s.EffectiveToUtc ?? DateTime.MaxValue;
+                return s.EffectiveFromUtc <= queryEnd && sEnd >= schedule.EffectiveFromUtc;
+            });
+
+            if (hasOverlap)
+            {
+                throw new InvalidDomainStateException(
+                    $"Cannot activate schedule v{schedule.Version}: overlaps with an already active schedule for the same scope.");
+            }
+
+            schedule.Activate();
+            await _context.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation("Activated Schedule v{Version} (ID: {Id}).", schedule.Version, schedule.Id);
+            return schedule;
+        }, cancellationToken);
     }
+
+    /// <inheritdoc />
+    public Task<RateCardSchedule?> GetEffectiveScheduleAsync(
+        Guid clientId,
+        Guid? facilityId,
+        DateTime occurredAtUtc,
+        string currency = "USD",
+        CancellationToken cancellationToken = default)
+        => GetEffectiveScheduleAsync(clientId, facilityId, occurredAtUtc, currency, requireFacilitySpecific: false, cancellationToken);
 
     /// <inheritdoc />
     public async Task<RateCardSchedule?> GetEffectiveScheduleAsync(
         Guid clientId,
         Guid? facilityId,
         DateTime occurredAtUtc,
-        string currency = "USD",
+        string currency,
+        bool requireFacilitySpecific,
         CancellationToken cancellationToken = default)
     {
         ValidateTenantAccess(clientId);
 
+        if (requireFacilitySpecific && (!facilityId.HasValue || facilityId.Value == Guid.Empty))
+        {
+            throw new ValidationException(nameof(facilityId), "FacilityId is required when facility-specific pricing is mandated.");
+        }
+
         var normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
 
-        // Load candidate active schedules for the client and currency
+        // Load candidate active schedules for the client, active rate card, and currency
         var activeSchedules = await _context.RateCardSchedules
             .Include(s => s.RateCard)
             .Include(s => s.Lines)
@@ -246,26 +307,47 @@ public class RateCardService : IRateCardService
             .Where(s =>
                 s.ClientId == clientId &&
                 s.Status == RateCardStatus.Active &&
+                s.RateCard.Status == RateCardStatus.Active &&
                 s.Currency == normalizedCurrency &&
                 s.EffectiveFromUtc <= occurredAtUtc &&
                 (!s.EffectiveToUtc.HasValue || s.EffectiveToUtc.Value >= occurredAtUtc))
             .OrderByDescending(s => s.Version)
             .ToListAsync(cancellationToken);
 
-        // 1. Facility-specific override
+        // 1. Facility-specific override (or facility-bound RateCard.DefaultFacilityId)
         if (facilityId.HasValue)
         {
-            var facilitySchedule = activeSchedules.FirstOrDefault(s => s.FacilityId == facilityId.Value);
+            var facilitySchedule = activeSchedules.FirstOrDefault(s =>
+                s.FacilityId == facilityId.Value ||
+                (!s.FacilityId.HasValue && s.RateCard.DefaultFacilityId == facilityId.Value));
             if (facilitySchedule != null)
             {
                 return facilitySchedule;
             }
         }
 
-        // 2. Client-wide fallback
-        var clientWideSchedule = activeSchedules.FirstOrDefault(s => s.FacilityId == null);
+        if (requireFacilitySpecific)
+        {
+            throw new InvalidDomainStateException(
+                $"No active facility-specific rate card schedule exists for Client '{clientId}', Facility '{facilityId}' at '{occurredAtUtc:O}' ({normalizedCurrency}).");
+        }
+
+        // 2. Client-wide fallback (only schedules not bound to another facility)
+        var clientWideSchedule = activeSchedules.FirstOrDefault(s =>
+            s.FacilityId == null &&
+            s.RateCard.DefaultFacilityId == null);
         return clientWideSchedule;
     }
+
+    /// <inheritdoc />
+    public Task<(RateCardSchedule? Schedule, RateCardLine? Line)> GetEffectiveRateLineAsync(
+        Guid clientId,
+        Guid? facilityId,
+        BillableActivityType activityType,
+        DateTime occurredAtUtc,
+        string currency = "USD",
+        CancellationToken cancellationToken = default)
+        => GetEffectiveRateLineAsync(clientId, facilityId, activityType, occurredAtUtc, currency, requireFacilitySpecific: false, cancellationToken);
 
     /// <inheritdoc />
     public async Task<(RateCardSchedule? Schedule, RateCardLine? Line)> GetEffectiveRateLineAsync(
@@ -273,10 +355,16 @@ public class RateCardService : IRateCardService
         Guid? facilityId,
         BillableActivityType activityType,
         DateTime occurredAtUtc,
-        string currency = "USD",
+        string currency,
+        bool requireFacilitySpecific,
         CancellationToken cancellationToken = default)
     {
         ValidateTenantAccess(clientId);
+
+        if (requireFacilitySpecific && (!facilityId.HasValue || facilityId.Value == Guid.Empty))
+        {
+            throw new ValidationException(nameof(facilityId), "FacilityId is required when facility-specific pricing is mandated.");
+        }
 
         var normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
 
@@ -287,16 +375,19 @@ public class RateCardService : IRateCardService
             .Where(s =>
                 s.ClientId == clientId &&
                 s.Status == RateCardStatus.Active &&
+                s.RateCard.Status == RateCardStatus.Active &&
                 s.Currency == normalizedCurrency &&
                 s.EffectiveFromUtc <= occurredAtUtc &&
                 (!s.EffectiveToUtc.HasValue || s.EffectiveToUtc.Value >= occurredAtUtc))
             .OrderByDescending(s => s.Version)
             .ToListAsync(cancellationToken);
 
-        // Level 1: Exact client + facility + activity match
+        // Level 1: Exact client + facility + activity match (including facility-bound RateCard)
         if (facilityId.HasValue)
         {
-            var facilitySchedule = activeSchedules.FirstOrDefault(s => s.FacilityId == facilityId.Value);
+            var facilitySchedule = activeSchedules.FirstOrDefault(s =>
+                s.FacilityId == facilityId.Value ||
+                (!s.FacilityId.HasValue && s.RateCard.DefaultFacilityId == facilityId.Value));
             if (facilitySchedule != null)
             {
                 var facilityLine = facilitySchedule.FindLine(activityType);
@@ -304,11 +395,24 @@ public class RateCardService : IRateCardService
                 {
                     return (facilitySchedule, facilityLine);
                 }
+
+                if (requireFacilitySpecific)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Facility-specific schedule v{facilitySchedule.Version} for Facility '{facilityId}' does not define a rate for '{activityType}'.");
+                }
+            }
+            else if (requireFacilitySpecific)
+            {
+                throw new InvalidDomainStateException(
+                    $"No active facility-specific rate card schedule exists for Client '{clientId}', Facility '{facilityId}' at '{occurredAtUtc:O}' ({normalizedCurrency}).");
             }
         }
 
-        // Level 2: Client-wide activity rate fallback
-        var clientWideSchedule = activeSchedules.FirstOrDefault(s => s.FacilityId == null);
+        // Level 2: Client-wide activity rate fallback (only schedules not bound to another facility)
+        var clientWideSchedule = activeSchedules.FirstOrDefault(s =>
+            s.FacilityId == null &&
+            s.RateCard.DefaultFacilityId == null);
         if (clientWideSchedule != null)
         {
             var clientLine = clientWideSchedule.FindLine(activityType);
@@ -320,6 +424,56 @@ public class RateCardService : IRateCardService
 
         // Level 3: Missing rate configuration
         return (null, null);
+    }
+
+    public async Task<RateCard> SupercedeRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default)
+    {
+        var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+        ValidateTenantAccess(rateCard.ClientId);
+        rateCard.Supercede();
+        await _context.SaveChangesAsync(cancellationToken);
+        return rateCard;
+    }
+
+    public async Task<RateCard> ArchiveRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default)
+    {
+        var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+        ValidateTenantAccess(rateCard.ClientId);
+        rateCard.Archive();
+        await _context.SaveChangesAsync(cancellationToken);
+        return rateCard;
+    }
+
+    public async Task<RateCardSchedule> ExpireScheduleAsync(Guid scheduleId, DateTime expiredAtUtc, CancellationToken cancellationToken = default)
+    {
+        var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+        ValidateTenantAccess(schedule.ClientId);
+        schedule.Expire(expiredAtUtc);
+        await _context.SaveChangesAsync(cancellationToken);
+        return schedule;
+    }
+
+    public async Task<RateCardSchedule> SupercedeScheduleAsync(Guid scheduleId, DateTime? supercededAtUtc = null, CancellationToken cancellationToken = default)
+    {
+        var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+        ValidateTenantAccess(schedule.ClientId);
+        schedule.Supercede(supercededAtUtc);
+        await _context.SaveChangesAsync(cancellationToken);
+        return schedule;
+    }
+
+    public async Task<RateCardSchedule> ArchiveScheduleAsync(Guid scheduleId, CancellationToken cancellationToken = default)
+    {
+        var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
+        ValidateTenantAccess(schedule.ClientId);
+        schedule.Archive();
+        await _context.SaveChangesAsync(cancellationToken);
+        return schedule;
     }
 
     private void ValidateTenantAccess(Guid clientId)

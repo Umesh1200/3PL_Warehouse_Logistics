@@ -1,0 +1,516 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Infrastructure.Authorization;
+
+namespace Warehouse3PL.WebApi.Controllers;
+
+[Authorize]
+[Route("api/v1/billing")]
+[Tags("Billing")]
+public sealed class BillingController : BaseApiController
+{
+    private readonly IBillableActivityService _activityService;
+    private readonly IRatingEngineService _ratingEngine;
+    private readonly IStorageBillingService _storageBilling;
+    private readonly IBillingRunService _billingRunService;
+    private readonly IApplicationDbContext _db;
+    private readonly BillingAuthorization _auth;
+
+    public BillingController(
+        IBillableActivityService activityService,
+        IRatingEngineService ratingEngine,
+        IStorageBillingService storageBilling,
+        IBillingRunService billingRunService,
+        IApplicationDbContext db,
+        BillingAuthorization auth)
+    {
+        _activityService = activityService;
+        _ratingEngine = ratingEngine;
+        _storageBilling = storageBilling;
+        _billingRunService = billingRunService;
+        _db = db;
+        _auth = auth;
+    }
+
+    public sealed record RateBatchActivitiesRequest(
+        Guid ClientId,
+        Guid? FacilityId = null,
+        Guid? BillingPeriodId = null);
+
+    public sealed record ReconcilePeriodSpendRequest(
+        Guid? ClientId = null,
+        Guid? FacilityId = null);
+
+    public sealed record ExecuteBillingRunApiRequest(
+        Guid ClientId,
+        Guid BillingPeriodId,
+        Guid? FacilityId = null,
+        bool DryRun = false,
+        bool ConsolidateByFacility = false,
+        decimal TaxRate = 0m,
+        int PaymentTermsDays = 30,
+        Guid? LegalEntityId = null,
+        Guid? TaxJurisdictionId = null);
+
+    [HttpGet("periods")]
+    [HasPermission(Permissions.Billing.View)]
+    public async Task<ActionResult<IReadOnlyList<BillingPeriodDto>>> GetPeriods(
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] BillingPeriodStatus? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            clientId, null, BillingAccessMode.Read, requireClientId: false, cancellationToken);
+
+        if (scope.ScopedClientId.HasValue)
+        {
+            var periods = await _activityService.GetBillingPeriodsAsync(scope.ScopedClientId.Value, status, cancellationToken);
+            return Ok(periods);
+        }
+
+        // Staff listing across authorized clients
+        var query = _db.BillingPeriods
+            .AsNoTracking()
+            .Include(p => p.Activities)
+            .AsQueryable();
+
+        if (!scope.Caller.IsSuperAdmin && scope.ScopedFacilityId.HasValue)
+        {
+            var facId = scope.ScopedFacilityId.Value;
+            var allowedClients = _db.ClientFacilityAccesses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(a => a.FacilityId == facId)
+                .Select(a => a.ClientId);
+            query = query.Where(p => allowedClients.Contains(p.ClientId));
+        }
+
+        if (status.HasValue)
+        {
+            query = query.Where(p => p.Status == status.Value);
+        }
+
+        var rows = await query.OrderByDescending(p => p.StartDateUtc).ToListAsync(cancellationToken);
+        return Ok(rows.Select(p => new BillingPeriodDto
+        {
+            Id = p.Id,
+            ClientId = p.ClientId,
+            FacilityId = p.FacilityId,
+            PeriodCode = p.PeriodCode,
+            Name = p.Name,
+            StartDateUtc = p.StartDateUtc,
+            EndDateUtc = p.EndDateUtc,
+            Status = p.Status,
+            Frequency = p.Frequency,
+            LockedAtUtc = p.LockedAtUtc,
+            ClosedAtUtc = p.ClosedAtUtc,
+            InvoicedAtUtc = p.InvoicedAtUtc,
+            ActivityCount = p.Activities.Count,
+            Notes = p.Notes
+        }).ToList());
+    }
+
+    [HttpGet("periods/{periodId:guid}")]
+    [HasPermission(Permissions.Billing.View)]
+    public async Task<ActionResult<BillingPeriodDto>> GetPeriodById(Guid periodId, CancellationToken cancellationToken = default)
+    {
+        var period = await _db.BillingPeriods
+            .AsNoTracking()
+            .Include(p => p.Activities)
+            .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+
+        if (period == null)
+        {
+            return NotFound(new { message = $"BillingPeriod '{periodId}' not found." });
+        }
+
+        await _auth.AuthorizeClientOperationAsync(
+            period.ClientId, period.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken);
+
+        return Ok(new BillingPeriodDto
+        {
+            Id = period.Id,
+            ClientId = period.ClientId,
+            FacilityId = period.FacilityId,
+            PeriodCode = period.PeriodCode,
+            Name = period.Name,
+            StartDateUtc = period.StartDateUtc,
+            EndDateUtc = period.EndDateUtc,
+            Status = period.Status,
+            Frequency = period.Frequency,
+            LockedAtUtc = period.LockedAtUtc,
+            ClosedAtUtc = period.ClosedAtUtc,
+            InvoicedAtUtc = period.InvoicedAtUtc,
+            ActivityCount = period.Activities.Count,
+            Notes = period.Notes
+        });
+    }
+
+    [HttpPost("periods")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingPeriodDto>> CreatePeriod(
+        [FromBody] CreateBillingPeriodRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        var clientExists = await _db.Clients.AsNoTracking().AnyAsync(c => c.Id == scope.ScopedClientId!.Value, cancellationToken);
+        if (!clientExists)
+        {
+            throw new EntityNotFoundException("Client", scope.ScopedClientId!.Value);
+        }
+
+        if (request.FacilityId.HasValue)
+        {
+            var facExists = await _db.Facilities.AsNoTracking().AnyAsync(f => f.Id == request.FacilityId.Value, cancellationToken);
+            if (!facExists)
+            {
+                throw new EntityNotFoundException("Facility", request.FacilityId.Value);
+            }
+        }
+
+        var created = await _activityService.CreateBillingPeriodAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetPeriodById), new { periodId = created.Id }, created);
+    }
+
+    [HttpPost("periods/{periodId:guid}/lock")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingPeriodDto>> LockPeriod(Guid periodId, CancellationToken cancellationToken = default)
+    {
+        var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        if (period == null)
+        {
+            return NotFound(new { message = $"BillingPeriod '{periodId}' not found." });
+        }
+
+        await _auth.AuthorizeClientOperationAsync(
+            period.ClientId, period.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        return Ok(await _activityService.LockBillingPeriodAsync(periodId, cancellationToken));
+    }
+
+    [HttpPost("periods/{periodId:guid}/reopen")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingPeriodDto>> ReopenPeriod(Guid periodId, CancellationToken cancellationToken = default)
+    {
+        var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        if (period == null)
+        {
+            return NotFound(new { message = $"BillingPeriod '{periodId}' not found." });
+        }
+
+        await _auth.AuthorizeClientOperationAsync(
+            period.ClientId, period.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        return Ok(await _activityService.ReopenBillingPeriodAsync(periodId, cancellationToken));
+    }
+
+    [HttpPost("periods/{periodId:guid}/close")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingPeriodDto>> ClosePeriod(Guid periodId, CancellationToken cancellationToken = default)
+    {
+        var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        if (period == null)
+        {
+            return NotFound(new { message = $"BillingPeriod '{periodId}' not found." });
+        }
+
+        await _auth.AuthorizeClientOperationAsync(
+            period.ClientId, period.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        return Ok(await _activityService.CloseBillingPeriodAsync(periodId, cancellationToken));
+    }
+
+    [HttpGet("activities/{activityId:guid}")]
+    [HasPermission(Permissions.Billing.View)]
+    public async Task<ActionResult<BillableActivityDto>> GetActivityById(Guid activityId, CancellationToken cancellationToken = default)
+    {
+        var activity = await _activityService.GetActivityByIdAsync(activityId, cancellationToken);
+        if (activity == null)
+        {
+            return NotFound(new { message = $"BillableActivity '{activityId}' not found." });
+        }
+
+        await _auth.AuthorizeClientOperationAsync(
+            activity.ClientId, activity.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken);
+
+        return Ok(activity);
+    }
+
+    [HttpGet("activities")]
+    [HasPermission(Permissions.Billing.View)]
+    public async Task<ActionResult<IReadOnlyList<BillableActivityDto>>> GetActivities(
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] Guid? periodId = null,
+        [FromQuery] Guid? facilityId = null,
+        [FromQuery] string? sourceType = null,
+        [FromQuery] Guid? sourceId = null,
+        [FromQuery] BillableActivityStatus? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            clientId, facilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(sourceType) && sourceId.HasValue)
+        {
+            var bySource = await _activityService.GetActivitiesBySourceAsync(
+                scope.ScopedClientId!.Value, sourceType.Trim(), sourceId.Value, cancellationToken);
+            return Ok(bySource);
+        }
+
+        if (periodId.HasValue)
+        {
+            var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException("BillingPeriod", periodId.Value);
+            if (period.ClientId != scope.ScopedClientId!.Value)
+            {
+                throw new ValidationException(nameof(periodId), $"BillingPeriod '{periodId.Value}' does not belong to Client '{scope.ScopedClientId.Value}'.");
+            }
+        }
+
+        var query = _db.BillableActivities
+            .AsNoTracking()
+            .Where(a => a.ClientId == scope.ScopedClientId!.Value);
+
+        if (periodId.HasValue)
+        {
+            query = query.Where(a => a.BillingPeriodId == periodId.Value);
+        }
+
+        if (facilityId.HasValue)
+        {
+            query = query.Where(a => a.FacilityId == facilityId.Value);
+        }
+
+        if (status.HasValue)
+        {
+            query = query.Where(a => a.Status == status.Value);
+        }
+
+        var items = await query.OrderBy(a => a.OccurredAtUtc).ToListAsync(cancellationToken);
+        return Ok(items.Select(BillingApiMappings.ToDto).ToList());
+    }
+
+    [HttpGet("activities/unrated")]
+    [HasPermission(Permissions.Billing.View)]
+    public async Task<ActionResult<IReadOnlyList<BillableActivityDto>>> GetUnratedActivities(
+        [FromQuery] Guid? clientId = null,
+        [FromQuery] Guid? periodId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            clientId, null, BillingAccessMode.Read, requireClientId: true, cancellationToken);
+
+        if (periodId.HasValue)
+        {
+            var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException("BillingPeriod", periodId.Value);
+            if (period.ClientId != scope.ScopedClientId!.Value)
+            {
+                throw new ValidationException(nameof(periodId), $"BillingPeriod '{periodId.Value}' does not belong to Client '{scope.ScopedClientId.Value}'.");
+            }
+        }
+
+        return Ok(await _activityService.GetUnratedActivitiesAsync(scope.ScopedClientId!.Value, periodId, cancellationToken));
+    }
+
+    [HttpPost("activities")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<RecordBillableActivityResult>> RecordActivity(
+        [FromBody] RecordBillableActivityRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        await _auth.AuthorizeClientOperationAsync(
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        var result = await _activityService.RecordActivityAsync(request, cancellationToken);
+        return result.IsDuplicate ? Ok(result) : CreatedAtAction(nameof(GetActivityById), new { activityId = result.BillableActivityId }, result);
+    }
+
+    [HttpPost("activities/batch")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<IReadOnlyList<RecordBillableActivityResult>>> RecordActivitiesBatch(
+        [FromBody] IReadOnlyList<RecordBillableActivityRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        if (requests == null || requests.Count == 0)
+        {
+            return Ok(Array.Empty<RecordBillableActivityResult>());
+        }
+
+        foreach (var req in requests)
+        {
+            await _auth.AuthorizeClientOperationAsync(
+                req.ClientId, req.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+        }
+
+        return Ok(await _activityService.RecordActivitiesBatchAsync(requests, cancellationToken));
+    }
+
+    [HttpPost("activities/{activityId:guid}/rate")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillableActivityDto>> RateActivity(Guid activityId, CancellationToken cancellationToken = default)
+    {
+        var activity = await _db.BillableActivities.AsNoTracking().FirstOrDefaultAsync(a => a.Id == activityId, cancellationToken);
+        if (activity == null)
+        {
+            return NotFound(new { message = $"BillableActivity '{activityId}' not found." });
+        }
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            activity.ClientId, activity.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        var rated = await _ratingEngine.RateActivityAsync(activityId, scope.Caller.UserId, cancellationToken);
+        return Ok(BillingApiMappings.ToDto(rated));
+    }
+
+    [HttpPost("activities/rate-batch")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<RatingBatchResultDto>> RateActivitiesBatch(
+        [FromBody] RateBatchActivitiesRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        if (request.BillingPeriodId.HasValue)
+        {
+            var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == request.BillingPeriodId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException("BillingPeriod", request.BillingPeriodId.Value);
+            if (period.ClientId != scope.ScopedClientId!.Value)
+            {
+                throw new ValidationException(nameof(request.BillingPeriodId), $"BillingPeriod '{request.BillingPeriodId.Value}' does not belong to Client '{scope.ScopedClientId.Value}'.");
+            }
+        }
+
+        var result = await _ratingEngine.RateActivitiesBatchAsync(
+            scope.ScopedClientId!.Value,
+            request.FacilityId,
+            request.BillingPeriodId,
+            scope.Caller.UserId,
+            cancellationToken);
+
+        return Ok(BillingApiMappings.ToDto(result));
+    }
+
+    [HttpPost("storage/snapshots/{snapshotId:guid}/rate")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<StorageBillingRunResultDto>> RateDailyStorageSnapshot(
+        Guid snapshotId,
+        CancellationToken cancellationToken = default)
+    {
+        var snapshot = await _db.DailyInventorySnapshots.AsNoTracking().FirstOrDefaultAsync(s => s.Id == snapshotId, cancellationToken);
+        if (snapshot == null)
+        {
+            return NotFound(new { message = $"DailyInventorySnapshot '{snapshotId}' not found." });
+        }
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            snapshot.ClientId, snapshot.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        var result = await _storageBilling.RateDailyStorageSnapshotAsync(snapshotId, scope.Caller.UserId, cancellationToken);
+        return Ok(BillingApiMappings.ToDto(result));
+    }
+
+    [HttpPost("periods/{periodId:guid}/reconcile-spend")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<PeriodSpendReconciliationResult>> ReconcilePeriodSpend(
+        Guid periodId,
+        [FromBody] ReconcilePeriodSpendRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        if (period == null)
+        {
+            return NotFound(new { message = $"BillingPeriod '{periodId}' not found." });
+        }
+
+        if (request?.ClientId is { } reqClient && reqClient != Guid.Empty && reqClient != period.ClientId)
+        {
+            throw new ValidationException(nameof(request.ClientId), $"ClientId '{reqClient}' does not match BillingPeriod '{periodId}' client.");
+        }
+
+        var targetFacilityId = request?.FacilityId ?? period.FacilityId;
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            period.ClientId, targetFacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        var result = await _storageBilling.ReconcilePeriodSpendCommitmentAsync(
+            period.ClientId,
+            periodId,
+            request?.FacilityId,
+            scope.Caller.UserId,
+            cancellationToken);
+
+        return Ok(result);
+    }
+
+    [HttpPost("runs/preview")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingRunResult>> PreviewBillingRun(
+        [FromBody] ExecuteBillingRunApiRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
+
+        var result = await _billingRunService.ExecuteBillingRunAsync(new BillingRunRequest(
+            scope.ScopedClientId!.Value,
+            request.BillingPeriodId,
+            scope.Caller.UserId,
+            request.FacilityId,
+            DryRun: true,
+            ConsolidateByFacility: request.ConsolidateByFacility,
+            TaxRate: request.TaxRate,
+            PaymentTermsDays: request.PaymentTermsDays,
+            LegalEntityId: request.LegalEntityId,
+            TaxJurisdictionId: request.TaxJurisdictionId), cancellationToken);
+
+        return Ok(result);
+    }
+
+    [HttpPost("runs")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    public async Task<ActionResult<BillingRunResult>> ExecuteBillingRun(
+        [FromBody] ExecuteBillingRunApiRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+
+        await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
+
+        var result = await _billingRunService.ExecuteBillingRunAsync(new BillingRunRequest(
+            scope.ScopedClientId!.Value,
+            request.BillingPeriodId,
+            scope.Caller.UserId,
+            request.FacilityId,
+            DryRun: request.DryRun,
+            ConsolidateByFacility: request.ConsolidateByFacility,
+            TaxRate: request.TaxRate,
+            PaymentTermsDays: request.PaymentTermsDays,
+            LegalEntityId: request.LegalEntityId,
+            TaxJurisdictionId: request.TaxJurisdictionId), cancellationToken);
+
+        return Ok(result);
+    }
+
+    private async Task ValidatePeriodBelongsToClientAsync(Guid periodId, Guid clientId, CancellationToken cancellationToken)
+    {
+        var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
+            ?? throw new EntityNotFoundException("BillingPeriod", periodId);
+        if (period.ClientId != clientId)
+        {
+            throw new ValidationException(nameof(periodId), $"BillingPeriod '{periodId}' does not belong to Client '{clientId}'.");
+        }
+    }
+}

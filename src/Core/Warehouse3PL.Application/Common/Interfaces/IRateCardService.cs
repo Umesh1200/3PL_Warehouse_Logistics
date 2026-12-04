@@ -82,5 +82,28 @@ public interface IRateCardService
         DateTime occurredAtUtc,
         string currency = "USD",
         CancellationToken cancellationToken = default);
+
+    Task<RateCardSchedule?> GetEffectiveScheduleAsync(
+        Guid clientId,
+        Guid? facilityId,
+        DateTime occurredAtUtc,
+        string currency,
+        bool requireFacilitySpecific,
+        CancellationToken cancellationToken = default);
+
+    Task<(RateCardSchedule? Schedule, RateCardLine? Line)> GetEffectiveRateLineAsync(
+        Guid clientId,
+        Guid? facilityId,
+        BillableActivityType activityType,
+        DateTime occurredAtUtc,
+        string currency,
+        bool requireFacilitySpecific,
+        CancellationToken cancellationToken = default);
+
+    Task<RateCard> SupercedeRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default);
+    Task<RateCard> ArchiveRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default);
+    Task<RateCardSchedule> ExpireScheduleAsync(Guid scheduleId, DateTime expiredAtUtc, CancellationToken cancellationToken = default);
+    Task<RateCardSchedule> SupercedeScheduleAsync(Guid scheduleId, DateTime? supercededAtUtc = null, CancellationToken cancellationToken = default);
+    Task<RateCardSchedule> ArchiveScheduleAsync(Guid scheduleId, CancellationToken cancellationToken = default);
 }
 
