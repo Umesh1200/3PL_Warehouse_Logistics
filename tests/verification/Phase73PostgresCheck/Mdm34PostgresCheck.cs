@@ -23,6 +23,7 @@ using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure;
+using Warehouse3PL.Infrastructure.Authentication;
 using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.WebApi.Middleware;
 
@@ -53,6 +54,7 @@ public static class Mdm34PostgresCheck
     private static async Task RunCoreAsync(string targetConn)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -70,6 +72,7 @@ public static class Mdm34PostgresCheck
         var app = builder.Build();
         app.UseMiddleware<ExceptionHandlingMiddleware>();
         app.UseAuthentication();
+        app.UseAuthenticatedTenantResolution();
         app.UseAuthorization();
         app.MapControllers();
         await app.StartAsync();
@@ -145,12 +148,22 @@ public static class Mdm34PostgresCheck
                     2083, 4, "Shrawan", "श्रावण", 32, new DateOnly(2026, 7, 17), new DateOnly(2026, 8, 17), "Nepal Gazette 2083"));
             }
 
+            var superRole = await db.Roles.FirstOrDefaultAsync(r => r.RoleName == SystemRoles.SuperAdmin);
+            if (superRole == null)
+            {
+                superRole = new Role { RoleName = SystemRoles.SuperAdmin };
+                db.Roles.Add(superRole);
+                await db.SaveChangesAsync();
+            }
+
             superAdminId = Guid.NewGuid();
             db.Users.Add(new User { Id = superAdminId, Email = "pg34-sa@3pl.test", FirstName = "Super", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active });
             await db.SaveChangesAsync();
+            db.UserRoles.Add(new UserRole { UserId = superAdminId, RoleId = superRole.Id });
+            await db.SaveChangesAsync();
         }
 
-        var adminJwt = MintJwt(superAdminId, [SystemRoles.SuperAdmin], []);
+        var adminJwt = MintJwt(superAdminId, [SystemRoles.SuperAdmin], [Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Billing.GenerateInvoices]);
         var http = app.GetTestClient();
 
         // PG-126A: Dual-country NP (13% VAT, 2083/84 locked sequence, CBMS immutability) and US (8.25% tax, 2026 locked sequence)
