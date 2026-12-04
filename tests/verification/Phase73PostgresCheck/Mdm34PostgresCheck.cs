@@ -88,6 +88,24 @@ public static class Mdm34PostgresCheck
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             await db.Database.MigrateAsync();
 
+            if (!await db.CountryProfiles.AnyAsync(c => c.CountryCode == "US"))
+            {
+                db.CountryProfiles.Add(CountryProfile.Create("US", "USA", "840", "United States", "USD", "America/New_York", AddressSchemaType.UsStateZip, @"^\d{5}$", null, PrimaryCalendarSystem.Gregorian, FiscalCalendarSystem.Gregorian, 1));
+            }
+            if (!await db.CountryProfiles.AnyAsync(c => c.CountryCode == "NP"))
+            {
+                db.CountryProfiles.Add(CountryProfile.Create("NP", "NPL", "524", "Nepal", "NPR", "Asia/Kathmandu", AddressSchemaType.NepalProvinceDistrictPalika, @"^\d{5}$", null, PrimaryCalendarSystem.BikramSambatDual, FiscalCalendarSystem.BikramSambat, 4));
+            }
+            if (!await db.Currencies.AnyAsync(c => c.CurrencyCode == "USD"))
+            {
+                db.Currencies.Add(new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
+            }
+            if (!await db.Currencies.AnyAsync(c => c.CurrencyCode == "NPR"))
+            {
+                db.Currencies.Add(new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "रू", MinorUnits = 2, IsActive = true });
+            }
+            await db.SaveChangesAsync();
+
             var leUs = LegalEntity.Create("LE-US34", "US 3PL LLC", null, "US", TaxIdentifierType.EIN, "12-3456789", "100 Main St", null, "Chicago", "IL", "60601", false, null, "USD");
             var leNp = LegalEntity.Create("LE-NP34", "Nepal 3PL Pvt Ltd", null, "NP", TaxIdentifierType.PAN, "600123456", "Tripureshwor", null, "Kathmandu", "Bagmati", "44600", true, "IRD-CBMS", "NPR");
             db.LegalEntities.AddRange(leUs, leNp);
