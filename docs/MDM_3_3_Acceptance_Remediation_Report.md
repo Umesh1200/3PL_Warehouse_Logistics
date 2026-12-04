@@ -5,8 +5,8 @@
 **Prior Baseline:** `13f6ba5bb050bc60743c45e0f629f2b98a300f30`  
 **R01–R03 Implementation SHA:** `6c17ec34e989a114ed1d935c2a2b25294f621a7f` ([CI Run #47278381165](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47278381165))  
 **F01–F03 Final Implementation SHA:** `c43ff6ffb2f00dc6569010914aac7bed79a6ed14` (core F01–F03 implementation `5ebc6bcc32103bb3de5005d3b9869653abd35033` + `PG-121`–`PG-125` verification scope alignment `c43ff6ffb2f00dc6569010914aac7bed79a6ed14`)  
-**C01 Final Micro-Patch Implementation SHA:** `105ba3894028c62c1700ea5c8f7e7629f9fb68de` (core C01 implementation `74de5d783a14d1660f8e7046069547d2574895f3` + `PG-122b` date boundary alignment `105ba3894028c62c1700ea5c8f7e7629f9fb68de`)  
-**Final Verified CI Run:** [GitHub Actions Run #47294915576](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47294915576) — `completed / success` (`3/3` jobs passed)  
+**C01 Final Micro-Patch Implementation SHA:** `fc040ba55a8bb2c7312f1eb34d2c1a4b7aa78c9a` (initial C01 `105ba3894028c62c1700ea5c8f7e7629f9fb68de` + remaining rating consumer integration & storage fallback attribution `fc040ba55a8bb2c7312f1eb34d2c1a4b7aa78c9a`)  
+**Final Verified CI Run:** [GitHub Actions Run #47302345442](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47302345442) — `completed / success` (`3/3` jobs passed)  
 **Migrations Added:** `0` (all accepted migrations preserved unchanged)  
 **Status:** Submitted for MDM-3.3 Final Independent Acceptance Gate
 
@@ -114,4 +114,19 @@ All 5 deterministic concurrency tests in [`Mdm33PostgresCheck.cs`](file:///c:/Co
   - **`.NET` Full Regression Suite (`144911982783`):** `1,553/1,553` passed (`0` failed, `0` skipped; `1 m 15 s` in CI).
   - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144911983064`):** `PG-1` through `PG-125` passed (`ALL PHASE 7.3, 7.4.0A, 7.4.0B & 7.4.0C POSTGRESQL VERIFICATIONS PASSED CLEANLY!`).
   - **Live Backend Playwright E2E (`144911983269`):** `2/2` passed (`37.7s`).
+  - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
+
+### 4.3 Remaining Rating Consumer Integration & Storage Fallback Attribution
+- **Consolidated Transactional Rating Execution ([`CommercialRatingExecutor.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/CommercialRatingExecutor.cs)):**
+  - Extracted shared `ExecuteWithRateScheduleLockAsync` and `RateSingleActivityAsync` enforcing `RATE_CARD_AGGREGATE` -> `RATE_CARD_SCHEDULE` lock ordering, fresh `.AsNoTracking()` schedule/rate-card revalidation, effective-precedence revalidation (with bounded retry outside caller-owned transactions so locks never invert or accumulate across multi-activity operations), currency validation, and `ReloadTrackedEntityIfUnchangedAsync` for caller-tracked entities.
+  - Added `.AsNoTracking()` to [`RateCardService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RateCardService.cs) effective-schedule/rate-line discovery (`GetEffectiveScheduleAsync`, `GetEffectiveRateLineAsync`).
+  - Integrated [`RatingEngineService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RatingEngineService.cs) (`RateActivityAsync`, `RateActivitiesBatchAsync`), [`HandlingActivityIngestionService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/HandlingActivityIngestionService.cs) (`AutoRate`), and [`StorageBillingService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/StorageBillingService.cs) (`RateDailyStorageSnapshotAsync`, `ReconcilePeriodSpendCommitmentAsync`) onto `CommercialRatingExecutor`.
+- **Storage Fallback Attribution:**
+  - `StorageBillingService.ResolveStoragePricingScheduleAsync` normalizes effective facility scope (`Schedule.FacilityId ?? RateCard.DefaultFacilityId`) before falling back to client-wide storage schedules, and `RateDailyStorageSnapshotAsync` persists the actual pricing schedule's `RateCardId`, `RateCardScheduleId`, `RateCardVersion`, `Currency`, and `RateCardTierId` onto every generated storage `BillableActivity`.
+- **Extended `PG-125` & Unit Verification (CI Run [#47302345442](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47302345442)):**
+  - Extended [`Mdm33PostgresCheck.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/verification/Phase73PostgresCheck/Mdm33PostgresCheck.cs) (`PG-125c`–`PG-125g`) covering batch rating vs rate-card archival, batch rating vs pricing-line mutation, storage rating vs schedule archival, minimum-spend reconciliation vs rate-card archival, and storage fallback pricing attribution + historical schedule protection.
+  - Added `C01_StorageFallback_AttributesActualClientWideSchedule_AndProtectsHistoricalUse` in [`Mdm33BillingAndRateCardApisTests.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/Warehouse3PL.UnitTests/Billing/Mdm33BillingAndRateCardApisTests.cs).
+  - **`.NET` Full Regression Suite (`144936759704`):** `1,554/1,554` passed (`0` failed, `0` skipped; `1 m 22 s` in CI).
+  - **PostgreSQL 16 + Redis 7 (`rollback-retry`, `144936759511`):** `PG-1` through `PG-125` passed (`ALL PHASE 7.3, 7.4.0A, 7.4.0B & 7.4.0C POSTGRESQL VERIFICATIONS PASSED CLEANLY!`).
+  - **Live Backend Playwright E2E (`144936759908`):** `2/2` passed (`29.7s`).
   - **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
