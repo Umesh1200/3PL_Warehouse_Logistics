@@ -162,9 +162,10 @@ public class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         builder.Property(i => i.UpdatedBy).HasColumnName("updated_by");
 
         // Indexes
-        builder.HasIndex(i => new { i.ClientId, i.InvoiceNumber })
-            .HasDatabaseName("ix_invoices_client_number")
-            .IsUnique();
+        builder.HasIndex(i => new { i.ClientId, i.LegalEntityId, i.InvoiceNumber })
+            .HasDatabaseName("ix_invoices_client_legal_entity_number")
+            .IsUnique()
+            .AreNullsDistinct(false);
 
         builder.HasIndex(i => new { i.ClientId, i.BillingPeriodId, i.Currency })
             .HasDatabaseName("ix_invoices_client_period_currency");

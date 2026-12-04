@@ -269,7 +269,7 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
         using var runScope = sp.CreateScope();
         var dbRun = runScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var resolver = runScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
-        var billingRun = new BillingRunService(dbRun, NullLogger<BillingRunService>.Instance, resolver);
+        var billingRun = new BillingRunService(dbRun, NullLogger<BillingRunService>.Instance, resolver, allowLegacyEmptyNepalCalendarFallback: true);
 
         // Request-supplied TaxRate cannot override mandatory configuration
         var exOverride = await Assert.ThrowsAsync<DomainException>(() =>
@@ -562,7 +562,7 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
         {
             var db = runScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var resolver = runScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
-            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver);
+            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver, allowLegacyEmptyNepalCalendarFallback: true);
             var result = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, LegalEntityId: leId, TaxJurisdictionId: jurId));
             Assert.True(result.IsSuccess);
             newInvoiceId = result.InvoiceSummaries.Single().InvoiceId;

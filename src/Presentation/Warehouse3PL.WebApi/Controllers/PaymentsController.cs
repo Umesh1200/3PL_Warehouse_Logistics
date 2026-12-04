@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Billing;
+using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 
@@ -45,6 +46,7 @@ public sealed class PaymentsController : BaseApiController
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
             clientId, null, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureClientWidePaymentReadAuthorized(scope);
 
         return Ok(await _arService.GetPaymentsAsync(
             scope.ScopedClientId!.Value, currency, isReversed, page, pageSize, cancellationToken));
@@ -62,8 +64,9 @@ public sealed class PaymentsController : BaseApiController
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
 
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             header.ClientId, null, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureClientWidePaymentReadAuthorized(scope);
 
         var dto = await _arService.GetPaymentByIdAsync(paymentId, cancellationToken);
         return dto == null ? NotFound() : Ok(dto);
@@ -111,6 +114,10 @@ public sealed class PaymentsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
+            paymentHeader.ClientId, null, BillingAccessMode.ExecuteBilling,
+            requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+
+        await _auth.AuthorizeClientOperationAsync(
             invoiceHeader.ClientId, invoiceHeader.FacilityId, BillingAccessMode.ExecuteBilling,
             requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
 
@@ -150,8 +157,18 @@ public sealed class PaymentsController : BaseApiController
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
             clientId, null, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureClientWidePaymentReadAuthorized(scope);
 
         return Ok(await _arService.GetCustomerStatementAsync(
             scope.ScopedClientId!.Value, asOfDate, currency, cancellationToken));
+    }
+
+    private static void EnsureClientWidePaymentReadAuthorized(BillingAuthorization.AuthorizedScope scope)
+    {
+        if (scope.Caller.UserType == UserType.Staff && !scope.Caller.IsSuperAdmin)
+        {
+            throw new ForbiddenException(
+                "Facility-scoped Staff cannot access client-wide payment or statement aggregates; platform-wide administration or Client self-service is required.");
+        }
     }
 }

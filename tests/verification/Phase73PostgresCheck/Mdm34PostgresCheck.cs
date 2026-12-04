@@ -297,7 +297,342 @@ public static class Mdm34PostgresCheck
         if (staleApproveResp.StatusCode != HttpStatusCode.Conflict)
             throw new Exception($"PG-126D expected 409 Conflict on stale TaxRateRule ConfigRevision during Approve, got {staleApproveResp.StatusCode}");
 
-        Console.WriteLine("  [PASS] PG-126: MDM-3.4 NP (2083/84, 13% VAT, CBMS) & US (2026, 8.25%) sequencing, Invoices/Payments APIs, idempotency, allocation race & stale-revision guard passed.");
+        // PG-126E: Idempotency key with conflicting payload rejected (409 Conflict) and original payment untouched
+        var conflictPayResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/payments", adminJwt, new
+        {
+            clientId,
+            paymentReference = "PG34-WIRE-1",
+            totalAmount = 999.00m,
+            paymentMethod = PaymentMethod.WireTransfer,
+            currency = "USD",
+            idempotencyKey = "PG34-PAY-IDEM"
+        }));
+        if (conflictPayResp.StatusCode != HttpStatusCode.Conflict)
+            throw new Exception($"PG-126E expected 409 Conflict on idempotency payload mismatch, got {conflictPayResp.StatusCode}");
+
+        // Helper to seed issued US invoices directly for controlled PG-126F..L concurrency scenarios
+        async Task<Guid> CreateIssuedUsInvoiceAsync(string invNumber, decimal amount)
+        {
+            using var sc = app.Services.CreateScope();
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var inv = Invoice.Create(clientId, Guid.NewGuid(), invNumber, new DateTime(2026, 6, 15), 30, "USD", facUsId);
+            inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Item", 1m, "UNIT", amount, amount));
+            inv.Approve(superAdminId);
+            inv.Issue(superAdminId);
+            db.Invoices.Add(inv);
+            await db.SaveChangesAsync();
+            return inv.Id;
+        }
+
+        async Task<Guid> CreateIssuedCnAsync(Guid origInvId, string cnNumber, decimal amount)
+        {
+            using var sc = app.Services.CreateScope();
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var cn = CreditNote.Create(clientId, origInvId, cnNumber, new DateTime(2026, 6, 15), "USD", "PG34 Adj", legalEntityId: leUsId);
+            cn.AddLine(CreditNoteLine.Create(1, "Adj", 1m, amount, amount));
+            cn.Issue();
+            db.CreditNotes.Add(cn);
+            await db.SaveChangesAsync();
+            return cn.Id;
+        }
+
+        // PG-126F: Automatic payment allocation vs credit-note application
+        var invF = await CreateIssuedUsInvoiceAsync("INV-PG34-F", 100m);
+        var cnF = await CreateIssuedCnAsync(invF, "CRN-PG34-F", 100m);
+        var gateF = new Barrier(2);
+        var taskF1 = Task.Run(async () =>
+        {
+            gateF.SignalAndWait();
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().RecordPaymentAsync(
+                new RecordCustomerPaymentRequest(clientId, "PG34-AUTO-F", 100m, PaymentMethod.Ach, Currency: "USD", AutoAllocate: true));
+        });
+        var taskF2 = Task.Run(async () =>
+        {
+            gateF.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().ApplyCreditNoteToInvoiceAsync(cnF, invF, 100m);
+            }
+            catch (InvalidDomainStateException) { }
+        });
+        await Task.WhenAll(taskF1, taskF2);
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invF);
+            if (invCheck.PaidAmount + invCheck.CreditedAmount != 100m || invCheck.OutstandingBalance != 0m || invCheck.SubtotalAmount != 100m)
+                throw new Exception($"PG-126F corrupted invoice state: paid={invCheck.PaidAmount}, cred={invCheck.CreditedAmount}, out={invCheck.OutstandingBalance}, sub={invCheck.SubtotalAmount}");
+        }
+
+        // PG-126G: Payment allocation vs concurrent reversal
+        var invG1 = await CreateIssuedUsInvoiceAsync("INV-PG34-G1", 100m);
+        var invG2 = await CreateIssuedUsInvoiceAsync("INV-PG34-G2", 100m);
+        Guid payGId;
+        using (var sc = app.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var ar = sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>();
+            var p = await ar.RecordPaymentAsync(new RecordCustomerPaymentRequest(clientId, "PG34-G", 200m, PaymentMethod.Ach, Currency: "USD"));
+            payGId = p.Id;
+            await ar.AllocatePaymentAsync(payGId, invG1, 100m);
+        }
+        var gateG = new Barrier(2);
+        var taskG1 = Task.Run(async () =>
+        {
+            gateG.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payGId, invG2, 100m);
+            }
+            catch (InvalidDomainStateException) { }
+        });
+        var taskG2 = Task.Run(async () =>
+        {
+            gateG.SignalAndWait();
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().ReversePaymentAsync(payGId, "Concurrent reversal");
+        });
+        await Task.WhenAll(taskG1, taskG2);
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pCheck = await db.CustomerPayments.AsNoTracking().Include(p => p.Allocations).SingleAsync(p => p.Id == payGId);
+            var iG1 = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invG1);
+            var iG2 = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invG2);
+            if (!pCheck.IsReversed || iG1.PaidAmount != 0m || iG2.PaidAmount != 0m || pCheck.Allocations.Any(a => !a.IsReversed))
+                throw new Exception($"PG-126G inconsistent reversal state: isRev={pCheck.IsReversed}, iG1={iG1.PaidAmount}, iG2={iG2.PaidAmount}");
+        }
+
+        // PG-126H: Payment allocation to different invoices using the same payment
+        var invH1 = await CreateIssuedUsInvoiceAsync("INV-PG34-H1", 100m);
+        var invH2 = await CreateIssuedUsInvoiceAsync("INV-PG34-H2", 100m);
+        Guid payHId;
+        using (var sc = app.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            payHId = (await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>()
+                .RecordPaymentAsync(new RecordCustomerPaymentRequest(clientId, "PG34-H", 100m, PaymentMethod.Ach, Currency: "USD"))).Id;
+        }
+        var gateH = new Barrier(2);
+        int winH = 0, failH = 0;
+        var taskH1 = Task.Run(async () =>
+        {
+            gateH.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payHId, invH1, 100m);
+                Interlocked.Increment(ref winH);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failH); }
+        });
+        var taskH2 = Task.Run(async () =>
+        {
+            gateH.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payHId, invH2, 100m);
+                Interlocked.Increment(ref winH);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failH); }
+        });
+        await Task.WhenAll(taskH1, taskH2);
+        if (winH != 1 || failH != 1) throw new Exception($"PG-126H expected 1 winner/1 loser, got win={winH}, fail={failH}");
+
+        // PG-126I: Concurrent credit-note application to different invoices
+        var invI1 = await CreateIssuedUsInvoiceAsync("INV-PG34-I1", 100m);
+        var invI2 = await CreateIssuedUsInvoiceAsync("INV-PG34-I2", 100m);
+        var cnI = await CreateIssuedCnAsync(invI1, "CRN-PG34-I", 100m);
+        var gateI = new Barrier(2);
+        int winI = 0, failI = 0;
+        var taskI1 = Task.Run(async () =>
+        {
+            gateI.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().ApplyCreditNoteToInvoiceAsync(cnI, invI1, 100m);
+                Interlocked.Increment(ref winI);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failI); }
+        });
+        var taskI2 = Task.Run(async () =>
+        {
+            gateI.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().ApplyCreditNoteToInvoiceAsync(cnI, invI2, 100m);
+                Interlocked.Increment(ref winI);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failI); }
+        });
+        await Task.WhenAll(taskI1, taskI2);
+        if (winI != 1 || failI != 1) throw new Exception($"PG-126I expected 1 winner/1 loser, got win={winI}, fail={failI}");
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var cnCheck = await db.CreditNotes.AsNoTracking().SingleAsync(c => c.Id == cnI);
+            var i1Check = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invI1);
+            var i2Check = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invI2);
+            if (cnCheck.AllocatedAmount != 100m || cnCheck.Status != CreditNoteStatus.Applied || i1Check.CreditedAmount + i2Check.CreditedAmount != 100m)
+                throw new Exception($"PG-126I persisted state mismatch: cnAlloc={cnCheck.AllocatedAmount}, i1={i1Check.CreditedAmount}, i2={i2Check.CreditedAmount}");
+        }
+
+        // PG-126J: Credit-note application vs credit-note void
+        var invJ = await CreateIssuedUsInvoiceAsync("INV-PG34-J", 100m);
+        var cnJ = await CreateIssuedCnAsync(invJ, "CRN-PG34-J", 100m);
+        var gateJ = new Barrier(2);
+        int winJ = 0, failJ = 0;
+        var taskJ1 = Task.Run(async () =>
+        {
+            gateJ.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().ApplyCreditNoteToInvoiceAsync(cnJ, invJ, 100m);
+                Interlocked.Increment(ref winJ);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failJ); }
+        });
+        var taskJ2 = Task.Run(async () =>
+        {
+            gateJ.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().VoidCreditNoteAsync(cnJ, "Concurrent void");
+                Interlocked.Increment(ref winJ);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failJ); }
+        });
+        await Task.WhenAll(taskJ1, taskJ2);
+        if (winJ != 1 || failJ != 1) throw new Exception($"PG-126J expected 1 winner/1 loser, got win={winJ}, fail={failJ}");
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var cnCheck = await db.CreditNotes.AsNoTracking().SingleAsync(c => c.Id == cnJ);
+            var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invJ);
+            var validApplied = cnCheck.Status == CreditNoteStatus.Applied && invCheck.CreditedAmount == 100m;
+            var validVoided = cnCheck.Status == CreditNoteStatus.Voided && invCheck.CreditedAmount == 0m;
+            if (!validApplied && !validVoided)
+                throw new Exception($"PG-126J inconsistent persisted state: cnStatus={cnCheck.Status}, credited={invCheck.CreditedAmount}");
+        }
+
+        // PG-126K: Invoice void vs payment allocation
+        var invK = await CreateIssuedUsInvoiceAsync("INV-PG34-K", 100m);
+        Guid payKId;
+        using (var sc = app.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            payKId = (await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>()
+                .RecordPaymentAsync(new RecordCustomerPaymentRequest(clientId, "PG34-K", 100m, PaymentMethod.Ach, Currency: "USD"))).Id;
+        }
+        var gateK = new Barrier(2);
+        int winK = 0, failK = 0;
+        var taskK1 = Task.Run(async () =>
+        {
+            gateK.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IInvoiceService>().VoidInvoiceAsync(invK, superAdminId, "Concurrent void");
+                Interlocked.Increment(ref winK);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failK); }
+        });
+        var taskK2 = Task.Run(async () =>
+        {
+            gateK.SignalAndWait();
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payKId, invK, 100m);
+                Interlocked.Increment(ref winK);
+            }
+            catch (InvalidDomainStateException) { Interlocked.Increment(ref failK); }
+        });
+        await Task.WhenAll(taskK1, taskK2);
+        if (winK != 1 || failK != 1) throw new Exception($"PG-126K expected 1 winner/1 loser, got win={winK}, fail={failK}");
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invK);
+            var validVoided = invCheck.Status == InvoiceStatus.Voided && invCheck.PaidAmount == 0m;
+            var validPaid = invCheck.Status == InvoiceStatus.Paid && invCheck.PaidAmount == 100m;
+            if (!validVoided && !validPaid)
+                throw new Exception($"PG-126K inconsistent persisted state: status={invCheck.Status}, paid={invCheck.PaidAmount}");
+        }
+
+        // PG-126L: Multi-LE sequence isolation for same client on PostgreSQL + full rollback on failure
+        var invL = await CreateIssuedUsInvoiceAsync("INV-PG34-L", 100m);
+        Guid payLId;
+        using (var sc = app.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            payLId = (await sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>()
+                .RecordPaymentAsync(new RecordCustomerPaymentRequest(clientId, "PG34-L", 100m, PaymentMethod.Ach, Currency: "USD"))).Id;
+        }
+
+        using (var scL = app.Services.CreateScope())
+        {
+            var db = scL.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var leUs2 = LegalEntity.Create("LE-US34-2", "US 3PL Second LLC", null, "US", TaxIdentifierType.EIN, "12-7654321", "200 Oak St", null, "Dallas", "TX", "75201", false, null, "USD");
+            db.LegalEntities.Add(leUs2);
+            var facUs2 = new Facility { FacilityCode = $"US2-{Guid.NewGuid():N}"[..12], Name = "US Hub 2", CountryCode = "US", Timezone = "America/Chicago", DefaultLegalEntityId = leUs2.Id, DefaultCurrencyCode = "USD", IsActive = true };
+            db.Facilities.Add(facUs2);
+            db.TaxRateRules.Add(TaxRateRule.Create(jurUsId, leUs2.Id, $"RUS34B-{Guid.NewGuid():N}"[..12], "US Sales Tax 2", TaxType.SalesTax, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 8.25m, null, t0, null, "Ref"));
+            var pUs3 = BillingPeriod.Create(clientId, "2026-07-PG34-LE2", "US July LE2", tUsStart.AddMonths(2), tUsEnd.AddMonths(2), facilityId: facUs2.Id);
+            db.BillingPeriods.Add(pUs3);
+            var actLe2 = BillableActivity.Create(clientId, facUs2.Id, BillableActivityType.InboundReceiving, "Rec", Guid.NewGuid(), "REC-LE2", 1m, "PALLET", tUsStart.AddMonths(2).AddDays(1), "PG34-LE2-1", "S", pUs3.Id);
+            actLe2.Rate(100m, 100m, "USD");
+            db.BillableActivities.Add(actLe2);
+            await db.SaveChangesAsync();
+
+            scL.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var runLe2 = await scL.ServiceProvider.GetRequiredService<IBillingRunService>().ExecuteBillingRunAsync(
+                new BillingRunRequest(clientId, pUs3.Id, superAdminId, facUs2.Id, LegalEntityId: leUs2.Id, TaxJurisdictionId: jurUsId));
+            if (runLe2.InvoiceSummaries.Count != 1 || !runLe2.InvoiceSummaries[0].InvoiceNumber.StartsWith("INV-2026-PG34CLI-000001", StringComparison.Ordinal))
+                throw new Exception($"PG-126L expected independent LE sequence INV-2026-PG34CLI-000001, got {runLe2.InvoiceSummaries.FirstOrDefault()?.InvoiceNumber}");
+
+            // Caller-owned transaction rollback test
+            await db.BeginTransactionAsync();
+            try
+            {
+                await scL.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payLId, invL, 100m);
+                throw new InvalidOperationException("Simulated mid-transaction failure");
+            }
+            catch (InvalidOperationException)
+            {
+                await db.RollbackTransactionAsync();
+            }
+        }
+        using (var scV = app.Services.CreateScope())
+        {
+            var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pCheck = await db.CustomerPayments.AsNoTracking().SingleAsync(p => p.Id == payLId);
+            var iCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invL);
+            if (pCheck.AllocatedAmount != 0m || iCheck.PaidAmount != 0m)
+                throw new Exception($"PG-126L rollback failed: payAlloc={pCheck.AllocatedAmount}, invPaid={iCheck.PaidAmount}");
+        }
+
+        Console.WriteLine("  [PASS] PG-126: MDM-3.4 NP (2083/84, 13% VAT, CBMS) & US (2026, 8.25%) sequencing, Invoices/Payments APIs, idempotency conflict, R02 concurrency matrix & multi-LE isolation passed.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions)

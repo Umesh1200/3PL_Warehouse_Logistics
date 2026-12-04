@@ -19,6 +19,9 @@ public class CreditNoteConfiguration : IEntityTypeConfiguration<CreditNote>
             .HasColumnName("client_id")
             .IsRequired();
 
+        builder.Property(c => c.LegalEntityId)
+            .HasColumnName("legal_entity_id");
+
         builder.Property(c => c.OriginalInvoiceId)
             .HasColumnName("original_invoice_id")
             .IsRequired();
@@ -77,9 +80,10 @@ public class CreditNoteConfiguration : IEntityTypeConfiguration<CreditNote>
         builder.Property(c => c.UpdatedBy).HasColumnName("updated_by");
 
         // Indexes
-        builder.HasIndex(c => new { c.ClientId, c.CreditNoteNumber })
-            .HasDatabaseName("ix_credit_notes_client_number")
-            .IsUnique();
+        builder.HasIndex(c => new { c.ClientId, c.LegalEntityId, c.CreditNoteNumber })
+            .HasDatabaseName("ix_credit_notes_client_legal_entity_number")
+            .IsUnique()
+            .AreNullsDistinct(false);
 
         builder.HasIndex(c => c.OriginalInvoiceId)
             .HasDatabaseName("ix_credit_notes_invoice");

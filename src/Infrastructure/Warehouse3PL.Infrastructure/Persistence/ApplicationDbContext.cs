@@ -1856,7 +1856,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         });
     }
 
-    public async Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
+    public Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
         Guid clientId,
         int fiscalYear,
         string prefix,
@@ -1866,15 +1866,106 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         Guid? invoiceId = null,
         Guid? disputeId = null)
     {
-        var normalizedPrefix = string.IsNullOrWhiteSpace(prefix) ? "INV" : prefix.Trim().ToUpperInvariant();
-        var sequenceLockKey = $"INVSEQ:{clientId:N}:{fiscalYear}:{normalizedPrefix}";
+        return ExecuteWithFinancialLocksAsync(
+            action: action,
+            cancellationToken: cancellationToken,
+            billingPeriodId: billingPeriodId,
+            disputeIds: disputeId.HasValue && disputeId.Value != Guid.Empty ? new[] { disputeId.Value } : null,
+            invoiceIds: invoiceId.HasValue && invoiceId.Value != Guid.Empty ? new[] { invoiceId.Value } : null,
+            sequenceScopes: new[] { new SequenceLockScope(clientId, null, null, fiscalYear, prefix) });
+    }
+
+    private static string BuildSequenceLockKey(SequenceLockScope scope)
+    {
+        var normalizedPrefix = string.IsNullOrWhiteSpace(scope.Prefix) ? "INV" : scope.Prefix.Trim().ToUpperInvariant();
+        var lePart = scope.LegalEntityId.HasValue && scope.LegalEntityId.Value != Guid.Empty
+            ? scope.LegalEntityId.Value.ToString("N")
+            : "NONE";
+        var countryPart = string.IsNullOrWhiteSpace(scope.CountryCode)
+            ? "NONE"
+            : scope.CountryCode.Trim().ToUpperInvariant();
+        return $"INVSEQ:{scope.ClientId:N}:{lePart}:{countryPart}:{scope.FiscalYear}:{normalizedPrefix}";
+    }
+
+    public async Task<IAsyncDisposable> AcquireInvoiceSequenceLocksAsync(
+        IReadOnlyCollection<SequenceLockScope> sequenceScopes,
+        CancellationToken cancellationToken = default)
+    {
+        var keys = (sequenceScopes ?? Array.Empty<SequenceLockScope>())
+            .Select(BuildSequenceLockKey)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        if (keys.Count == 0)
+        {
+            return NoOpAsyncDisposable.Instance;
+        }
 
         if (!Database.IsRelational())
         {
-            var acquired = new List<SemaphoreSlim>(4);
+            var gates = new List<SemaphoreSlim>(keys.Count);
             try
             {
-                // Canonical BillingPeriod -> Dispute -> Invoice -> Sequence lock order avoids deadlocks.
+                foreach (var key in keys)
+                {
+                    var gate = InMemoryBillingLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    gates.Add(gate);
+                }
+                return new MultiSemaphoreReleaser(gates);
+            }
+            catch
+            {
+                for (int i = gates.Count - 1; i >= 0; i--) gates[i].Release();
+                throw;
+            }
+        }
+
+        if (Database.CurrentTransaction == null)
+        {
+            throw new InvalidOperationException("Relational invoice sequence lock requires an active database transaction.");
+        }
+
+        if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            foreach (var key in keys)
+            {
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0::bigint))",
+                    cancellationToken);
+            }
+        }
+
+        return NoOpAsyncDisposable.Instance;
+    }
+
+    public async Task<TResult> ExecuteWithFinancialLocksAsync<TResult>(
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default,
+        Guid? billingPeriodId = null,
+        IReadOnlyCollection<Guid>? disputeIds = null,
+        IReadOnlyCollection<Guid>? invoiceIds = null,
+        IReadOnlyCollection<Guid>? creditNoteIds = null,
+        IReadOnlyCollection<Guid>? paymentIds = null,
+        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null)
+    {
+        var sortedDisputes = (disputeIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        var sortedInvoices = (invoiceIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        var sortedCreditNotes = (creditNoteIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        var sortedPayments = (paymentIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        var sortedSeqKeys = (sequenceScopes ?? Array.Empty<SequenceLockScope>())
+            .Select(BuildSequenceLockKey)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+
+        if (!Database.IsRelational())
+        {
+            var acquired = new List<SemaphoreSlim>();
+            try
+            {
+                // Canonical order: BillingPeriod -> Dispute -> Invoice -> CreditNote -> CustomerPayment -> Sequence
                 if (billingPeriodId.HasValue && billingPeriodId.Value != Guid.Empty)
                 {
                     var gate = InMemoryBillingLocks.GetOrAdd($"PERIOD:{billingPeriodId.Value:N}", _ => new SemaphoreSlim(1, 1));
@@ -1882,23 +1973,40 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                     acquired.Add(gate);
                 }
 
-                if (disputeId.HasValue && disputeId.Value != Guid.Empty)
+                foreach (var id in sortedDisputes)
                 {
-                    var gate = InMemoryBillingLocks.GetOrAdd($"DISPUTE:{disputeId.Value:N}", _ => new SemaphoreSlim(1, 1));
+                    var gate = InMemoryBillingLocks.GetOrAdd($"DISPUTE:{id:N}", _ => new SemaphoreSlim(1, 1));
                     await gate.WaitAsync(cancellationToken);
                     acquired.Add(gate);
                 }
 
-                if (invoiceId.HasValue && invoiceId.Value != Guid.Empty)
+                foreach (var id in sortedInvoices)
                 {
-                    var gate = InMemoryBillingLocks.GetOrAdd($"INVOICE:{invoiceId.Value:N}", _ => new SemaphoreSlim(1, 1));
+                    var gate = InMemoryBillingLocks.GetOrAdd($"INVOICE:{id:N}", _ => new SemaphoreSlim(1, 1));
                     await gate.WaitAsync(cancellationToken);
                     acquired.Add(gate);
                 }
 
-                var seqGate = InMemoryBillingLocks.GetOrAdd(sequenceLockKey, _ => new SemaphoreSlim(1, 1));
-                await seqGate.WaitAsync(cancellationToken);
-                acquired.Add(seqGate);
+                foreach (var id in sortedCreditNotes)
+                {
+                    var gate = InMemoryBillingLocks.GetOrAdd($"CREDITNOTE:{id:N}", _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    acquired.Add(gate);
+                }
+
+                foreach (var id in sortedPayments)
+                {
+                    var gate = InMemoryBillingLocks.GetOrAdd($"PAYMENT:{id:N}", _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    acquired.Add(gate);
+                }
+
+                foreach (var seqKey in sortedSeqKeys)
+                {
+                    var gate = InMemoryBillingLocks.GetOrAdd(seqKey, _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    acquired.Add(gate);
+                }
 
                 return await action();
             }
@@ -1911,9 +2019,9 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
             }
         }
 
-        async Task AcquireBillingLocksAsync()
+        async Task AcquireCanonicalLocksAsync()
         {
-            // Canonical BillingPeriod -> Dispute -> Invoice -> Sequence lock order avoids deadlocks.
+            // Canonical order: BillingPeriod -> Dispute -> Invoice -> CreditNote -> CustomerPayment -> Sequence
             if (billingPeriodId.HasValue && billingPeriodId.Value != Guid.Empty)
             {
                 await Database.ExecuteSqlInterpolatedAsync(
@@ -1921,34 +2029,48 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                     cancellationToken);
             }
 
-            if (disputeId.HasValue && disputeId.Value != Guid.Empty)
+            foreach (var id in sortedDisputes)
             {
                 await Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT 1 FROM invoice_disputes WHERE dispute_id = {disputeId.Value} FOR UPDATE",
+                    $"SELECT 1 FROM invoice_disputes WHERE dispute_id = {id} FOR UPDATE",
                     cancellationToken);
             }
 
-            if (invoiceId.HasValue && invoiceId.Value != Guid.Empty)
+            foreach (var id in sortedInvoices)
             {
                 await Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT 1 FROM invoices WHERE invoice_id = {invoiceId.Value} FOR UPDATE",
+                    $"SELECT 1 FROM invoices WHERE invoice_id = {id} FOR UPDATE",
+                    cancellationToken);
+            }
+
+            foreach (var id in sortedCreditNotes)
+            {
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM credit_notes WHERE credit_note_id = {id} FOR UPDATE",
+                    cancellationToken);
+            }
+
+            foreach (var id in sortedPayments)
+            {
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM customer_payments WHERE payment_id = {id} FOR UPDATE",
                     cancellationToken);
             }
 
             if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
             {
-                // Transaction-scoped advisory lock serializes first-row creation and sequence increments
-                // per (ClientId, FiscalYear, Prefix) while keeping distinct clients and prefixes unblocked.
-                await Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtextextended({sequenceLockKey}, 0::bigint))",
-                    cancellationToken);
+                foreach (var seqKey in sortedSeqKeys)
+                {
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT pg_advisory_xact_lock(hashtextextended({seqKey}, 0::bigint))",
+                        cancellationToken);
+                }
             }
         }
 
-        // Reuse an active caller-owned transaction (caller controls commit/rollback).
         if (Database.CurrentTransaction != null || _currentTransaction != null)
         {
-            await AcquireBillingLocksAsync();
+            await AcquireCanonicalLocksAsync();
             return await action();
         }
 
@@ -1964,7 +2086,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
             await BeginTransactionAsync(cancellationToken);
             try
             {
-                await AcquireBillingLocksAsync();
+                await AcquireCanonicalLocksAsync();
                 var result = await action();
                 await CommitTransactionAsync(cancellationToken);
                 return result;

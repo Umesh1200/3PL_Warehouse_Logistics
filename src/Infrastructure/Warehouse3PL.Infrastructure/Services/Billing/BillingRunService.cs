@@ -19,17 +19,23 @@ public class BillingRunService : IBillingRunService
     private readonly ILogger<BillingRunService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
     private readonly ICurrentUserContext? _currentUserContext;
+    private readonly IDateTimeProvider? _dateTimeProvider;
+    private readonly bool _allowLegacyEmptyNepalCalendarFallback;
 
     public BillingRunService(
         IApplicationDbContext dbContext,
         ILogger<BillingRunService> logger,
         IFinancialConfigurationResolver? financialResolver = null,
-        ICurrentUserContext? currentUserContext = null)
+        ICurrentUserContext? currentUserContext = null,
+        IDateTimeProvider? dateTimeProvider = null,
+        bool allowLegacyEmptyNepalCalendarFallback = false)
     {
         _dbContext = dbContext;
         _logger = logger;
         _financialResolver = financialResolver;
         _currentUserContext = currentUserContext;
+        _dateTimeProvider = dateTimeProvider;
+        _allowLegacyEmptyNepalCalendarFallback = allowLegacyEmptyNepalCalendarFallback;
     }
 
     public async Task<BillingRunResult> ExecuteBillingRunAsync(
@@ -51,40 +57,7 @@ public class BillingRunService : IBillingRunService
             return await ExecuteBillingRunCoreAsync(dryPeriod, request, trackEntities: false, cancellationToken);
         }
 
-        var periodHeader = await _dbContext.BillingPeriods
-            .AsNoTracking()
-            .Where(p => p.Id == request.BillingPeriodId && p.ClientId == request.ClientId)
-            .Select(p => new { p.Id, p.EndDateUtc, p.FacilityId })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(BillingPeriod), request.BillingPeriodId);
-
-        var targetLeId = request.LegalEntityId;
-        if (!targetLeId.HasValue && (request.FacilityId ?? periodHeader.FacilityId) is Guid facId)
-        {
-            targetLeId = await _dbContext.Facilities
-                .AsNoTracking()
-                .Where(f => f.Id == facId)
-                .Select(f => f.DefaultLegalEntityId)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        string? countryCode = null;
-        if (targetLeId.HasValue)
-        {
-            countryCode = await _dbContext.LegalEntities
-                .AsNoTracking()
-                .Where(le => le.Id == targetLeId.Value)
-                .Select(le => le.CountryCode)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
-            _dbContext, countryCode, targetLeId, periodHeader.EndDateUtc, cancellationToken);
-
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: request.ClientId,
-            fiscalYear: fiscalScope.FiscalYear,
-            prefix: "INV",
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
             billingPeriodId: request.BillingPeriodId,
             cancellationToken: cancellationToken,
             action: async () =>
@@ -233,56 +206,35 @@ public class BillingRunService : IBillingRunService
             .ThenBy(g => g.Key.FacilityId ?? Guid.Empty)
             .ToList();
 
-        var targetLeId = request.LegalEntityId;
-        if (!targetLeId.HasValue && (request.FacilityId ?? period.FacilityId) is Guid facIdForSeq)
+        var now = _dateTimeProvider?.UtcNow ?? DateTime.UtcNow;
+
+        // Resolve issuing legal entity, seller country, financial configuration, and fiscal sequence scope
+        // independently per billing group BEFORE allocating any sequence numbers (shared between DryRun and Commit).
+        var preparedGroups = new List<(
+            string? Currency,
+            Guid? FacilityId,
+            List<BillableActivity> Activities,
+            ResolvedFinancialConfiguration? ResolvedCfg,
+            ResolvedFiscalSequenceScope FiscalScope)>(activityGroups.Count);
+
+        foreach (var group in activityGroups)
         {
-            targetLeId = await _dbContext.Facilities
-                .AsNoTracking()
-                .Where(f => f.Id == facIdForSeq)
+            var groupFacilityIds = group.Select(a => a.FacilityId).Distinct().ToList();
+            var facMetaList = await _dbContext.Facilities.AsNoTracking()
+                .Where(f => groupFacilityIds.Contains(f.Id) && !f.IsDeleted && f.IsActive)
+                .Select(f => new { f.Id, f.DefaultLegalEntityId, f.CountryCode, f.Timezone })
+                .ToListAsync(cancellationToken);
+
+            var facLegalIds = facMetaList
                 .Select(f => f.DefaultLegalEntityId)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        string? countryCodeForSeq = null;
-        if (targetLeId.HasValue)
-        {
-            countryCodeForSeq = await _dbContext.LegalEntities
-                .AsNoTracking()
-                .Where(le => le.Id == targetLeId.Value)
-                .Select(le => le.CountryCode)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-
-        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
-            _dbContext, countryCodeForSeq, targetLeId, period.EndDateUtc, cancellationToken);
-
-        var allocatedNumbers = request.DryRun
-            ? await InvoiceSequenceAllocator.PreviewNumbersAsync(
-                _dbContext, request.ClientId, fiscalScope.FiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken,
-                fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId)
-            : await InvoiceSequenceAllocator.AllocateNumbersAsync(
-                _dbContext, request.ClientId, fiscalScope.FiscalYear, "INV", clientCode, activityGroups.Count, cancellationToken,
-                fiscalScope.FiscalYearLabel, fiscalScope.CountryCode, fiscalScope.LegalEntityId);
-
-        var createdInvoices = new List<Invoice>(activityGroups.Count);
-        var summaries = new List<InvoiceSummaryDto>(activityGroups.Count);
-        var now = DateTime.UtcNow;
-
-        for (int groupIndex = 0; groupIndex < activityGroups.Count; groupIndex++)
-        {
-            var group = activityGroups[groupIndex];
-            var invoiceNumber = allocatedNumbers[groupIndex];
+                .Distinct()
+                .ToList();
 
             ResolvedFinancialConfiguration? resolvedCfg = null;
+            Guid? targetLegalEntityId = request.LegalEntityId;
+
             if (_financialResolver != null)
             {
-                var groupFacilityIds = group.Select(a => a.FacilityId).Distinct().ToList();
-                var facLegalIds = await _dbContext.Facilities.AsNoTracking()
-                    .Where(f => groupFacilityIds.Contains(f.Id) && !f.IsDeleted && f.IsActive)
-                    .Select(f => f.DefaultLegalEntityId)
-                    .Distinct()
-                    .ToListAsync(cancellationToken);
-
                 if (facLegalIds.Count > 1)
                 {
                     throw new DomainException(
@@ -298,7 +250,7 @@ public class BillingRunService : IBillingRunService
                         "FACILITY_LEGAL_ENTITY_MISMATCH");
                 }
 
-                var targetLegalEntityId = request.LegalEntityId ?? facilityDefaultLegalId;
+                targetLegalEntityId = request.LegalEntityId ?? facilityDefaultLegalId;
 
                 var distinctActivityCategories = group
                     .Select(a => a.ActivityType.ToString().ToUpperInvariant())
@@ -340,112 +292,204 @@ public class BillingRunService : IBillingRunService
                     }
                 }
             }
-
-            var invoiceCurrency = resolvedCfg?.TransactionCurrencyCode ?? group.Key.Currency ?? "USD";
-            var invoice = Invoice.Create(
-                clientId: request.ClientId,
-                billingPeriodId: period.Id,
-                invoiceNumber: invoiceNumber,
-                invoiceDate: now.Date,
-                paymentTermsDays: request.PaymentTermsDays,
-                currency: invoiceCurrency,
-                facilityId: group.Key.FacilityId,
-                taxRate: _financialResolver != null ? 0m : request.TaxRate,
-                notes: $"Billing run for period {period.PeriodCode} ({period.StartDateUtc:yyyy-MM-dd} to {period.EndDateUtc:yyyy-MM-dd})");
-
-            int lineNumber = 1;
-            foreach (var act in group)
+            else if (!targetLegalEntityId.HasValue && facLegalIds.Count == 1)
             {
-                var chargeCategory = ResolveChargeCategory(act.ActivityType);
-                var unitPrice = act.UnitPrice ?? 0m;
-                var totalAmount = act.TotalAmount ?? 0m;
+                targetLegalEntityId = facLegalIds[0];
+            }
 
-                var line = InvoiceLine.Create(
-                    lineNumber: lineNumber++,
-                    category: chargeCategory,
-                    description: string.IsNullOrWhiteSpace(act.Description) ? $"{act.ActivityType} ({act.SourceReference})" : act.Description,
-                    quantity: act.Quantity,
-                    unitOfMeasure: act.UnitOfMeasure,
-                    unitPrice: unitPrice,
-                    totalAmount: totalAmount,
-                    billableActivityId: act.Id,
-                    activityType: act.ActivityType,
-                    facilityId: act.FacilityId,
-                    metadataJson: act.MetadataJson);
-
-                invoice.AddLine(line);
-
-                if (!request.DryRun)
+            var authoritativeLeId = resolvedCfg?.LegalEntityId ?? targetLegalEntityId;
+            string? authoritativeCountry = resolvedCfg?.SellerCountryCode;
+            if (string.IsNullOrWhiteSpace(authoritativeCountry) && authoritativeLeId.HasValue)
+            {
+                authoritativeCountry = await _dbContext.LegalEntities
+                    .AsNoTracking()
+                    .Where(le => le.Id == authoritativeLeId.Value)
+                    .Select(le => le.CountryCode)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+            if (string.IsNullOrWhiteSpace(authoritativeCountry))
+            {
+                var facCountries = facMetaList
+                    .Select(f => f.CountryCode)
+                    .Where(c => !string.IsNullOrWhiteSpace(c))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (facCountries.Count == 1)
                 {
-                    if (act.BillingPeriodId == null)
-                    {
-                        act.AssignBillingPeriod(period.Id);
-                    }
-                    act.MarkInvoiced(invoice.Id, line.Id, now);
+                    authoritativeCountry = facCountries[0];
                 }
             }
 
-            if (resolvedCfg != null)
+            string? timeZoneId = null;
+            if (string.IsNullOrWhiteSpace(authoritativeCountry) && facMetaList.Count == 1)
             {
-                invoice.ApplyFinancialSnapshot(
-                    legalEntityId: resolvedCfg.LegalEntityId,
-                    sellerLegalCode: resolvedCfg.LegalCode,
-                    sellerLegalName: resolvedCfg.LegalName,
-                    sellerTaxIdentifierType: resolvedCfg.SellerTaxIdentifierType,
-                    sellerTaxRegistrationNumber: resolvedCfg.SellerTaxRegistrationNumber,
-                    sellerCountryCode: resolvedCfg.SellerCountryCode,
-                    sellerAddressSnapshot: resolvedCfg.SellerAddressSnapshot,
-                    isCbmsMandated: resolvedCfg.IsCbmsMandated,
-                    legalEntityConfigRevision: resolvedCfg.LegalEntityConfigRevision,
-                    buyerTaxProfileId: resolvedCfg.ClientTaxProfileId,
-                    buyerTaxProfileConfigRevision: resolvedCfg.ClientTaxProfileConfigRevision,
-                    buyerLegalNameSnapshot: resolvedCfg.BuyerLegalNameSnapshot,
-                    buyerAddressSnapshot: resolvedCfg.BuyerAddressSnapshot,
-                    buyerTaxIdentifierType: resolvedCfg.BuyerTaxIdentifierType,
-                    buyerTaxRegistrationNumber: resolvedCfg.BuyerTaxRegistrationNumber,
-                    buyerExemptionStatus: resolvedCfg.BuyerExemptionStatus,
-                    buyerExemptionCertificateNumber: resolvedCfg.BuyerExemptionCertificateNumber,
-                    taxJurisdictionId: resolvedCfg.TaxJurisdictionId,
-                    taxJurisdictionCode: resolvedCfg.TaxJurisdictionCode,
-                    taxJurisdictionConfigRevision: resolvedCfg.TaxJurisdictionConfigRevision,
-                    taxRateRuleId: resolvedCfg.TaxRateRuleId,
-                    taxRateRuleCode: resolvedCfg.TaxRateRuleCode,
-                    taxRateRuleConfigRevision: resolvedCfg.TaxRateRuleConfigRevision,
-                    taxCalculationBasis: resolvedCfg.TaxCalculationBasis,
-                    resolvedTaxRatePercentage: resolvedCfg.TaxRatePercentage,
-                    configScopeEpochSnapshot: resolvedCfg.CountryEpoch,
-                    reportingCurrencyCode: resolvedCfg.ReportingCurrencyCode,
-                    exchangeRate: resolvedCfg.ExchangeRate,
-                    fxRateRecordId: resolvedCfg.FxRateRecordId,
-                    fxSourceAuthority: resolvedCfg.FxSourceAuthority,
-                    fxEffectiveDateUtc: resolvedCfg.FxEffectiveDateUtc,
-                    capturedAtUtc: now);
+                timeZoneId = facMetaList[0].Timezone;
             }
 
-            createdInvoices.Add(invoice);
-            summaries.Add(new InvoiceSummaryDto(
-                InvoiceId: invoice.Id,
-                InvoiceNumber: invoice.InvoiceNumber,
-                Currency: invoice.Currency,
-                FacilityId: invoice.FacilityId,
-                SubtotalAmount: invoice.SubtotalAmount,
-                TaxAmount: invoice.TaxAmount,
-                TotalAmount: invoice.TotalAmount,
-                LinesCount: invoice.Lines.Count));
+            var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+                _dbContext, authoritativeCountry, authoritativeLeId, now, cancellationToken,
+                timeZoneId: timeZoneId, allowLegacyEmptyCalendarFallback: _allowLegacyEmptyNepalCalendarFallback);
+
+            preparedGroups.Add((group.Key.Currency, group.Key.FacilityId, group.ToList(), resolvedCfg, fiscalScope));
         }
 
-        // 4. Commit state atomically if not dry-run
+        IAsyncDisposable? seqLockHandle = null;
         if (!request.DryRun)
         {
-            if (period.Status == BillingPeriodStatus.Open)
-            {
-                period.Lock(now);
-            }
-            period.Close(now);
-            period.MarkInvoiced(now);
+            var scopesToLock = preparedGroups
+                .Select(p => new SequenceLockScope(
+                    request.ClientId,
+                    p.FiscalScope.LegalEntityId,
+                    p.FiscalScope.CountryCode,
+                    p.FiscalScope.FiscalYear,
+                    "INV"))
+                .ToList();
+            seqLockHandle = await _dbContext.AcquireInvoiceSequenceLocksAsync(scopesToLock, cancellationToken);
+        }
 
-            await _dbContext.Invoices.AddRangeAsync(createdInvoices, cancellationToken);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+        var createdInvoices = new List<Invoice>(preparedGroups.Count);
+        var summaries = new List<InvoiceSummaryDto>(preparedGroups.Count);
+
+        try
+        {
+            var previewOffsets = new Dictionary<(int FiscalYear, string? CountryCode, Guid? LegalEntityId), int>();
+
+            foreach (var prep in preparedGroups)
+            {
+                var fs = prep.FiscalScope;
+                string invoiceNumber;
+                if (request.DryRun)
+                {
+                    var previewKey = (fs.FiscalYear, fs.CountryCode, fs.LegalEntityId);
+                    previewOffsets.TryGetValue(previewKey, out var offset);
+                    var previewBatch = await InvoiceSequenceAllocator.PreviewNumbersAsync(
+                        _dbContext, request.ClientId, fs.FiscalYear, "INV", clientCode, offset + 1, cancellationToken,
+                        fs.FiscalYearLabel, fs.CountryCode, fs.LegalEntityId);
+                    invoiceNumber = previewBatch[offset];
+                    previewOffsets[previewKey] = offset + 1;
+                }
+                else
+                {
+                    var allocated = await InvoiceSequenceAllocator.AllocateNumbersAsync(
+                        _dbContext, request.ClientId, fs.FiscalYear, "INV", clientCode, 1, cancellationToken,
+                        fs.FiscalYearLabel, fs.CountryCode, fs.LegalEntityId);
+                    invoiceNumber = allocated[0];
+                }
+
+                var resolvedCfg = prep.ResolvedCfg;
+                var invoiceCurrency = resolvedCfg?.TransactionCurrencyCode ?? prep.Currency ?? "USD";
+                var invoice = Invoice.Create(
+                    clientId: request.ClientId,
+                    billingPeriodId: period.Id,
+                    invoiceNumber: invoiceNumber,
+                    invoiceDate: fs.AuthoritativeDate,
+                    paymentTermsDays: request.PaymentTermsDays,
+                    currency: invoiceCurrency,
+                    facilityId: prep.FacilityId,
+                    taxRate: _financialResolver != null ? 0m : request.TaxRate,
+                    notes: $"Billing run for period {period.PeriodCode} ({period.StartDateUtc:yyyy-MM-dd} to {period.EndDateUtc:yyyy-MM-dd})");
+
+                int lineNumber = 1;
+                foreach (var act in prep.Activities)
+                {
+                    var chargeCategory = ResolveChargeCategory(act.ActivityType);
+                    var unitPrice = act.UnitPrice ?? 0m;
+                    var totalAmount = act.TotalAmount ?? 0m;
+
+                    var line = InvoiceLine.Create(
+                        lineNumber: lineNumber++,
+                        category: chargeCategory,
+                        description: string.IsNullOrWhiteSpace(act.Description) ? $"{act.ActivityType} ({act.SourceReference})" : act.Description,
+                        quantity: act.Quantity,
+                        unitOfMeasure: act.UnitOfMeasure,
+                        unitPrice: unitPrice,
+                        totalAmount: totalAmount,
+                        billableActivityId: act.Id,
+                        activityType: act.ActivityType,
+                        facilityId: act.FacilityId,
+                        metadataJson: act.MetadataJson);
+
+                    invoice.AddLine(line);
+
+                    if (!request.DryRun)
+                    {
+                        if (act.BillingPeriodId == null)
+                        {
+                            act.AssignBillingPeriod(period.Id);
+                        }
+                        act.MarkInvoiced(invoice.Id, line.Id, now);
+                    }
+                }
+
+                if (resolvedCfg != null)
+                {
+                    invoice.ApplyFinancialSnapshot(
+                        legalEntityId: resolvedCfg.LegalEntityId,
+                        sellerLegalCode: resolvedCfg.LegalCode,
+                        sellerLegalName: resolvedCfg.LegalName,
+                        sellerTaxIdentifierType: resolvedCfg.SellerTaxIdentifierType,
+                        sellerTaxRegistrationNumber: resolvedCfg.SellerTaxRegistrationNumber,
+                        sellerCountryCode: resolvedCfg.SellerCountryCode,
+                        sellerAddressSnapshot: resolvedCfg.SellerAddressSnapshot,
+                        isCbmsMandated: resolvedCfg.IsCbmsMandated,
+                        legalEntityConfigRevision: resolvedCfg.LegalEntityConfigRevision,
+                        buyerTaxProfileId: resolvedCfg.ClientTaxProfileId,
+                        buyerTaxProfileConfigRevision: resolvedCfg.ClientTaxProfileConfigRevision,
+                        buyerLegalNameSnapshot: resolvedCfg.BuyerLegalNameSnapshot,
+                        buyerAddressSnapshot: resolvedCfg.BuyerAddressSnapshot,
+                        buyerTaxIdentifierType: resolvedCfg.BuyerTaxIdentifierType,
+                        buyerTaxRegistrationNumber: resolvedCfg.BuyerTaxRegistrationNumber,
+                        buyerExemptionStatus: resolvedCfg.BuyerExemptionStatus,
+                        buyerExemptionCertificateNumber: resolvedCfg.BuyerExemptionCertificateNumber,
+                        taxJurisdictionId: resolvedCfg.TaxJurisdictionId,
+                        taxJurisdictionCode: resolvedCfg.TaxJurisdictionCode,
+                        taxJurisdictionConfigRevision: resolvedCfg.TaxJurisdictionConfigRevision,
+                        taxRateRuleId: resolvedCfg.TaxRateRuleId,
+                        taxRateRuleCode: resolvedCfg.TaxRateRuleCode,
+                        taxRateRuleConfigRevision: resolvedCfg.TaxRateRuleConfigRevision,
+                        taxCalculationBasis: resolvedCfg.TaxCalculationBasis,
+                        resolvedTaxRatePercentage: resolvedCfg.TaxRatePercentage,
+                        configScopeEpochSnapshot: resolvedCfg.CountryEpoch,
+                        reportingCurrencyCode: resolvedCfg.ReportingCurrencyCode,
+                        exchangeRate: resolvedCfg.ExchangeRate,
+                        fxRateRecordId: resolvedCfg.FxRateRecordId,
+                        fxSourceAuthority: resolvedCfg.FxSourceAuthority,
+                        fxEffectiveDateUtc: resolvedCfg.FxEffectiveDateUtc,
+                        capturedAtUtc: now);
+                }
+
+                createdInvoices.Add(invoice);
+                summaries.Add(new InvoiceSummaryDto(
+                    InvoiceId: invoice.Id,
+                    InvoiceNumber: invoice.InvoiceNumber,
+                    Currency: invoice.Currency,
+                    FacilityId: invoice.FacilityId,
+                    SubtotalAmount: invoice.SubtotalAmount,
+                    TaxAmount: invoice.TaxAmount,
+                    TotalAmount: invoice.TotalAmount,
+                    LinesCount: invoice.Lines.Count));
+            }
+
+            // 4. Commit state atomically while holding sequence locks (if not dry-run)
+            if (!request.DryRun)
+            {
+                if (period.Status == BillingPeriodStatus.Open)
+                {
+                    period.Lock(now);
+                }
+                period.Close(now);
+                period.MarkInvoiced(now);
+
+                await _dbContext.Invoices.AddRangeAsync(createdInvoices, cancellationToken);
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+        }
+        finally
+        {
+            if (seqLockHandle != null)
+            {
+                await seqLockHandle.DisposeAsync();
+            }
         }
 
         var totalInvoiced = summaries.Sum(s => s.TotalAmount);

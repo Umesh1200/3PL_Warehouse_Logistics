@@ -17,15 +17,18 @@ public class InvoiceService : IInvoiceService
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<InvoiceService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
+    private readonly IDateTimeProvider? _dateTimeProvider;
 
     public InvoiceService(
         IApplicationDbContext dbContext,
         ILogger<InvoiceService> logger,
-        IFinancialConfigurationResolver? financialResolver = null)
+        IFinancialConfigurationResolver? financialResolver = null,
+        IDateTimeProvider? dateTimeProvider = null)
     {
         _dbContext = dbContext;
         _logger = logger;
         _financialResolver = financialResolver;
+        _dateTimeProvider = dateTimeProvider;
     }
 
     public async Task<InvoiceDto?> GetInvoiceByIdAsync(
@@ -58,50 +61,55 @@ public class InvoiceService : IInvoiceService
                 "FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL");
         }
 
-        Task<InvoiceDto> ExecuteCoreAsync() => _dbContext.ExecuteInTransactionAsync(async () =>
-        {
-            IAsyncDisposable? jurLock = null;
-            try
+        Task<InvoiceDto> ExecuteCoreAsync() => _dbContext.ExecuteWithFinancialLocksAsync(
+            invoiceIds: new[] { invoiceId },
+            cancellationToken: cancellationToken,
+            action: async () =>
             {
-                if (meta.TaxJurisdictionId.HasValue)
+                IAsyncDisposable? jurLock = null;
+                try
                 {
-                    jurLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
-                        "TAX_JURISDICTION_LIFECYCLE",
-                        meta.TaxJurisdictionId.Value,
-                        "LOCK",
-                        cancellationToken);
-                }
-
-                var invoice = await _dbContext.Invoices
-                    .Include(i => i.Lines)
-                    .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
-                    ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-
-                if (invoice.TaxRateRuleId.HasValue)
-                {
-                    var rule = await _dbContext.TaxRateRules
-                        .IgnoreQueryFilters()
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(r => r.Id == invoice.TaxRateRuleId.Value && !r.IsDeleted, cancellationToken);
-                    if (rule == null || !rule.IsActive ||
-                        (invoice.TaxRateRuleConfigRevision.HasValue && rule.ConfigRevision != invoice.TaxRateRuleConfigRevision.Value))
+                    if (meta.TaxJurisdictionId.HasValue)
                     {
-                        throw new ConcurrencyException(
-                            $"TaxRateRule '{invoice.TaxRateRuleCode ?? invoice.TaxRateRuleId.Value.ToString()}' changed concurrently before invoice approval.");
+                        jurLock = await _dbContext.AcquireScopedIdempotencyLockAsync(
+                            "TAX_JURISDICTION_LIFECYCLE",
+                            meta.TaxJurisdictionId.Value,
+                            "LOCK",
+                            cancellationToken);
                     }
+
+                    var invoice = await _dbContext.Invoices
+                        .Include(i => i.Lines)
+                        .FirstOrDefaultAsync(i => i.Id == invoiceId, cancellationToken)
+                        ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+
+                    await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
+
+                    if (invoice.TaxRateRuleId.HasValue)
+                    {
+                        var rule = await _dbContext.TaxRateRules
+                            .IgnoreQueryFilters()
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(r => r.Id == invoice.TaxRateRuleId.Value && !r.IsDeleted, cancellationToken);
+                        if (rule == null || !rule.IsActive ||
+                            (invoice.TaxRateRuleConfigRevision.HasValue && rule.ConfigRevision != invoice.TaxRateRuleConfigRevision.Value))
+                        {
+                            throw new ConcurrencyException(
+                                $"TaxRateRule '{invoice.TaxRateRuleCode ?? invoice.TaxRateRuleId.Value.ToString()}' changed concurrently before invoice approval.");
+                        }
+                    }
+
+                    invoice.Approve(approvedByUserId);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+
+                    _logger.LogInformation("Invoice '{InvoiceNumber}' approved by user {UserId}.", invoice.InvoiceNumber, approvedByUserId);
+                    return MapToDto(invoice);
                 }
-
-                invoice.Approve(approvedByUserId);
-                await _dbContext.SaveChangesAsync(cancellationToken);
-
-                _logger.LogInformation("Invoice '{InvoiceNumber}' approved by user {UserId}.", invoice.InvoiceNumber, approvedByUserId);
-                return MapToDto(invoice);
-            }
-            finally
-            {
-                if (jurLock != null) await jurLock.DisposeAsync();
-            }
-        }, cancellationToken);
+                finally
+                {
+                    if (jurLock != null) await jurLock.DisposeAsync();
+                }
+            });
 
         return meta.LegalEntityId.HasValue
             ? await _dbContext.ExecuteWithLegalEntityLocksAsync(new[] { meta.LegalEntityId.Value }, ExecuteCoreAsync, cancellationToken)
@@ -150,18 +158,8 @@ public class InvoiceService : IInvoiceService
         Guid issuedByUserId,
         CancellationToken cancellationToken = default)
     {
-        var meta = await _dbContext.Invoices
-            .AsNoTracking()
-            .Where(i => i.Id == invoiceId)
-            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: meta.ClientId,
-            fiscalYear: meta.InvoiceDate.Year,
-            prefix: "INV",
-            invoiceId: invoiceId,
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            invoiceIds: new[] { invoiceId },
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -186,18 +184,17 @@ public class InvoiceService : IInvoiceService
         Guid? replacementInvoiceId = null,
         CancellationToken cancellationToken = default)
     {
-        var meta = await _dbContext.Invoices
-            .AsNoTracking()
-            .Where(i => i.Id == invoiceId)
-            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+        if (replacementInvoiceId.HasValue && replacementInvoiceId.Value == invoiceId)
+        {
+            throw new ValidationException(nameof(replacementInvoiceId), "An invoice cannot reference itself as its replacement invoice.");
+        }
 
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: meta.ClientId,
-            fiscalYear: meta.InvoiceDate.Year,
-            prefix: "INV",
-            invoiceId: invoiceId,
+        var lockInvoiceIds = replacementInvoiceId.HasValue
+            ? new[] { invoiceId, replacementInvoiceId.Value }
+            : new[] { invoiceId };
+
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            invoiceIds: lockInvoiceIds,
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -213,6 +210,36 @@ public class InvoiceService : IInvoiceService
                     throw new DomainException(
                         $"Issued CBMS-mandated invoice '{invoice.InvoiceNumber}' is permanently immutable and cannot be voided. Issue a Credit Note instead.",
                         "CBMS_ISSUED_INVOICE_IMMUTABLE");
+                }
+
+                if (replacementInvoiceId.HasValue)
+                {
+                    var replacement = await _dbContext.Invoices
+                        .AsNoTracking()
+                        .Where(i => i.Id == replacementInvoiceId.Value)
+                        .Select(i => new { i.Id, i.ClientId, i.FacilityId, i.LegalEntityId })
+                        .FirstOrDefaultAsync(cancellationToken)
+                        ?? throw new EntityNotFoundException(nameof(Invoice), replacementInvoiceId.Value);
+
+                    if (replacement.ClientId != invoice.ClientId)
+                    {
+                        throw new ForbiddenException("Replacement invoice belongs to a different client tenant.");
+                    }
+
+                    if (replacement.FacilityId != invoice.FacilityId)
+                    {
+                        throw new DomainException(
+                            "Replacement invoice must belong to the same facility scope as the voided invoice.",
+                            "REPLACEMENT_INVOICE_FACILITY_MISMATCH");
+                    }
+
+                    if ((invoice.LegalEntityId.HasValue || replacement.LegalEntityId.HasValue) &&
+                        replacement.LegalEntityId != invoice.LegalEntityId)
+                    {
+                        throw new DomainException(
+                            "Replacement invoice must belong to the same issuing legal entity as the voided invoice.",
+                            "REPLACEMENT_INVOICE_LEGAL_ENTITY_MISMATCH");
+                    }
                 }
 
                 invoice.Void(voidedByUserId, reason, replacementInvoiceId);
@@ -261,12 +288,17 @@ public class InvoiceService : IInvoiceService
         CreditNoteStatus? status = null,
         int page = 1,
         int pageSize = 50,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? facilityId = null)
     {
         var query = _dbContext.CreditNotes
             .AsNoTracking()
             .Where(c => c.ClientId == clientId);
 
+        if (facilityId.HasValue)
+        {
+            query = query.Where(c => c.OriginalInvoice.FacilityId == facilityId.Value);
+        }
         if (originalInvoiceId.HasValue)
         {
             query = query.Where(c => c.OriginalInvoiceId == originalInvoiceId.Value);
@@ -295,22 +327,40 @@ public class InvoiceService : IInvoiceService
             throw new ValidationException(nameof(request.Lines), "Credit note must include at least one adjustment line.");
         }
 
-        var issueDate = request.IssueDate ?? DateTime.UtcNow.Date;
+        var nowUtc = _dateTimeProvider?.UtcNow ?? DateTime.UtcNow;
+        var effectiveInputDate = request.IssueDate ?? nowUtc;
+        var treatAsLocalDate = request.IssueDate.HasValue && request.IssueDate.Value.Kind != DateTimeKind.Utc;
+
         var invMeta = await _dbContext.Invoices
             .AsNoTracking()
             .Where(i => i.Id == request.OriginalInvoiceId && i.ClientId == request.ClientId)
-            .Select(i => new { i.Id, i.SellerCountryCode, i.LegalEntityId })
+            .Select(i => new { i.Id, i.SellerCountryCode, i.LegalEntityId, i.FacilityId })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Invoice), request.OriginalInvoiceId);
 
-        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
-            _dbContext, invMeta.SellerCountryCode, invMeta.LegalEntityId, issueDate, cancellationToken);
+        var countryCode = invMeta.SellerCountryCode;
+        string? timeZoneId = null;
+        if (invMeta.FacilityId.HasValue)
+        {
+            var facMeta = await _dbContext.Facilities
+                .AsNoTracking()
+                .Where(f => f.Id == invMeta.FacilityId.Value)
+                .Select(f => new { f.CountryCode, f.Timezone })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (facMeta != null)
+            {
+                countryCode ??= facMeta.CountryCode;
+                timeZoneId = facMeta.Timezone;
+            }
+        }
 
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: request.ClientId,
-            fiscalYear: fiscalScope.FiscalYear,
-            prefix: "CRN",
-            invoiceId: request.OriginalInvoiceId,
+        var fiscalScope = await InvoiceSequenceFiscalResolver.ResolveAsync(
+            _dbContext, countryCode, invMeta.LegalEntityId, effectiveInputDate, cancellationToken,
+            timeZoneId: timeZoneId, treatDateAsLocalCalendarDate: treatAsLocalDate);
+
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            invoiceIds: new[] { request.OriginalInvoiceId },
+            sequenceScopes: new[] { new SequenceLockScope(request.ClientId, fiscalScope.LegalEntityId, fiscalScope.CountryCode, fiscalScope.FiscalYear, "CRN") },
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -325,6 +375,22 @@ public class InvoiceService : IInvoiceService
                 if (invoice.Status == InvoiceStatus.Draft || invoice.Status == InvoiceStatus.Voided)
                 {
                     throw new InvalidDomainStateException($"Cannot issue a credit note against an invoice in '{invoice.Status}' status.");
+                }
+
+                if (request.DisputeId.HasValue)
+                {
+                    var disputeValid = await _dbContext.InvoiceDisputes
+                        .AsNoTracking()
+                        .AnyAsync(d => d.Id == request.DisputeId.Value &&
+                                       d.ClientId == request.ClientId &&
+                                       d.InvoiceId == invoice.Id,
+                            cancellationToken);
+                    if (!disputeValid)
+                    {
+                        throw new DomainException(
+                            $"Dispute '{request.DisputeId.Value}' does not belong to invoice '{invoice.Id}' and client '{request.ClientId}'.",
+                            "CREDIT_NOTE_DISPUTE_MISMATCH");
+                    }
                 }
 
                 // Validate credit note lines prior to consuming a persisted sequence number
@@ -354,10 +420,11 @@ public class InvoiceService : IInvoiceService
                     clientId: request.ClientId,
                     originalInvoiceId: invoice.Id,
                     creditNoteNumber: creditNoteNumber,
-                    issueDate: issueDate,
+                    issueDate: fiscalScope.AuthoritativeDate,
                     currency: invoice.Currency,
                     reason: request.Reason,
-                    disputeId: request.DisputeId);
+                    disputeId: request.DisputeId,
+                    legalEntityId: fiscalScope.LegalEntityId);
 
                 foreach (var line in validatedLines)
                 {
@@ -376,18 +443,8 @@ public class InvoiceService : IInvoiceService
         Guid creditNoteId,
         CancellationToken cancellationToken = default)
     {
-        var meta = await _dbContext.CreditNotes
-            .AsNoTracking()
-            .Where(c => c.Id == creditNoteId)
-            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoiceId, c.IssueDate })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
-
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: meta.ClientId,
-            fiscalYear: meta.IssueDate.Year,
-            prefix: "CRN",
-            invoiceId: meta.OriginalInvoiceId,
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            creditNoteIds: new[] { creditNoteId },
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -411,18 +468,9 @@ public class InvoiceService : IInvoiceService
         decimal amount,
         CancellationToken cancellationToken = default)
     {
-        var meta = await _dbContext.Invoices
-            .AsNoTracking()
-            .Where(i => i.Id == invoiceId)
-            .Select(i => new { i.Id, i.ClientId, i.InvoiceDate })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
-
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: meta.ClientId,
-            fiscalYear: meta.InvoiceDate.Year,
-            prefix: "INV",
-            invoiceId: invoiceId,
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            invoiceIds: new[] { invoiceId },
+            creditNoteIds: new[] { creditNoteId },
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -467,18 +515,8 @@ public class InvoiceService : IInvoiceService
         string reason,
         CancellationToken cancellationToken = default)
     {
-        var meta = await _dbContext.CreditNotes
-            .AsNoTracking()
-            .Where(c => c.Id == creditNoteId)
-            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoiceId, c.IssueDate })
-            .FirstOrDefaultAsync(cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
-
-        return await _dbContext.ExecuteWithInvoiceSequenceLockAsync(
-            clientId: meta.ClientId,
-            fiscalYear: meta.IssueDate.Year,
-            prefix: "CRN",
-            invoiceId: meta.OriginalInvoiceId,
+        return await _dbContext.ExecuteWithFinancialLocksAsync(
+            creditNoteIds: new[] { creditNoteId },
             cancellationToken: cancellationToken,
             action: async () =>
             {

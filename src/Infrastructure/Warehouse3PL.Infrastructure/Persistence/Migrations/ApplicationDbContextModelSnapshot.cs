@@ -5968,6 +5968,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("issue_date");
 
+                    b.Property<Guid?>("LegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("legal_entity_id");
+
                     b.Property<Guid>("OriginalInvoiceId")
                         .HasColumnType("uuid")
                         .HasColumnName("original_invoice_id");
@@ -6016,9 +6020,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("OriginalInvoiceId")
                         .HasDatabaseName("ix_credit_notes_invoice");
 
-                    b.HasIndex("ClientId", "CreditNoteNumber")
+                    b.HasIndex("ClientId", "LegalEntityId", "CreditNoteNumber")
                         .IsUnique()
-                        .HasDatabaseName("ix_credit_notes_client_number");
+                        .HasDatabaseName("ix_credit_notes_client_legal_entity_number");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ClientId", "LegalEntityId", "CreditNoteNumber"), false);
 
                     b.ToTable("credit_notes", (string)null);
                 });
@@ -6763,12 +6769,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("TaxRateRuleId")
                         .HasDatabaseName("ix_invoices_tax_rate_rule_id");
 
-                    b.HasIndex("ClientId", "InvoiceNumber")
-                        .IsUnique()
-                        .HasDatabaseName("ix_invoices_client_number");
-
                     b.HasIndex("ClientId", "BillingPeriodId", "Currency")
                         .HasDatabaseName("ix_invoices_client_period_currency");
+
+                    b.HasIndex("ClientId", "LegalEntityId", "InvoiceNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_invoices_client_legal_entity_number");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ClientId", "LegalEntityId", "InvoiceNumber"), false);
 
                     b.HasIndex("ClientId", "Status", "DueDate")
                         .HasDatabaseName("ix_invoices_client_status_due");
@@ -7051,9 +7059,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_invoice_sequences");
 
-                    b.HasIndex("ClientId", "FiscalYear", "Prefix")
+                    b.HasIndex("ClientId", "LegalEntityId", "CountryCode", "FiscalYear", "Prefix")
                         .IsUnique()
-                        .HasDatabaseName("ix_invoice_sequences_client_year_prefix");
+                        .HasDatabaseName("ix_invoice_sequences_scope");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ClientId", "LegalEntityId", "CountryCode", "FiscalYear", "Prefix"), false);
 
                     b.ToTable("invoice_sequences", (string)null);
                 });

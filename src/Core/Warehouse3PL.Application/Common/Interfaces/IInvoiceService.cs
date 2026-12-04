@@ -103,7 +103,8 @@ public interface IInvoiceService
         CreditNoteStatus? status = null,
         int page = 1,
         int pageSize = 50,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? facilityId = null);
     Task<CreditNoteDto> CreateCreditNoteAsync(CreateCreditNoteRequest request, CancellationToken cancellationToken = default);
     Task<CreditNoteDto> IssueCreditNoteAsync(Guid creditNoteId, CancellationToken cancellationToken = default);
     Task<CreditNoteDto> ApplyCreditNoteToInvoiceAsync(Guid creditNoteId, Guid invoiceId, decimal amount, CancellationToken cancellationToken = default);

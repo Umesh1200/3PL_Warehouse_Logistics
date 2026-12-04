@@ -50,9 +50,10 @@ public class InvoiceSequenceConfiguration : IEntityTypeConfiguration<InvoiceSequ
         builder.Property(s => s.UpdatedBy).HasColumnName("updated_by");
 
         // Indexes & Constraints
-        builder.HasIndex(s => new { s.ClientId, s.FiscalYear, s.Prefix })
-            .HasDatabaseName("ix_invoice_sequences_client_year_prefix")
-            .IsUnique();
+        builder.HasIndex(s => new { s.ClientId, s.LegalEntityId, s.CountryCode, s.FiscalYear, s.Prefix })
+            .HasDatabaseName("ix_invoice_sequences_scope")
+            .IsUnique()
+            .AreNullsDistinct(false);
 
         // Relationships
         builder.HasOne(s => s.Client)

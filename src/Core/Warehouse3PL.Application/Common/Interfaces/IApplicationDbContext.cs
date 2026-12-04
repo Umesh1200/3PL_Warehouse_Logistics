@@ -13,6 +13,13 @@ using Warehouse3PL.Domain.Entities.Security;
 
 namespace Warehouse3PL.Application.Common.Interfaces;
 
+public sealed record SequenceLockScope(
+    Guid ClientId,
+    Guid? LegalEntityId,
+    string? CountryCode,
+    int FiscalYear,
+    string Prefix);
+
 public interface IApplicationDbContext
 {
     DbSet<Client> Clients { get; }
@@ -234,6 +241,18 @@ public interface IApplicationDbContext
         Guid? billingPeriodId = null,
         Guid? invoiceId = null,
         Guid? disputeId = null);
+    Task<TResult> ExecuteWithFinancialLocksAsync<TResult>(
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default,
+        Guid? billingPeriodId = null,
+        IReadOnlyCollection<Guid>? disputeIds = null,
+        IReadOnlyCollection<Guid>? invoiceIds = null,
+        IReadOnlyCollection<Guid>? creditNoteIds = null,
+        IReadOnlyCollection<Guid>? paymentIds = null,
+        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null);
+    Task<IAsyncDisposable> AcquireInvoiceSequenceLocksAsync(
+        IReadOnlyCollection<SequenceLockScope> sequenceScopes,
+        CancellationToken cancellationToken = default);
     Task<IAsyncDisposable> AcquirePackIdempotencyLockAsync(Guid facilityId, string idempotencyKey, CancellationToken cancellationToken = default);
     Task<IAsyncDisposable> AcquireScopedIdempotencyLockAsync(string lockScope, Guid facilityId, string idempotencyKey, CancellationToken cancellationToken = default);
     Task<IAsyncDisposable> AcquireStockAllocationLocksAsync(IReadOnlyCollection<Guid> stockOnHandIds, CancellationToken cancellationToken = default);

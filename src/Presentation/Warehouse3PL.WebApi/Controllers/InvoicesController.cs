@@ -150,6 +150,19 @@ public sealed class InvoicesController : BaseApiController
             header.ClientId, header.FacilityId, BillingAccessMode.ExecuteBilling,
             requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
 
+        if (request.ReplacementInvoiceId.HasValue)
+        {
+            var repHeader = await _db.Invoices.AsNoTracking()
+                .Where(i => i.Id == request.ReplacementInvoiceId.Value)
+                .Select(i => new { i.Id, i.ClientId, i.FacilityId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Invoice), request.ReplacementInvoiceId.Value);
+
+            await _auth.AuthorizeClientOperationAsync(
+                repHeader.ClientId, repHeader.FacilityId, BillingAccessMode.ExecuteBilling,
+                requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+        }
+
         return Ok(await _invoiceService.VoidInvoiceAsync(
             invoiceId, scope.Caller.UserId, request.Reason, request.ReplacementInvoiceId, cancellationToken));
     }
@@ -159,31 +172,39 @@ public sealed class InvoicesController : BaseApiController
     [ProducesResponseType(typeof(IReadOnlyList<CreditNoteDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<CreditNoteDto>>> ListCreditNotes(
         [FromQuery] Guid? clientId = null,
+        [FromQuery] Guid? facilityId = null,
         [FromQuery] Guid? originalInvoiceId = null,
         [FromQuery] CreditNoteStatus? status = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
         CancellationToken cancellationToken = default)
     {
-        Guid? facilityId = null;
         if (originalInvoiceId.HasValue)
         {
             var inv = await _db.Invoices.AsNoTracking()
                 .Where(i => i.Id == originalInvoiceId.Value)
                 .Select(i => new { i.ClientId, i.FacilityId })
-                .FirstOrDefaultAsync(cancellationToken);
-            if (inv != null)
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Invoice), originalInvoiceId.Value);
+
+            if (clientId.HasValue && clientId.Value != inv.ClientId)
             {
-                clientId ??= inv.ClientId;
-                facilityId = inv.FacilityId;
+                throw new ForbiddenException("Requested ClientId does not match the original invoice's client.");
             }
+            if (facilityId.HasValue && inv.FacilityId.HasValue && facilityId.Value != inv.FacilityId.Value)
+            {
+                throw new ForbiddenException("Requested FacilityId does not match the original invoice's facility.");
+            }
+
+            clientId ??= inv.ClientId;
+            facilityId ??= inv.FacilityId;
         }
 
         var scope = await _auth.AuthorizeClientOperationAsync(
             clientId, facilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
 
         return Ok(await _invoiceService.GetCreditNotesAsync(
-            scope.ScopedClientId!.Value, originalInvoiceId, status, page, pageSize, cancellationToken));
+            scope.ScopedClientId!.Value, originalInvoiceId, status, page, pageSize, cancellationToken, scope.ScopedFacilityId));
     }
 
     [HttpGet("credit-notes/{creditNoteId:guid}")]
@@ -261,7 +282,7 @@ public sealed class InvoicesController : BaseApiController
     {
         var cnHeader = await _db.CreditNotes.AsNoTracking()
             .Where(c => c.Id == creditNoteId)
-            .Select(c => new { c.Id, c.ClientId })
+            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoice.FacilityId })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
@@ -271,14 +292,18 @@ public sealed class InvoicesController : BaseApiController
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Invoice), request.InvoiceId);
 
-        if (cnHeader.ClientId != invHeader.ClientId)
-        {
-            throw new UnauthorizedException("Credit note and target invoice belong to different client tenants.");
-        }
+        await _auth.AuthorizeClientOperationAsync(
+            cnHeader.ClientId, cnHeader.FacilityId, BillingAccessMode.ExecuteBilling,
+            requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
 
         await _auth.AuthorizeClientOperationAsync(
             invHeader.ClientId, invHeader.FacilityId, BillingAccessMode.ExecuteBilling,
             requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+
+        if (cnHeader.ClientId != invHeader.ClientId)
+        {
+            throw new ForbiddenException("Credit note and target invoice belong to different client tenants.");
+        }
 
         return Ok(await _invoiceService.ApplyCreditNoteToInvoiceAsync(
             creditNoteId, request.InvoiceId, request.Amount, cancellationToken));

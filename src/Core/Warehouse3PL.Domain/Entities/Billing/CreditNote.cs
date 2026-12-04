@@ -13,6 +13,7 @@ namespace Warehouse3PL.Domain.Entities.Billing;
 public class CreditNote : AuditableEntity<Guid>, ITenantEntity
 {
     public Guid ClientId { get; set; }
+    public Guid? LegalEntityId { get; set; }
     public Guid OriginalInvoiceId { get; set; }
     public Guid? DisputeId { get; set; }
 
@@ -47,7 +48,8 @@ public class CreditNote : AuditableEntity<Guid>, ITenantEntity
         DateTime issueDate,
         string currency,
         string reason,
-        Guid? disputeId = null)
+        Guid? disputeId = null,
+        Guid? legalEntityId = null)
     {
         if (clientId == Guid.Empty)
         {
@@ -75,6 +77,7 @@ public class CreditNote : AuditableEntity<Guid>, ITenantEntity
         {
             Id = Guid.NewGuid(),
             ClientId = clientId,
+            LegalEntityId = legalEntityId,
             OriginalInvoiceId = originalInvoiceId,
             DisputeId = disputeId,
             CreditNoteNumber = creditNoteNumber.Trim().ToUpperInvariant(),
