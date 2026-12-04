@@ -353,11 +353,15 @@ public static class Mdm33PostgresCheck
         }
 
         // PG-122b: Attachment vs forced committed billing execution winner
-        var t122bStart = t1.AddMonths(3);
+        var t122bStart = t1.AddMonths(3).AddDays(1);
         var t122bEnd = t1.AddMonths(4);
-        var rc122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG122B", name = "PG122B", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        var rc122bResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG122B", name = "PG122B", currency = "USD" }));
+        rc122bResp.EnsureSuccessStatusCode();
+        var rc122b = await rc122bResp.Content.ReadFromJsonAsync<RateCardDto>();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
-        var sched122b = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t122bStart, effectiveToUtc = t122bEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        var sched122bResp = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t122bStart, effectiveToUtc = t122bEnd }));
+        sched122bResp.EnsureSuccessStatusCode();
+        var sched122b = await sched122bResp.Content.ReadFromJsonAsync<RateCardScheduleDto>();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules/{sched122b!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 10m }))).EnsureSuccessStatusCode();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules/{sched122b.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
 
