@@ -116,6 +116,9 @@ public static class Mdm33PostgresCheck
             db.TaxRateRules.Add(rule);
             ruleId = rule.Id;
 
+            var taxProfile = ClientTaxProfile.Create(cli.Id, jur.Id, "NP", TaxIdentifierType.PAN, "301234567", TaxExemptionStatus.Taxable, null, null, t1, null, true);
+            db.ClientTaxProfiles.Add(taxProfile);
+
             unauthStaffId = Guid.NewGuid();
             db.Users.Add(new User { Id = unauthStaffId, Email = "pg33-noacc@3pl.test", FirstName = "No", LastName = "Access", UserType = UserType.Staff, Status = UserStatus.Active, AssignedFacilityId = facId });
             await db.SaveChangesAsync();
@@ -150,8 +153,10 @@ public static class Mdm33PostgresCheck
 
         // 3. Create BillingPeriod, record & rate activity, verify DryRun preview leaves DB clean, then run concurrent committed billing runs
         var period = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG33", name = "PG33", startDateUtc = t1, endDateUtc = t1.AddMonths(1) }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
-        var rec = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG33", quantity = 3m, unitOfMeasure = "PALLET", occurredAtUtc = t1.AddDays(2), idempotencyKey = "PG33-ACT-1", billingPeriodId = period!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
-        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{rec!.BillableActivityId}/rate", adminJwt));
+        var rec = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG33", quantity = 3m, unitOfMeasure = "PALLET", occurredAtUtc = t1.AddDays(15), idempotencyKey = "PG33-ACT-1", billingPeriodId = period!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+        var rateResp = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{rec!.BillableActivityId}/rate", adminJwt));
+        if (!rateResp.IsSuccessStatusCode)
+            throw new Exception($"RateActivity failed: {rateResp.StatusCode} {await rateResp.Content.ReadAsStringAsync()}");
 
         var previewResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs/preview", adminJwt, new { clientId, billingPeriodId = period.Id, facilityId = facId, legalEntityId = leId, taxJurisdictionId = jurId }));
         if (!previewResp.IsSuccessStatusCode)
