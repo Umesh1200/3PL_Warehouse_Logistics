@@ -40,7 +40,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                 UPDATE invoice_sequences s
                 SET country_code = le.country_code
                 FROM legal_entities le
-                WHERE s.legal_entity_id = le.id
+                WHERE s.legal_entity_id = le.legal_entity_id
                   AND s.country_code IS NULL
                   AND le.country_code IS NOT NULL;
             ");
