@@ -94,10 +94,19 @@ public static class Mdm33PostgresCheck
             await db.Database.MigrateAsync();
             await scope.ServiceProvider.GetRequiredService<DbInitializer>().SeedAsync();
 
-            staffId = await db.Users.IgnoreQueryFilters()
-                .Where(u => u.UserType == UserType.Staff)
-                .Select(u => u.Id)
-                .FirstAsync();
+            var superRole = await db.Roles.FirstOrDefaultAsync(r => r.RoleName == SystemRoles.SuperAdmin);
+            if (superRole == null)
+            {
+                superRole = new Role { RoleName = SystemRoles.SuperAdmin };
+                db.Roles.Add(superRole);
+                await db.SaveChangesAsync();
+            }
+
+            staffId = Guid.NewGuid();
+            db.Users.Add(new User { Id = staffId, Email = $"pg33-admin-{Guid.NewGuid():N}@3pl.test", FirstName = "PG33", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active, AssignedFacilityId = null });
+            await db.SaveChangesAsync();
+            db.UserRoles.Add(new UserRole { UserId = staffId, RoleId = superRole.Id });
+            await db.SaveChangesAsync();
 
             var le = LegalEntity.Create($"LE-M33-{Guid.NewGuid():N}"[..16], "MDM33 Entity", null, "NP", TaxIdentifierType.PAN, "609998887", "Ring Rd", null, "KTM", "Bagmati", "44600", true, null, "NPR");
             db.LegalEntities.Add(le);
@@ -127,8 +136,8 @@ public static class Mdm33PostgresCheck
             await db.SaveChangesAsync();
         }
 
-        var adminJwt = MintJwt(staffId, [SystemRoles.SuperAdmin], [Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Billing.GenerateInvoices]);
-        var noPermJwt = MintJwt(unauthStaffId, Array.Empty<string>(), [Permissions.Billing.View]);
+        var adminJwt = MintJwt(staffId, [SystemRoles.SuperAdmin], [Permissions.Billing.View, Permissions.Billing.ManageRates, Permissions.Billing.GenerateInvoices], facilityId: null);
+        var noPermJwt = MintJwt(unauthStaffId, Array.Empty<string>(), [Permissions.Billing.View], facilityId: facId);
 
         // 1. Unauthorized mutation rejected (403)
         var unauthResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", noPermJwt, new { clientId, rateCardCode = "RC-NOPE", name = "Nope", currency = "NPR" }));
@@ -196,7 +205,7 @@ public static class Mdm33PostgresCheck
         Console.WriteLine("  [PASS] PG-120: MDM-3.3 RateCardsController & BillingController HTTP authorization, concurrent schedule overlap lock, dry-run isolation, and concurrent billing run idempotency passed.");
     }
 
-    private static string MintJwt(Guid userId, string[] roles, string[] permissions)
+    private static string MintJwt(Guid userId, string[] roles, string[] permissions, Guid? facilityId = null)
     {
         var claims = new List<Claim>
         {
@@ -204,6 +213,7 @@ public static class Mdm33PostgresCheck
             new(ClaimTypes.NameIdentifier, userId.ToString()),
             new("user_type", UserType.Staff.ToString())
         };
+        if (facilityId.HasValue) claims.Add(new Claim("facility_id", facilityId.Value.ToString()));
         foreach (var r in roles) claims.Add(new Claim(ClaimTypes.Role, r));
         foreach (var p in permissions) claims.Add(new Claim("permission", p));
         var creds = new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSecret)), SecurityAlgorithms.HmacSha256);
