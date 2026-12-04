@@ -18,15 +18,18 @@ public class BillingRunService : IBillingRunService
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<BillingRunService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
+    private readonly ICurrentUserContext? _currentUserContext;
 
     public BillingRunService(
         IApplicationDbContext dbContext,
         ILogger<BillingRunService> logger,
-        IFinancialConfigurationResolver? financialResolver = null)
+        IFinancialConfigurationResolver? financialResolver = null,
+        ICurrentUserContext? currentUserContext = null)
     {
         _dbContext = dbContext;
         _logger = logger;
         _financialResolver = financialResolver;
+        _currentUserContext = currentUserContext;
     }
 
     public async Task<BillingRunResult> ExecuteBillingRunAsync(
@@ -93,6 +96,22 @@ public class BillingRunService : IBillingRunService
         }
 
         var effectiveFacilityFilter = request.FacilityId ?? period.FacilityId;
+
+        if (_currentUserContext is { IsAuthenticated: true, IsStaff: true, IsSuperAdmin: false } &&
+            _currentUserContext.FacilityId.HasValue)
+        {
+            if (!request.DryRun && !period.FacilityId.HasValue)
+            {
+                throw new ForbiddenException(
+                    "Facility-scoped Staff cannot execute a committed billing run that seals a client-wide billing period.");
+            }
+
+            if (effectiveFacilityFilter.HasValue && effectiveFacilityFilter.Value != _currentUserContext.FacilityId.Value)
+            {
+                throw new ForbiddenException(
+                    $"Facility-scoped Staff cannot execute billing for facility '{effectiveFacilityFilter.Value}' outside assigned facility '{_currentUserContext.FacilityId.Value}'.");
+            }
+        }
 
         if (!period.FacilityId.HasValue && request.FacilityId.HasValue)
         {

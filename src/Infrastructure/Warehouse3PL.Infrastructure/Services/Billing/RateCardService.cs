@@ -76,39 +76,44 @@ public class RateCardService : IRateCardService
         string? notes = null,
         CancellationToken cancellationToken = default)
     {
-        var rateCard = await _context.RateCards
-            .Include(rc => rc.Schedules)
-            .FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken);
+        var header = await _context.RateCards
+            .AsNoTracking()
+            .Where(rc => rc.Id == rateCardId)
+            .Select(rc => new { rc.Id, rc.ClientId, rc.DefaultFacilityId, rc.Currency, rc.Status })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
 
-        if (rateCard == null)
+        ValidateTenantAccess(header.ClientId);
+
+        if (header.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
         {
-            throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+            throw new InvalidDomainStateException($"Cannot add schedule to a {header.Status} rate card.");
         }
 
-        ValidateTenantAccess(rateCard.ClientId);
-
-        if (rateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
-        {
-            throw new InvalidDomainStateException($"Cannot add schedule to a {rateCard.Status} rate card.");
-        }
-
-        if (rateCard.DefaultFacilityId.HasValue && facilityId.HasValue && facilityId.Value != rateCard.DefaultFacilityId.Value)
+        if (header.DefaultFacilityId.HasValue && facilityId.HasValue && facilityId.Value != header.DefaultFacilityId.Value)
         {
             throw new InvalidDomainStateException(
-                $"Schedule facility '{facilityId.Value}' conflicts with rate card default facility '{rateCard.DefaultFacilityId.Value}'.");
+                $"Schedule facility '{facilityId.Value}' conflicts with rate card default facility '{header.DefaultFacilityId.Value}'.");
         }
 
-        var effectiveFacilityScope = facilityId ?? rateCard.DefaultFacilityId;
+        var effectiveFacilityScope = facilityId ?? header.DefaultFacilityId;
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
-            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE",
-                rateCard.ClientId,
-                $"{effectiveFacilityScope?.ToString() ?? "ALL"}:{rateCard.Currency}",
+            // Deterministic lock order: Level 1 (RateCard aggregate) -> Level 2 (Effective facility/currency scope)
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE",
+                header.ClientId,
+                header.Id.ToString("N"),
                 cancellationToken);
 
-            // Revalidate parent rate card state after acquiring lock
+            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_SCHEDULE",
+                header.ClientId,
+                $"{effectiveFacilityScope?.ToString("N") ?? "ALL"}:{header.Currency}",
+                cancellationToken);
+
+            // Revalidate parent rate card state and allocate next version atomically under Level 1 lock
             var lockedRateCard = await _context.RateCards
                 .Include(rc => rc.Schedules)
                 .FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
@@ -167,94 +172,119 @@ public class RateCardService : IRateCardService
         IEnumerable<(int TierIndex, decimal MinQuantity, decimal? MaxQuantity, decimal UnitPrice)>? tiers = null,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _context.RateCardSchedules
-            .Include(s => s.Lines)
-                .ThenInclude(l => l.Tiers)
-            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var header = await _context.RateCardSchedules
+            .AsNoTracking()
+            .Where(s => s.Id == scheduleId)
+            .Select(s => new { s.Id, s.ClientId, s.RateCardId, s.FacilityId, s.Currency, DefaultFacilityId = s.RateCard.DefaultFacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
 
-        if (schedule == null)
+        ValidateTenantAccess(header.ClientId);
+        var effectiveScope = header.FacilityId ?? header.DefaultFacilityId;
+
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
-        }
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.RateCardId.ToString("N"), cancellationToken);
 
-        ValidateTenantAccess(schedule.ClientId);
+            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_SCHEDULE", header.ClientId, $"{effectiveScope?.ToString("N") ?? "ALL"}:{header.Currency}", cancellationToken);
 
-        if (schedule.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
-        {
-            throw new InvalidDomainStateException($"Cannot add pricing lines to a {schedule.Status} schedule.");
-        }
+            var schedule = await _context.RateCardSchedules
+                .Include(s => s.RateCard)
+                .Include(s => s.Lines)
+                    .ThenInclude(l => l.Tiers)
+                .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
 
-        if (schedule.Status == RateCardStatus.Active &&
-            await _context.BillableActivities.AnyAsync(a => a.RateCardScheduleId == scheduleId, cancellationToken))
-        {
-            throw new InvalidDomainStateException(
-                $"Cannot modify active schedule v{schedule.Version} because it is already referenced by historical billable activities.");
-        }
-
-        var line = schedule.AddLine(activityType, unitOfMeasure, rateModel, tierModel, baseRate, minimumCharge);
-
-        if (tiers != null)
-        {
-            foreach (var t in tiers)
+            if (schedule.RateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
             {
-                line.AddTier(t.TierIndex, t.MinQuantity, t.MaxQuantity, t.UnitPrice);
+                throw new InvalidDomainStateException($"Cannot add pricing lines: parent rate card is {schedule.RateCard.Status}.");
             }
-        }
 
-        _context.RateCardLines.Add(line);
-        await _context.SaveChangesAsync(cancellationToken);
+            if (schedule.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
+            {
+                throw new InvalidDomainStateException($"Cannot add pricing lines to a {schedule.Status} schedule.");
+            }
 
-        _logger.LogInformation("Added rate line for ActivityType '{ActivityType}' to Schedule '{ScheduleId}'.",
-            activityType, scheduleId);
+            if (schedule.Status == RateCardStatus.Active &&
+                await _context.BillableActivities.AnyAsync(a => a.RateCardScheduleId == scheduleId, cancellationToken))
+            {
+                throw new InvalidDomainStateException(
+                    $"Cannot modify active schedule v{schedule.Version} because it is already referenced by historical billable activities.");
+            }
 
-        return line;
+            var line = schedule.AddLine(activityType, unitOfMeasure, rateModel, tierModel, baseRate, minimumCharge);
+
+            if (tiers != null)
+            {
+                foreach (var t in tiers)
+                {
+                    line.AddTier(t.TierIndex, t.MinQuantity, t.MaxQuantity, t.UnitPrice);
+                }
+            }
+
+            _context.RateCardLines.Add(line);
+            await _context.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation("Added rate line for ActivityType '{ActivityType}' to Schedule '{ScheduleId}'.",
+                activityType, scheduleId);
+
+            return line;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<RateCard> ActivateRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default)
     {
-        var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken);
-        if (rateCard == null)
+        var header = await _context.RateCards
+            .AsNoTracking()
+            .Where(rc => rc.Id == rateCardId)
+            .Select(rc => new { rc.Id, rc.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
+
+        ValidateTenantAccess(header.ClientId);
+
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(RateCard), rateCardId);
-        }
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.Id.ToString("N"), cancellationToken);
 
-        ValidateTenantAccess(rateCard.ClientId);
-        rateCard.Activate();
+            var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
 
-        await _context.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation("Activated RateCard '{Code}' (ID: {Id}).", rateCard.RateCardCode, rateCard.Id);
+            rateCard.Activate();
+            await _context.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation("Activated RateCard '{Code}' (ID: {Id}).", rateCard.RateCardCode, rateCard.Id);
 
-        return rateCard;
+            return rateCard;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
     public async Task<RateCardSchedule> ActivateScheduleAsync(Guid scheduleId, CancellationToken cancellationToken = default)
     {
-        var schedule = await _context.RateCardSchedules
-            .Include(s => s.RateCard)
-            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var header = await _context.RateCardSchedules
+            .AsNoTracking()
+            .Where(s => s.Id == scheduleId)
+            .Select(s => new { s.Id, s.ClientId, s.RateCardId, s.FacilityId, s.Currency, DefaultFacilityId = s.RateCard.DefaultFacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
 
-        if (schedule == null)
-        {
-            throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
-        }
-
-        ValidateTenantAccess(schedule.ClientId);
-
-        if (schedule.RateCard.Status is RateCardStatus.Archived or RateCardStatus.Superceded)
-        {
-            throw new InvalidDomainStateException($"Cannot activate schedule v{schedule.Version}: parent rate card is {schedule.RateCard.Status}.");
-        }
-
-        var initialEffectiveScope = schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId;
+        ValidateTenantAccess(header.ClientId);
+        var initialEffectiveScope = header.FacilityId ?? header.DefaultFacilityId;
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            // Deterministic lock order: Level 1 (RateCard aggregate) -> Level 2 (Effective facility/currency scope)
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.RateCardId.ToString("N"), cancellationToken);
+
             await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
                 "RATE_CARD_SCHEDULE",
-                schedule.ClientId,
-                $"{initialEffectiveScope?.ToString() ?? "ALL"}:{schedule.Currency}",
+                header.ClientId,
+                $"{initialEffectiveScope?.ToString("N") ?? "ALL"}:{header.Currency}",
                 cancellationToken);
 
             // Revalidate schedule and parent RateCard lifecycle state after lock acquisition
@@ -486,14 +516,16 @@ public class RateCardService : IRateCardService
     public async Task<RateCard> SupercedeRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default)
     {
         var header = await _context.RateCards.AsNoTracking()
-            .FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
+            .Where(rc => rc.Id == rateCardId)
+            .Select(rc => new { rc.Id, rc.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
         ValidateTenantAccess(header.ClientId);
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
-            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", header.ClientId, $"{header.DefaultFacilityId?.ToString() ?? "ALL"}:{header.Currency}", cancellationToken);
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.Id.ToString("N"), cancellationToken);
 
             var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
@@ -506,14 +538,16 @@ public class RateCardService : IRateCardService
     public async Task<RateCard> ArchiveRateCardAsync(Guid rateCardId, CancellationToken cancellationToken = default)
     {
         var header = await _context.RateCards.AsNoTracking()
-            .FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
+            .Where(rc => rc.Id == rateCardId)
+            .Select(rc => new { rc.Id, rc.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
         ValidateTenantAccess(header.ClientId);
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
-            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", header.ClientId, $"{header.DefaultFacilityId?.ToString() ?? "ALL"}:{header.Currency}", cancellationToken);
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.Id.ToString("N"), cancellationToken);
 
             var rateCard = await _context.RateCards.FirstOrDefaultAsync(rc => rc.Id == rateCardId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCard), rateCardId);
@@ -525,16 +559,21 @@ public class RateCardService : IRateCardService
 
     public async Task<RateCardSchedule> ExpireScheduleAsync(Guid scheduleId, DateTime expiredAtUtc, CancellationToken cancellationToken = default)
     {
-        var header = await _context.RateCardSchedules.Include(s => s.RateCard).AsNoTracking()
-            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+        var header = await _context.RateCardSchedules.AsNoTracking()
+            .Where(s => s.Id == scheduleId)
+            .Select(s => new { s.Id, s.ClientId, s.RateCardId, s.FacilityId, s.Currency, DefaultFacilityId = s.RateCard.DefaultFacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
         ValidateTenantAccess(header.ClientId);
-        var scope = header.FacilityId ?? header.RateCard.DefaultFacilityId;
+        var scope = header.FacilityId ?? header.DefaultFacilityId;
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.RateCardId.ToString("N"), cancellationToken);
+
             await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString() ?? "ALL"}:{header.Currency}", cancellationToken);
+                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString("N") ?? "ALL"}:{header.Currency}", cancellationToken);
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
@@ -550,16 +589,21 @@ public class RateCardService : IRateCardService
 
     public async Task<RateCardSchedule> SupercedeScheduleAsync(Guid scheduleId, DateTime? supercededAtUtc = null, CancellationToken cancellationToken = default)
     {
-        var header = await _context.RateCardSchedules.Include(s => s.RateCard).AsNoTracking()
-            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+        var header = await _context.RateCardSchedules.AsNoTracking()
+            .Where(s => s.Id == scheduleId)
+            .Select(s => new { s.Id, s.ClientId, s.RateCardId, s.FacilityId, s.Currency, DefaultFacilityId = s.RateCard.DefaultFacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
         ValidateTenantAccess(header.ClientId);
-        var scope = header.FacilityId ?? header.RateCard.DefaultFacilityId;
+        var scope = header.FacilityId ?? header.DefaultFacilityId;
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.RateCardId.ToString("N"), cancellationToken);
+
             await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString() ?? "ALL"}:{header.Currency}", cancellationToken);
+                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString("N") ?? "ALL"}:{header.Currency}", cancellationToken);
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
@@ -571,16 +615,21 @@ public class RateCardService : IRateCardService
 
     public async Task<RateCardSchedule> ArchiveScheduleAsync(Guid scheduleId, CancellationToken cancellationToken = default)
     {
-        var header = await _context.RateCardSchedules.Include(s => s.RateCard).AsNoTracking()
-            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
+        var header = await _context.RateCardSchedules.AsNoTracking()
+            .Where(s => s.Id == scheduleId)
+            .Select(s => new { s.Id, s.ClientId, s.RateCardId, s.FacilityId, s.Currency, DefaultFacilityId = s.RateCard.DefaultFacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);
         ValidateTenantAccess(header.ClientId);
-        var scope = header.FacilityId ?? header.RateCard.DefaultFacilityId;
+        var scope = header.FacilityId ?? header.DefaultFacilityId;
 
         return await _context.ExecuteInTransactionAsync(async () =>
         {
+            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RATE_CARD_AGGREGATE", header.ClientId, header.RateCardId.ToString("N"), cancellationToken);
+
             await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString() ?? "ALL"}:{header.Currency}", cancellationToken);
+                "RATE_CARD_SCHEDULE", header.ClientId, $"{scope?.ToString("N") ?? "ALL"}:{header.Currency}", cancellationToken);
 
             var schedule = await _context.RateCardSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(RateCardSchedule), scheduleId);

@@ -166,24 +166,36 @@ public sealed class BillingController : BaseApiController
         CancellationToken cancellationToken = default)
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken);
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
 
-        var clientExists = await _db.Clients.AsNoTracking().AnyAsync(c => c.Id == scope.ScopedClientId!.Value, cancellationToken);
+        var scopedRequest = new CreateBillingPeriodRequest
+        {
+            ClientId = scope.ScopedClientId!.Value,
+            FacilityId = scope.Caller.IsSuperAdmin ? request.FacilityId : scope.ScopedFacilityId,
+            PeriodCode = request.PeriodCode,
+            Name = request.Name,
+            StartDateUtc = request.StartDateUtc,
+            EndDateUtc = request.EndDateUtc,
+            Frequency = request.Frequency,
+            Notes = request.Notes
+        };
+
+        var clientExists = await _db.Clients.AsNoTracking().AnyAsync(c => c.Id == scopedRequest.ClientId, cancellationToken);
         if (!clientExists)
         {
-            throw new EntityNotFoundException("Client", scope.ScopedClientId!.Value);
+            throw new EntityNotFoundException("Client", scopedRequest.ClientId);
         }
 
-        if (request.FacilityId.HasValue)
+        if (scopedRequest.FacilityId.HasValue)
         {
-            var facExists = await _db.Facilities.AsNoTracking().AnyAsync(f => f.Id == request.FacilityId.Value, cancellationToken);
+            var facExists = await _db.Facilities.AsNoTracking().AnyAsync(f => f.Id == scopedRequest.FacilityId.Value, cancellationToken);
             if (!facExists)
             {
-                throw new EntityNotFoundException("Facility", request.FacilityId.Value);
+                throw new EntityNotFoundException("Facility", scopedRequest.FacilityId.Value);
             }
         }
 
-        var created = await _activityService.CreateBillingPeriodAsync(request, cancellationToken);
+        var created = await _activityService.CreateBillingPeriodAsync(scopedRequest, cancellationToken);
         return CreatedAtAction(nameof(GetPeriodById), new { periodId = created.Id }, created);
     }
 
@@ -343,10 +355,27 @@ public sealed class BillingController : BaseApiController
         [FromBody] RecordBillableActivityRequest request,
         CancellationToken cancellationToken = default)
     {
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
 
-        var result = await _activityService.RecordActivityAsync(request, cancellationToken);
+        var scopedRequest = new RecordBillableActivityRequest
+        {
+            ClientId = scope.ScopedClientId!.Value,
+            FacilityId = scope.ScopedFacilityId ?? request.FacilityId,
+            ActivityType = request.ActivityType,
+            SourceType = request.SourceType,
+            SourceId = request.SourceId,
+            SourceReference = request.SourceReference,
+            Quantity = request.Quantity,
+            UnitOfMeasure = request.UnitOfMeasure,
+            OccurredAtUtc = request.OccurredAtUtc,
+            IdempotencyKey = request.IdempotencyKey,
+            Description = request.Description,
+            BillingPeriodId = request.BillingPeriodId,
+            MetadataJson = request.MetadataJson
+        };
+
+        var result = await _activityService.RecordActivityAsync(scopedRequest, cancellationToken);
         return result.IsDuplicate ? Ok(result) : CreatedAtAction(nameof(GetActivityById), new { activityId = result.BillableActivityId }, result);
     }
 
@@ -361,13 +390,30 @@ public sealed class BillingController : BaseApiController
             return Ok(Array.Empty<RecordBillableActivityResult>());
         }
 
+        var scopedRequests = new List<RecordBillableActivityRequest>(requests.Count);
         foreach (var req in requests)
         {
-            await _auth.AuthorizeClientOperationAsync(
+            var scope = await _auth.AuthorizeClientOperationAsync(
                 req.ClientId, req.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            scopedRequests.Add(new RecordBillableActivityRequest
+            {
+                ClientId = scope.ScopedClientId!.Value,
+                FacilityId = scope.ScopedFacilityId ?? req.FacilityId,
+                ActivityType = req.ActivityType,
+                SourceType = req.SourceType,
+                SourceId = req.SourceId,
+                SourceReference = req.SourceReference,
+                Quantity = req.Quantity,
+                UnitOfMeasure = req.UnitOfMeasure,
+                OccurredAtUtc = req.OccurredAtUtc,
+                IdempotencyKey = req.IdempotencyKey,
+                Description = req.Description,
+                BillingPeriodId = req.BillingPeriodId,
+                MetadataJson = req.MetadataJson
+            });
         }
 
-        return Ok(await _activityService.RecordActivitiesBatchAsync(requests, cancellationToken));
+        return Ok(await _activityService.RecordActivitiesBatchAsync(scopedRequests, cancellationToken));
     }
 
     [HttpPost("activities/{activityId:guid}/rate")]
@@ -403,6 +449,10 @@ public sealed class BillingController : BaseApiController
             if (period.ClientId != scope.ScopedClientId!.Value)
             {
                 throw new ValidationException(nameof(request.BillingPeriodId), $"BillingPeriod '{request.BillingPeriodId.Value}' does not belong to Client '{scope.ScopedClientId.Value}'.");
+            }
+            if (period.FacilityId.HasValue && scope.ScopedFacilityId.HasValue && period.FacilityId.Value != scope.ScopedFacilityId.Value)
+            {
+                throw new ForbiddenException($"BillingPeriod '{period.PeriodCode}' belongs to facility '{period.FacilityId.Value}' outside caller scope.");
             }
         }
 
@@ -453,9 +503,18 @@ public sealed class BillingController : BaseApiController
             throw new ValidationException(nameof(request.ClientId), $"ClientId '{reqClient}' does not match BillingPeriod '{periodId}' client.");
         }
 
-        var targetFacilityId = request?.FacilityId ?? period.FacilityId;
+        if (period.FacilityId.HasValue && request?.FacilityId is { } reqFac && reqFac != Guid.Empty && reqFac != period.FacilityId.Value)
+        {
+            throw new ValidationException(nameof(request.FacilityId), $"FacilityId '{reqFac}' does not match BillingPeriod '{periodId}' facility '{period.FacilityId.Value}'.");
+        }
+
         var scope = await _auth.AuthorizeClientOperationAsync(
-            period.ClientId, targetFacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            period.ClientId,
+            period.FacilityId,
+            BillingAccessMode.ExecuteBilling,
+            requireClientId: true,
+            allowClientWideForScopedStaffMutation: false,
+            cancellationToken);
 
         var result = await _storageBilling.ReconcilePeriodSpendCommitmentAsync(
             period.ClientId,
@@ -473,10 +532,19 @@ public sealed class BillingController : BaseApiController
         [FromBody] ExecuteBillingRunApiRequest request,
         CancellationToken cancellationToken = default)
     {
-        var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: true, cancellationToken);
+        var period = await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, request.ClientId, cancellationToken);
+        if (period.FacilityId.HasValue && request.FacilityId.HasValue && request.FacilityId.Value != period.FacilityId.Value)
+        {
+            throw new ValidationException(nameof(request.FacilityId), $"FacilityId '{request.FacilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+        }
 
-        await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId,
+            request.FacilityId ?? period.FacilityId,
+            BillingAccessMode.ExecuteBilling,
+            requireClientId: true,
+            allowClientWideForScopedStaffMutation: true,
+            cancellationToken);
 
         var result = await _billingRunService.ExecuteBillingRunAsync(new BillingRunRequest(
             scope.ScopedClientId!.Value,
@@ -499,16 +567,30 @@ public sealed class BillingController : BaseApiController
         [FromBody] ExecuteBillingRunApiRequest request,
         CancellationToken cancellationToken = default)
     {
-        var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: true, cancellationToken);
+        var period = await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, request.ClientId, cancellationToken);
+        if (period.FacilityId.HasValue && request.FacilityId.HasValue && request.FacilityId.Value != period.FacilityId.Value)
+        {
+            throw new ValidationException(nameof(request.FacilityId), $"FacilityId '{request.FacilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+        }
 
-        await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
+        // Committed billing runs seal the BillingPeriod. Facility-scoped Staff cannot seal client-wide (FacilityId == null) periods.
+        var effectiveAuthFacility = request.DryRun
+            ? (request.FacilityId ?? period.FacilityId)
+            : period.FacilityId;
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            request.ClientId,
+            effectiveAuthFacility,
+            BillingAccessMode.ExecuteBilling,
+            requireClientId: true,
+            allowClientWideForScopedStaffMutation: request.DryRun,
+            cancellationToken);
 
         var result = await _billingRunService.ExecuteBillingRunAsync(new BillingRunRequest(
             scope.ScopedClientId!.Value,
             request.BillingPeriodId,
             scope.Caller.UserId,
-            scope.ScopedFacilityId,
+            request.DryRun ? scope.ScopedFacilityId : (period.FacilityId ?? request.FacilityId),
             DryRun: request.DryRun,
             ConsolidateByFacility: request.ConsolidateByFacility,
             TaxRate: request.TaxRate,
@@ -519,13 +601,14 @@ public sealed class BillingController : BaseApiController
         return Ok(result);
     }
 
-    private async Task ValidatePeriodBelongsToClientAsync(Guid periodId, Guid clientId, CancellationToken cancellationToken)
+    private async Task<Domain.Entities.Billing.BillingPeriod> ValidatePeriodBelongsToClientAsync(Guid periodId, Guid clientId, CancellationToken cancellationToken)
     {
         var period = await _db.BillingPeriods.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
             ?? throw new EntityNotFoundException("BillingPeriod", periodId);
-        if (period.ClientId != clientId)
+        if (clientId != Guid.Empty && period.ClientId != clientId)
         {
             throw new ValidationException(nameof(periodId), $"BillingPeriod '{periodId}' does not belong to Client '{clientId}'.");
         }
+        return period;
     }
 }

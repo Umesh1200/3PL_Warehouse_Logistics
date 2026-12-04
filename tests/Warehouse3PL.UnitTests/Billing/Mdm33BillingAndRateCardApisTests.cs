@@ -642,6 +642,13 @@ public class Mdm33BillingAndRateCardApisTests
         var partialCwRun = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", adminJwt, new { clientId = fix.ClientAId, billingPeriodId = cwPeriod.Id, facilityId = fix.FacAId }));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, partialCwRun.StatusCode);
 
+        // F01: Facility-scoped Staff cannot execute committed billing on a client-wide period even if only their facility has activities
+        var cwOnlyFacAPeriod = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientAId, periodCode = "2026-07-CW-FAONLY", name = "CW-FAOnly", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var cwOnlyAct = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "CW-FAONLY", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(6), idempotencyKey = "CW-FAONLY-1", billingPeriodId = cwOnlyFacAPeriod!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{cwOnlyAct!.BillableActivityId}/rate", adminJwt));
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs/preview", execFacAJwt, new { clientId = fix.ClientAId, billingPeriodId = cwOnlyFacAPeriod.Id, facilityId = fix.FacAId }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", execFacAJwt, new { clientId = fix.ClientAId, billingPeriodId = cwOnlyFacAPeriod.Id, facilityId = fix.FacAId }))).StatusCode);
+
         // R02: facAPeriod billing run does NOT pull in cwActA/actB from overlapping periods, and succeeds cleanly
         var facARun = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", adminJwt, new { clientId = fix.ClientAId, billingPeriodId = facAPeriod.Id, facilityId = fix.FacAId }));
         Assert.Equal(HttpStatusCode.OK, facARun.StatusCode);

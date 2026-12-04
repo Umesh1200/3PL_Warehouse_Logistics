@@ -47,6 +47,7 @@ public class BillableActivityService : IBillableActivityService
         }
 
         var existing = await _context.BillableActivities
+            .AsNoTracking()
             .FirstOrDefaultAsync(a => a.ClientId == request.ClientId && a.IdempotencyKey == normalizedKey, cancellationToken);
 
         if (existing != null)
@@ -66,17 +67,20 @@ public class BillableActivityService : IBillableActivityService
             };
         }
 
-        // 3. Resolve Billing Period
+        // 3. Untracked lock-discovery projection for Billing Period
         Guid? resolvedPeriodId = request.BillingPeriodId;
-        BillingPeriod? targetPeriod = null;
+        Guid? lockClientId = null;
+        DateTime lockPeriodEndUtc = default;
         if (!resolvedPeriodId.HasValue)
         {
             var matchingOpen = await _context.BillingPeriods
+                .AsNoTracking()
                 .Where(p => p.ClientId == request.ClientId &&
                             p.Status == BillingPeriodStatus.Open &&
                             p.StartDateUtc <= request.OccurredAtUtc &&
                             p.EndDateUtc >= request.OccurredAtUtc &&
                             (!p.FacilityId.HasValue || p.FacilityId.Value == request.FacilityId))
+                .Select(p => new { p.Id, p.ClientId, p.EndDateUtc, p.FacilityId })
                 .ToListAsync(cancellationToken);
 
             var facilityMatches = matchingOpen.Where(p => p.FacilityId == request.FacilityId).ToList();
@@ -86,8 +90,9 @@ public class BillableActivityService : IBillableActivityService
             }
             if (facilityMatches.Count == 1)
             {
-                targetPeriod = facilityMatches[0];
-                resolvedPeriodId = targetPeriod.Id;
+                resolvedPeriodId = facilityMatches[0].Id;
+                lockClientId = facilityMatches[0].ClientId;
+                lockPeriodEndUtc = facilityMatches[0].EndDateUtc;
             }
             else
             {
@@ -98,23 +103,49 @@ public class BillableActivityService : IBillableActivityService
                 }
                 if (clientWideMatches.Count == 1)
                 {
-                    targetPeriod = clientWideMatches[0];
-                    resolvedPeriodId = targetPeriod.Id;
+                    resolvedPeriodId = clientWideMatches[0].Id;
+                    lockClientId = clientWideMatches[0].ClientId;
+                    lockPeriodEndUtc = clientWideMatches[0].EndDateUtc;
                 }
             }
         }
         else
         {
-            targetPeriod = await _context.BillingPeriods
-                .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken)
+            var targetMeta = await _context.BillingPeriods
+                .AsNoTracking()
+                .Where(p => p.Id == resolvedPeriodId.Value)
+                .Select(p => new { p.Id, p.ClientId, p.EndDateUtc })
+                .FirstOrDefaultAsync(cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
+
+            lockClientId = targetMeta.ClientId;
+            lockPeriodEndUtc = targetMeta.EndDateUtc;
         }
 
         async Task<RecordBillableActivityResult> PersistActivityAsync()
         {
+            // Re-verify idempotency inside the lock/transaction using fresh untracked state
+            var dupInLock = await _context.BillableActivities
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.ClientId == request.ClientId && a.IdempotencyKey == normalizedKey, cancellationToken);
+            if (dupInLock != null)
+            {
+                return new RecordBillableActivityResult
+                {
+                    IsSuccess = true,
+                    IsDuplicate = true,
+                    BillableActivityId = dupInLock.Id,
+                    Status = dupInLock.Status,
+                    IdempotencyKey = dupInLock.IdempotencyKey,
+                    Message = $"Billable activity already exists for idempotency key '{dupInLock.IdempotencyKey}'."
+                };
+            }
+
             if (resolvedPeriodId.HasValue)
             {
+                // Fresh authoritative post-lock read (AsNoTracking so caller-owned tracked entities are never overwritten)
                 var specifiedPeriod = await _context.BillingPeriods
+                    .AsNoTracking()
                     .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
 
@@ -177,15 +208,15 @@ public class BillableActivityService : IBillableActivityService
             };
         }
 
-        if (targetPeriod != null)
+        if (resolvedPeriodId.HasValue && lockClientId.HasValue)
         {
             return await _context.ExecuteWithInvoiceSequenceLockAsync(
-                targetPeriod.ClientId,
-                targetPeriod.EndDateUtc.Year,
+                lockClientId.Value,
+                lockPeriodEndUtc.Year,
                 "INV",
                 PersistActivityAsync,
                 cancellationToken,
-                billingPeriodId: targetPeriod.Id);
+                billingPeriodId: resolvedPeriodId.Value);
         }
 
         return await PersistActivityAsync();
