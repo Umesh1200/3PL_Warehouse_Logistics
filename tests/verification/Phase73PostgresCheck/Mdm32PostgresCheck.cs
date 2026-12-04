@@ -142,7 +142,7 @@ public static class Mdm32PostgresCheck
         {
             var db = billScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var resolver = billScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
-            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver);
+            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver, allowLegacyEmptyNepalCalendarFallback: true);
             try
             {
                 await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, periodId, staffId, facId, TaxRate: 0.05m));
@@ -207,7 +207,7 @@ public static class Mdm32PostgresCheck
             await db.SaveChangesAsync();
 
             var resolver = setupScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
-            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver);
+            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver, allowLegacyEmptyNepalCalendarFallback: true);
             var concRes = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, concPeriod.Id, staffId, facId, LegalEntityId: leId, TaxJurisdictionId: concJurId));
             concInvoiceId = concRes.InvoiceSummaries.Single().InvoiceId;
         }

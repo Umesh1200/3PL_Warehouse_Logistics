@@ -87,7 +87,6 @@ public static class InvoiceSequenceFiscalResolver
             if (bsMonth == null)
             {
                 if (allowLegacyEmptyCalendarFallback &&
-                    !dbContext.IsRelationalDatabase &&
                     !await dbContext.BikramSambatCalendarMonths.AsNoTracking().AnyAsync(cancellationToken))
                 {
                     var fallbackYear = dateOnly.Year;

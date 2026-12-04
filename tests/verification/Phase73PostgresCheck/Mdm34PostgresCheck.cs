@@ -33,6 +33,11 @@ public static class Mdm34PostgresCheck
     private const string JwtIssuer = "Warehouse3PL.PgCheck";
     private const string JwtAudience = "Warehouse3PL.PgCheck";
 
+    private sealed class Pg34Clock : IDateTimeProvider
+    {
+        public DateTime UtcNow => new(2026, 7, 20, 12, 0, 0, DateTimeKind.Utc);
+    }
+
     public static async Task RunAsync(string baseConnectionString)
     {
         Console.WriteLine("\n[MDM-3.4] Running Invoicing, Payment & Locked Sequencing Verification (PG-126)...");
@@ -72,6 +77,7 @@ public static class Mdm34PostgresCheck
 
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);
+        builder.Services.AddSingleton<IDateTimeProvider, Pg34Clock>();
         builder.Services.AddControllers().AddApplicationPart(typeof(Warehouse3PL.WebApi.Controllers.InvoicesController).Assembly);
 
         var app = builder.Build();
