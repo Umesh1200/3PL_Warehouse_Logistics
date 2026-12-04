@@ -647,7 +647,286 @@ public static class Mdm33PostgresCheck
             if (ratedAct.Status != BillableActivityStatus.Rated || ratedAct.RateCardScheduleId != sched125b.Id || ratedAct.UnitPrice != 12m)
                 throw new Exception($"PG-125b rated activity state mismatch: status={ratedAct.Status}, sched={ratedAct.RateCardScheduleId}, unitPrice={ratedAct.UnitPrice}");
         }
-        Console.WriteLine("  [PASS] PG-125: Pricing-line mutation vs schedule lifecycle archival and concurrent RateActivityAsync serialized cleanly.");
+
+        // PG-125c: Batch rating vs forced RateCard archival
+        var t125cStart = t1.AddMonths(9).AddDays(1);
+        var t125cEnd = t1.AddMonths(10);
+        var rc125c = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125C", name = "PG125C", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125c!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125c = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125c.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t125cStart, effectiveToUtc = t125cEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125c.Id}/schedules/{sched125c!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 15m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125c.Id}/schedules/{sched125c.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var p125c = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG125C", name = "PG125C", startDateUtc = t125cStart, endDateUtc = t125cEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var act125c = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG125C", quantity = 2m, unitOfMeasure = "PALLET", occurredAtUtc = t125cStart.AddDays(2), idempotencyKey = "PG125C-BATCH-ARCH", billingPeriodId = p125c!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+
+        var lock125cReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? archEx125c = null;
+        var archTask125c = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var svc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+                await db.ExecuteInTransactionAsync(async () =>
+                {
+                    await using var l = await db.AcquireScopedIdempotencyLockAsync("RATE_CARD_AGGREGATE", clientId, rc125c.Id.ToString("N"));
+                    lock125cReady.SetResult();
+                    await Task.Delay(250);
+                    return await svc.ArchiveRateCardAsync(rc125c.Id);
+                });
+            }
+            catch (Exception ex) { lock125cReady.TrySetResult(); archEx125c = ex; }
+        });
+        await lock125cReady.Task;
+        var batchTask125c = Task.Run(async () =>
+        {
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            return await sc.ServiceProvider.GetRequiredService<IRatingEngineService>().RateActivitiesBatchAsync(clientId, facId, p125c.Id);
+        });
+        await Task.WhenAll(archTask125c, batchTask125c);
+        if (archEx125c != null)
+            throw new Exception($"PG-125c archive failed unexpectedly: {archEx125c}");
+        var batchRes125c = await batchTask125c;
+        if (batchRes125c.SuccessfullyRatedCount != 0 || batchRes125c.MissingRateCount != 1)
+            throw new Exception($"PG-125c expected 0 rated / 1 missing after archival, got rated={batchRes125c.SuccessfullyRatedCount}, missing={batchRes125c.MissingRateCount}");
+        using (var s125cCheck = app.Services.CreateScope())
+        {
+            var db = s125cCheck.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var a125cDb = await db.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == act125c!.BillableActivityId);
+            if (a125cDb.Status != BillableActivityStatus.PendingRating)
+                throw new Exception($"PG-125c expected PendingRating after archival, got {a125cDb.Status}");
+        }
+
+        // PG-125d: Batch rating winner vs waiting pricing-line mutation
+        var t125dStart = t1.AddMonths(10).AddDays(1);
+        var t125dEnd = t1.AddMonths(11);
+        var rc125d = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125D", name = "PG125D", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125d!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125d = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125d.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t125dStart, effectiveToUtc = t125dEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125d.Id}/schedules/{sched125d!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 18m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125d.Id}/schedules/{sched125d.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var p125d = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG125D", name = "PG125D", startDateUtc = t125dStart, endDateUtc = t125dEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var act125d = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG125D", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = t125dStart.AddDays(2), idempotencyKey = "PG125D-BATCH-LINE", billingPeriodId = p125d!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+
+        var lock125dReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? addLineEx125d = null;
+        var batchTask125d = Task.Run(async () =>
+        {
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var eng = sc.ServiceProvider.GetRequiredService<IRatingEngineService>();
+            return await db.ExecuteInTransactionAsync(async () =>
+            {
+                await using var l = await db.AcquireScopedIdempotencyLockAsync("RATE_CARD_AGGREGATE", clientId, rc125d.Id.ToString("N"));
+                lock125dReady.SetResult();
+                await Task.Delay(250);
+                return await eng.RateActivitiesBatchAsync(clientId, facId, p125d.Id);
+            });
+        });
+        await lock125dReady.Task;
+        var addLineTask125d = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IRateCardService>().AddLineAsync(
+                    sched125d.Id, BillableActivityType.Putaway, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 77m);
+            }
+            catch (Exception ex) { addLineEx125d = ex; }
+        });
+        await Task.WhenAll(batchTask125d, addLineTask125d);
+        var batchRes125d = await batchTask125d;
+        if (batchRes125d.SuccessfullyRatedCount != 1)
+            throw new Exception($"PG-125d expected 1 rated activity, got {batchRes125d.SuccessfullyRatedCount}");
+        if (addLineEx125d is not InvalidDomainStateException)
+            throw new Exception($"PG-125d expected InvalidDomainStateException on waiting AddLineAsync, got {addLineEx125d?.GetType().Name ?? "null"}");
+
+        // PG-125e: Storage rating vs forced schedule archival
+        var t125eStart = t1.AddMonths(11).AddDays(1);
+        var t125eEnd = t1.AddMonths(12);
+        var rc125e = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125E", name = "PG125E", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125e!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125e = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125e.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t125eStart, effectiveToUtc = t125eEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125e.Id}/schedules/{sched125e!.Id}/lines", adminJwt, new { activityType = BillableActivityType.StoragePalletDay, unitOfMeasure = "PALLET-DAY", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 2.50m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125e.Id}/schedules/{sched125e.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+
+        var snap125eDate = DateOnly.FromDateTime(t125eStart.AddDays(5));
+        Guid snap125eId;
+        using (var s125eSeed = app.Services.CreateScope())
+        {
+            s125eSeed.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var db = s125eSeed.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var snap = DailyInventorySnapshot.Create(clientId, facId, snap125eDate, t125eStart.AddDays(5));
+            snap.TotalBillablePalletCount = 10m;
+            snap.FinalizeSnapshot();
+            db.DailyInventorySnapshots.Add(snap);
+            await db.SaveChangesAsync();
+            snap125eId = snap.Id;
+        }
+
+        var lock125eReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? archEx125e = null;
+        Exception? storageEx125e = null;
+        var archTask125e = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var svc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+                await db.ExecuteInTransactionAsync(async () =>
+                {
+                    await using var l = await db.AcquireScopedIdempotencyLockAsync("RATE_CARD_AGGREGATE", clientId, rc125e.Id.ToString("N"));
+                    lock125eReady.SetResult();
+                    await Task.Delay(250);
+                    return await svc.ArchiveScheduleAsync(sched125e.Id);
+                });
+            }
+            catch (Exception ex) { lock125eReady.TrySetResult(); archEx125e = ex; }
+        });
+        await lock125eReady.Task;
+        var storageTask125e = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IStorageBillingService>().RateDailyStorageSnapshotAsync(snap125eId);
+            }
+            catch (Exception ex) { storageEx125e = ex; }
+        });
+        await Task.WhenAll(archTask125e, storageTask125e);
+        if (archEx125e != null)
+            throw new Exception($"PG-125e archive schedule failed unexpectedly: {archEx125e}");
+        if (storageEx125e is not InvalidDomainStateException)
+            throw new Exception($"PG-125e expected InvalidDomainStateException on storage rating after schedule archival, got {storageEx125e?.GetType().Name ?? "null"}");
+        using (var s125eCheck = app.Services.CreateScope())
+        {
+            var db = s125eCheck.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var snapDb = await db.DailyInventorySnapshots.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == snap125eId);
+            var acts125e = await db.BillableActivities.IgnoreQueryFilters().CountAsync(a => a.SourceId == snap125eId);
+            if (snapDb.Status != StorageSnapshotStatus.Finalized || acts125e != 0)
+                throw new Exception($"PG-125e expected Finalized snapshot with 0 activities, got {snapDb.Status} and {acts125e}");
+        }
+
+        // PG-125f: Minimum-spend reconciliation vs forced RateCard archival
+        var t125fStart = t1.AddMonths(12).AddDays(1);
+        var t125fEnd = t1.AddMonths(13);
+        var rc125f = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125F", name = "PG125F", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125f!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125f = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125f.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t125fStart, effectiveToUtc = t125fEnd, minimumMonthlySpend = 500m }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125f.Id}/schedules/{sched125f!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var p125f = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG125F", name = "PG125F", startDateUtc = t125fStart, endDateUtc = t125fEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+
+        var lock125fReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? archEx125f = null;
+        var archTask125f = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var svc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+                await db.ExecuteInTransactionAsync(async () =>
+                {
+                    await using var l = await db.AcquireScopedIdempotencyLockAsync("RATE_CARD_AGGREGATE", clientId, rc125f.Id.ToString("N"));
+                    lock125fReady.SetResult();
+                    await Task.Delay(250);
+                    return await svc.ArchiveRateCardAsync(rc125f.Id);
+                });
+            }
+            catch (Exception ex) { lock125fReady.TrySetResult(); archEx125f = ex; }
+        });
+        await lock125fReady.Task;
+        var reconTask125f = Task.Run(async () =>
+        {
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            return await sc.ServiceProvider.GetRequiredService<IStorageBillingService>().ReconcilePeriodSpendCommitmentAsync(clientId, p125f!.Id, facId);
+        });
+        await Task.WhenAll(archTask125f, reconTask125f);
+        if (archEx125f != null)
+            throw new Exception($"PG-125f archive failed unexpectedly: {archEx125f}");
+        var reconRes125f = await reconTask125f;
+        if (reconRes125f.ShortfallCharged)
+            throw new Exception("PG-125f charged minimum spend shortfall against archived RateCard!");
+
+        // PG-125g: Storage fallback pricing & actual schedule attribution (with inherited DefaultFacilityId + historical protection)
+        var t125gStart = t1.AddMonths(13).AddDays(1);
+        var t125gEnd = t1.AddMonths(14);
+        var rc125gFac = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125GF", name = "PG125G-Fac", currency = "USD", defaultFacilityId = facId }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gFac!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125gFac = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gFac.Id}/schedules", adminJwt, new { facilityId = (Guid?)null, effectiveFromUtc = t125gStart, effectiveToUtc = t125gEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gFac.Id}/schedules/{sched125gFac!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 20m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gFac.Id}/schedules/{sched125gFac.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+
+        var rc125gCw = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125GC", name = "PG125G-CW", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gCw!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125gCw = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gCw.Id}/schedules", adminJwt, new { facilityId = (Guid?)null, effectiveFromUtc = t125gStart, effectiveToUtc = t125gEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gCw.Id}/schedules/{sched125gCw!.Id}/lines", adminJwt, new
+        {
+            activityType = BillableActivityType.StoragePalletDay,
+            unitOfMeasure = "PALLET-DAY",
+            rateModel = RateModelType.PerPallet,
+            tierModel = PricingTierCalculationModel.AllUnits,
+            baseRate = 3m,
+            tiers = new[]
+            {
+                new { tierIndex = 1, minQuantity = 1m, maxQuantity = (decimal?)100m, unitPrice = 2.75m },
+                new { tierIndex = 2, minQuantity = 101m, maxQuantity = (decimal?)null, unitPrice = 2.00m }
+            }
+        }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gCw.Id}/schedules/{sched125gCw.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+
+        var snap125gDate = DateOnly.FromDateTime(t125gStart.AddDays(5));
+        Guid snap125gId;
+        using (var s125gSeed = app.Services.CreateScope())
+        {
+            s125gSeed.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var db = s125gSeed.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var snap = DailyInventorySnapshot.Create(clientId, facId, snap125gDate, t125gStart.AddDays(5));
+            snap.TotalBillablePalletCount = 12m;
+            snap.FinalizeSnapshot();
+            db.DailyInventorySnapshots.Add(snap);
+            await db.SaveChangesAsync();
+            snap125gId = snap.Id;
+        }
+
+        using (var s125gRun = app.Services.CreateScope())
+        {
+            s125gRun.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var res125g = await s125gRun.ServiceProvider.GetRequiredService<IStorageBillingService>().RateDailyStorageSnapshotAsync(snap125gId);
+            if (res125g.TotalStorageAmount != 33.00m || res125g.CreatedActivities.Count != 1)
+                throw new Exception($"PG-125g expected 33.00m storage charge, got {res125g.TotalStorageAmount} ({res125g.CreatedActivities.Count} activities)");
+        }
+
+        using (var s125gCheck = app.Services.CreateScope())
+        {
+            var db = s125gCheck.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var act125g = await db.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.SourceId == snap125gId);
+            if (act125g.RateCardId != rc125gCw.Id ||
+                act125g.RateCardScheduleId != sched125gCw.Id ||
+                act125g.RateCardVersion != sched125gCw.Version ||
+                act125g.Currency != "USD" ||
+                !act125g.RateCardTierId.HasValue ||
+                act125g.UnitPrice != 2.75m)
+            {
+                throw new Exception($"PG-125g fallback attribution mismatch: RC={act125g.RateCardId} (expected {rc125gCw.Id}), Sched={act125g.RateCardScheduleId} (expected {sched125gCw.Id}), Tier={act125g.RateCardTierId}");
+            }
+        }
+
+        var postFallbackLineResp = await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125gCw.Id}/schedules/{sched125gCw.Id}/lines", adminJwt, new { activityType = BillableActivityType.StorageCartonDay, unitOfMeasure = "CARTON-DAY", rateModel = RateModelType.PerCarton, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 0.50m }));
+        if (postFallbackLineResp.IsSuccessStatusCode)
+            throw new Exception("PG-125g allowed mutating fallback client-wide schedule already referenced by historical storage activity!");
+
+        Console.WriteLine("  [PASS] PG-125: Single/batch/storage/min-spend rating vs rate-card lifecycle & storage fallback attribution serialized cleanly.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions, Guid? facilityId = null)

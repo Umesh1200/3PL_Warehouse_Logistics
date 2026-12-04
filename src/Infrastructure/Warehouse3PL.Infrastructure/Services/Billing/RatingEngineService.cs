@@ -55,111 +55,21 @@ public class RatingEngineService : IRatingEngineService
             return activity;
         }
 
-        if (activity.Status == BillableActivityStatus.Invoiced)
-        {
-            throw new InvalidDomainStateException("Cannot rate an activity that has already been invoiced.");
-        }
-
-        if (activity.Status == BillableActivityStatus.Cancelled)
-        {
-            throw new InvalidDomainStateException("Cannot rate a cancelled billable activity.");
-        }
-
-        // Precedence Resolution: Exact Facility Schedule Line -> Client-Wide Fallback Line -> Missing Rate
-        var (resolvedSchedule, resolvedLine) = await _rateCardService.GetEffectiveRateLineAsync(
-            activity.ClientId,
-            activity.FacilityId,
-            activity.ActivityType,
-            activity.OccurredAtUtc,
-            activity.Currency,
+        var outcome = await CommercialRatingExecutor.RateSingleActivityAsync(
+            _context,
+            _rateCardService,
+            activity,
+            ratedByUserId,
+            throwOnMissingOrMismatch: true,
             cancellationToken);
 
-        if (resolvedSchedule == null || resolvedLine == null)
-        {
-            _logger.LogWarning(
-                "No contractual rate found for Client '{ClientId}', Facility '{FacilityId}', Activity '{ActivityType}' at '{OccurredAtUtc:O}'. Activity remains PendingRating.",
-                activity.ClientId, activity.FacilityId, activity.ActivityType, activity.OccurredAtUtc);
+        _logger.LogInformation(
+            "Successfully rated Activity '{ActivityId}' ({ActivityType}, Qty: {Qty}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency} via Schedule '{ScheduleId}' v{Version}.",
+            outcome.Activity.Id, outcome.Activity.ActivityType, outcome.Activity.Quantity,
+            outcome.Activity.UnitPrice, outcome.Activity.TotalAmount, outcome.Activity.Currency,
+            outcome.Activity.RateCardScheduleId, outcome.Activity.RateCardVersion);
 
-            throw new InvalidDomainStateException(
-                $"No applicable active commercial rate card line found for ActivityType '{activity.ActivityType}' " +
-                $"at Facility '{activity.FacilityId}' effective for '{activity.OccurredAtUtc:yyyy-MM-dd}'. Activity remains PendingRating.");
-        }
-
-        // Strict Currency Guard
-        if (!string.Equals(resolvedSchedule.Currency, activity.Currency, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ValidationException(nameof(activity.Currency),
-                $"Currency mismatch: Billable activity currency '{activity.Currency}' does not match rate card agreement currency '{resolvedSchedule.Currency}'.");
-        }
-
-        var effectiveScope = resolvedSchedule.FacilityId ?? resolvedSchedule.RateCard?.DefaultFacilityId;
-        var scheduleId = resolvedSchedule.Id;
-        var rateCardId = resolvedSchedule.RateCardId;
-        var scheduleCurrency = resolvedSchedule.Currency;
-
-        return await _context.ExecuteInTransactionAsync(async () =>
-        {
-            // Deterministic lock order: Level 1 (RateCard aggregate) -> Level 2 (Effective facility/currency scope)
-            await using var aggregateLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_AGGREGATE", activity.ClientId, rateCardId.ToString("N"), cancellationToken);
-
-            await using var scopeLock = await _context.AcquireScopedIdempotencyLockAsync(
-                "RATE_CARD_SCHEDULE", activity.ClientId, $"{effectiveScope?.ToString("N") ?? "ALL"}:{scheduleCurrency}", cancellationToken);
-
-            // Fresh post-lock revalidation of activity, schedule, and parent RateCard
-            await _context.ReloadTrackedEntityIfUnchangedAsync(activity, cancellationToken);
-            if (activity.Status == BillableActivityStatus.Rated)
-            {
-                return activity;
-            }
-            if (activity.Status == BillableActivityStatus.Invoiced || activity.Status == BillableActivityStatus.Cancelled)
-            {
-                throw new InvalidDomainStateException($"Cannot rate a {activity.Status} billable activity.");
-            }
-
-            var freshSchedule = await _context.RateCardSchedules
-                .AsNoTracking()
-                .Include(s => s.RateCard)
-                .Include(s => s.Lines)
-                    .ThenInclude(l => l.Tiers)
-                .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
-
-            if (freshSchedule == null ||
-                freshSchedule.Status != RateCardStatus.Active ||
-                freshSchedule.RateCard.Status != RateCardStatus.Active ||
-                !freshSchedule.IsEffectiveAt(activity.OccurredAtUtc))
-            {
-                throw new InvalidDomainStateException(
-                    $"RateCardSchedule '{scheduleId}' is no longer active or effective for Activity '{activityId}'.");
-            }
-
-            var freshLine = freshSchedule.FindLine(activity.ActivityType)
-                ?? throw new InvalidDomainStateException(
-                    $"No applicable active commercial rate card line found for ActivityType '{activity.ActivityType}'.");
-
-            // Evaluate Volume Tier Calculation (Graduated, AllUnits, or FlatRate)
-            var ratingResult = freshLine.CalculateRating(activity.Quantity);
-
-            // Apply Immutable Pricing Snapshot
-            activity.Rate(
-                unitPrice: ratingResult.UnitPrice,
-                totalAmount: ratingResult.TotalAmount,
-                currency: freshSchedule.Currency,
-                rateCardId: freshSchedule.RateCardId,
-                rateCardTierId: ratingResult.MatchedTierId,
-                rateCardVersion: freshSchedule.Version,
-                ratedByUserId: ratedByUserId,
-                ratedAtUtc: DateTime.UtcNow,
-                rateCardScheduleId: freshSchedule.Id);
-
-            await _context.SaveChangesAsync(cancellationToken);
-
-            _logger.LogInformation(
-                "Successfully rated Activity '{ActivityId}' ({ActivityType}, Qty: {Qty}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency} via Schedule v{Version}.",
-                activity.Id, activity.ActivityType, activity.Quantity, activity.UnitPrice, activity.TotalAmount, activity.Currency, freshSchedule.Version);
-
-            return activity;
-        }, cancellationToken);
+        return outcome.Activity;
     }
 
     /// <inheritdoc />
@@ -210,6 +120,7 @@ public class RatingEngineService : IRatingEngineService
 
         var pendingActivities = await query
             .OrderBy(a => a.OccurredAtUtc)
+            .ThenBy(a => a.Id)
             .ToListAsync(cancellationToken);
 
         var result = new RatingBatchResult
@@ -224,68 +135,39 @@ public class RatingEngineService : IRatingEngineService
 
         foreach (var activity in pendingActivities)
         {
-            // Idempotent double-check
-            if (activity.Status != BillableActivityStatus.PendingRating)
-            {
-                result.SkippedCount++;
-                continue;
-            }
-
-            var (schedule, line) = await _rateCardService.GetEffectiveRateLineAsync(
-                activity.ClientId,
-                activity.FacilityId,
-                activity.ActivityType,
-                activity.OccurredAtUtc,
-                activity.Currency,
+            var outcome = await CommercialRatingExecutor.RateSingleActivityAsync(
+                _context,
+                _rateCardService,
+                activity,
+                ratedByUserId,
+                throwOnMissingOrMismatch: false,
                 cancellationToken);
 
-            if (schedule == null || line == null)
+            switch (outcome.Status)
             {
-                result.MissingRateCount++;
-                result.MissingRateDetails.Add(new MissingRateDetail
-                {
-                    ActivityId = activity.Id,
-                    ActivityType = activity.ActivityType.ToString(),
-                    FacilityId = activity.FacilityId,
-                    OccurredAtUtc = activity.OccurredAtUtc,
-                    Reason = $"No effective commercial rate found for {activity.ActivityType} at facility {activity.FacilityId} on {activity.OccurredAtUtc:yyyy-MM-dd}."
-                });
-                continue;
+                case RateExecutionStatus.Rated:
+                    result.SuccessfullyRatedCount++;
+                    result.TotalRatedAmount += outcome.Activity.TotalAmount ?? 0m;
+                    result.RatedActivityIds.Add(outcome.Activity.Id);
+                    break;
+                case RateExecutionStatus.AlreadyRated:
+                case RateExecutionStatus.Skipped:
+                    result.SkippedCount++;
+                    break;
+                case RateExecutionStatus.MissingRate:
+                case RateExecutionStatus.CurrencyMismatch:
+                    result.MissingRateCount++;
+                    result.MissingRateDetails.Add(new MissingRateDetail
+                    {
+                        ActivityId = outcome.Activity.Id,
+                        ActivityType = outcome.Activity.ActivityType.ToString(),
+                        FacilityId = outcome.Activity.FacilityId,
+                        OccurredAtUtc = outcome.Activity.OccurredAtUtc,
+                        Reason = outcome.FailureReason ?? $"No effective commercial rate found for {outcome.Activity.ActivityType}."
+                    });
+                    break;
             }
-
-            if (!string.Equals(schedule.Currency, activity.Currency, StringComparison.OrdinalIgnoreCase))
-            {
-                result.MissingRateCount++;
-                result.MissingRateDetails.Add(new MissingRateDetail
-                {
-                    ActivityId = activity.Id,
-                    ActivityType = activity.ActivityType.ToString(),
-                    FacilityId = activity.FacilityId,
-                    OccurredAtUtc = activity.OccurredAtUtc,
-                    Reason = $"Currency mismatch: Activity currency '{activity.Currency}' vs RateCard currency '{schedule.Currency}'."
-                });
-                continue;
-            }
-
-            var ratingResult = line.CalculateRating(activity.Quantity);
-
-            activity.Rate(
-                unitPrice: ratingResult.UnitPrice,
-                totalAmount: ratingResult.TotalAmount,
-                currency: schedule.Currency,
-                rateCardId: schedule.RateCardId,
-                rateCardTierId: ratingResult.MatchedTierId,
-                rateCardVersion: schedule.Version,
-                ratedByUserId: ratedByUserId,
-                ratedAtUtc: DateTime.UtcNow,
-                rateCardScheduleId: schedule.Id);
-
-            result.SuccessfullyRatedCount++;
-            result.TotalRatedAmount += ratingResult.TotalAmount;
-            result.RatedActivityIds.Add(activity.Id);
         }
-
-        await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Batch rating complete for Client '{ClientId}'. Found: {Found}, Rated: {Rated}, Missing: {Missing}, Total: {Total:F2}.",

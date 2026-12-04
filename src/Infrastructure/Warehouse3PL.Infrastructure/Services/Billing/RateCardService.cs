@@ -397,6 +397,7 @@ public class RateCardService : IRateCardService
 
         // Load candidate active schedules for the client, active rate card, and currency
         var activeSchedules = await _context.RateCardSchedules
+            .AsNoTracking()
             .Include(s => s.RateCard)
             .Include(s => s.Lines)
                 .ThenInclude(l => l.Tiers)
@@ -475,6 +476,7 @@ public class RateCardService : IRateCardService
         var normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
 
         var activeSchedules = await _context.RateCardSchedules
+            .AsNoTracking()
             .Include(s => s.RateCard)
             .Include(s => s.Lines)
                 .ThenInclude(l => l.Tiers)

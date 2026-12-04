@@ -686,4 +686,62 @@ public class Mdm33BillingAndRateCardApisTests
         await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() => svcA.ActivateScheduleAsync(sched.Id));
         Assert.Equal(EntityState.Added, dbA.Entry(pendingRc).State);
     }
+
+    [Fact]
+    public async Task C01_StorageFallback_AttributesActualClientWideSchedule_AndProtectsHistoricalUse()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        var tFrom = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 9, 30, 23, 59, 59, DateTimeKind.Utc);
+
+        using var sc = fix.App.Services.CreateScope();
+        sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+        var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var rcSvc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+        var storageSvc = sc.ServiceProvider.GetRequiredService<IStorageBillingService>();
+
+        // Facility-bound rate card (inherited DefaultFacilityId = FacAId) with no storage lines
+        var rcFac = await rcSvc.CreateRateCardAsync(fix.ClientAId, "RC-C01-FAC", "Fac Only", "USD", defaultFacilityId: fix.FacAId);
+        await rcSvc.ActivateRateCardAsync(rcFac.Id);
+        var schedFac = await rcSvc.AddScheduleAsync(rcFac.Id, null, tFrom, tTo);
+        await rcSvc.AddLineAsync(schedFac.Id, BillableActivityType.InboundReceiving, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 10m);
+        await rcSvc.ActivateScheduleAsync(schedFac.Id);
+
+        // Client-wide fallback rate card with tiered storage line
+        var rcCw = await rcSvc.CreateRateCardAsync(fix.ClientAId, "RC-C01-CW", "CW Storage", "USD");
+        await rcSvc.ActivateRateCardAsync(rcCw.Id);
+        var schedCw = await rcSvc.AddScheduleAsync(rcCw.Id, null, tFrom, tTo);
+        await rcSvc.AddLineAsync(
+            schedCw.Id,
+            BillableActivityType.StoragePalletDay,
+            "PALLET-DAY",
+            RateModelType.PerPallet,
+            PricingTierCalculationModel.AllUnits,
+            3.00m,
+            tiers: [(1, 1m, 50m, 2.50m), (2, 51m, null, 1.75m)]);
+        await rcSvc.ActivateScheduleAsync(schedCw.Id);
+
+        var snap = DailyInventorySnapshot.Create(fix.ClientAId, fix.FacAId, new DateOnly(2026, 9, 10), tFrom.AddDays(9));
+        snap.TotalBillablePalletCount = 10m;
+        snap.FinalizeSnapshot();
+        db.DailyInventorySnapshots.Add(snap);
+        await db.SaveChangesAsync();
+
+        var runResult = await storageSvc.RateDailyStorageSnapshotAsync(snap.Id);
+        Assert.Single(runResult.CreatedActivities);
+        var act = runResult.CreatedActivities[0];
+        Assert.Equal(rcCw.Id, act.RateCardId);
+        Assert.Equal(schedCw.Id, act.RateCardScheduleId);
+        Assert.Equal(schedCw.Version, act.RateCardVersion);
+        Assert.Equal("USD", act.Currency);
+        Assert.NotNull(act.RateCardTierId);
+        Assert.Equal(2.50m, act.UnitPrice);
+        Assert.Equal(25.00m, act.TotalAmount);
+
+        // Historical reference must protect the actual fallback schedule used
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() =>
+            rcSvc.AddLineAsync(schedCw.Id, BillableActivityType.StorageCartonDay, "CARTON-DAY", RateModelType.PerCarton, PricingTierCalculationModel.FlatRate, 0.5m));
+    }
 }

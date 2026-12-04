@@ -79,160 +79,170 @@ public class StorageBillingService : IStorageBillingService
 
         var snapshotDateUtc = snapshot.SnapshotDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
 
-        // 1. Resolve Effective Rate Card Schedule
-        var schedule = await _rateCardService.GetEffectiveScheduleAsync(
+        var lockOutcome = await CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync(
+            _context,
             snapshot.ClientId,
-            snapshot.FacilityId,
+            () => ResolveStoragePricingScheduleAsync(snapshot.ClientId, snapshot.FacilityId, snapshotDateUtc, cancellationToken),
             snapshotDateUtc,
-            cancellationToken: cancellationToken);
-
-        if (schedule == null)
-        {
-            throw new InvalidDomainStateException(
-                $"No active commercial rate card schedule found for Client '{snapshot.ClientId}', Facility '{snapshot.FacilityId}' on date '{snapshot.SnapshotDate:yyyy-MM-dd}'.");
-        }
-
-        result.Currency = schedule.Currency;
-
-        // 2. Discover Applicable Storage Rate Lines
-        var palletLine = schedule.FindLine(BillableActivityType.StoragePalletDay);
-        var cartonLine = schedule.FindLine(BillableActivityType.StorageCartonDay);
-        var cbmLine = schedule.FindLine(BillableActivityType.StorageCbmDay);
-
-        // Fallback to client-wide schedule lines if facility schedule does not define specific storage lines
-        if (palletLine == null && cartonLine == null && cbmLine == null && schedule.FacilityId.HasValue)
-        {
-            var clientWideSched = await _rateCardService.GetEffectiveScheduleAsync(
-                snapshot.ClientId, null, snapshotDateUtc, schedule.Currency, cancellationToken);
-
-            if (clientWideSched != null)
+            async pricingSchedule =>
             {
-                palletLine = clientWideSched.FindLine(BillableActivityType.StoragePalletDay);
-                cartonLine = clientWideSched.FindLine(BillableActivityType.StorageCartonDay);
-                cbmLine = clientWideSched.FindLine(BillableActivityType.StorageCbmDay);
-            }
-        }
+                await _context.ReloadTrackedEntityIfUnchangedAsync(snapshot, cancellationToken);
 
-        if (palletLine == null && cartonLine == null && cbmLine == null)
+                if (snapshot.Status == StorageSnapshotStatus.Rated)
+                {
+                    var existingActivities = await _context.BillableActivities
+                        .AsNoTracking()
+                        .Where(a => a.SourceType == nameof(DailyInventorySnapshot) && a.SourceId == snapshot.Id)
+                        .ToListAsync(cancellationToken);
+
+                    result.CreatedActivities = existingActivities;
+                    result.TotalStorageAmount = existingActivities.Sum(a => a.TotalAmount ?? 0m);
+                    result.Currency = existingActivities.FirstOrDefault()?.Currency ?? pricingSchedule.Currency;
+                    result.AppliedChargesSummary.Add("Snapshot was previously rated. Returned idempotent existing commercial activities.");
+                    return result;
+                }
+
+                if (snapshot.Status != StorageSnapshotStatus.Finalized)
+                {
+                    throw new InvalidDomainStateException($"Cannot rate daily storage snapshot in status '{snapshot.Status}'. Snapshot must be Finalized first.");
+                }
+
+                result.Currency = pricingSchedule.Currency;
+
+                var palletLine = pricingSchedule.FindLine(BillableActivityType.StoragePalletDay);
+                var cartonLine = pricingSchedule.FindLine(BillableActivityType.StorageCartonDay);
+                var cbmLine = pricingSchedule.FindLine(BillableActivityType.StorageCbmDay);
+
+                if (palletLine == null && cartonLine == null && cbmLine == null)
+                {
+                    throw new InvalidDomainStateException(
+                        $"No storage rate lines (StoragePalletDay, StorageCartonDay, StorageCbmDay) configured for Client '{snapshot.ClientId}' on date '{snapshot.SnapshotDate:yyyy-MM-dd}'.");
+                }
+
+                // 3. Rate Pallet Storage (if configured and billable pallets exist)
+                if (palletLine != null && snapshot.TotalBillablePalletCount > 0)
+                {
+                    var rating = palletLine.CalculateRating(snapshot.TotalBillablePalletCount);
+                    var act = BillableActivity.Create(
+                        clientId: snapshot.ClientId,
+                        facilityId: snapshot.FacilityId,
+                        activityType: BillableActivityType.StoragePalletDay,
+                        sourceType: nameof(DailyInventorySnapshot),
+                        sourceId: snapshot.Id,
+                        sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-PALLET",
+                        quantity: snapshot.TotalBillablePalletCount,
+                        unitOfMeasure: "PALLET-DAY",
+                        occurredAtUtc: snapshotDateUtc,
+                        idempotencyKey: $"STORAGE-PALLET-{snapshot.Id}",
+                        description: $"Daily Pallet Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillablePalletCount:F2} pallet-days)");
+
+                    act.Rate(
+                        unitPrice: rating.UnitPrice,
+                        totalAmount: rating.TotalAmount,
+                        currency: pricingSchedule.Currency,
+                        rateCardId: pricingSchedule.RateCardId,
+                        rateCardTierId: rating.MatchedTierId,
+                        rateCardVersion: pricingSchedule.Version,
+                        ratedByUserId: ratedByUserId,
+                        ratedAtUtc: DateTime.UtcNow,
+                        rateCardScheduleId: pricingSchedule.Id);
+
+                    _context.BillableActivities.Add(act);
+                    result.CreatedActivities.Add(act);
+                    result.TotalStorageAmount += rating.TotalAmount;
+                    result.TotalBillablePalletDays = snapshot.TotalBillablePalletCount;
+                    result.AppliedChargesSummary.Add($"Pallet Storage: {snapshot.TotalBillablePalletCount:F2} pallets @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {pricingSchedule.Currency}");
+                }
+
+                // 4. Rate Carton Storage (if configured and billable cartons exist)
+                if (cartonLine != null && snapshot.TotalBillableCartonCount > 0)
+                {
+                    var rating = cartonLine.CalculateRating(snapshot.TotalBillableCartonCount);
+                    var act = BillableActivity.Create(
+                        clientId: snapshot.ClientId,
+                        facilityId: snapshot.FacilityId,
+                        activityType: BillableActivityType.StorageCartonDay,
+                        sourceType: nameof(DailyInventorySnapshot),
+                        sourceId: snapshot.Id,
+                        sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-CARTON",
+                        quantity: snapshot.TotalBillableCartonCount,
+                        unitOfMeasure: "CARTON-DAY",
+                        occurredAtUtc: snapshotDateUtc,
+                        idempotencyKey: $"STORAGE-CARTON-{snapshot.Id}",
+                        description: $"Daily Carton Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillableCartonCount:F2} carton-days)");
+
+                    act.Rate(
+                        unitPrice: rating.UnitPrice,
+                        totalAmount: rating.TotalAmount,
+                        currency: pricingSchedule.Currency,
+                        rateCardId: pricingSchedule.RateCardId,
+                        rateCardTierId: rating.MatchedTierId,
+                        rateCardVersion: pricingSchedule.Version,
+                        ratedByUserId: ratedByUserId,
+                        ratedAtUtc: DateTime.UtcNow,
+                        rateCardScheduleId: pricingSchedule.Id);
+
+                    _context.BillableActivities.Add(act);
+                    result.CreatedActivities.Add(act);
+                    result.TotalStorageAmount += rating.TotalAmount;
+                    result.TotalBillableCartonDays = snapshot.TotalBillableCartonCount;
+                    result.AppliedChargesSummary.Add($"Carton Storage: {snapshot.TotalBillableCartonCount:F2} cartons @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {pricingSchedule.Currency}");
+                }
+
+                // 5. Rate CBM Storage (if configured and billable CBM exists)
+                if (cbmLine != null && snapshot.TotalBillableCbm > 0)
+                {
+                    var rating = cbmLine.CalculateRating(snapshot.TotalBillableCbm);
+                    var act = BillableActivity.Create(
+                        clientId: snapshot.ClientId,
+                        facilityId: snapshot.FacilityId,
+                        activityType: BillableActivityType.StorageCbmDay,
+                        sourceType: nameof(DailyInventorySnapshot),
+                        sourceId: snapshot.Id,
+                        sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-CBM",
+                        quantity: snapshot.TotalBillableCbm,
+                        unitOfMeasure: "CBM-DAY",
+                        occurredAtUtc: snapshotDateUtc,
+                        idempotencyKey: $"STORAGE-CBM-{snapshot.Id}",
+                        description: $"Daily CBM Volumetric Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillableCbm:F4} CBM-days)");
+
+                    act.Rate(
+                        unitPrice: rating.UnitPrice,
+                        totalAmount: rating.TotalAmount,
+                        currency: pricingSchedule.Currency,
+                        rateCardId: pricingSchedule.RateCardId,
+                        rateCardTierId: rating.MatchedTierId,
+                        rateCardVersion: pricingSchedule.Version,
+                        ratedByUserId: ratedByUserId,
+                        ratedAtUtc: DateTime.UtcNow,
+                        rateCardScheduleId: pricingSchedule.Id);
+
+                    _context.BillableActivities.Add(act);
+                    result.CreatedActivities.Add(act);
+                    result.TotalStorageAmount += rating.TotalAmount;
+                    result.TotalBillableCbmDays = snapshot.TotalBillableCbm;
+                    result.AppliedChargesSummary.Add($"CBM Storage: {snapshot.TotalBillableCbm:F4} CBM @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {pricingSchedule.Currency}");
+                }
+
+                // 6. Seal Snapshot as Rated
+                snapshot.MarkRated();
+                await _context.SaveChangesAsync(cancellationToken);
+
+                return result;
+            },
+            cancellationToken);
+
+        if (!lockOutcome.FoundSchedule)
         {
             throw new InvalidDomainStateException(
-                $"No storage rate lines (StoragePalletDay, StorageCartonDay, StorageCbmDay) configured for Client '{snapshot.ClientId}' on date '{snapshot.SnapshotDate:yyyy-MM-dd}'.");
+                $"No active commercial rate card schedule with storage rate lines found for Client '{snapshot.ClientId}', Facility '{snapshot.FacilityId}' on date '{snapshot.SnapshotDate:yyyy-MM-dd}'.");
         }
-
-        // 3. Rate Pallet Storage (if configured and billable pallets exist)
-        if (palletLine != null && snapshot.TotalBillablePalletCount > 0)
-        {
-            var rating = palletLine.CalculateRating(snapshot.TotalBillablePalletCount);
-            var act = BillableActivity.Create(
-                clientId: snapshot.ClientId,
-                facilityId: snapshot.FacilityId,
-                activityType: BillableActivityType.StoragePalletDay,
-                sourceType: nameof(DailyInventorySnapshot),
-                sourceId: snapshot.Id,
-                sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-PALLET",
-                quantity: snapshot.TotalBillablePalletCount,
-                unitOfMeasure: "PALLET-DAY",
-                occurredAtUtc: snapshotDateUtc,
-                idempotencyKey: $"STORAGE-PALLET-{snapshot.Id}",
-                description: $"Daily Pallet Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillablePalletCount:F2} pallet-days)");
-
-            act.Rate(
-                unitPrice: rating.UnitPrice,
-                totalAmount: rating.TotalAmount,
-                currency: schedule.Currency,
-                rateCardId: schedule.RateCardId,
-                rateCardTierId: rating.MatchedTierId,
-                rateCardVersion: schedule.Version,
-                ratedByUserId: ratedByUserId,
-                ratedAtUtc: DateTime.UtcNow,
-                rateCardScheduleId: schedule.Id);
-
-            _context.BillableActivities.Add(act);
-            result.CreatedActivities.Add(act);
-            result.TotalStorageAmount += rating.TotalAmount;
-            result.TotalBillablePalletDays = snapshot.TotalBillablePalletCount;
-            result.AppliedChargesSummary.Add($"Pallet Storage: {snapshot.TotalBillablePalletCount:F2} pallets @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {schedule.Currency}");
-        }
-
-        // 4. Rate Carton Storage (if configured and billable cartons exist)
-        if (cartonLine != null && snapshot.TotalBillableCartonCount > 0)
-        {
-            var rating = cartonLine.CalculateRating(snapshot.TotalBillableCartonCount);
-            var act = BillableActivity.Create(
-                clientId: snapshot.ClientId,
-                facilityId: snapshot.FacilityId,
-                activityType: BillableActivityType.StorageCartonDay,
-                sourceType: nameof(DailyInventorySnapshot),
-                sourceId: snapshot.Id,
-                sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-CARTON",
-                quantity: snapshot.TotalBillableCartonCount,
-                unitOfMeasure: "CARTON-DAY",
-                occurredAtUtc: snapshotDateUtc,
-                idempotencyKey: $"STORAGE-CARTON-{snapshot.Id}",
-                description: $"Daily Carton Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillableCartonCount:F2} carton-days)");
-
-            act.Rate(
-                unitPrice: rating.UnitPrice,
-                totalAmount: rating.TotalAmount,
-                currency: schedule.Currency,
-                rateCardId: schedule.RateCardId,
-                rateCardTierId: rating.MatchedTierId,
-                rateCardVersion: schedule.Version,
-                ratedByUserId: ratedByUserId,
-                ratedAtUtc: DateTime.UtcNow,
-                rateCardScheduleId: schedule.Id);
-
-            _context.BillableActivities.Add(act);
-            result.CreatedActivities.Add(act);
-            result.TotalStorageAmount += rating.TotalAmount;
-            result.TotalBillableCartonDays = snapshot.TotalBillableCartonCount;
-            result.AppliedChargesSummary.Add($"Carton Storage: {snapshot.TotalBillableCartonCount:F2} cartons @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {schedule.Currency}");
-        }
-
-        // 5. Rate CBM Storage (if configured and billable CBM exists)
-        if (cbmLine != null && snapshot.TotalBillableCbm > 0)
-        {
-            var rating = cbmLine.CalculateRating(snapshot.TotalBillableCbm);
-            var act = BillableActivity.Create(
-                clientId: snapshot.ClientId,
-                facilityId: snapshot.FacilityId,
-                activityType: BillableActivityType.StorageCbmDay,
-                sourceType: nameof(DailyInventorySnapshot),
-                sourceId: snapshot.Id,
-                sourceReference: $"SNAP-{snapshot.SnapshotDate:yyyyMMdd}-CBM",
-                quantity: snapshot.TotalBillableCbm,
-                unitOfMeasure: "CBM-DAY",
-                occurredAtUtc: snapshotDateUtc,
-                idempotencyKey: $"STORAGE-CBM-{snapshot.Id}",
-                description: $"Daily CBM Volumetric Storage for {snapshot.SnapshotDate:yyyy-MM-dd} ({snapshot.TotalBillableCbm:F4} CBM-days)");
-
-            act.Rate(
-                unitPrice: rating.UnitPrice,
-                totalAmount: rating.TotalAmount,
-                currency: schedule.Currency,
-                rateCardId: schedule.RateCardId,
-                rateCardTierId: rating.MatchedTierId,
-                rateCardVersion: schedule.Version,
-                ratedByUserId: ratedByUserId,
-                ratedAtUtc: DateTime.UtcNow,
-                rateCardScheduleId: schedule.Id);
-
-            _context.BillableActivities.Add(act);
-            result.CreatedActivities.Add(act);
-            result.TotalStorageAmount += rating.TotalAmount;
-            result.TotalBillableCbmDays = snapshot.TotalBillableCbm;
-            result.AppliedChargesSummary.Add($"CBM Storage: {snapshot.TotalBillableCbm:F4} CBM @ {rating.UnitPrice:F4} = {rating.TotalAmount:F2} {schedule.Currency}");
-        }
-
-        // 6. Seal Snapshot as Rated
-        snapshot.MarkRated();
-        await _context.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Rated Daily Storage Snapshot '{SnapshotId}' for Client '{ClientId}'. Total Storage Fees: {Total:F2} {Currency}.",
             snapshot.Id, snapshot.ClientId, result.TotalStorageAmount, result.Currency);
 
-        return result;
+        return lockOutcome.Result!;
     }
 
     /// <inheritdoc />
@@ -246,6 +256,7 @@ public class StorageBillingService : IStorageBillingService
         ValidateTenantAccess(clientId);
 
         var period = await _context.BillingPeriods
+            .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == billingPeriodId, cancellationToken);
 
         if (period == null)
@@ -272,105 +283,167 @@ public class StorageBillingService : IStorageBillingService
             FacilityId = effectiveFacilityId
         };
 
-        // 1. Resolve Active RateCardSchedule for the period
-        var schedule = await _rateCardService.GetEffectiveScheduleAsync(
+        var lockOutcome = await CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync(
+            _context,
             clientId,
-            effectiveFacilityId,
+            () => _rateCardService.GetEffectiveScheduleAsync(
+                clientId,
+                effectiveFacilityId,
+                period.StartDateUtc,
+                cancellationToken: cancellationToken),
             period.StartDateUtc,
-            cancellationToken: cancellationToken);
+            async schedule =>
+            {
+                if (!schedule.MinimumMonthlySpend.HasValue || schedule.MinimumMonthlySpend.Value <= 0)
+                {
+                    result.SummaryMessage = "No contractual minimum monthly spend commitment configured for this period.";
+                    return result;
+                }
 
-        if (schedule == null || !schedule.MinimumMonthlySpend.HasValue || schedule.MinimumMonthlySpend.Value <= 0)
+                var commitment = schedule.MinimumMonthlySpend.Value;
+                result.ContractualMinimumSpend = commitment;
+                result.Currency = schedule.Currency;
+
+                var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(effectiveFacilityId.HasValue ? effectiveFacilityId.Value.ToString() : "ALL")}";
+
+                // Idempotency: Check if shortfall was already charged for this period
+                var existingAdjustment = await _context.BillableActivities
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(a => a.ClientId == clientId && a.IdempotencyKey == idempotencyKey, cancellationToken);
+
+                if (existingAdjustment != null)
+                {
+                    result.ShortfallCharged = true;
+                    result.ShortfallActivityId = existingAdjustment.Id;
+                    result.ShortfallAmount = existingAdjustment.TotalAmount ?? 0m;
+                    result.SummaryMessage = $"Shortfall adjustment already recorded ({existingAdjustment.TotalAmount:F2} {result.Currency}) for period '{period.PeriodCode}'.";
+                    return result;
+                }
+
+                // 2. Query all Rated activities within this billing period (excluding any shortfall adjustment)
+                var query = _context.BillableActivities
+                    .AsNoTracking()
+                    .Where(a =>
+                        a.ClientId == clientId &&
+                        a.BillingPeriodId == billingPeriodId &&
+                        a.Status == BillableActivityStatus.Rated &&
+                        a.IdempotencyKey != idempotencyKey);
+
+                if (effectiveFacilityId.HasValue)
+                {
+                    query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
+                }
+
+                var actualSpend = await query.SumAsync(a => a.TotalAmount ?? 0m, cancellationToken);
+                result.ActualPeriodSpend = actualSpend;
+
+                // 3. Compare Actual Spend against Commitment Floor
+                if (actualSpend >= commitment)
+                {
+                    result.ShortfallCharged = false;
+                    result.ShortfallAmount = 0m;
+                    result.SummaryMessage = $"Actual period spend ({actualSpend:F2} {result.Currency}) meets or exceeds commitment floor ({commitment:F2} {result.Currency}). No adjustment charged.";
+                    return result;
+                }
+
+                // Shortfall detected
+                var shortfall = commitment - actualSpend;
+                result.ShortfallAmount = shortfall;
+
+                // Emitting dedicated minimum spend shortfall reconciliation activity
+                var shortfallActivity = BillableActivity.Create(
+                    clientId: clientId,
+                    facilityId: facilityId ?? period.FacilityId ?? Guid.Empty,
+                    activityType: BillableActivityType.CustomVas,
+                    sourceType: nameof(BillingPeriod),
+                    sourceId: period.Id,
+                    sourceReference: period.PeriodCode,
+                    quantity: 1m,
+                    unitOfMeasure: "ADJUSTMENT",
+                    occurredAtUtc: period.EndDateUtc,
+                    idempotencyKey: idempotencyKey,
+                    description: $"Contractual Minimum Monthly Spend Reconciliation Shortfall (Commitment: {commitment:F2}, Actual: {actualSpend:F2})",
+                    billingPeriodId: period.Id);
+
+                shortfallActivity.Rate(
+                    unitPrice: shortfall,
+                    totalAmount: shortfall,
+                    currency: schedule.Currency,
+                    rateCardId: schedule.RateCardId,
+                    rateCardTierId: null,
+                    rateCardVersion: schedule.Version,
+                    ratedByUserId: ratedByUserId,
+                    ratedAtUtc: DateTime.UtcNow,
+                    rateCardScheduleId: schedule.Id);
+
+                _context.BillableActivities.Add(shortfallActivity);
+                await _context.SaveChangesAsync(cancellationToken);
+
+                result.ShortfallCharged = true;
+                result.ShortfallActivityId = shortfallActivity.Id;
+                result.SummaryMessage = $"Minimum spend shortfall of {shortfall:F2} {result.Currency} charged to reach contractual commitment floor {commitment:F2} {result.Currency}.";
+
+                _logger.LogInformation(
+                    "Reconciled minimum monthly spend for Client '{ClientId}', Period '{Period}'. Commitment: {Floor:F2}, Actual: {Actual:F2}, Shortfall Charged: {Shortfall:F2} {Currency}.",
+                    clientId, period.PeriodCode, commitment, actualSpend, shortfall, result.Currency);
+
+                return result;
+            },
+            cancellationToken);
+
+        if (!lockOutcome.FoundSchedule)
         {
             result.SummaryMessage = "No contractual minimum monthly spend commitment configured for this period.";
             return result;
         }
 
-        var commitment = schedule.MinimumMonthlySpend.Value;
-        result.ContractualMinimumSpend = commitment;
-        result.Currency = schedule.Currency;
+        return lockOutcome.Result!;
+    }
 
-        var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(effectiveFacilityId.HasValue ? effectiveFacilityId.Value.ToString() : "ALL")}";
+    private async Task<RateCardSchedule?> ResolveStoragePricingScheduleAsync(
+        Guid clientId,
+        Guid facilityId,
+        DateTime snapshotDateUtc,
+        CancellationToken cancellationToken)
+    {
+        var schedule = await _rateCardService.GetEffectiveScheduleAsync(
+            clientId,
+            facilityId,
+            snapshotDateUtc,
+            cancellationToken: cancellationToken);
 
-        // Idempotency: Check if shortfall was already charged for this period
-        var existingAdjustment = await _context.BillableActivities
-            .FirstOrDefaultAsync(a => a.ClientId == clientId && a.IdempotencyKey == idempotencyKey, cancellationToken);
-
-        if (existingAdjustment != null)
+        if (schedule == null)
         {
-            result.ShortfallCharged = true;
-            result.ShortfallActivityId = existingAdjustment.Id;
-            result.ShortfallAmount = existingAdjustment.TotalAmount ?? 0m;
-            result.SummaryMessage = $"Shortfall adjustment already recorded ({existingAdjustment.TotalAmount:F2} {result.Currency}) for period '{period.PeriodCode}'.";
-            return result;
+            return null;
         }
 
-        // 2. Query all Rated activities within this billing period (excluding any shortfall adjustment)
-        var query = _context.BillableActivities
-            .Where(a =>
-                a.ClientId == clientId &&
-                a.BillingPeriodId == billingPeriodId &&
-                a.Status == BillableActivityStatus.Rated &&
-                a.IdempotencyKey != idempotencyKey);
+        var hasStorageLines =
+            schedule.FindLine(BillableActivityType.StoragePalletDay) != null ||
+            schedule.FindLine(BillableActivityType.StorageCartonDay) != null ||
+            schedule.FindLine(BillableActivityType.StorageCbmDay) != null;
 
-        if (effectiveFacilityId.HasValue)
+        if (hasStorageLines)
         {
-            query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
+            return schedule;
         }
 
-        var actualSpend = await query.SumAsync(a => a.TotalAmount ?? 0m, cancellationToken);
-        result.ActualPeriodSpend = actualSpend;
-
-        // 3. Compare Actual Spend against Commitment Floor
-        if (actualSpend >= commitment)
+        // Normalize effective facility scope (including inherited RateCard.DefaultFacilityId) before client-wide fallback
+        var effectiveScope = schedule.FacilityId ?? schedule.RateCard?.DefaultFacilityId;
+        if (effectiveScope.HasValue)
         {
-            result.ShortfallCharged = false;
-            result.ShortfallAmount = 0m;
-            result.SummaryMessage = $"Actual period spend ({actualSpend:F2} {result.Currency}) meets or exceeds commitment floor ({commitment:F2} {result.Currency}). No adjustment charged.";
-            return result;
+            var clientWideSched = await _rateCardService.GetEffectiveScheduleAsync(
+                clientId, null, snapshotDateUtc, schedule.Currency, cancellationToken);
+
+            if (clientWideSched != null && (
+                clientWideSched.FindLine(BillableActivityType.StoragePalletDay) != null ||
+                clientWideSched.FindLine(BillableActivityType.StorageCartonDay) != null ||
+                clientWideSched.FindLine(BillableActivityType.StorageCbmDay) != null))
+            {
+                return clientWideSched;
+            }
         }
 
-        // Shortfall detected
-        var shortfall = commitment - actualSpend;
-        result.ShortfallAmount = shortfall;
-
-        // Emitting dedicated minimum spend shortfall reconciliation activity
-        var shortfallActivity = BillableActivity.Create(
-            clientId: clientId,
-            facilityId: facilityId ?? period.FacilityId ?? Guid.Empty,
-            activityType: BillableActivityType.CustomVas,
-            sourceType: nameof(BillingPeriod),
-            sourceId: period.Id,
-            sourceReference: period.PeriodCode,
-            quantity: 1m,
-            unitOfMeasure: "ADJUSTMENT",
-            occurredAtUtc: period.EndDateUtc,
-            idempotencyKey: idempotencyKey,
-            description: $"Contractual Minimum Monthly Spend Reconciliation Shortfall (Commitment: {commitment:F2}, Actual: {actualSpend:F2})",
-            billingPeriodId: period.Id);
-
-        shortfallActivity.Rate(
-            unitPrice: shortfall,
-            totalAmount: shortfall,
-            currency: schedule.Currency,
-            rateCardId: schedule.RateCardId,
-            rateCardTierId: null,
-            rateCardVersion: schedule.Version,
-            ratedByUserId: ratedByUserId,
-            ratedAtUtc: DateTime.UtcNow,
-            rateCardScheduleId: schedule.Id);
-
-        _context.BillableActivities.Add(shortfallActivity);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        result.ShortfallCharged = true;
-        result.ShortfallActivityId = shortfallActivity.Id;
-        result.SummaryMessage = $"Minimum spend shortfall of {shortfall:F2} {result.Currency} charged to reach contractual commitment floor {commitment:F2} {result.Currency}.";
-
-        _logger.LogInformation(
-            "Reconciled minimum monthly spend for Client '{ClientId}', Period '{Period}'. Commitment: {Floor:F2}, Actual: {Actual:F2}, Shortfall Charged: {Shortfall:F2} {Currency}.",
-            clientId, period.PeriodCode, commitment, actualSpend, shortfall, result.Currency);
-
-        return result;
+        return schedule;
     }
 
     private void ValidateTenantAccess(Guid clientId)

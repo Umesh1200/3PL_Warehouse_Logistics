@@ -146,44 +146,27 @@ public class HandlingActivityIngestionService : IHandlingActivityIngestionServic
 
         if (request.AutoRate)
         {
-            var (schedule, line) = await _rateCardService.GetEffectiveRateLineAsync(
-                activity.ClientId,
-                activity.FacilityId,
-                activity.ActivityType,
-                activity.OccurredAtUtc,
-                activity.Currency,
+            var outcome = await CommercialRatingExecutor.RateSingleActivityAsync(
+                _context,
+                _rateCardService,
+                activity,
+                ratedByUserId: null,
+                throwOnMissingOrMismatch: false,
                 cancellationToken);
 
-            if (schedule != null && line != null)
+            if (outcome.Status is RateExecutionStatus.Rated or RateExecutionStatus.AlreadyRated)
             {
-                if (string.Equals(schedule.Currency, activity.Currency, StringComparison.OrdinalIgnoreCase))
-                {
-                    var ratingResult = line.CalculateRating(activity.Quantity);
-                    activity.Rate(
-                        unitPrice: ratingResult.UnitPrice,
-                        totalAmount: ratingResult.TotalAmount,
-                        currency: schedule.Currency,
-                        rateCardId: schedule.RateCardId,
-                        rateCardTierId: ratingResult.MatchedTierId,
-                        rateCardVersion: schedule.Version,
-                        ratedByUserId: null,
-                        ratedAtUtc: DateTime.UtcNow,
-                        rateCardScheduleId: schedule.Id);
+                isRated = true;
+                message = $"Activity successfully recorded and rated: {outcome.Activity.TotalAmount:F2} {outcome.Activity.Currency}.";
 
-                    await _context.SaveChangesAsync(cancellationToken);
-                    isRated = true;
-                    message = $"Activity successfully recorded and rated: {activity.TotalAmount:F2} {activity.Currency}.";
-
-                    _logger.LogInformation(
-                        "Auto-rated handling activity '{Id}' ({Type}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency}.",
-                        activity.Id, activity.ActivityType, activity.UnitPrice, activity.TotalAmount, activity.Currency);
-                }
-                else
-                {
-                    message = $"Activity recorded as PendingRating: Currency mismatch ('{activity.Currency}' vs '{schedule.Currency}').";
-                    _logger.LogWarning("Currency mismatch auto-rating Activity '{Id}'. Currency: {ActivityCurrency} vs Schedule: {ScheduleCurrency}.",
-                        activity.Id, activity.Currency, schedule.Currency);
-                }
+                _logger.LogInformation(
+                    "Auto-rated handling activity '{Id}' ({Type}) -> UnitPrice: {UnitPrice:F4}, Total: {Total:F2} {Currency}.",
+                    outcome.Activity.Id, outcome.Activity.ActivityType, outcome.Activity.UnitPrice, outcome.Activity.TotalAmount, outcome.Activity.Currency);
+            }
+            else if (outcome.Status == RateExecutionStatus.CurrencyMismatch)
+            {
+                message = $"Activity recorded as PendingRating: {outcome.FailureReason}";
+                _logger.LogWarning("Currency mismatch auto-rating Activity '{Id}': {Reason}", activity.Id, outcome.FailureReason);
             }
             else
             {
