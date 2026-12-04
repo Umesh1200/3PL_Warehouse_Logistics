@@ -617,17 +617,20 @@ public static class Mdm34PostgresCheck
             if (runLe2.InvoiceSummaries.Count != 1 || !runLe2.InvoiceSummaries[0].InvoiceNumber.StartsWith("INV-2026-PG34CLI-000001", StringComparison.Ordinal))
                 throw new Exception($"PG-126L expected independent LE sequence INV-2026-PG34CLI-000001, got {runLe2.InvoiceSummaries.FirstOrDefault()?.InvoiceNumber}");
 
-            // Caller-owned transaction rollback test
-            await db.BeginTransactionAsync();
-            try
+            // Caller-owned transaction rollback test (via ExecutionStrategy for NpgsqlRetryingExecutionStrategy)
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
-                await scL.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payLId, invL, 100m);
-                throw new InvalidOperationException("Simulated mid-transaction failure");
-            }
-            catch (InvalidOperationException)
-            {
-                await db.RollbackTransactionAsync();
-            }
+                await db.BeginTransactionAsync();
+                try
+                {
+                    await scL.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payLId, invL, 100m);
+                    throw new InvalidOperationException("Simulated mid-transaction failure");
+                }
+                catch (InvalidOperationException)
+                {
+                    await db.RollbackTransactionAsync();
+                }
+            });
         }
         using (var scV = app.Services.CreateScope())
         {
