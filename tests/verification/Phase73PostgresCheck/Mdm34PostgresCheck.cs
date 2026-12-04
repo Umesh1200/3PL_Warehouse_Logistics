@@ -320,6 +320,7 @@ public static class Mdm34PostgresCheck
         async Task<Guid> CreateIssuedUsInvoiceAsync(string invNumber, decimal amount)
         {
             using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var inv = Invoice.Create(clientId, pUs.Id, invNumber, new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc), 30, "USD", facUsId);
             inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Item", 1m, "UNIT", amount, amount));
@@ -333,6 +334,7 @@ public static class Mdm34PostgresCheck
         async Task<Guid> CreateIssuedCnAsync(Guid origInvId, string cnNumber, decimal amount)
         {
             using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var cn = CreditNote.Create(clientId, origInvId, cnNumber, new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc), "USD", "PG34 Adj", legalEntityId: leUsId);
             cn.AddLine(CreditNoteLine.Create(1, "Adj", 1m, amount, amount));
@@ -368,6 +370,7 @@ public static class Mdm34PostgresCheck
         await Task.WhenAll(taskF1, taskF2);
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invF);
             if (invCheck.PaidAmount + invCheck.CreditedAmount != 100m || invCheck.OutstandingBalance != 0m || invCheck.SubtotalAmount != 100m)
@@ -408,6 +411,7 @@ public static class Mdm34PostgresCheck
         await Task.WhenAll(taskG1, taskG2);
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var pCheck = await db.CustomerPayments.AsNoTracking().Include(p => p.Allocations).SingleAsync(p => p.Id == payGId);
             var iG1 = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invG1);
@@ -489,6 +493,7 @@ public static class Mdm34PostgresCheck
         if (winI != 1 || failI != 1) throw new Exception($"PG-126I expected 1 winner/1 loser, got win={winI}, fail={failI}");
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var cnCheck = await db.CreditNotes.AsNoTracking().SingleAsync(c => c.Id == cnI);
             var i1Check = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invI1);
@@ -530,6 +535,7 @@ public static class Mdm34PostgresCheck
         if (winJ != 1 || failJ != 1) throw new Exception($"PG-126J expected 1 winner/1 loser, got win={winJ}, fail={failJ}");
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var cnCheck = await db.CreditNotes.AsNoTracking().SingleAsync(c => c.Id == cnJ);
             var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invJ);
@@ -578,6 +584,7 @@ public static class Mdm34PostgresCheck
         if (winK != 1 || failK != 1) throw new Exception($"PG-126K expected 1 winner/1 loser, got win={winK}, fail={failK}");
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var invCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invK);
             var validVoided = invCheck.Status == InvoiceStatus.Voided && invCheck.PaidAmount == 0m;
@@ -634,6 +641,7 @@ public static class Mdm34PostgresCheck
         }
         using (var scV = app.Services.CreateScope())
         {
+            scV.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = scV.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var pCheck = await db.CustomerPayments.AsNoTracking().SingleAsync(p => p.Id == payLId);
             var iCheck = await db.Invoices.AsNoTracking().SingleAsync(i => i.Id == invL);
