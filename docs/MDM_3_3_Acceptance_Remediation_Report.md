@@ -3,10 +3,11 @@
 **Date:** December 4, 2026  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Prior Baseline:** `13f6ba5bb050bc60743c45e0f629f2b98a300f30`  
-**Implementation Commit SHA:** `6c17ec34e989a114ed1d935c2a2b25294f621a7f`  
-**Verified CI Run:** [GitHub Actions Run #47278381165](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47278381165) — `completed / success` (`3/3` jobs passed)  
+**R01–R03 Implementation SHA:** `6c17ec34e989a114ed1d935c2a2b25294f621a7f` ([CI Run #47278381165](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47278381165))  
+**F01–F03 Final Implementation SHA:** `c43ff6ffb2f00dc6569010914aac7bed79a6ed14` (core F01–F03 implementation `5ebc6bcc32103bb3de5005d3b9869653abd35033` + `PG-121`–`PG-125` verification scope alignment `c43ff6ffb2f00dc6569010914aac7bed79a6ed14`)  
+**Final Verified CI Run:** [GitHub Actions Run #47282975856](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47282975856) — `completed / success` (`3/3` jobs passed)  
 **Migrations Added:** `0` (all accepted migrations preserved unchanged)  
-**Status:** Submitted for MDM-3.3 Independent Acceptance Gate
+**Status:** Submitted for MDM-3.3 Final Independent Acceptance Gate
 
 ---
 
@@ -47,3 +48,41 @@
   - **`.NET Unit & Security Regression Tests` (`144857627668`):** `completed / success` — `Passed! - Failed: 0, Passed: 1552, Skipped: 0, Total: 1552, Duration: 1 m 9 s`.
   - **`MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`144857627354`):** `completed / success` — `2 passed (32.3s)`.
   - **`rollback-retry` (`144857627667`):** `completed / success` — `PG-1` through `PG-120` passed, including `[PASS] PG-120: MDM-3.3 RateCardsController & BillingController HTTP authorization, concurrent schedule overlap lock, dry-run isolation, and concurrent billing run idempotency passed.` (covering concurrent inherited vs explicit facility schedule overlap in [`Mdm33PostgresCheck.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/verification/Phase73PostgresCheck/Mdm33PostgresCheck.cs)).
+
+---
+
+## 3. Final Consolidated Closure Remediation (F01–F03)
+
+### 3.1 Root Causes & Implemented Corrections
+
+| Finding | Root Cause | Implemented Correction | Changed Files |
+| :--- | :--- | :--- | :--- |
+| **F01 — Client-Wide Billing Lifecycle Authorization** | `ExecuteBillingRun` passed `allowClientWideForScopedStaffMutation: true` and did not check `period.FacilityId`, allowing facility-scoped Staff to seal a client-wide (`FacilityId == null`) period when only their facility had activities. `CreatePeriod`, `RecordActivity`, `RecordActivitiesBatch`, and `ReconcilePeriodSpend` also forwarded raw request values or allowed scoped Staff to target client-wide periods. | Controller (`ExecuteBillingRun`, `PreviewBillingRun`, `CreatePeriod`, `RecordActivity`, `RecordActivitiesBatch`, `RateActivitiesBatch`, `ReconcilePeriodSpend`) now loads `period` first, enforces `period.FacilityId` for committed runs (`allowClientWideForScopedStaffMutation: request.DryRun`), constructs normalized scoped requests from `scope.ScopedClientId` / `scope.ScopedFacilityId`, and `BillingRunService` enforces the same guard at the service boundary via `ICurrentUserContext`. | [`BillingController.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Presentation/Warehouse3PL.WebApi/Controllers/BillingController.cs), [`BillingRunService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillingRunService.cs) |
+| **F02 — Authoritative Post-Lock State** | `BillableActivityService.RecordActivityAsync` tracked `BillingPeriod` pre-lock, causing EF Core's identity map to serve stale pre-lock state inside `ExecuteWithInvoiceSequenceLockAsync` and risking stale idempotency checks. | Replaced pre-lock `BillableActivity` and `BillingPeriod` discovery queries with `.AsNoTracking()` projections (`{ Id, ClientId, EndDateUtc, FacilityId }`), re-verified `(ClientId, IdempotencyKey)` and fresh `.AsNoTracking()` `BillingPeriod` state (`ClientId`, `Status == Open`, `FacilityId`, `[StartDateUtc, EndDateUtc]`) inside the lock, preserving caller-owned tracked entities. | [`BillableActivityService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/BillableActivityService.cs) |
+| **F03 — Complete Rate-Card Lifecycle Serialization** | `RateCardService` tracked `RateCard` / `RateCardSchedule` pre-lock and lacked a parent aggregate lock, allowing parent archival/supersession vs schedule creation/activation, cross-facility concurrent schedule additions (`Version` allocation), and line mutations vs lifecycle transitions to race. | Replaced all pre-lock queries with `.AsNoTracking()` projections, introduced deterministic two-level locking (`RATE_CARD_AGGREGATE` -> `RATE_CARD_SCHEDULE` with normalized `Schedule.FacilityId ?? RateCard.DefaultFacilityId`), and revalidated both parent `RateCard` and `RateCardSchedule` state + historical `BillableActivities` references inside the locks. | [`RateCardService.cs`](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/RateCardService.cs) |
+
+### 3.2 Authorization & Deterministic Lock-Order Matrices
+
+- **Billing Authorization Matrix:**
+  - `SuperAdmin` (DB-verified): platform-wide financial administration (`ClientId` / `FacilityId` / client-wide `FacilityId == null` periods & rate cards).
+  - Facility-scoped `Staff` (DB-verified `AssignedFacilityId` + active, non-revoked `ClientFacilityAccess`): restricted to `AssignedFacilityId` on all reads and mutations; **rejected (`403 Forbidden`)** on committed billing runs, spend reconciliation, period lifecycle mutations, or rate-card/schedule mutations targeting client-wide (`FacilityId == null`) resources; allowed `DryRun` preview (`runs/preview`) strictly scoped to `AssignedFacilityId`.
+  - `Client` user (DB-verified `ClientId`): self-scoped read-only (`billing:view`); all mutations rejected (`403 Forbidden`).
+- **Deterministic Lock Acquisition Order:**
+  - **Rate-Card Domain:** `Level 1: RATE_CARD_AGGREGATE (ClientId, RateCardId)` -> `Level 2: RATE_CARD_SCHEDULE (ClientId, EffectiveFacilityScope ?? "ALL", Currency)`.
+  - **Billing Period & Invoicing Domain:** `PERIOD:{BillingPeriodId}` -> `DISPUTE:{DisputeId}` -> `INVOICE:{InvoiceId}` -> `INVSEQ:{ClientId}:{FiscalYear}:{Prefix}` (via `ExecuteWithInvoiceSequenceLockAsync`).
+
+### 3.3 Deterministic PostgreSQL Concurrency Evidence (`PG-121`–`PG-125`)
+All 5 deterministic concurrency tests in [`Mdm33PostgresCheck.cs`](file:///c:/Code/3PL_Warehouse_Logistics/tests/verification/Phase73PostgresCheck/Mdm33PostgresCheck.cs) passed against live PostgreSQL 16 in CI Run [#47282975856](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47282975856):
+- **`PG-121`:** Facility-scoped Staff committed billing against a client-wide period (with activities only at their assigned facility) rejected (`403 Forbidden`); scoped preview allowed; period `Open`, activity `Rated`/`InvoiceId == null`, and invoice/sequence counts preserved.
+- **`PG-122`:** Concurrent `RecordActivityAsync` vs `LockBillingPeriodAsync` across independent scopes serialized cleanly with fresh post-lock `Status == Open` validation and zero activities attached to a `Locked` period.
+- **`PG-123`:** Parent `RateCard` archival vs explicit facility schedule creation & activation serialized under `RATE_CARD_AGGREGATE` lock; post-archive schedule creation rejected.
+- **`PG-124`:** Concurrent schedule additions across `FacA` and `FacB` under the same parent `RateCard` allocated distinct sequential versions `[1, 2]` with zero duplicate-key failures or lost writes.
+- **`PG-125`:** Pricing-line mutation (`AddLineAsync`) vs `ArchiveScheduleAsync` serialized cleanly; post-archive line addition rejected.
+
+### 3.4 Complete Regression Counts & Repository Preservation
+- **`.NET` Full Regression Suite (Local & CI Job `144872802794`):** `1,552/1,552` passed (`0` failed, `0` skipped; Duration: `2 m 13 s` in CI).
+- **Frontend Vitest Regression Suite (`src/UI/Nexus3PLFrontend`):** `14/14` test files passed (`122/122` tests passed).
+- **PostgreSQL 16 + Redis 7 (`rollback-retry` CI Job `144872802807`):** `PG-1` through `PG-125` passed (`[PASS] PG-118`, `PG-119`, `PG-120`, `PG-121`, `PG-122`, `PG-123`, `PG-124`, `PG-125`).
+- **Live Backend Playwright E2E (CI Job `144872802377`):** `2/2` passed (`30.7s`).
+- **Repository & Migration Preservation:** `0` new migrations added; all accepted migrations, `main` / `origin/main` (`a198f02090194ce4d59dec2941c89d519757f4b4`), and untracked `docs/Phase6_7_8_Discovery.md` / `mapnav/` preserved untouched. `MDM-3.4` has not been started.
+- **Remaining Contractual Limitation:** `RateCard.DefaultFacilityId` enforces facility-bound contracts during rating and storage billing, while client-wide contracts (`DefaultFacilityId == null`) still have no `RequiresFacilitySpecificPricing` boolean column in the current schema (lookup endpoints support `requireFacilitySpecific` query enforcement).
