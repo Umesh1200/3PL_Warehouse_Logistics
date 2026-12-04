@@ -744,4 +744,204 @@ public class Mdm33BillingAndRateCardApisTests
         await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() =>
             rcSvc.AddLineAsync(schedCw.Id, BillableActivityType.StorageCartonDay, "CARTON-DAY", RateModelType.PerCarton, PricingTierCalculationModel.FlatRate, 0.5m));
     }
+
+    [Fact]
+    public async Task C01_BatchRating_RollsBackAtomically_WhenFailureOccursAfterFirstRatingCalculation()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        var tFrom = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 10, 31, 23, 59, 59, DateTimeKind.Utc);
+
+        using var sc = fix.App.Services.CreateScope();
+        sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+        var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var rcSvc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+        var actSvc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+
+        var rc = await rcSvc.CreateRateCardAsync(fix.ClientAId, "RC-C01-ATOMIC", "Atomic Batch", "USD");
+        await rcSvc.ActivateRateCardAsync(rc.Id);
+        var sched = await rcSvc.AddScheduleAsync(rc.Id, fix.FacAId, tFrom, tTo);
+        await rcSvc.AddLineAsync(sched.Id, BillableActivityType.InboundReceiving, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 15m);
+        await rcSvc.AddLineAsync(sched.Id, BillableActivityType.Putaway, "PALLET", RateModelType.PerPallet, PricingTierCalculationModel.FlatRate, 10m);
+        await rcSvc.ActivateScheduleAsync(sched.Id);
+
+        var act1 = await actSvc.RecordActivityAsync(new RecordBillableActivityRequest
+        {
+            ClientId = fix.ClientAId,
+            FacilityId = fix.FacAId,
+            ActivityType = BillableActivityType.InboundReceiving,
+            SourceType = "ReceivingSession",
+            SourceId = Guid.NewGuid(),
+            SourceReference = "ATOMIC-1",
+            Quantity = 2m,
+            UnitOfMeasure = "PALLET",
+            OccurredAtUtc = tFrom.AddDays(1),
+            IdempotencyKey = "ATOMIC-1"
+        });
+        var act2 = await actSvc.RecordActivityAsync(new RecordBillableActivityRequest
+        {
+            ClientId = fix.ClientAId,
+            FacilityId = fix.FacAId,
+            ActivityType = BillableActivityType.Putaway,
+            SourceType = "PutawayTask",
+            SourceId = Guid.NewGuid(),
+            SourceReference = "ATOMIC-2",
+            Quantity = 3m,
+            UnitOfMeasure = "PALLET",
+            OccurredAtUtc = tFrom.AddDays(2),
+            IdempotencyKey = "ATOMIC-2"
+        });
+
+        var failingContext = FailOnSaveDbContextProxy.Wrap(db);
+        var engine = new Warehouse3PL.Infrastructure.Services.Billing.RatingEngineService(
+            failingContext,
+            rcSvc,
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Warehouse3PL.Infrastructure.Services.Billing.RatingEngineService>.Instance);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            engine.RateActivitiesBatchAsync(fix.ClientAId, fix.FacAId));
+
+        using var verifyScope = fix.App.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var a1Db = await verifyDb.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == act1.BillableActivityId);
+        var a2Db = await verifyDb.BillableActivities.IgnoreQueryFilters().AsNoTracking().FirstAsync(a => a.Id == act2.BillableActivityId);
+        Assert.Equal(BillableActivityStatus.PendingRating, a1Db.Status);
+        Assert.Equal(BillableActivityStatus.PendingRating, a2Db.Status);
+        Assert.Null(a1Db.UnitPrice);
+        Assert.Null(a2Db.UnitPrice);
+    }
+
+    [Fact]
+    public async Task C01_HandlingIngestionAndMinSpend_EnforcePeriodAttachmentAndLockIntegrity()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        var tFrom = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 11, 30, 23, 59, 59, DateTimeKind.Utc);
+
+        using var sc = fix.App.Services.CreateScope();
+        sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+        var rcSvc = sc.ServiceProvider.GetRequiredService<IRateCardService>();
+        var actSvc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+        var ingestSvc = new Warehouse3PL.Infrastructure.Services.Billing.HandlingActivityIngestionService(
+            sc.ServiceProvider.GetRequiredService<ApplicationDbContext>(),
+            rcSvc,
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Warehouse3PL.Infrastructure.Services.Billing.HandlingActivityIngestionService>.Instance);
+        var storageSvc = sc.ServiceProvider.GetRequiredService<IStorageBillingService>();
+
+        var rc = await rcSvc.CreateRateCardAsync(fix.ClientAId, "RC-C01-PERIOD", "Period Guard", "USD");
+        await rcSvc.ActivateRateCardAsync(rc.Id);
+        var sched = await rcSvc.AddScheduleAsync(rc.Id, fix.FacAId, tFrom, tTo, minimumMonthlySpend: 500m);
+        await rcSvc.ActivateScheduleAsync(sched.Id);
+
+        var period = await actSvc.CreateBillingPeriodAsync(new CreateBillingPeriodRequest
+        {
+            ClientId = fix.ClientAId,
+            FacilityId = fix.FacAId,
+            PeriodCode = "2026-11-C01",
+            Name = "Nov C01",
+            StartDateUtc = tFrom,
+            EndDateUtc = tTo
+        });
+
+        // Wrong facility & out-of-window rejected for HandlingActivityIngestionService
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            ingestSvc.IngestActivityAsync(new IngestHandlingActivityRequest
+            {
+                ClientId = fix.ClientAId,
+                FacilityId = fix.FacBId,
+                ActivityType = BillableActivityType.InboundReceiving,
+                SourceType = "ReceivingSession",
+                SourceId = Guid.NewGuid(),
+                SourceReference = "H-BAD-FAC",
+                Quantity = 1m,
+                UnitOfMeasure = "PALLET",
+                OccurredAtUtc = tFrom.AddDays(2),
+                IdempotencyKey = "H-BAD-FAC",
+                BillingPeriodId = period.Id,
+                AutoRate = false
+            }));
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            ingestSvc.IngestActivityAsync(new IngestHandlingActivityRequest
+            {
+                ClientId = fix.ClientAId,
+                FacilityId = fix.FacAId,
+                ActivityType = BillableActivityType.InboundReceiving,
+                SourceType = "ReceivingSession",
+                SourceId = Guid.NewGuid(),
+                SourceReference = "H-BAD-DATE",
+                Quantity = 1m,
+                UnitOfMeasure = "PALLET",
+                OccurredAtUtc = tTo.AddDays(2),
+                IdempotencyKey = "H-BAD-DATE",
+                BillingPeriodId = period.Id,
+                AutoRate = false
+            }));
+
+        // Lock period: HandlingActivityIngestionService must reject Locked period, whereas MinSpend reconciliation is permitted on Locked
+        await actSvc.LockBillingPeriodAsync(period.Id);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() =>
+            ingestSvc.IngestActivityAsync(new IngestHandlingActivityRequest
+            {
+                ClientId = fix.ClientAId,
+                FacilityId = fix.FacAId,
+                ActivityType = BillableActivityType.InboundReceiving,
+                SourceType = "ReceivingSession",
+                SourceId = Guid.NewGuid(),
+                SourceReference = "H-LOCKED",
+                Quantity = 1m,
+                UnitOfMeasure = "PALLET",
+                OccurredAtUtc = tFrom.AddDays(2),
+                IdempotencyKey = "H-LOCKED",
+                BillingPeriodId = period.Id,
+                AutoRate = false
+            }));
+
+        var lockedRecon = await storageSvc.ReconcilePeriodSpendCommitmentAsync(fix.ClientAId, period.Id, fix.FacAId);
+        Assert.True(lockedRecon.ShortfallCharged);
+        Assert.Equal(500m, lockedRecon.ShortfallAmount);
+
+        // Close period: MinSpend reconciliation must reject Closed periods
+        var closedPeriod = await actSvc.CreateBillingPeriodAsync(new CreateBillingPeriodRequest
+        {
+            ClientId = fix.ClientAId,
+            FacilityId = fix.FacAId,
+            PeriodCode = "2026-12-C01",
+            Name = "Dec C01",
+            StartDateUtc = tFrom.AddMonths(1),
+            EndDateUtc = tTo.AddMonths(1)
+        });
+        await actSvc.LockBillingPeriodAsync(closedPeriod.Id);
+        await actSvc.CloseBillingPeriodAsync(closedPeriod.Id);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() =>
+            storageSvc.ReconcilePeriodSpendCommitmentAsync(fix.ClientAId, closedPeriod.Id, fix.FacAId));
+    }
+
+    private class FailOnSaveDbContextProxy : System.Reflection.DispatchProxy
+    {
+        private IApplicationDbContext _inner = null!;
+
+        public static IApplicationDbContext Wrap(IApplicationDbContext inner)
+        {
+            var proxy = Create<IApplicationDbContext, FailOnSaveDbContextProxy>();
+            ((FailOnSaveDbContextProxy)(object)proxy)._inner = inner;
+            return proxy;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IApplicationDbContext.SaveChangesAsync))
+            {
+                throw new InvalidOperationException("Simulated batch SaveChanges failure after rating calculations.");
+            }
+
+            return targetMethod!.Invoke(_inner, args);
+        }
+    }
 }

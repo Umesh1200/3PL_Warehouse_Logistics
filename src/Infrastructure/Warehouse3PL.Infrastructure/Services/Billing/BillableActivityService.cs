@@ -68,59 +68,8 @@ public class BillableActivityService : IBillableActivityService
         }
 
         // 3. Untracked lock-discovery projection for Billing Period
-        Guid? resolvedPeriodId = request.BillingPeriodId;
-        Guid? lockClientId = null;
-        DateTime lockPeriodEndUtc = default;
-        if (!resolvedPeriodId.HasValue)
-        {
-            var matchingOpen = await _context.BillingPeriods
-                .AsNoTracking()
-                .Where(p => p.ClientId == request.ClientId &&
-                            p.Status == BillingPeriodStatus.Open &&
-                            p.StartDateUtc <= request.OccurredAtUtc &&
-                            p.EndDateUtc >= request.OccurredAtUtc &&
-                            (!p.FacilityId.HasValue || p.FacilityId.Value == request.FacilityId))
-                .Select(p => new { p.Id, p.ClientId, p.EndDateUtc, p.FacilityId })
-                .ToListAsync(cancellationToken);
-
-            var facilityMatches = matchingOpen.Where(p => p.FacilityId == request.FacilityId).ToList();
-            if (facilityMatches.Count > 1)
-            {
-                throw new InvalidDomainStateException($"Multiple open facility billing periods match Facility '{request.FacilityId}' at '{request.OccurredAtUtc:O}'. Specify BillingPeriodId explicitly.");
-            }
-            if (facilityMatches.Count == 1)
-            {
-                resolvedPeriodId = facilityMatches[0].Id;
-                lockClientId = facilityMatches[0].ClientId;
-                lockPeriodEndUtc = facilityMatches[0].EndDateUtc;
-            }
-            else
-            {
-                var clientWideMatches = matchingOpen.Where(p => !p.FacilityId.HasValue).ToList();
-                if (clientWideMatches.Count > 1)
-                {
-                    throw new InvalidDomainStateException($"Multiple open client-wide billing periods match Client '{request.ClientId}' at '{request.OccurredAtUtc:O}'. Specify BillingPeriodId explicitly.");
-                }
-                if (clientWideMatches.Count == 1)
-                {
-                    resolvedPeriodId = clientWideMatches[0].Id;
-                    lockClientId = clientWideMatches[0].ClientId;
-                    lockPeriodEndUtc = clientWideMatches[0].EndDateUtc;
-                }
-            }
-        }
-        else
-        {
-            var targetMeta = await _context.BillingPeriods
-                .AsNoTracking()
-                .Where(p => p.Id == resolvedPeriodId.Value)
-                .Select(p => new { p.Id, p.ClientId, p.EndDateUtc })
-                .FirstOrDefaultAsync(cancellationToken)
-                ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
-
-            lockClientId = targetMeta.ClientId;
-            lockPeriodEndUtc = targetMeta.EndDateUtc;
-        }
+        var (resolvedPeriodId, lockClientId, lockPeriodEndUtc) = await BillingPeriodAttachmentHelper.ResolvePeriodForAttachmentAsync(
+            _context, request.ClientId, request.FacilityId, request.OccurredAtUtc, request.BillingPeriodId, cancellationToken);
 
         async Task<RecordBillableActivityResult> PersistActivityAsync()
         {
@@ -143,35 +92,8 @@ public class BillableActivityService : IBillableActivityService
 
             if (resolvedPeriodId.HasValue)
             {
-                // Fresh authoritative post-lock read (AsNoTracking so caller-owned tracked entities are never overwritten)
-                var specifiedPeriod = await _context.BillingPeriods
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken)
-                    ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
-
-                if (specifiedPeriod.ClientId != request.ClientId)
-                {
-                    throw new UnauthorizedException("Specified billing period belongs to a different client tenant.");
-                }
-
-                if (specifiedPeriod.Status != BillingPeriodStatus.Open)
-                {
-                    throw new InvalidDomainStateException($"Cannot attach billable activity to a {specifiedPeriod.Status} billing period.");
-                }
-
-                if (specifiedPeriod.FacilityId.HasValue && specifiedPeriod.FacilityId.Value != request.FacilityId)
-                {
-                    throw new ValidationException(
-                        nameof(request.FacilityId),
-                        $"Activity facility '{request.FacilityId}' does not match BillingPeriod '{specifiedPeriod.PeriodCode}' facility '{specifiedPeriod.FacilityId.Value}'.");
-                }
-
-                if (request.OccurredAtUtc < specifiedPeriod.StartDateUtc || request.OccurredAtUtc > specifiedPeriod.EndDateUtc)
-                {
-                    throw new ValidationException(
-                        nameof(request.OccurredAtUtc),
-                        $"Activity OccurredAtUtc ({request.OccurredAtUtc:O}) falls outside BillingPeriod '{specifiedPeriod.PeriodCode}' window [{specifiedPeriod.StartDateUtc:O}..{specifiedPeriod.EndDateUtc:O}].");
-                }
+                await BillingPeriodAttachmentHelper.ValidatePeriodUnderLockAsync(
+                    _context, resolvedPeriodId.Value, request.ClientId, request.FacilityId, request.OccurredAtUtc, allowLocked: false, cancellationToken);
             }
 
             // 4. Construct Immutable Aggregate Record

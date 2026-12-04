@@ -435,7 +435,69 @@ public static class Mdm33PostgresCheck
             if (count122b != 1)
                 throw new Exception($"PG-122b expected 1 seeded activity in sealed period, got {count122b}");
         }
-        Console.WriteLine("  [PASS] PG-122: Concurrent activity attachment vs forced period-lock and billing execution serialized cleanly.");
+
+        // PG-122c: HandlingActivityIngestionService attachment vs forced period-lock winner
+        var t122cStart = t1.AddMonths(14).AddDays(1);
+        var t122cEnd = t1.AddMonths(15);
+        var p122c = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG122C", name = "PG122C", startDateUtc = t122cStart, endDateUtc = t122cEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var lockAcquired122c = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? lockEx122c = null;
+        Exception? ingestEx122c = null;
+        var lockTask122c = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var svc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+                await db.ExecuteWithInvoiceSequenceLockAsync(clientId, t122cEnd.Year, "INV", async () =>
+                {
+                    lockAcquired122c.SetResult();
+                    await Task.Delay(250);
+                    return await svc.LockBillingPeriodAsync(p122c!.Id);
+                }, billingPeriodId: p122c!.Id);
+            }
+            catch (Exception ex) { lockAcquired122c.TrySetResult(); lockEx122c = ex; }
+        });
+        await lockAcquired122c.Task;
+        var ingestTask122c = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IHandlingActivityIngestionService>().IngestActivityAsync(new IngestHandlingActivityRequest
+                {
+                    ClientId = clientId,
+                    FacilityId = facId,
+                    ActivityType = BillableActivityType.InboundReceiving,
+                    SourceType = "ReceivingSession",
+                    SourceId = Guid.NewGuid(),
+                    SourceReference = "REC-PG122C",
+                    Quantity = 1m,
+                    UnitOfMeasure = "PALLET",
+                    OccurredAtUtc = t122cStart.AddDays(3),
+                    IdempotencyKey = "PG122C-INGEST-RACE",
+                    BillingPeriodId = p122c!.Id,
+                    AutoRate = false
+                });
+            }
+            catch (Exception ex) { ingestEx122c = ex; }
+        });
+        await Task.WhenAll(lockTask122c, ingestTask122c);
+        if (lockEx122c != null)
+            throw new Exception($"PG-122c forced lock failed unexpectedly: {lockEx122c}");
+        if (ingestEx122c is not InvalidDomainStateException)
+            throw new Exception($"PG-122c expected InvalidDomainStateException on handling ingestion into locked period, got {ingestEx122c?.GetType().Name ?? "null"}");
+        using (var s122c = app.Services.CreateScope())
+        {
+            var db = s122c.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var count122c = await db.BillableActivities.IgnoreQueryFilters().CountAsync(a => a.BillingPeriodId == p122c!.Id);
+            if (count122c != 0)
+                throw new Exception($"PG-122c expected 0 activities in locked period, got {count122c}");
+        }
+        Console.WriteLine("  [PASS] PG-122: Concurrent activity & handling-ingestion attachment vs forced period-lock and billing execution serialized cleanly.");
 
         // PG-123: Parent rate-card archival races against explicit facility schedule creation & activation
         var rc123 = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG123", name = "PG123", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
@@ -926,7 +988,68 @@ public static class Mdm33PostgresCheck
         if (postFallbackLineResp.IsSuccessStatusCode)
             throw new Exception("PG-125g allowed mutating fallback client-wide schedule already referenced by historical storage activity!");
 
-        Console.WriteLine("  [PASS] PG-125: Single/batch/storage/min-spend rating vs rate-card lifecycle & storage fallback attribution serialized cleanly.");
+        // PG-125h: Minimum-spend reconciliation permitted on Locked period, rejected on Closed / concurrent billing-sealed period
+        var t125hStart = t1.AddMonths(15).AddDays(1);
+        var t125hEnd = t1.AddMonths(16);
+        var rc125h = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG125H", name = "PG125H", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125h!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched125h = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125h.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t125hStart, effectiveToUtc = t125hEnd, minimumMonthlySpend = 400m }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125h.Id}/schedules/{sched125h!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 25m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc125h.Id}/schedules/{sched125h.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+
+        var p125hLocked = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG125HL", name = "PG125H-L", startDateUtc = t125hStart, endDateUtc = t125hEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/periods/{p125hLocked!.Id}/lock", adminJwt))).EnsureSuccessStatusCode();
+        using (var s125hL = app.Services.CreateScope())
+        {
+            s125hL.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var reconLocked = await s125hL.ServiceProvider.GetRequiredService<IStorageBillingService>().ReconcilePeriodSpendCommitmentAsync(clientId, p125hLocked.Id, facId);
+            if (!reconLocked.ShortfallCharged || reconLocked.ShortfallAmount != 400m)
+                throw new Exception($"PG-125h expected 400m shortfall on Locked period, got charged={reconLocked.ShortfallCharged}, amount={reconLocked.ShortfallAmount}");
+        }
+
+        // Concurrent ExecuteBillingRunAsync closes p125hClosed -> waiting ReconcilePeriodSpendCommitmentAsync must be rejected
+        var t125hCStart = t1.AddMonths(16).AddDays(1);
+        var t125hCEnd = t1.AddMonths(17);
+        var p125hClosed = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG125HC", name = "PG125H-C", startDateUtc = t125hCStart, endDateUtc = t125hCEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/periods/{p125hClosed!.Id}/lock", adminJwt))).EnsureSuccessStatusCode();
+        var lock125hReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? closeEx125h = null;
+        Exception? reconEx125h = null;
+        var closeTask125h = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var actSvc = sc.ServiceProvider.GetRequiredService<IBillableActivityService>();
+                await db.ExecuteWithInvoiceSequenceLockAsync(clientId, t125hCEnd.Year, "INV", async () =>
+                {
+                    lock125hReady.SetResult();
+                    await Task.Delay(250);
+                    return await actSvc.CloseBillingPeriodAsync(p125hClosed!.Id);
+                }, billingPeriodId: p125hClosed!.Id);
+            }
+            catch (Exception ex) { lock125hReady.TrySetResult(); closeEx125h = ex; }
+        });
+        await lock125hReady.Task;
+        var reconTask125h = Task.Run(async () =>
+        {
+            try
+            {
+                using var sc = app.Services.CreateScope();
+                sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+                await sc.ServiceProvider.GetRequiredService<IStorageBillingService>().ReconcilePeriodSpendCommitmentAsync(clientId, p125hClosed!.Id, facId);
+            }
+            catch (Exception ex) { reconEx125h = ex; }
+        });
+        await Task.WhenAll(closeTask125h, reconTask125h);
+        if (closeEx125h != null)
+            throw new Exception($"PG-125h close period failed unexpectedly: {closeEx125h}");
+        if (reconEx125h is not InvalidDomainStateException)
+            throw new Exception($"PG-125h expected InvalidDomainStateException on min-spend reconciliation of Closed period, got {reconEx125h?.GetType().Name ?? "null"}");
+
+        Console.WriteLine("  [PASS] PG-125: Single/batch/storage/min-spend rating vs rate-card & period lifecycle & storage fallback attribution serialized cleanly.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions, Guid? facilityId = null)

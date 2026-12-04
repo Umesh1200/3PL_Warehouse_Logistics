@@ -72,8 +72,9 @@ public class HandlingActivityIngestionService : IHandlingActivityIngestionServic
             throw new ValidationException(nameof(request.IdempotencyKey), "Idempotency key is required.");
         }
 
-        // 3. Idempotency Deduplication
+        // 3. Untracked Idempotency Deduplication
         var existing = await _context.BillableActivities
+            .AsNoTracking()
             .FirstOrDefaultAsync(a => a.ClientId == request.ClientId && a.IdempotencyKey == normalizedKey, cancellationToken);
 
         if (existing != null)
@@ -85,60 +86,63 @@ public class HandlingActivityIngestionService : IHandlingActivityIngestionServic
             return MapToResult(existing, isSuccess: true, isDuplicate: true, message: "Activity already exists for idempotency key.");
         }
 
-        // 4. Resolve Billing Period
-        Guid? resolvedPeriodId = request.BillingPeriodId;
-        if (resolvedPeriodId.HasValue)
+        // 4. Untracked lock-discovery projection for Billing Period
+        var (resolvedPeriodId, lockClientId, lockPeriodEndUtc) = await BillingPeriodAttachmentHelper.ResolvePeriodForAttachmentAsync(
+            _context, request.ClientId, request.FacilityId, request.OccurredAtUtc, request.BillingPeriodId, cancellationToken);
+
+        async Task<(BillableActivity? Duplicate, BillableActivity? Created)> PersistActivityAsync()
         {
-            var specifiedPeriod = await _context.BillingPeriods
-                .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken);
-
-            if (specifiedPeriod == null)
+            var dupInLock = await _context.BillableActivities
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.ClientId == request.ClientId && a.IdempotencyKey == normalizedKey, cancellationToken);
+            if (dupInLock != null)
             {
-                throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
+                return (dupInLock, null);
             }
 
-            if (specifiedPeriod.ClientId != request.ClientId)
+            if (resolvedPeriodId.HasValue)
             {
-                throw new UnauthorizedException("Specified billing period belongs to a different client tenant.");
+                await BillingPeriodAttachmentHelper.ValidatePeriodUnderLockAsync(
+                    _context, resolvedPeriodId.Value, request.ClientId, request.FacilityId, request.OccurredAtUtc, allowLocked: false, cancellationToken);
             }
 
-            if (specifiedPeriod.Status == BillingPeriodStatus.Closed || specifiedPeriod.Status == BillingPeriodStatus.Invoiced)
-            {
-                throw new InvalidDomainStateException($"Cannot attach billable activity to a {specifiedPeriod.Status} billing period.");
-            }
+            var newActivity = BillableActivity.Create(
+                request.ClientId,
+                request.FacilityId,
+                request.ActivityType,
+                request.SourceType,
+                request.SourceId,
+                request.SourceReference,
+                request.Quantity,
+                request.UnitOfMeasure,
+                request.OccurredAtUtc,
+                normalizedKey,
+                request.Description ?? $"{request.ActivityType} on {request.SourceType}",
+                resolvedPeriodId,
+                request.MetadataJson);
+
+            _context.BillableActivities.Add(newActivity);
+            await _context.SaveChangesAsync(cancellationToken);
+            return (null, newActivity);
         }
-        else
+
+        // 5. Persist under BillingPeriod lock (cross-domain order: BillingPeriod/INVSEQ -> RateCard in AutoRate below)
+        var persistResult = resolvedPeriodId.HasValue && lockClientId.HasValue
+            ? await _context.ExecuteWithInvoiceSequenceLockAsync(
+                lockClientId.Value,
+                lockPeriodEndUtc.Year,
+                "INV",
+                PersistActivityAsync,
+                cancellationToken,
+                billingPeriodId: resolvedPeriodId.Value)
+            : await PersistActivityAsync();
+
+        if (persistResult.Duplicate != null)
         {
-            var openPeriod = await _context.BillingPeriods
-                .FirstOrDefaultAsync(p => p.ClientId == request.ClientId &&
-                                          p.Status == BillingPeriodStatus.Open &&
-                                          p.StartDateUtc <= request.OccurredAtUtc &&
-                                          p.EndDateUtc >= request.OccurredAtUtc, cancellationToken);
-
-            if (openPeriod != null)
-            {
-                resolvedPeriodId = openPeriod.Id;
-            }
+            return MapToResult(persistResult.Duplicate, isSuccess: true, isDuplicate: true, message: "Activity already exists for idempotency key.");
         }
 
-        // 5. Construct Immutable Aggregate Record
-        var activity = BillableActivity.Create(
-            request.ClientId,
-            request.FacilityId,
-            request.ActivityType,
-            request.SourceType,
-            request.SourceId,
-            request.SourceReference,
-            request.Quantity,
-            request.UnitOfMeasure,
-            request.OccurredAtUtc,
-            normalizedKey,
-            request.Description ?? $"{request.ActivityType} on {request.SourceType}",
-            resolvedPeriodId,
-            request.MetadataJson);
-
-        _context.BillableActivities.Add(activity);
-        await _context.SaveChangesAsync(cancellationToken);
+        var activity = persistResult.Created!;
 
         // 6. Auto-Rating (Optional Immediate Contract Rating)
         bool isRated = false;

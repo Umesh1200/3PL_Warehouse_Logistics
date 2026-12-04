@@ -255,26 +255,26 @@ public class StorageBillingService : IStorageBillingService
     {
         ValidateTenantAccess(clientId);
 
-        var period = await _context.BillingPeriods
+        var periodMeta = await _context.BillingPeriods
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == billingPeriodId, cancellationToken);
 
-        if (period == null)
+        if (periodMeta == null)
         {
             throw new EntityNotFoundException(nameof(BillingPeriod), billingPeriodId);
         }
 
-        if (period.ClientId != clientId)
+        if (periodMeta.ClientId != clientId)
         {
             throw new UnauthorizedException("Billing period client does not match requested tenant.");
         }
 
-        if (period.FacilityId.HasValue && facilityId.HasValue && facilityId.Value != period.FacilityId.Value)
+        if (periodMeta.FacilityId.HasValue && facilityId.HasValue && facilityId.Value != periodMeta.FacilityId.Value)
         {
-            throw new ValidationException(nameof(facilityId), $"Facility '{facilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+            throw new ValidationException(nameof(facilityId), $"Facility '{facilityId.Value}' does not match BillingPeriod '{periodMeta.PeriodCode}' facility '{periodMeta.FacilityId.Value}'.");
         }
 
-        var effectiveFacilityId = facilityId ?? period.FacilityId;
+        var effectiveFacilityId = facilityId ?? periodMeta.FacilityId;
 
         var result = new PeriodSpendReconciliationResult
         {
@@ -283,121 +283,141 @@ public class StorageBillingService : IStorageBillingService
             FacilityId = effectiveFacilityId
         };
 
-        var lockOutcome = await CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync(
-            _context,
+        // Cross-domain lock order: BillingPeriod/INVSEQ -> RATE_CARD_AGGREGATE -> RATE_CARD_SCHEDULE
+        return await _context.ExecuteWithInvoiceSequenceLockAsync(
             clientId,
-            () => _rateCardService.GetEffectiveScheduleAsync(
-                clientId,
-                effectiveFacilityId,
-                period.StartDateUtc,
-                cancellationToken: cancellationToken),
-            period.StartDateUtc,
-            async schedule =>
+            periodMeta.EndDateUtc.Year,
+            "INV",
+            async () =>
             {
-                if (!schedule.MinimumMonthlySpend.HasValue || schedule.MinimumMonthlySpend.Value <= 0)
+                // Minimum-spend reconciliation is permitted for Open and Locked periods (pre-close), never Closed or Invoiced
+                var period = await BillingPeriodAttachmentHelper.ValidatePeriodUnderLockAsync(
+                    _context,
+                    billingPeriodId,
+                    clientId,
+                    effectiveFacilityId,
+                    periodMeta.EndDateUtc,
+                    allowLocked: true,
+                    cancellationToken);
+
+                var lockOutcome = await CommercialRatingExecutor.ExecuteWithRateScheduleLockAsync(
+                    _context,
+                    clientId,
+                    () => _rateCardService.GetEffectiveScheduleAsync(
+                        clientId,
+                        effectiveFacilityId,
+                        period.StartDateUtc,
+                        cancellationToken: cancellationToken),
+                    period.StartDateUtc,
+                    async schedule =>
+                    {
+                        if (!schedule.MinimumMonthlySpend.HasValue || schedule.MinimumMonthlySpend.Value <= 0)
+                        {
+                            result.SummaryMessage = "No contractual minimum monthly spend commitment configured for this period.";
+                            return result;
+                        }
+
+                        var commitment = schedule.MinimumMonthlySpend.Value;
+                        result.ContractualMinimumSpend = commitment;
+                        result.Currency = schedule.Currency;
+
+                        var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(effectiveFacilityId.HasValue ? effectiveFacilityId.Value.ToString() : "ALL")}";
+
+                        // Idempotency: Check if shortfall was already charged for this period
+                        var existingAdjustment = await _context.BillableActivities
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(a => a.ClientId == clientId && a.IdempotencyKey == idempotencyKey, cancellationToken);
+
+                        if (existingAdjustment != null)
+                        {
+                            result.ShortfallCharged = true;
+                            result.ShortfallActivityId = existingAdjustment.Id;
+                            result.ShortfallAmount = existingAdjustment.TotalAmount ?? 0m;
+                            result.SummaryMessage = $"Shortfall adjustment already recorded ({existingAdjustment.TotalAmount:F2} {result.Currency}) for period '{period.PeriodCode}'.";
+                            return result;
+                        }
+
+                        // 2. Query all Rated activities within this billing period (excluding any shortfall adjustment)
+                        var query = _context.BillableActivities
+                            .AsNoTracking()
+                            .Where(a =>
+                                a.ClientId == clientId &&
+                                a.BillingPeriodId == billingPeriodId &&
+                                a.Status == BillableActivityStatus.Rated &&
+                                a.IdempotencyKey != idempotencyKey);
+
+                        if (effectiveFacilityId.HasValue)
+                        {
+                            query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
+                        }
+
+                        var actualSpend = await query.SumAsync(a => a.TotalAmount ?? 0m, cancellationToken);
+                        result.ActualPeriodSpend = actualSpend;
+
+                        // 3. Compare Actual Spend against Commitment Floor
+                        if (actualSpend >= commitment)
+                        {
+                            result.ShortfallCharged = false;
+                            result.ShortfallAmount = 0m;
+                            result.SummaryMessage = $"Actual period spend ({actualSpend:F2} {result.Currency}) meets or exceeds commitment floor ({commitment:F2} {result.Currency}). No adjustment charged.";
+                            return result;
+                        }
+
+                        // Shortfall detected
+                        var shortfall = commitment - actualSpend;
+                        result.ShortfallAmount = shortfall;
+
+                        // Emitting dedicated minimum spend shortfall reconciliation activity
+                        var shortfallActivity = BillableActivity.Create(
+                            clientId: clientId,
+                            facilityId: facilityId ?? period.FacilityId ?? Guid.Empty,
+                            activityType: BillableActivityType.CustomVas,
+                            sourceType: nameof(BillingPeriod),
+                            sourceId: period.Id,
+                            sourceReference: period.PeriodCode,
+                            quantity: 1m,
+                            unitOfMeasure: "ADJUSTMENT",
+                            occurredAtUtc: period.EndDateUtc,
+                            idempotencyKey: idempotencyKey,
+                            description: $"Contractual Minimum Monthly Spend Reconciliation Shortfall (Commitment: {commitment:F2}, Actual: {actualSpend:F2})",
+                            billingPeriodId: period.Id);
+
+                        shortfallActivity.Rate(
+                            unitPrice: shortfall,
+                            totalAmount: shortfall,
+                            currency: schedule.Currency,
+                            rateCardId: schedule.RateCardId,
+                            rateCardTierId: null,
+                            rateCardVersion: schedule.Version,
+                            ratedByUserId: ratedByUserId,
+                            ratedAtUtc: DateTime.UtcNow,
+                            rateCardScheduleId: schedule.Id);
+
+                        _context.BillableActivities.Add(shortfallActivity);
+                        await _context.SaveChangesAsync(cancellationToken);
+
+                        result.ShortfallCharged = true;
+                        result.ShortfallActivityId = shortfallActivity.Id;
+                        result.SummaryMessage = $"Minimum spend shortfall of {shortfall:F2} {result.Currency} charged to reach contractual commitment floor {commitment:F2} {result.Currency}.";
+
+                        _logger.LogInformation(
+                            "Reconciled minimum monthly spend for Client '{ClientId}', Period '{Period}'. Commitment: {Floor:F2}, Actual: {Actual:F2}, Shortfall Charged: {Shortfall:F2} {Currency}.",
+                            clientId, period.PeriodCode, commitment, actualSpend, shortfall, result.Currency);
+
+                        return result;
+                    },
+                    cancellationToken);
+
+                if (!lockOutcome.FoundSchedule)
                 {
                     result.SummaryMessage = "No contractual minimum monthly spend commitment configured for this period.";
                     return result;
                 }
 
-                var commitment = schedule.MinimumMonthlySpend.Value;
-                result.ContractualMinimumSpend = commitment;
-                result.Currency = schedule.Currency;
-
-                var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(effectiveFacilityId.HasValue ? effectiveFacilityId.Value.ToString() : "ALL")}";
-
-                // Idempotency: Check if shortfall was already charged for this period
-                var existingAdjustment = await _context.BillableActivities
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(a => a.ClientId == clientId && a.IdempotencyKey == idempotencyKey, cancellationToken);
-
-                if (existingAdjustment != null)
-                {
-                    result.ShortfallCharged = true;
-                    result.ShortfallActivityId = existingAdjustment.Id;
-                    result.ShortfallAmount = existingAdjustment.TotalAmount ?? 0m;
-                    result.SummaryMessage = $"Shortfall adjustment already recorded ({existingAdjustment.TotalAmount:F2} {result.Currency}) for period '{period.PeriodCode}'.";
-                    return result;
-                }
-
-                // 2. Query all Rated activities within this billing period (excluding any shortfall adjustment)
-                var query = _context.BillableActivities
-                    .AsNoTracking()
-                    .Where(a =>
-                        a.ClientId == clientId &&
-                        a.BillingPeriodId == billingPeriodId &&
-                        a.Status == BillableActivityStatus.Rated &&
-                        a.IdempotencyKey != idempotencyKey);
-
-                if (effectiveFacilityId.HasValue)
-                {
-                    query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
-                }
-
-                var actualSpend = await query.SumAsync(a => a.TotalAmount ?? 0m, cancellationToken);
-                result.ActualPeriodSpend = actualSpend;
-
-                // 3. Compare Actual Spend against Commitment Floor
-                if (actualSpend >= commitment)
-                {
-                    result.ShortfallCharged = false;
-                    result.ShortfallAmount = 0m;
-                    result.SummaryMessage = $"Actual period spend ({actualSpend:F2} {result.Currency}) meets or exceeds commitment floor ({commitment:F2} {result.Currency}). No adjustment charged.";
-                    return result;
-                }
-
-                // Shortfall detected
-                var shortfall = commitment - actualSpend;
-                result.ShortfallAmount = shortfall;
-
-                // Emitting dedicated minimum spend shortfall reconciliation activity
-                var shortfallActivity = BillableActivity.Create(
-                    clientId: clientId,
-                    facilityId: facilityId ?? period.FacilityId ?? Guid.Empty,
-                    activityType: BillableActivityType.CustomVas,
-                    sourceType: nameof(BillingPeriod),
-                    sourceId: period.Id,
-                    sourceReference: period.PeriodCode,
-                    quantity: 1m,
-                    unitOfMeasure: "ADJUSTMENT",
-                    occurredAtUtc: period.EndDateUtc,
-                    idempotencyKey: idempotencyKey,
-                    description: $"Contractual Minimum Monthly Spend Reconciliation Shortfall (Commitment: {commitment:F2}, Actual: {actualSpend:F2})",
-                    billingPeriodId: period.Id);
-
-                shortfallActivity.Rate(
-                    unitPrice: shortfall,
-                    totalAmount: shortfall,
-                    currency: schedule.Currency,
-                    rateCardId: schedule.RateCardId,
-                    rateCardTierId: null,
-                    rateCardVersion: schedule.Version,
-                    ratedByUserId: ratedByUserId,
-                    ratedAtUtc: DateTime.UtcNow,
-                    rateCardScheduleId: schedule.Id);
-
-                _context.BillableActivities.Add(shortfallActivity);
-                await _context.SaveChangesAsync(cancellationToken);
-
-                result.ShortfallCharged = true;
-                result.ShortfallActivityId = shortfallActivity.Id;
-                result.SummaryMessage = $"Minimum spend shortfall of {shortfall:F2} {result.Currency} charged to reach contractual commitment floor {commitment:F2} {result.Currency}.";
-
-                _logger.LogInformation(
-                    "Reconciled minimum monthly spend for Client '{ClientId}', Period '{Period}'. Commitment: {Floor:F2}, Actual: {Actual:F2}, Shortfall Charged: {Shortfall:F2} {Currency}.",
-                    clientId, period.PeriodCode, commitment, actualSpend, shortfall, result.Currency);
-
-                return result;
+                return lockOutcome.Result!;
             },
-            cancellationToken);
-
-        if (!lockOutcome.FoundSchedule)
-        {
-            result.SummaryMessage = "No contractual minimum monthly spend commitment configured for this period.";
-            return result;
-        }
-
-        return lockOutcome.Result!;
+            cancellationToken,
+            billingPeriodId: billingPeriodId);
     }
 
     private async Task<RateCardSchedule?> ResolveStoragePricingScheduleAsync(
