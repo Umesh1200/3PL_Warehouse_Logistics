@@ -210,7 +210,7 @@ public static class Mdm34PostgresCheck
         // US Billing Run
         var rcUs = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG34-US", name = "US", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcUs!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
-        var schedUs = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcUs.Id}/schedules", adminJwt, new { facilityId = facUsId, effectiveFromUtc = tUsStart, effectiveToUtc = tUsEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        var schedUs = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcUs.Id}/schedules", adminJwt, new { facilityId = facUsId, effectiveFromUtc = tUsStart, effectiveToUtc = tUsEnd.AddMonths(1) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcUs.Id}/schedules/{schedUs!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 100m }))).EnsureSuccessStatusCode();
         (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcUs.Id}/schedules/{schedUs.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
 
