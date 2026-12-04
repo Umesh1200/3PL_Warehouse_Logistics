@@ -58,6 +58,9 @@ public static class Mdm33PostgresCheck
         {
             ["ConnectionStrings:DefaultConnection"] = targetConn,
             ["Cache:EnableDistributedCache"] = "false",
+            ["Redis:EnableRedis"] = "false",
+            ["ObjectStorage:SigningSecretKey"] = "Nexus3PL-Mdm33-ObjectStorage-Signing-Key-2026-Strong-32!",
+            ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm33-obj-storage"),
             ["Jwt:SecretKey"] = JwtSecret,
             ["Jwt:Issuer"] = JwtIssuer,
             ["Jwt:Audience"] = JwtAudience,
