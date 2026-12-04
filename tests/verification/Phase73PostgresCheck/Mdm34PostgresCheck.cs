@@ -315,7 +315,7 @@ public static class Mdm34PostgresCheck
         {
             using var sc = app.Services.CreateScope();
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var inv = Invoice.Create(clientId, Guid.NewGuid(), invNumber, new DateTime(2026, 6, 15), 30, "USD", facUsId);
+            var inv = Invoice.Create(clientId, pUs.Id, invNumber, new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc), 30, "USD", facUsId);
             inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Item", 1m, "UNIT", amount, amount));
             inv.Approve(superAdminId);
             inv.Issue(superAdminId);
@@ -328,7 +328,7 @@ public static class Mdm34PostgresCheck
         {
             using var sc = app.Services.CreateScope();
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var cn = CreditNote.Create(clientId, origInvId, cnNumber, new DateTime(2026, 6, 15), "USD", "PG34 Adj", legalEntityId: leUsId);
+            var cn = CreditNote.Create(clientId, origInvId, cnNumber, new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc), "USD", "PG34 Adj", legalEntityId: leUsId);
             cn.AddLine(CreditNoteLine.Create(1, "Adj", 1m, amount, amount));
             cn.Issue();
             db.CreditNotes.Add(cn);
