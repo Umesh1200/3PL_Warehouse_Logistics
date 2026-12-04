@@ -31,6 +31,19 @@
 - Updated `FinancialConfigurationResolver` (`IFinancialConfigurationResolver.cs`, `FinancialConfigurationResolver.cs`) to populate immutable seller registered address, buyer legal identity/address, and exact FX provenance metadata (`FxRateRecordId`, `FxSourceAuthority`, `FxEffectiveDateUtc`).
 - Updated `InvoiceService.ApproveInvoiceAsync` to require financial snapshots on all non-legacy invoices (`!meta.IsLegacyPreMdm32 && !meta.SnapshotCapturedAtUtc.HasValue`, failing closed with `FINANCIAL_SNAPSHOT_REQUIRED_FOR_APPROVAL`).
 
+### Rollout Assumption & Provenance Review for Intermediate MDM-3.2 Deployments
+- Migration `20261203151537_Mdm32C01SnapshotProvenance` backfills `is_legacy_pre_mdm32 = TRUE` for rows where `snapshot_captured_at_utc IS NULL`. That backfill assumes all unsnapshotted invoices present at migration time are genuine pre-MDM-3.2 historical invoices.
+- If an environment had an intermediate MDM-3.2 deployment prior to C01 that generated unsnapshotted invoices (for example, draft invoices created during intermediate rollout before C01 tightened snapshot enforcement), those records MUST NOT be treated automatically as genuine historical invoices.
+- Before or immediately after applying `20261203151537_Mdm32C01SnapshotProvenance` in such an environment, operators should identify candidate post-MDM-3.2 unsnapshotted records for provenance review (using the intermediate deployment timestamp `<intermediate_mdm32_deploy_utc>`):
+  ```sql
+  SELECT id, invoice_number, status, created_at, snapshot_captured_at_utc, is_legacy_pre_mdm32
+  FROM invoices
+  WHERE snapshot_captured_at_utc IS NULL
+    AND created_at >= '<intermediate_mdm32_deploy_utc>'
+  ORDER BY created_at;
+  ```
+- Any records identified as post-MDM-3.2 must have `is_legacy_pre_mdm32` reset to `FALSE` and undergo authoritative snapshot capture / provenance remediation prior to approval.
+
 ### C01-C — Combined Compliance Predicate Evaluation & Dispatch Quantity Integrity
 - Implemented `EvaluateCombinedPredicate` in `FinancialConfigurationResolver` to evaluate `obligation` / `documentType` / `operationType`, `activityCategory`, and `ReferenceMappings.TryParsePredicate` together.
 - Enforced applicability evaluation even when an explicit `CompliancePolicyCode` is provided; unsupported or incompatible predicates fail closed with `UNSUPPORTED_COMPLIANCE_PREDICATE` / `INCOMPATIBLE_COMPLIANCE_POLICY_APPLICABILITY`.

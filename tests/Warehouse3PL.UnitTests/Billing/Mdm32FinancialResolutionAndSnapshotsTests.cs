@@ -179,7 +179,17 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
             combinedPol.Approve(Guid.NewGuid(), t1, "Verified");
             var badPredPol = CountryCompliancePolicy.CreateDraft("NP", "NP-BAD-PRED", 1, "Unsupported Predicate", "IRD-BAD", "Notice-Bad", "{\"unknownDimension\":123}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
             badPredPol.Approve(Guid.NewGuid(), t1, "Verified");
-            udb.CountryCompliancePolicies.AddRange(combinedPol, badPredPol);
+            var orderCatPol = CountryCompliancePolicy.CreateDraft("NP", "NP-ORD-CAT", 1, "Order Category Predicate", "IRD-ORD", "Notice-Ord", "{\"obligation\":\"BILLING\",\"requiredOrderCategories\":[\"CommercialWholesaleDispatch\"]}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            orderCatPol.Approve(Guid.NewGuid(), t1, "Verified");
+            var exemptOrderCatPol = CountryCompliancePolicy.CreateDraft("NP", "NP-EX-ORD", 1, "Exempt Order Category Predicate", "IRD-EXORD", "Notice-ExOrd", "{\"obligation\":\"BILLING\",\"exemptOrderCategories\":[\"Sample\"]}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            exemptOrderCatPol.Approve(Guid.NewGuid(), t1, "Verified");
+            var mandatePol = CountryCompliancePolicy.CreateDraft("NP", "NP-MANDATE", 1, "Taxpayer Mandate Predicate", "IRD-MND", "Notice-Mnd", "{\"obligation\":\"BILLING\",\"requiresTaxpayerMandateFlag\":true}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            mandatePol.Approve(Guid.NewGuid(), t1, "Verified");
+            var combTransportPol = CountryCompliancePolicy.CreateDraft("NP", "NP-COMB-TRN", 1, "Combined Storage Transport", "DRI-COMB", "Notice-Trn", "{\"obligation\":\"TRANSPORT\",\"activityCategory\":\"STORAGE\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            combTransportPol.Approve(Guid.NewGuid(), t1, "Verified");
+            var combUnknownPol = CountryCompliancePolicy.CreateDraft("NP", "NP-COMB-UNK", 1, "Combined Unknown Predicate", "IRD-UNK", "Notice-Unk", "{\"obligation\":\"TRANSPORT\",\"unknownExtra\":\"x\"}", ComplianceEnforcementMode.MandatoryFailClosed, t1, null, Guid.NewGuid());
+            combUnknownPol.Approve(Guid.NewGuid(), t1, "Verified");
+            udb.CountryCompliancePolicies.AddRange(combinedPol, badPredPol, orderCatPol, exemptOrderCatPol, mandatePol, combTransportPol, combUnknownPol);
             await udb.SaveChangesAsync();
 
             var combOk = await uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: "NP-COMB-STR"));
@@ -189,9 +199,16 @@ public sealed class Mdm32FinancialResolutionAndSnapshotsTests
                 uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "HANDLING", t1.AddDays(1), CompliancePolicyCode: "NP-COMB-STR")));
             Assert.Equal("INCOMPATIBLE_COMPLIANCE_POLICY_APPLICABILITY", exIncompatExplicit.Code);
 
-            var exUnsupPred = await Assert.ThrowsAsync<DomainException>(() =>
-                uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: "NP-BAD-PRED")));
-            Assert.Equal("UNSUPPORTED_COMPLIANCE_PREDICATE", exUnsupPred.Code);
+            var exIncompatTransport = await Assert.ThrowsAsync<DomainException>(() =>
+                uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: "NP-COMB-TRN")));
+            Assert.Equal("INCOMPATIBLE_COMPLIANCE_POLICY_APPLICABILITY", exIncompatTransport.Code);
+
+            foreach (var unsupCode in new[] { "NP-BAD-PRED", "NP-ORD-CAT", "NP-EX-ORD", "NP-MANDATE", "NP-COMB-UNK" })
+            {
+                var exUnsupPred = await Assert.ThrowsAsync<DomainException>(() =>
+                    uRes.ResolveAsync(new FinancialResolutionRequest(clientTaxableId, facKtmId, npLeId, npJurId, "STORAGE", t1.AddDays(1), CompliancePolicyCode: unsupCode)));
+                Assert.Equal("UNSUPPORTED_COMPLIANCE_PREDICATE", exUnsupPred.Code);
+            }
         }
     }
 

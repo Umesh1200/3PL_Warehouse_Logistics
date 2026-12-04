@@ -185,7 +185,105 @@ public static class Mdm32PostgresCheck
                 throw new Exception("Finalized invoice snapshot mismatch in PostgreSQL.");
         }
 
-        Console.WriteLine("  [PASS] PG-119: MDM-3.2 Financial configuration resolution, epoch-verified cache eviction, immutable snapshots, used-rule protection, and legacy compatibility passed.");
+        // Genuine concurrent invoice approval vs tax-rule mutation race against PostgreSQL 16 advisory locks
+        Guid concJurId, concRuleId, concInvoiceId;
+        using (var setupScope = spA.CreateScope())
+        {
+            var db = setupScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var concJur = TaxJurisdiction.Create("NP-PG32-CONC", "Nepal PG32 Conc", "NP", null, TaxJurisdictionLevel.Local, "IRD", "NPR");
+            db.TaxJurisdictions.Add(concJur);
+            concJurId = concJur.Id;
+
+            var concRule = TaxRateRule.Create(concJur.Id, leId, "PG32-CONC-VAT", "PG32 Conc Rate", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 12.0m, null, t1, null, "Ref");
+            db.TaxRateRules.Add(concRule);
+            concRuleId = concRule.Id;
+
+            var concPeriod = BillingPeriod.Create(clientId, "2026-PG32-CONC", "PG32 Conc Period", t1.AddMonths(1), t1.AddMonths(2));
+            db.BillingPeriods.Add(concPeriod);
+
+            var concAct = BillableActivity.Create(clientId, facId, BillableActivityType.StoragePalletDay, "DailyInventorySnapshot", Guid.NewGuid(), "PG32-CONC-1", 2m, "PALLET", t1.AddMonths(1).AddDays(1), "KEY-PG32-CONC-1", "Storage", concPeriod.Id);
+            concAct.Rate(100m, 200m, "NPR");
+            db.BillableActivities.Add(concAct);
+            await db.SaveChangesAsync();
+
+            var resolver = setupScope.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
+            var billingRun = new BillingRunService(db, NullLogger<BillingRunService>.Instance, resolver);
+            var concRes = await billingRun.ExecuteBillingRunAsync(new BillingRunRequest(clientId, concPeriod.Id, staffId, facId, LegalEntityId: leId, TaxJurisdictionId: concJurId));
+            concInvoiceId = concRes.InvoiceSummaries.Single().InvoiceId;
+        }
+
+        var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? approveEx = null;
+        Exception? updateEx = null;
+        var approveTask = Task.Run(async () =>
+        {
+            await startGate.Task;
+            try
+            {
+                using var scopeA = spA.CreateScope();
+                var dbA = scopeA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var resolverA = scopeA.ServiceProvider.GetRequiredService<IFinancialConfigurationResolver>();
+                await new InvoiceService(dbA, NullLogger<InvoiceService>.Instance, resolverA).ApproveInvoiceAsync(concInvoiceId, staffId);
+            }
+            catch (Exception ex)
+            {
+                approveEx = ex;
+            }
+        });
+
+        var updateTask = Task.Run(async () =>
+        {
+            await startGate.Task;
+            try
+            {
+                using var scopeB = spB.CreateScope();
+                var dbB = scopeB.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var authB = new CompliancePlatformAuthorization(dbB, new Pg32User(staffId));
+                await new UpdateTaxRateRuleCommandHandler(dbB, authB).Handle(
+                    new UpdateTaxRateRuleCommand(concRuleId, concJurId, leId, "PG32-CONC-VAT", "PG32 Conc Updated", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 18.0m, null, t1, null, "Ref", null),
+                    CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                updateEx = ex;
+            }
+        });
+
+        startGate.SetResult();
+        await Task.WhenAll(approveTask, updateTask);
+
+        var approveWon = approveEx == null;
+        var updateWon = updateEx == null;
+        if (approveWon == updateWon)
+            throw new Exception($"Expected mutually exclusive concurrent outcome; approveEx={approveEx?.GetType().Name}:{approveEx?.Message}, updateEx={updateEx?.GetType().Name}:{updateEx?.Message}");
+
+        using (var verifyScope = spA.CreateScope())
+        {
+            var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var persistedInv = await verifyDb.Invoices.AsNoTracking().FirstAsync(x => x.Id == concInvoiceId);
+            var persistedRule = await verifyDb.TaxRateRules.AsNoTracking().FirstAsync(x => x.Id == concRuleId);
+
+            if (approveWon)
+            {
+                if (updateEx is not DomainException dex || dex.Code != "TAX_RULE_USED_BY_FINALIZED_INVOICE")
+                    throw new Exception($"Expected TAX_RULE_USED_BY_FINALIZED_INVOICE when approval won, got {updateEx}");
+                if (persistedInv.Status != InvoiceStatus.Approved || !persistedInv.IsFinancialSnapshotLocked || persistedInv.TaxRate != 0.12m)
+                    throw new Exception("Persisted approved invoice state inconsistent after concurrent race.");
+                if (persistedRule.RatePercentage != 12.0m)
+                    throw new Exception($"Expected unmutated TaxRateRule 12.0m when approval won, got {persistedRule.RatePercentage}");
+            }
+            else
+            {
+                if (approveEx is not ConcurrencyException)
+                    throw new Exception($"Expected ConcurrencyException when rule update won, got {approveEx}");
+                if (persistedInv.Status != InvoiceStatus.Draft || persistedInv.IsFinancialSnapshotLocked || persistedInv.TaxRate != 0.12m)
+                    throw new Exception("Persisted draft invoice state inconsistent after concurrent rule update.");
+                if (persistedRule.RatePercentage != 18.0m || persistedRule.ConfigRevision <= 1)
+                    throw new Exception($"Expected updated TaxRateRule 18.0m with incremented ConfigRevision, got rate={persistedRule.RatePercentage}, rev={persistedRule.ConfigRevision}");
+            }
+        }
+
+        Console.WriteLine("  [PASS] PG-119: MDM-3.2 Financial configuration resolution, epoch-verified cache eviction, immutable snapshots, used-rule protection, legacy compatibility, and concurrent approval vs rule mutation passed.");
     }
 
     private static ServiceCollection BuildServices(string conn, ICacheService cache)

@@ -543,7 +543,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
             }
 
             bool hasSupportedCondition = false;
-            bool hasOtherProperties = false;
+            bool allMatched = true;
 
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
@@ -561,7 +561,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
                         (operationObligation == "TRANSPORT" && (val is "SHIPMENT" or "BOL" or "VCTS"));
                     if (!matchesObligation)
                     {
-                        return false;
+                        allMatched = false;
                     }
                 }
                 else if (prop.Name == "activityCategory")
@@ -574,28 +574,13 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
                     hasSupportedCondition = true;
                     if (normActivity == null || !string.Equals(prop.Value.GetString()?.Trim(), normActivity, StringComparison.OrdinalIgnoreCase))
                     {
-                        return false;
+                        allMatched = false;
                     }
                 }
                 else
                 {
-                    hasOtherProperties = true;
-                }
-            }
-
-            if (hasOtherProperties)
-            {
-                if (!ReferenceMappings.TryParsePredicate(predicateJson, out var parsed, out _) || parsed == null)
-                {
-                    isUnsupported = true;
-                    return false;
-                }
-
-                if (parsed.RequiredBusinessClassifications.Count > 0 ||
-                    parsed.ExemptBusinessClassifications.Count > 0 ||
-                    parsed.RequiredCargoClasses.Count > 0 ||
-                    parsed.ExemptCargoClasses.Count > 0)
-                {
+                    // Reject every unsupported condition (business classifications, order categories,
+                    // cargo classes, taxpayer-mandate criteria, or unknown properties) rather than ignoring them.
                     isUnsupported = true;
                     return false;
                 }
@@ -607,7 +592,7 @@ public sealed class FinancialConfigurationResolver : IFinancialConfigurationReso
                 return false;
             }
 
-            return true;
+            return allMatched;
         }
         catch (JsonException)
         {
