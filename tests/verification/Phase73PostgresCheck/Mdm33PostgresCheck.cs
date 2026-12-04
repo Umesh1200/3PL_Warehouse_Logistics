@@ -108,27 +108,27 @@ public static class Mdm33PostgresCheck
             db.UserRoles.Add(new UserRole { UserId = staffId, RoleId = superRole.Id });
             await db.SaveChangesAsync();
 
-            var le = LegalEntity.Create($"LE-M33-{Guid.NewGuid():N}"[..16], "MDM33 Entity", null, "NP", TaxIdentifierType.PAN, "609998887", "Ring Rd", null, "KTM", "Bagmati", "44600", true, null, "NPR");
+            var le = LegalEntity.Create($"LE-M33-{Guid.NewGuid():N}"[..16], "MDM33 Entity", null, "US", TaxIdentifierType.EIN, "12-3456789", "100 Main St", null, "Chicago", "IL", "60601", false, null, "USD");
             db.LegalEntities.Add(le);
             leId = le.Id;
 
-            var fac = new Facility { FacilityCode = $"FAC33-{Guid.NewGuid():N}"[..12], Name = "PG33 Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, DefaultCurrencyCode = "NPR", IsActive = true };
+            var fac = new Facility { FacilityCode = $"FAC33-{Guid.NewGuid():N}"[..12], Name = "PG33 Hub", CountryCode = "US", Timezone = "America/Chicago", DefaultLegalEntityId = le.Id, DefaultCurrencyCode = "USD", IsActive = true };
             db.Facilities.Add(fac);
             facId = fac.Id;
 
-            var cli = new Client { AccountCode = $"CLI33-{Guid.NewGuid():N}"[..12], NormalizedAccountCode = $"CLI33-{Guid.NewGuid():N}"[..12], CompanyName = "PG33 Client", Currency = "NPR", Status = ClientStatus.Active };
+            var cli = new Client { AccountCode = $"CLI33-{Guid.NewGuid():N}"[..12], NormalizedAccountCode = $"CLI33-{Guid.NewGuid():N}"[..12], CompanyName = "PG33 Client", Currency = "USD", Status = ClientStatus.Active, BillingAddressLine1 = "1 Alpha Way", BillingCity = "Chicago", BillingCountryCode = "US" };
             db.Clients.Add(cli);
             clientId = cli.Id;
 
-            var jur = TaxJurisdiction.Create($"NP-33-{Guid.NewGuid():N}"[..14], "Nepal PG33", "NP", null, TaxJurisdictionLevel.National, "IRD", "NPR");
+            var jur = TaxJurisdiction.Create($"US-33-{Guid.NewGuid():N}"[..14], "Illinois PG33", "US", null, TaxJurisdictionLevel.StateOrProvince, "IDOR", "USD");
             db.TaxJurisdictions.Add(jur);
             jurId = jur.Id;
 
-            var rule = TaxRateRule.Create(jur.Id, le.Id, $"R33-{Guid.NewGuid():N}"[..12], "PG33 VAT", TaxType.VAT, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 13.0m, null, t1, null, "Ref");
+            var rule = TaxRateRule.Create(jur.Id, le.Id, $"R33-{Guid.NewGuid():N}"[..12], "PG33 Sales Tax", TaxType.SalesTax, TaxExemptionStatus.Taxable, TaxCalculationBasis.NetAmount, 8.25m, null, t1, null, "Ref");
             db.TaxRateRules.Add(rule);
             ruleId = rule.Id;
 
-            var taxProfile = ClientTaxProfile.Create(cli.Id, jur.Id, "NP", TaxIdentifierType.PAN, "301234567", TaxExemptionStatus.Taxable, null, null, t1, null, true);
+            var taxProfile = ClientTaxProfile.Create(cli.Id, jur.Id, "US", TaxIdentifierType.EIN, "98-3333333", TaxExemptionStatus.Taxable, null, null, t1, null, true);
             db.ClientTaxProfiles.Add(taxProfile);
 
             unauthStaffId = Guid.NewGuid();
@@ -140,12 +140,12 @@ public static class Mdm33PostgresCheck
         var noPermJwt = MintJwt(unauthStaffId, Array.Empty<string>(), [Permissions.Billing.View], facilityId: facId);
 
         // 1. Unauthorized mutation rejected (403)
-        var unauthResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", noPermJwt, new { clientId, rateCardCode = "RC-NOPE", name = "Nope", currency = "NPR" }));
+        var unauthResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", noPermJwt, new { clientId, rateCardCode = "RC-NOPE", name = "Nope", currency = "USD" }));
         if (unauthResp.StatusCode != HttpStatusCode.Forbidden)
             throw new Exception($"Expected 403 for unauthorized staff rate card creation, got {unauthResp.StatusCode}");
 
         // 2. Create RateCard + two overlapping draft schedules, then concurrently activate both via PostgreSQL advisory locks
-        var rc = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG33", name = "PG33 Agreement", currency = "NPR" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        var rc = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG33", name = "PG33 Agreement", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
         await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc!.Id}/activate", adminJwt));
 
         var s1 = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t1, effectiveToUtc = t1.AddMonths(3) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
