@@ -355,9 +355,15 @@ public static class Mdm33PostgresCheck
         // PG-122b: Attachment vs forced committed billing execution winner
         var t122bStart = t1.AddMonths(3);
         var t122bEnd = t1.AddMonths(4);
+        var rc122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG122B", name = "PG122B", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b!.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+        var sched122b = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t122bStart, effectiveToUtc = t122bEnd }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules/{sched122b!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 10m }))).EnsureSuccessStatusCode();
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc122b.Id}/schedules/{sched122b.Id}/activate", adminJwt))).EnsureSuccessStatusCode();
+
         var p122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId, facilityId = facId, periodCode = "2026-PG122B", name = "PG122B", startDateUtc = t122bStart, endDateUtc = t122bEnd }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
         var act122b = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId, facilityId = facId, activityType = BillableActivityType.InboundReceiving, sourceType = "ReceivingSession", sourceId = Guid.NewGuid(), sourceReference = "REC-PG122B-SEED", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = t122bStart.AddDays(2), idempotencyKey = "PG122B-SEED", billingPeriodId = p122b!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
-        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{act122b!.BillableActivityId}/rate", adminJwt));
+        (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{act122b!.BillableActivityId}/rate", adminJwt))).EnsureSuccessStatusCode();
         var lockAcquired122b = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? attachEx122b = null;
         Exception? billEx122b = null;
