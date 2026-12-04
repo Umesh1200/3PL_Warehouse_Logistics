@@ -47,22 +47,27 @@ public static class Mdm34PostgresCheck
         }
         finally
         {
+            NpgsqlConnection.ClearAllPools();
             await DropDbAsync(adminBuilder.ConnectionString, testDbName);
         }
     }
 
     private static async Task RunCoreAsync(string targetConn)
     {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = targetConn,
-            ["JwtSettings:SecretKey"] = JwtSecret,
-            ["JwtSettings:Issuer"] = JwtIssuer,
-            ["JwtSettings:Audience"] = JwtAudience,
-            ["ObjectStorage:SigningSecretKey"] = "PgCheckObjectStorageSigningSecretKey_12345678901234567890!"
+            ["Cache:EnableDistributedCache"] = "false",
+            ["Redis:EnableRedis"] = "false",
+            ["Jwt:SecretKey"] = JwtSecret,
+            ["Jwt:Issuer"] = JwtIssuer,
+            ["Jwt:Audience"] = JwtAudience,
+            ["Jwt:UseKeycloak"] = "false",
+            ["ObjectStorage:SigningSecretKey"] = "PgCheckObjectStorageSigningSecretKey_12345678901234567890!",
+            ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm34-obj-storage")
         });
 
         builder.Services.AddApplicationServices();
