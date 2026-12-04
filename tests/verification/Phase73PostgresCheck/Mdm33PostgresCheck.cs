@@ -144,19 +144,22 @@ public static class Mdm33PostgresCheck
         if (unauthResp.StatusCode != HttpStatusCode.Forbidden)
             throw new Exception($"Expected 403 for unauthorized staff rate card creation, got {unauthResp.StatusCode}");
 
-        // 2. Create RateCard + two overlapping draft schedules, then concurrently activate both via PostgreSQL advisory locks
-        var rc = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG33", name = "PG33 Agreement", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        // 2. Create RateCard (facility-bound) + RateCard (client-wide) with overlapping inherited vs explicit facility schedules, then concurrently activate both via PostgreSQL advisory locks
+        var rc = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG33", name = "PG33 Agreement", currency = "USD", defaultFacilityId = facId }))).Content.ReadFromJsonAsync<RateCardDto>();
         await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc!.Id}/activate", adminJwt));
 
-        var s1 = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t1, effectiveToUtc = t1.AddMonths(3) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
-        var s2 = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t1.AddDays(10), effectiveToUtc = t1.AddMonths(3) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        var rcExplicit = await (await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId, rateCardCode = "RC-PG33-EXP", name = "PG33 Explicit", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcExplicit!.Id}/activate", adminJwt));
+
+        var s1 = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules", adminJwt, new { facilityId = (Guid?)null, effectiveFromUtc = t1, effectiveToUtc = t1.AddMonths(3) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        var s2 = await (await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcExplicit.Id}/schedules", adminJwt, new { facilityId = facId, effectiveFromUtc = t1.AddDays(10), effectiveToUtc = t1.AddMonths(3) }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
 
         await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules/{s1!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 100m }));
-        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules/{s2!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 120m }));
+        await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcExplicit.Id}/schedules/{s2!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 120m }));
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var actTask1 = Task.Run(async () => { await gate.Task; return await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules/{s1.Id}/activate", adminJwt)); });
-        var actTask2 = Task.Run(async () => { await gate.Task; return await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rc.Id}/schedules/{s2.Id}/activate", adminJwt)); });
+        var actTask2 = Task.Run(async () => { await gate.Task; return await http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcExplicit.Id}/schedules/{s2.Id}/activate", adminJwt)); });
         gate.SetResult();
         var actResults = await Task.WhenAll(actTask1, actTask2);
         var actSuccessCount = actResults.Count(r => r.IsSuccessStatusCode);

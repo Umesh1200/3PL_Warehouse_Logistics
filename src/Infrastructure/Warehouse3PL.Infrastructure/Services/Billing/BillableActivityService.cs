@@ -68,72 +68,127 @@ public class BillableActivityService : IBillableActivityService
 
         // 3. Resolve Billing Period
         Guid? resolvedPeriodId = request.BillingPeriodId;
+        BillingPeriod? targetPeriod = null;
         if (!resolvedPeriodId.HasValue)
         {
-            var activePeriod = await _context.BillingPeriods
-                .FirstOrDefaultAsync(p => p.ClientId == request.ClientId &&
-                                          p.Status == BillingPeriodStatus.Open &&
-                                          p.StartDateUtc <= request.OccurredAtUtc &&
-                                          p.EndDateUtc >= request.OccurredAtUtc, cancellationToken);
+            var matchingOpen = await _context.BillingPeriods
+                .Where(p => p.ClientId == request.ClientId &&
+                            p.Status == BillingPeriodStatus.Open &&
+                            p.StartDateUtc <= request.OccurredAtUtc &&
+                            p.EndDateUtc >= request.OccurredAtUtc &&
+                            (!p.FacilityId.HasValue || p.FacilityId.Value == request.FacilityId))
+                .ToListAsync(cancellationToken);
 
-            if (activePeriod != null)
+            var facilityMatches = matchingOpen.Where(p => p.FacilityId == request.FacilityId).ToList();
+            if (facilityMatches.Count > 1)
             {
-                resolvedPeriodId = activePeriod.Id;
+                throw new InvalidDomainStateException($"Multiple open facility billing periods match Facility '{request.FacilityId}' at '{request.OccurredAtUtc:O}'. Specify BillingPeriodId explicitly.");
+            }
+            if (facilityMatches.Count == 1)
+            {
+                targetPeriod = facilityMatches[0];
+                resolvedPeriodId = targetPeriod.Id;
+            }
+            else
+            {
+                var clientWideMatches = matchingOpen.Where(p => !p.FacilityId.HasValue).ToList();
+                if (clientWideMatches.Count > 1)
+                {
+                    throw new InvalidDomainStateException($"Multiple open client-wide billing periods match Client '{request.ClientId}' at '{request.OccurredAtUtc:O}'. Specify BillingPeriodId explicitly.");
+                }
+                if (clientWideMatches.Count == 1)
+                {
+                    targetPeriod = clientWideMatches[0];
+                    resolvedPeriodId = targetPeriod.Id;
+                }
             }
         }
         else
         {
-            var specifiedPeriod = await _context.BillingPeriods
-                .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken);
-
-            if (specifiedPeriod == null)
-            {
-                throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
-            }
-
-            if (specifiedPeriod.ClientId != request.ClientId)
-            {
-                throw new UnauthorizedException("Specified billing period belongs to a different client tenant.");
-            }
-
-            if (specifiedPeriod.Status == BillingPeriodStatus.Closed || specifiedPeriod.Status == BillingPeriodStatus.Invoiced)
-            {
-                throw new InvalidDomainStateException($"Cannot attach billable activity to a {specifiedPeriod.Status} billing period.");
-            }
+            targetPeriod = await _context.BillingPeriods
+                .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
         }
 
-        // 4. Construct Immutable Aggregate Record
-        var activity = BillableActivity.Create(
-            request.ClientId,
-            request.FacilityId,
-            request.ActivityType,
-            request.SourceType,
-            request.SourceId,
-            request.SourceReference,
-            request.Quantity,
-            request.UnitOfMeasure,
-            request.OccurredAtUtc,
-            normalizedKey,
-            request.Description ?? $"{request.ActivityType} from {request.SourceType}",
-            resolvedPeriodId,
-            request.MetadataJson);
-
-        _context.BillableActivities.Add(activity);
-        await _context.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Billable activity '{Id}' ({Type}) recorded for Client '{ClientId}', Source '{SourceType}/{SourceId}', Qty: {Qty} {Uom}.",
-            activity.Id, activity.ActivityType, activity.ClientId, activity.SourceType, activity.SourceId, activity.Quantity, activity.UnitOfMeasure);
-
-        return new RecordBillableActivityResult
+        async Task<RecordBillableActivityResult> PersistActivityAsync()
         {
-            IsSuccess = true,
-            IsDuplicate = false,
-            BillableActivityId = activity.Id,
-            Status = activity.Status,
-            IdempotencyKey = activity.IdempotencyKey,
-            Message = "Billable activity successfully recorded."
-        };
+            if (resolvedPeriodId.HasValue)
+            {
+                var specifiedPeriod = await _context.BillingPeriods
+                    .FirstOrDefaultAsync(p => p.Id == resolvedPeriodId.Value, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(BillingPeriod), resolvedPeriodId.Value);
+
+                if (specifiedPeriod.ClientId != request.ClientId)
+                {
+                    throw new UnauthorizedException("Specified billing period belongs to a different client tenant.");
+                }
+
+                if (specifiedPeriod.Status != BillingPeriodStatus.Open)
+                {
+                    throw new InvalidDomainStateException($"Cannot attach billable activity to a {specifiedPeriod.Status} billing period.");
+                }
+
+                if (specifiedPeriod.FacilityId.HasValue && specifiedPeriod.FacilityId.Value != request.FacilityId)
+                {
+                    throw new ValidationException(
+                        nameof(request.FacilityId),
+                        $"Activity facility '{request.FacilityId}' does not match BillingPeriod '{specifiedPeriod.PeriodCode}' facility '{specifiedPeriod.FacilityId.Value}'.");
+                }
+
+                if (request.OccurredAtUtc < specifiedPeriod.StartDateUtc || request.OccurredAtUtc > specifiedPeriod.EndDateUtc)
+                {
+                    throw new ValidationException(
+                        nameof(request.OccurredAtUtc),
+                        $"Activity OccurredAtUtc ({request.OccurredAtUtc:O}) falls outside BillingPeriod '{specifiedPeriod.PeriodCode}' window [{specifiedPeriod.StartDateUtc:O}..{specifiedPeriod.EndDateUtc:O}].");
+                }
+            }
+
+            // 4. Construct Immutable Aggregate Record
+            var activity = BillableActivity.Create(
+                request.ClientId,
+                request.FacilityId,
+                request.ActivityType,
+                request.SourceType,
+                request.SourceId,
+                request.SourceReference,
+                request.Quantity,
+                request.UnitOfMeasure,
+                request.OccurredAtUtc,
+                normalizedKey,
+                request.Description ?? $"{request.ActivityType} from {request.SourceType}",
+                resolvedPeriodId,
+                request.MetadataJson);
+
+            _context.BillableActivities.Add(activity);
+            await _context.SaveChangesAsync(cancellationToken);
+
+            _logger.LogInformation(
+                "Billable activity '{Id}' ({Type}) recorded for Client '{ClientId}', Source '{SourceType}/{SourceId}', Qty: {Qty} {Uom}.",
+                activity.Id, activity.ActivityType, activity.ClientId, activity.SourceType, activity.SourceId, activity.Quantity, activity.UnitOfMeasure);
+
+            return new RecordBillableActivityResult
+            {
+                IsSuccess = true,
+                IsDuplicate = false,
+                BillableActivityId = activity.Id,
+                Status = activity.Status,
+                IdempotencyKey = activity.IdempotencyKey,
+                Message = "Billable activity successfully recorded."
+            };
+        }
+
+        if (targetPeriod != null)
+        {
+            return await _context.ExecuteWithInvoiceSequenceLockAsync(
+                targetPeriod.ClientId,
+                targetPeriod.EndDateUtc.Year,
+                "INV",
+                PersistActivityAsync,
+                cancellationToken,
+                billingPeriodId: targetPeriod.Id);
+        }
+
+        return await PersistActivityAsync();
     }
 
     /// <inheritdoc />
@@ -222,21 +277,33 @@ public class BillableActivityService : IBillableActivityService
         Guid periodId,
         CancellationToken cancellationToken = default)
     {
-        var period = await _context.BillingPeriods
-            .Include(p => p.Activities)
-            .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        var header = await _context.BillingPeriods.AsNoTracking()
+            .Where(p => p.Id == periodId)
+            .Select(p => new { p.Id, p.ClientId, p.EndDateUtc })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        if (period == null)
-        {
-            throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
-        }
+        ValidateTenantAccess(header.ClientId);
 
-        ValidateTenantAccess(period.ClientId);
-        period.Lock(DateTime.UtcNow);
-        await _context.SaveChangesAsync(cancellationToken);
+        return await _context.ExecuteWithInvoiceSequenceLockAsync(
+            header.ClientId,
+            header.EndDateUtc.Year,
+            "INV",
+            async () =>
+            {
+                var period = await _context.BillingPeriods
+                    .Include(p => p.Activities)
+                    .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        _logger.LogInformation("Billing period '{PeriodCode}' locked.", period.PeriodCode);
-        return MapPeriodToDto(period, period.Activities.Count);
+                period.Lock(DateTime.UtcNow);
+                await _context.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Billing period '{PeriodCode}' locked.", period.PeriodCode);
+                return MapPeriodToDto(period, period.Activities.Count);
+            },
+            cancellationToken,
+            billingPeriodId: header.Id);
     }
 
     /// <inheritdoc />
@@ -244,21 +311,33 @@ public class BillableActivityService : IBillableActivityService
         Guid periodId,
         CancellationToken cancellationToken = default)
     {
-        var period = await _context.BillingPeriods
-            .Include(p => p.Activities)
-            .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        var header = await _context.BillingPeriods.AsNoTracking()
+            .Where(p => p.Id == periodId)
+            .Select(p => new { p.Id, p.ClientId, p.EndDateUtc })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        if (period == null)
-        {
-            throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
-        }
+        ValidateTenantAccess(header.ClientId);
 
-        ValidateTenantAccess(period.ClientId);
-        period.Reopen();
-        await _context.SaveChangesAsync(cancellationToken);
+        return await _context.ExecuteWithInvoiceSequenceLockAsync(
+            header.ClientId,
+            header.EndDateUtc.Year,
+            "INV",
+            async () =>
+            {
+                var period = await _context.BillingPeriods
+                    .Include(p => p.Activities)
+                    .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        _logger.LogInformation("Billing period '{PeriodCode}' reopened.", period.PeriodCode);
-        return MapPeriodToDto(period, period.Activities.Count);
+                period.Reopen();
+                await _context.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Billing period '{PeriodCode}' reopened.", period.PeriodCode);
+                return MapPeriodToDto(period, period.Activities.Count);
+            },
+            cancellationToken,
+            billingPeriodId: header.Id);
     }
 
     /// <inheritdoc />
@@ -266,21 +345,33 @@ public class BillableActivityService : IBillableActivityService
         Guid periodId,
         CancellationToken cancellationToken = default)
     {
-        var period = await _context.BillingPeriods
-            .Include(p => p.Activities)
-            .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken);
+        var header = await _context.BillingPeriods.AsNoTracking()
+            .Where(p => p.Id == periodId)
+            .Select(p => new { p.Id, p.ClientId, p.EndDateUtc })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        if (period == null)
-        {
-            throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
-        }
+        ValidateTenantAccess(header.ClientId);
 
-        ValidateTenantAccess(period.ClientId);
-        period.Close(DateTime.UtcNow);
-        await _context.SaveChangesAsync(cancellationToken);
+        return await _context.ExecuteWithInvoiceSequenceLockAsync(
+            header.ClientId,
+            header.EndDateUtc.Year,
+            "INV",
+            async () =>
+            {
+                var period = await _context.BillingPeriods
+                    .Include(p => p.Activities)
+                    .FirstOrDefaultAsync(p => p.Id == periodId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(BillingPeriod), periodId);
 
-        _logger.LogInformation("Billing period '{PeriodCode}' closed.", period.PeriodCode);
-        return MapPeriodToDto(period, period.Activities.Count);
+                period.Close(DateTime.UtcNow);
+                await _context.SaveChangesAsync(cancellationToken);
+
+                _logger.LogInformation("Billing period '{PeriodCode}' closed.", period.PeriodCode);
+                return MapPeriodToDto(period, period.Activities.Count);
+            },
+            cancellationToken,
+            billingPeriodId: header.Id);
     }
 
     /// <inheritdoc />

@@ -21,8 +21,9 @@ public enum BillingAccessMode
 /// - Forged SuperAdmin / permission / tenant claims rejected against DB User, Role, and RolePermission
 /// - Separate read (billing:view), rate-management (billing:manage-rates), and billing-execution (billing:generate-invoices) permissions
 /// - Client self-scoping for authorized financial reads; mutations strictly Staff-only
-/// - Active ClientFacilityAccess for scoped Staff mutations (and Staff facility association for reads)
-/// - Rejection of conflicting X-Tenant-Id / X-Facility-Id headers vs route/query/body identifiers
+/// - Active, non-revoked ClientFacilityAccess for scoped Staff mutations (and Staff facility association for reads)
+/// - Scoped Staff cannot mutate client-wide (FacilityId == null) pricing or billing periods affecting other facilities
+/// - Rejection of conflicting X-Tenant-Id / X-Facility-Id headers vs route/query/body identifiers (even when omitted)
 /// - Server-derived acting user identifiers
 /// </summary>
 public sealed class BillingAuthorization
@@ -137,11 +138,20 @@ public sealed class BillingAuthorization
         }
     }
 
+    public Task<AuthorizedScope> AuthorizeClientOperationAsync(
+        Guid? requestedClientId,
+        Guid? requestedFacilityId,
+        BillingAccessMode accessMode,
+        bool requireClientId,
+        CancellationToken cancellationToken)
+        => AuthorizeClientOperationAsync(requestedClientId, requestedFacilityId, accessMode, requireClientId, allowClientWideForScopedStaffMutation: false, cancellationToken);
+
     public async Task<AuthorizedScope> AuthorizeClientOperationAsync(
         Guid? requestedClientId,
         Guid? requestedFacilityId,
         BillingAccessMode accessMode,
         bool requireClientId,
+        bool allowClientWideForScopedStaffMutation,
         CancellationToken cancellationToken)
     {
         var caller = await VerifyAuthenticatedCallerAsync(cancellationToken);
@@ -169,6 +179,8 @@ public sealed class BillingAuthorization
                 throw new ForbiddenException("Client account lacks an authoritative database ClientId assignment.");
             }
 
+            EnsureNoConflictingTenantHeader(caller.AssignedClientId.Value);
+
             if (_currentUser.TenantId.HasValue && _currentUser.TenantId.Value != caller.AssignedClientId.Value)
             {
                 throw new ForbiddenException("Claimed tenant context does not match authoritative database ClientId.");
@@ -187,7 +199,11 @@ public sealed class BillingAuthorization
                 throw new ForbiddenException($"Client account lacks required database-verified permission '{requiredPermission}'.");
             }
 
-            return new AuthorizedScope(caller, caller.AssignedClientId.Value, requestedFacilityId);
+            Guid? effectiveClientFacility = requestedFacilityId is { } rf && rf != Guid.Empty
+                ? rf
+                : (_currentUser.RequestedFacilityId is { } hf && hf != Guid.Empty ? hf : null);
+
+            return new AuthorizedScope(caller, caller.AssignedClientId.Value, effectiveClientFacility);
         }
 
         // Platform Staff path
@@ -226,6 +242,13 @@ public sealed class BillingAuthorization
                     $"Staff user is not authorized for facility '{requestedFacilityId.Value}' outside their assigned facility '{caller.AssignedFacilityId.Value}'.");
             }
 
+            if (accessMode != BillingAccessMode.Read && !allowClientWideForScopedStaffMutation &&
+                (!requestedFacilityId.HasValue || requestedFacilityId.Value == Guid.Empty))
+            {
+                throw new ForbiddenException(
+                    "Facility-scoped Staff cannot mutate client-wide rate cards, schedules, or billing periods; platform-wide administration is required.");
+            }
+
             if (effectiveClientId.HasValue)
             {
                 bool hasAccess = accessMode == BillingAccessMode.Read
@@ -233,14 +256,16 @@ public sealed class BillingAuthorization
                         .IgnoreQueryFilters()
                         .AsNoTracking()
                         .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
-                                       a.FacilityId == caller.AssignedFacilityId.Value,
+                                       a.FacilityId == caller.AssignedFacilityId.Value &&
+                                       !a.RevokedAtUtc.HasValue,
                             cancellationToken)
                     : await _db.ClientFacilityAccesses
                         .IgnoreQueryFilters()
                         .AsNoTracking()
                         .AnyAsync(a => a.ClientId == effectiveClientId.Value &&
                                        a.FacilityId == caller.AssignedFacilityId.Value &&
-                                       a.Status == FacilityAccessStatus.Active,
+                                       a.Status == FacilityAccessStatus.Active &&
+                                       !a.RevokedAtUtc.HasValue,
                             cancellationToken);
 
                 if (!hasAccess)
@@ -255,6 +280,10 @@ public sealed class BillingAuthorization
             return new AuthorizedScope(caller, effectiveClientId, caller.AssignedFacilityId.Value);
         }
 
-        return new AuthorizedScope(caller, effectiveClientId, requestedFacilityId);
+        Guid? superAdminFacility = requestedFacilityId is { } saf && saf != Guid.Empty
+            ? saf
+            : (_currentUser.RequestedFacilityId is { } shf && shf != Guid.Empty ? shf : null);
+
+        return new AuthorizedScope(caller, effectiveClientId, superAdminFacility);
     }
 }

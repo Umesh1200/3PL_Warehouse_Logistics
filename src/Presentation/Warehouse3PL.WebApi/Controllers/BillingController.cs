@@ -69,27 +69,33 @@ public sealed class BillingController : BaseApiController
         var scope = await _auth.AuthorizeClientOperationAsync(
             clientId, null, BillingAccessMode.Read, requireClientId: false, cancellationToken);
 
-        if (scope.ScopedClientId.HasValue)
-        {
-            var periods = await _activityService.GetBillingPeriodsAsync(scope.ScopedClientId.Value, status, cancellationToken);
-            return Ok(periods);
-        }
-
-        // Staff listing across authorized clients
         var query = _db.BillingPeriods
             .AsNoTracking()
             .Include(p => p.Activities)
             .AsQueryable();
 
-        if (!scope.Caller.IsSuperAdmin && scope.ScopedFacilityId.HasValue)
+        if (scope.ScopedClientId.HasValue)
+        {
+            query = query.Where(p => p.ClientId == scope.ScopedClientId.Value);
+        }
+        else if (!scope.Caller.IsSuperAdmin && scope.ScopedFacilityId.HasValue)
         {
             var facId = scope.ScopedFacilityId.Value;
             var allowedClients = _db.ClientFacilityAccesses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(a => a.FacilityId == facId)
+                .Where(a => a.FacilityId == facId && !a.RevokedAtUtc.HasValue)
                 .Select(a => a.ClientId);
             query = query.Where(p => allowedClients.Contains(p.ClientId));
+        }
+
+        if (!scope.Caller.IsSuperAdmin && scope.ScopedFacilityId.HasValue)
+        {
+            query = query.Where(p => p.FacilityId == null || p.FacilityId == scope.ScopedFacilityId.Value);
+        }
+        else if (scope.ScopedFacilityId.HasValue)
+        {
+            query = query.Where(p => p.FacilityId == scope.ScopedFacilityId.Value);
         }
 
         if (status.HasValue)
@@ -160,7 +166,7 @@ public sealed class BillingController : BaseApiController
         CancellationToken cancellationToken = default)
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken);
 
         var clientExists = await _db.Clients.AsNoTracking().AnyAsync(c => c.Id == scope.ScopedClientId!.Value, cancellationToken);
         if (!clientExists)
@@ -263,6 +269,10 @@ public sealed class BillingController : BaseApiController
         {
             var bySource = await _activityService.GetActivitiesBySourceAsync(
                 scope.ScopedClientId!.Value, sourceType.Trim(), sourceId.Value, cancellationToken);
+            if (scope.ScopedFacilityId.HasValue)
+            {
+                bySource = bySource.Where(a => a.FacilityId == scope.ScopedFacilityId.Value).ToList();
+            }
             return Ok(bySource);
         }
 
@@ -285,9 +295,9 @@ public sealed class BillingController : BaseApiController
             query = query.Where(a => a.BillingPeriodId == periodId.Value);
         }
 
-        if (facilityId.HasValue)
+        if (scope.ScopedFacilityId.HasValue)
         {
-            query = query.Where(a => a.FacilityId == facilityId.Value);
+            query = query.Where(a => a.FacilityId == scope.ScopedFacilityId.Value);
         }
 
         if (status.HasValue)
@@ -319,7 +329,12 @@ public sealed class BillingController : BaseApiController
             }
         }
 
-        return Ok(await _activityService.GetUnratedActivitiesAsync(scope.ScopedClientId!.Value, periodId, cancellationToken));
+        var unrated = await _activityService.GetUnratedActivitiesAsync(scope.ScopedClientId!.Value, periodId, cancellationToken);
+        if (scope.ScopedFacilityId.HasValue)
+        {
+            unrated = unrated.Where(a => a.FacilityId == scope.ScopedFacilityId.Value).ToList();
+        }
+        return Ok(unrated);
     }
 
     [HttpPost("activities")]
@@ -379,7 +394,7 @@ public sealed class BillingController : BaseApiController
         CancellationToken cancellationToken = default)
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: true, cancellationToken);
 
         if (request.BillingPeriodId.HasValue)
         {
@@ -393,7 +408,7 @@ public sealed class BillingController : BaseApiController
 
         var result = await _ratingEngine.RateActivitiesBatchAsync(
             scope.ScopedClientId!.Value,
-            request.FacilityId,
+            scope.ScopedFacilityId,
             request.BillingPeriodId,
             scope.Caller.UserId,
             cancellationToken);
@@ -445,7 +460,7 @@ public sealed class BillingController : BaseApiController
         var result = await _storageBilling.ReconcilePeriodSpendCommitmentAsync(
             period.ClientId,
             periodId,
-            request?.FacilityId,
+            scope.ScopedFacilityId,
             scope.Caller.UserId,
             cancellationToken);
 
@@ -459,7 +474,7 @@ public sealed class BillingController : BaseApiController
         CancellationToken cancellationToken = default)
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: true, cancellationToken);
 
         await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
 
@@ -467,7 +482,7 @@ public sealed class BillingController : BaseApiController
             scope.ScopedClientId!.Value,
             request.BillingPeriodId,
             scope.Caller.UserId,
-            request.FacilityId,
+            scope.ScopedFacilityId,
             DryRun: true,
             ConsolidateByFacility: request.ConsolidateByFacility,
             TaxRate: request.TaxRate,
@@ -485,7 +500,7 @@ public sealed class BillingController : BaseApiController
         CancellationToken cancellationToken = default)
     {
         var scope = await _auth.AuthorizeClientOperationAsync(
-            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, cancellationToken);
+            request.ClientId, request.FacilityId, BillingAccessMode.ExecuteBilling, requireClientId: true, allowClientWideForScopedStaffMutation: true, cancellationToken);
 
         await ValidatePeriodBelongsToClientAsync(request.BillingPeriodId, scope.ScopedClientId!.Value, cancellationToken);
 
@@ -493,7 +508,7 @@ public sealed class BillingController : BaseApiController
             scope.ScopedClientId!.Value,
             request.BillingPeriodId,
             scope.Caller.UserId,
-            request.FacilityId,
+            scope.ScopedFacilityId,
             DryRun: request.DryRun,
             ConsolidateByFacility: request.ConsolidateByFacility,
             TaxRate: request.TaxRate,

@@ -93,16 +93,17 @@ public sealed class RateCardsController : BaseApiController
             var allowedClients = _db.ClientFacilityAccesses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(a => a.FacilityId == facId)
+                .Where(a => a.FacilityId == facId && !a.RevokedAtUtc.HasValue)
                 .Select(a => a.ClientId);
             query = query.Where(rc => allowedClients.Contains(rc.ClientId));
         }
 
-        if (facilityId.HasValue)
+        var effectiveFacilityFilter = scope.ScopedFacilityId ?? facilityId;
+        if (effectiveFacilityFilter.HasValue)
         {
             query = query.Where(rc =>
-                rc.DefaultFacilityId == facilityId.Value ||
-                rc.Schedules.Any(s => s.FacilityId == facilityId.Value));
+                rc.DefaultFacilityId == effectiveFacilityFilter.Value ||
+                (rc.DefaultFacilityId == null && rc.Schedules.Any(s => s.FacilityId == effectiveFacilityFilter.Value || s.FacilityId == null)));
         }
 
         if (status.HasValue)
@@ -136,10 +137,21 @@ public sealed class RateCardsController : BaseApiController
             return NotFound(new { message = $"RateCard '{id}' not found." });
         }
 
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             card.ClientId, card.DefaultFacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken);
 
-        return Ok(BillingApiMappings.ToDto(card));
+        var dto = BillingApiMappings.ToDto(card);
+        if (!scope.Caller.IsSuperAdmin && scope.ScopedFacilityId.HasValue)
+        {
+            dto = dto with
+            {
+                Schedules = dto.Schedules
+                    .Where(s => (s.FacilityId ?? card.DefaultFacilityId) == null || (s.FacilityId ?? card.DefaultFacilityId) == scope.ScopedFacilityId.Value)
+                    .ToList()
+            };
+        }
+
+        return Ok(dto);
     }
 
     [HttpPost]
@@ -274,7 +286,10 @@ public sealed class RateCardsController : BaseApiController
         [FromBody] AddRateCardLineRequest request,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _db.RateCardSchedules.AsNoTracking().FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var schedule = await _db.RateCardSchedules
+            .Include(s => s.RateCard)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
         if (schedule == null)
         {
             return NotFound(new { message = $"RateCardSchedule '{scheduleId}' not found." });
@@ -286,7 +301,7 @@ public sealed class RateCardsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
-            schedule.ClientId, schedule.FacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
+            schedule.ClientId, schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
 
         var tiers = request.Tiers?.Select(t => (t.TierIndex, t.MinQuantity, t.MaxQuantity, t.UnitPrice));
         var line = await _rateCardService.AddLineAsync(
@@ -310,7 +325,10 @@ public sealed class RateCardsController : BaseApiController
         Guid scheduleId,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _db.RateCardSchedules.AsNoTracking().FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var schedule = await _db.RateCardSchedules
+            .Include(s => s.RateCard)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
         if (schedule == null)
         {
             return NotFound(new { message = $"RateCardSchedule '{scheduleId}' not found." });
@@ -322,7 +340,7 @@ public sealed class RateCardsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
-            schedule.ClientId, schedule.FacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
+            schedule.ClientId, schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
 
         var activated = await _rateCardService.ActivateScheduleAsync(scheduleId, cancellationToken);
         return Ok(BillingApiMappings.ToDto(activated));
@@ -336,7 +354,10 @@ public sealed class RateCardsController : BaseApiController
         [FromBody] ExpireScheduleRequest request,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _db.RateCardSchedules.AsNoTracking().FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var schedule = await _db.RateCardSchedules
+            .Include(s => s.RateCard)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
         if (schedule == null)
         {
             return NotFound(new { message = $"RateCardSchedule '{scheduleId}' not found." });
@@ -348,7 +369,7 @@ public sealed class RateCardsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
-            schedule.ClientId, schedule.FacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
+            schedule.ClientId, schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
 
         var updated = await _rateCardService.ExpireScheduleAsync(scheduleId, request.ExpiredAtUtc, cancellationToken);
         return Ok(BillingApiMappings.ToDto(updated));
@@ -362,7 +383,10 @@ public sealed class RateCardsController : BaseApiController
         [FromBody] SupercedeScheduleRequest? request = null,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _db.RateCardSchedules.AsNoTracking().FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var schedule = await _db.RateCardSchedules
+            .Include(s => s.RateCard)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
         if (schedule == null)
         {
             return NotFound(new { message = $"RateCardSchedule '{scheduleId}' not found." });
@@ -374,7 +398,7 @@ public sealed class RateCardsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
-            schedule.ClientId, schedule.FacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
+            schedule.ClientId, schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
 
         var updated = await _rateCardService.SupercedeScheduleAsync(scheduleId, request?.SupercededAtUtc, cancellationToken);
         return Ok(BillingApiMappings.ToDto(updated));
@@ -387,7 +411,10 @@ public sealed class RateCardsController : BaseApiController
         Guid scheduleId,
         CancellationToken cancellationToken = default)
     {
-        var schedule = await _db.RateCardSchedules.AsNoTracking().FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
+        var schedule = await _db.RateCardSchedules
+            .Include(s => s.RateCard)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == scheduleId, cancellationToken);
         if (schedule == null)
         {
             return NotFound(new { message = $"RateCardSchedule '{scheduleId}' not found." });
@@ -399,7 +426,7 @@ public sealed class RateCardsController : BaseApiController
         }
 
         await _auth.AuthorizeClientOperationAsync(
-            schedule.ClientId, schedule.FacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
+            schedule.ClientId, schedule.FacilityId ?? schedule.RateCard.DefaultFacilityId, BillingAccessMode.ManageRates, requireClientId: true, cancellationToken);
 
         var updated = await _rateCardService.ArchiveScheduleAsync(scheduleId, cancellationToken);
         return Ok(BillingApiMappings.ToDto(updated));
@@ -420,7 +447,7 @@ public sealed class RateCardsController : BaseApiController
 
         var effectiveSchedule = await _rateCardService.GetEffectiveScheduleAsync(
             scope.ScopedClientId!.Value,
-            facilityId,
+            scope.ScopedFacilityId,
             occurredAtUtc ?? DateTime.UtcNow,
             currency,
             requireFacilitySpecific,
@@ -447,7 +474,7 @@ public sealed class RateCardsController : BaseApiController
 
         var (schedule, line) = await _rateCardService.GetEffectiveRateLineAsync(
             scope.ScopedClientId!.Value,
-            facilityId,
+            scope.ScopedFacilityId,
             activityType,
             occurredAtUtc ?? DateTime.UtcNow,
             currency,

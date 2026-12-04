@@ -86,16 +86,41 @@ public class BillingRunService : IBillingRunService
                 $"Billing period '{period.PeriodCode}' is already '{period.Status}'. Cannot run billing on a sealed or invoiced period.");
         }
 
-        // 1. Detect unrated activities in the billing period
+        if (period.FacilityId.HasValue && request.FacilityId.HasValue && request.FacilityId.Value != period.FacilityId.Value)
+        {
+            throw new InvalidDomainStateException(
+                $"BILLING_PERIOD_FACILITY_MISMATCH: Requested Facility '{request.FacilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+        }
+
+        var effectiveFacilityFilter = request.FacilityId ?? period.FacilityId;
+
+        if (!period.FacilityId.HasValue && request.FacilityId.HasValue)
+        {
+            var hasOtherFacilityActivities = await _dbContext.BillableActivities
+                .AnyAsync(a => a.ClientId == request.ClientId &&
+                               (a.BillingPeriodId == request.BillingPeriodId ||
+                                (a.BillingPeriodId == null && a.OccurredAtUtc >= period.StartDateUtc && a.OccurredAtUtc <= period.EndDateUtc)) &&
+                               a.FacilityId != request.FacilityId.Value &&
+                               a.InvoiceId == null &&
+                               a.Status != BillableActivityStatus.Cancelled,
+                    cancellationToken);
+            if (hasOtherFacilityActivities)
+            {
+                throw new InvalidDomainStateException(
+                    $"PARTIAL_FACILITY_BILLING_FOR_CLIENT_WIDE_PERIOD: Cannot execute a facility-filtered billing run for Facility '{request.FacilityId.Value}' against client-wide BillingPeriod '{period.PeriodCode}' while billable activities remain outstanding at other facilities.");
+            }
+        }
+
+        // 1. Detect unrated activities in the billing period (never include activities explicitly assigned to another period)
         var unratedQuery = _dbContext.BillableActivities
             .Where(a => a.ClientId == request.ClientId &&
                         (a.BillingPeriodId == request.BillingPeriodId ||
-                         (a.OccurredAtUtc >= period.StartDateUtc && a.OccurredAtUtc <= period.EndDateUtc)) &&
+                         (a.BillingPeriodId == null && a.OccurredAtUtc >= period.StartDateUtc && a.OccurredAtUtc <= period.EndDateUtc)) &&
                         a.Status == BillableActivityStatus.PendingRating);
 
-        if (request.FacilityId.HasValue)
+        if (effectiveFacilityFilter.HasValue)
         {
-            unratedQuery = unratedQuery.Where(a => a.FacilityId == request.FacilityId.Value);
+            unratedQuery = unratedQuery.Where(a => a.FacilityId == effectiveFacilityFilter.Value);
         }
 
         var unratedCount = await unratedQuery.CountAsync(cancellationToken);
@@ -109,13 +134,13 @@ public class BillingRunService : IBillingRunService
         IQueryable<BillableActivity> eligibleQuery = _dbContext.BillableActivities
             .Where(a => a.ClientId == request.ClientId &&
                         (a.BillingPeriodId == request.BillingPeriodId ||
-                         (a.OccurredAtUtc >= period.StartDateUtc && a.OccurredAtUtc <= period.EndDateUtc)) &&
+                         (a.BillingPeriodId == null && a.OccurredAtUtc >= period.StartDateUtc && a.OccurredAtUtc <= period.EndDateUtc)) &&
                         (a.Status == BillableActivityStatus.Rated || a.Status == BillableActivityStatus.Waived) &&
                         a.InvoiceId == null);
 
-        if (request.FacilityId.HasValue)
+        if (effectiveFacilityFilter.HasValue)
         {
-            eligibleQuery = eligibleQuery.Where(a => a.FacilityId == request.FacilityId.Value);
+            eligibleQuery = eligibleQuery.Where(a => a.FacilityId == effectiveFacilityFilter.Value);
         }
 
         if (!trackEntities)

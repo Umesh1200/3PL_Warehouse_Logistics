@@ -305,9 +305,11 @@ public class Mdm33BillingAndRateCardApisTests
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", viewJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-V", name = "V", currency = "USD" }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", viewJwt, new { clientId = fix.ClientAId, periodCode = "P1", name = "P1", startDateUtc = DateTime.UtcNow, endDateUtc = DateTime.UtcNow.AddDays(30) }))).StatusCode);
 
-        // 4. RateAdmin Staff: can create RateCard for ClientA in FacA, cannot ExecuteBilling, cannot mutate ClientB (no ClientFacilityAccess)
+        // 4. RateAdmin Staff: can create facility-scoped RateCard for ClientA in FacA, cannot create client-wide RateCard (null DefaultFacilityId), cannot ExecuteBilling, cannot mutate ClientB
         var rateJwt = MintJwt(fix.RateAdminStaffId, UserType.Staff, facilityId: fix.FacAId, permissions: [Permissions.Billing.View, Permissions.Billing.ManageRates]);
-        var rcOk = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", rateJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-ALPHA", name = "Alpha", currency = "USD" }));
+        var rcClientWide = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", rateJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-CW-NO", name = "CW", currency = "USD" }));
+        Assert.Equal(HttpStatusCode.Forbidden, rcClientWide.StatusCode);
+        var rcOk = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", rateJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-ALPHA", name = "Alpha", currency = "USD", defaultFacilityId = fix.FacAId }));
         Assert.Equal(HttpStatusCode.Created, rcOk.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", rateJwt, new { clientId = fix.ClientBId, rateCardCode = "RC-BETA", name = "Beta", currency = "USD" }))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", rateJwt, new { clientId = fix.ClientAId, periodCode = "P1", name = "P1", startDateUtc = DateTime.UtcNow, endDateUtc = DateTime.UtcNow.AddDays(30) }))).StatusCode);
@@ -558,5 +560,92 @@ public class Mdm33BillingAndRateCardApisTests
 
         var runResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", adminJwt, new { clientId = fix.ClientAId, billingPeriodId = period.Id, facilityId = fix.FacAId }));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, runResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task R01_R02_R03_Remediation_Enforces_FacilityIsolation_PeriodIntegrity_And_InheritedScheduleScope()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        var adminJwt = MintJwt(fix.SuperAdminId, UserType.Staff, roles: [SystemRoles.SuperAdmin]);
+        var execFacAJwt = MintJwt(fix.BillingExecStaffId, UserType.Staff, facilityId: fix.FacAId, permissions: [Permissions.Billing.View, Permissions.Billing.GenerateInvoices]);
+        var rateFacAJwt = MintJwt(fix.RateAdminStaffId, UserType.Staff, facilityId: fix.FacAId, permissions: [Permissions.Billing.View, Permissions.Billing.ManageRates]);
+
+        var tFrom = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 7, 31, 23, 59, 59, DateTimeKind.Utc);
+
+        // R01: Facility-scoped Staff cannot mutate client-wide periods or client-wide schedules
+        var cwPeriodResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", execFacAJwt, new { clientId = fix.ClientAId, periodCode = "2026-07-CW-NO", name = "CW", startDateUtc = tFrom, endDateUtc = tTo }));
+        Assert.Equal(HttpStatusCode.Forbidden, cwPeriodResp.StatusCode);
+
+        var cwPeriod = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientAId, periodCode = "2026-07-CW", name = "CW", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/periods/{cwPeriod!.Id}/lock", execFacAJwt))).StatusCode);
+
+        // Seed facility-bound RateCard for FacA (DefaultFacilityId = FacAId) and a schedule with Schedule.FacilityId = null (inherited FacA scope)
+        var rcFacA = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-FACA-BOUND", name = "FacA Bound", currency = "USD", defaultFacilityId = fix.FacAId }))).Content.ReadFromJsonAsync<RateCardDto>();
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcFacA!.Id}/activate", adminJwt));
+        var schedInherited = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcFacA.Id}/schedules", adminJwt, new { facilityId = (Guid?)null, effectiveFromUtc = tFrom, effectiveToUtc = tTo }))).Content.ReadFromJsonAsync<RateCardScheduleDto>();
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcFacA.Id}/schedules/{schedInherited!.Id}/lines", adminJwt, new { activityType = BillableActivityType.InboundReceiving, unitOfMeasure = "PALLET", rateModel = RateModelType.PerPallet, tierModel = PricingTierCalculationModel.FlatRate, baseRate = 11.00m }));
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcFacA.Id}/schedules/{schedInherited.Id}/activate", adminJwt));
+
+        // R03: Facility-bound RateCard (DefaultFacilityId = FacA) must NOT apply to FacB during rating, AND overlapping explicit FacA schedule on another RateCard is rejected
+        var rcOther = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/rate-cards", adminJwt, new { clientId = fix.ClientAId, rateCardCode = "RC-OTHER", name = "Other", currency = "USD" }))).Content.ReadFromJsonAsync<RateCardDto>();
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcOther!.Id}/activate", adminJwt));
+        var overlapInherited = await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/rate-cards/{rcOther.Id}/schedules", rateFacAJwt, new { facilityId = fix.FacAId, effectiveFromUtc = tFrom.AddDays(5), effectiveToUtc = tTo }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overlapInherited.StatusCode);
+
+        // R02: Activity at FacB must not auto-attach to FacA-only period, and explicit period rejects wrong facility / out-of-window / locked period
+        var facAPeriod = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, periodCode = "2026-07-FA", name = "FacA", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+        var facBPeriod = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacBId, periodCode = "2026-07-FB", name = "FacB", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+
+        var wrongFacAct = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacBId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "R-BAD-FAC", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(2), idempotencyKey = "BAD-FAC-1", billingPeriodId = facAPeriod!.Id }));
+        Assert.Equal(HttpStatusCode.BadRequest, wrongFacAct.StatusCode);
+
+        var outOfWindowAct = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "R-BAD-DATE", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tTo.AddDays(2), idempotencyKey = "BAD-DATE-1", billingPeriodId = facAPeriod.Id }));
+        Assert.Equal(HttpStatusCode.BadRequest, outOfWindowAct.StatusCode);
+
+        // Record activity at FacB into facBPeriod, and another activity at FacA into facAPeriod
+        var actA = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "R-FA", quantity = 2m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(3), idempotencyKey = "FA-1", billingPeriodId = facAPeriod.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+        var actB = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacBId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "R-FB", quantity = 2m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(3), idempotencyKey = "FB-1", billingPeriodId = facBPeriod!.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+
+        // R03: Rating actB fails closed (FacA-bound RateCard does not apply to FacB)
+        var rateBResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{actB!.BillableActivityId}/rate", adminJwt));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rateBResp.StatusCode);
+
+        // R01: FacA-scoped Staff omitting facilityId on GET activities / unrated / rate-batch cannot see or rate actB
+        var listActsA = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/billing/activities?clientId={fix.ClientAId}", execFacAJwt))).Content.ReadFromJsonAsync<List<BillableActivityDto>>();
+        Assert.Single(listActsA!);
+        Assert.Equal(actA!.BillableActivityId, listActsA![0].Id);
+
+        var listUnratedA = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/billing/activities/unrated?clientId={fix.ClientAId}", execFacAJwt))).Content.ReadFromJsonAsync<List<BillableActivityDto>>();
+        Assert.Single(listUnratedA!);
+        Assert.Equal(actA.BillableActivityId, listUnratedA![0].Id);
+
+        var batchAResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities/rate-batch", execFacAJwt, new { clientId = fix.ClientAId }));
+        Assert.Equal(HttpStatusCode.OK, batchAResp.StatusCode);
+        var batchA = await batchAResp.Content.ReadFromJsonAsync<RatingBatchResultDto>();
+        Assert.Equal(1, batchA!.TotalActivitiesFound);
+        Assert.True(batchA.SuccessfullyRatedCount == 1, $"Expected 1 rated, got {batchA.SuccessfullyRatedCount}. Missing: {string.Join("; ", batchA.MissingRateDetails.Select(d => d.Reason))}");
+
+        // R02: Locked period rejects new activity attachment
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/periods/{facAPeriod.Id}/lock", adminJwt));
+        var lockedAttach = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "R-LOCKED", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(4), idempotencyKey = "LOCKED-1", billingPeriodId = facAPeriod.Id }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, lockedAttach.StatusCode);
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/periods/{facAPeriod.Id}/reopen", adminJwt));
+
+        // R02: Partial facility-filtered billing on a client-wide period with outstanding activities at FacB is rejected
+        var cwActA = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacAId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "CW-FA", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(5), idempotencyKey = "CW-FA-1", billingPeriodId = cwPeriod.Id }))).Content.ReadFromJsonAsync<RecordBillableActivityResult>();
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/billing/activities/{cwActA!.BillableActivityId}/rate", adminJwt));
+        await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/activities", adminJwt, new { clientId = fix.ClientAId, facilityId = fix.FacBId, activityType = BillableActivityType.InboundReceiving, sourceType = "Rec", sourceId = Guid.NewGuid(), sourceReference = "CW-FB", quantity = 1m, unitOfMeasure = "PALLET", occurredAtUtc = tFrom.AddDays(5), idempotencyKey = "CW-FB-1", billingPeriodId = cwPeriod.Id }));
+
+        var partialCwRun = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", adminJwt, new { clientId = fix.ClientAId, billingPeriodId = cwPeriod.Id, facilityId = fix.FacAId }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, partialCwRun.StatusCode);
+
+        // R02: facAPeriod billing run does NOT pull in cwActA/actB from overlapping periods, and succeeds cleanly
+        var facARun = await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/runs", adminJwt, new { clientId = fix.ClientAId, billingPeriodId = facAPeriod.Id, facilityId = fix.FacAId }));
+        Assert.Equal(HttpStatusCode.OK, facARun.StatusCode);
+        var facARes = await facARun.Content.ReadFromJsonAsync<BillingRunResult>();
+        Assert.Equal(1, facARes!.TotalActivitiesInvoicedCount);
     }
 }

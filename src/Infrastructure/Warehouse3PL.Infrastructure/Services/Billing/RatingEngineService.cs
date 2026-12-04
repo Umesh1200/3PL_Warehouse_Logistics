@@ -126,12 +126,35 @@ public class RatingEngineService : IRatingEngineService
     {
         ValidateTenantAccess(clientId);
 
+        Guid? effectiveFacilityId = facilityId;
+        if (billingPeriodId.HasValue)
+        {
+            var period = await _context.BillingPeriods
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == billingPeriodId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(BillingPeriod), billingPeriodId.Value);
+
+            if (period.ClientId != clientId)
+            {
+                throw new UnauthorizedException("Specified billing period belongs to a different client tenant.");
+            }
+
+            if (period.FacilityId.HasValue)
+            {
+                if (facilityId.HasValue && facilityId.Value != period.FacilityId.Value)
+                {
+                    throw new ValidationException(nameof(facilityId), $"Facility '{facilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+                }
+                effectiveFacilityId = period.FacilityId.Value;
+            }
+        }
+
         var query = _context.BillableActivities
             .Where(a => a.ClientId == clientId && a.Status == BillableActivityStatus.PendingRating);
 
-        if (facilityId.HasValue)
+        if (effectiveFacilityId.HasValue)
         {
-            query = query.Where(a => a.FacilityId == facilityId.Value);
+            query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
         }
 
         if (billingPeriodId.HasValue)

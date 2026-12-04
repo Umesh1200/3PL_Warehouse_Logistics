@@ -258,17 +258,24 @@ public class StorageBillingService : IStorageBillingService
             throw new UnauthorizedException("Billing period client does not match requested tenant.");
         }
 
+        if (period.FacilityId.HasValue && facilityId.HasValue && facilityId.Value != period.FacilityId.Value)
+        {
+            throw new ValidationException(nameof(facilityId), $"Facility '{facilityId.Value}' does not match BillingPeriod '{period.PeriodCode}' facility '{period.FacilityId.Value}'.");
+        }
+
+        var effectiveFacilityId = facilityId ?? period.FacilityId;
+
         var result = new PeriodSpendReconciliationResult
         {
             BillingPeriodId = billingPeriodId,
             ClientId = clientId,
-            FacilityId = facilityId
+            FacilityId = effectiveFacilityId
         };
 
         // 1. Resolve Active RateCardSchedule for the period
         var schedule = await _rateCardService.GetEffectiveScheduleAsync(
             clientId,
-            facilityId ?? period.FacilityId,
+            effectiveFacilityId,
             period.StartDateUtc,
             cancellationToken: cancellationToken);
 
@@ -282,7 +289,7 @@ public class StorageBillingService : IStorageBillingService
         result.ContractualMinimumSpend = commitment;
         result.Currency = schedule.Currency;
 
-        var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(facilityId.HasValue ? facilityId.Value.ToString() : "ALL")}";
+        var idempotencyKey = $"MINSPEND-{billingPeriodId}-{(effectiveFacilityId.HasValue ? effectiveFacilityId.Value.ToString() : "ALL")}";
 
         // Idempotency: Check if shortfall was already charged for this period
         var existingAdjustment = await _context.BillableActivities
@@ -305,9 +312,9 @@ public class StorageBillingService : IStorageBillingService
                 a.Status == BillableActivityStatus.Rated &&
                 a.IdempotencyKey != idempotencyKey);
 
-        if (facilityId.HasValue)
+        if (effectiveFacilityId.HasValue)
         {
-            query = query.Where(a => a.FacilityId == facilityId.Value);
+            query = query.Where(a => a.FacilityId == effectiveFacilityId.Value);
         }
 
         var actualSpend = await query.SumAsync(a => a.TotalAmount ?? 0m, cancellationToken);
