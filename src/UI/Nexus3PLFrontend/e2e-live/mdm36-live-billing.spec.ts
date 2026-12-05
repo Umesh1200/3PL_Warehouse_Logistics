@@ -89,11 +89,15 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     // Activate Rate Card, Add Schedule, Add Line, Activate Schedule
     await page.getByRole('button', { name: 'Activate', exact: true }).click();
+    await expect(page.getByText('Rate card activated.')).toBeVisible({ timeout: 15000 });
+
     await page.getByRole('button', { name: 'Add Schedule' }).click();
+    await expect(page.locator('#sched-from')).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: 'Add Schedule' }).last().click();
     await expect(page.getByText('Schedule added.')).toBeVisible({ timeout: 15000 });
 
     await page.getByRole('button', { name: 'Add Line' }).first().click();
+    await expect(page.locator('#line-uom')).toBeVisible({ timeout: 10000 });
     await page.locator('#line-uom').fill('PALLET');
     await page.locator('#line-rate').fill('250');
     await page.getByRole('button', { name: 'Add Line' }).last().click();
@@ -150,13 +154,16 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(String(afterPreviewPeriod.status)).toMatch(/Open|1/);
 
     await page.getByRole('button', { name: 'Execute Committed Billing Run' }).click();
+    await expect(page.getByText('Confirm Committed Billing Run')).toBeVisible({ timeout: 10000 });
     await page.getByRole('button', { name: 'Execute Committed Run' }).click();
     await expect(page.getByText(/COMMITTED BILLING RUN COMPLETED/i)).toBeVisible({ timeout: 15000 });
 
     // 5. Inspect, Approve & Issue the resulting Invoice via UI
     await page.getByRole('tab', { name: /Invoices, Credit Notes & Disputes/i }).click();
-    await page.getByRole('button', { name: 'Refresh' }).first().click();
-    await page.getByRole('button', { name: 'Detail' }).first().click();
+    const detailBtn = page.getByRole('button', { name: 'Detail' }).first();
+    await expect(detailBtn).toBeVisible({ timeout: 15000 });
+    await detailBtn.click();
+    await expect(page.getByRole('button', { name: 'Approve' })).toBeVisible({ timeout: 15000 });
     await page.getByRole('button', { name: 'Approve' }).click();
     await expect(page.getByText(/approved and financial snapshot locked/i)).toBeVisible({ timeout: 15000 });
     await page.getByRole('button', { name: 'Issue' }).click();
@@ -166,6 +173,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     // 6. Create & Issue Credit Note on the issued invoice via UI
     await page.getByRole('button', { name: 'Create Credit Note' }).click();
+    await expect(page.locator('#cn-reason')).toBeVisible({ timeout: 10000 });
     await page.locator('#cn-reason').fill(`Live E2E Credit ${suffix}`);
     await page.locator('#cn-desc').fill('Partial adjustment');
     await page.locator('#cn-price').fill('50');
@@ -175,12 +183,14 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     // 7. Record & Allocate Payment, then verify Customer Statement via UI
     await page.getByRole('tab', { name: /Payments & AR/i }).click();
     await page.getByRole('button', { name: 'Record Payment' }).click();
+    await expect(page.locator('#pay-ref')).toBeVisible({ timeout: 10000 });
     await page.locator('#pay-ref').fill(`PAY-E2E-${suffix}`);
     await page.locator('#pay-amt').fill('200');
     await page.getByRole('button', { name: 'Record Payment' }).last().click();
     await expect(page.getByText(`Payment PAY-E2E-${suffix} recorded.`)).toBeVisible({ timeout: 15000 });
 
     await page.getByRole('button', { name: 'Allocate' }).first().click();
+    await expect(page.locator('#alloc-inv')).toBeVisible({ timeout: 15000 });
     await page.getByRole('button', { name: 'Allocate' }).last().click();
     await expect(page.getByText('Payment allocated.')).toBeVisible({ timeout: 15000 });
 
