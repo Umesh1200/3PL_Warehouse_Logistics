@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -25,6 +27,7 @@ using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure;
 using Warehouse3PL.Infrastructure.Authentication;
 using Warehouse3PL.Infrastructure.Persistence;
+using Warehouse3PL.Infrastructure.Services.Billing;
 using Warehouse3PL.WebApi.Middleware;
 
 public static class Mdm34PostgresCheck
@@ -48,7 +51,7 @@ public static class Mdm34PostgresCheck
 
         try
         {
-            await RunCoreAsync(targetBuilder.ConnectionString);
+            await RunCoreAsync(targetBuilder.ConnectionString, baseConnectionString);
         }
         finally
         {
@@ -57,7 +60,7 @@ public static class Mdm34PostgresCheck
         }
     }
 
-    private static async Task RunCoreAsync(string targetConn)
+    private static async Task RunCoreAsync(string targetConn, string baseConnectionString)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });
@@ -649,7 +652,108 @@ public static class Mdm34PostgresCheck
                 throw new Exception($"PG-126L rollback failed: payAlloc={pCheck.AllocatedAmount}, invPaid={iCheck.PaidAmount}");
         }
 
-        Console.WriteLine("  [PASS] PG-126: MDM-3.4 NP (2083/84, 13% VAT, CBMS) & US (2026, 8.25%) sequencing, Invoices/Payments APIs, idempotency conflict, R02 concurrency matrix & multi-LE isolation passed.");
+        // PG-126M (F02): Caller-owned reversal membership change, void after partial credit, and conflicting AutoAllocate
+        var invM1 = await CreateIssuedUsInvoiceAsync("INV-PG34-M1", 100m);
+        var invM2 = await CreateIssuedUsInvoiceAsync("INV-PG34-M2", 100m);
+        var cnM = await CreateIssuedCnAsync(invM1, "CRN-PG34-M", 25m);
+        Guid payMId;
+        using (var sc = app.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var invSvc = sc.ServiceProvider.GetRequiredService<IInvoiceService>();
+            await invSvc.ApplyCreditNoteToInvoiceAsync(cnM, invM1, 25m);
+            try
+            {
+                await invSvc.VoidInvoiceAsync(invM1, superAdminId, "Void after partial credit");
+                throw new Exception("PG-126M expected InvalidDomainStateException when voiding invoice with active credit.");
+            }
+            catch (InvalidDomainStateException) { }
+
+            var ar = sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>();
+            var payM = await ar.RecordPaymentAsync(new RecordCustomerPaymentRequest(
+                clientId, "PG34-M-AUTO", 150m, PaymentMethod.Ach, Currency: "USD", AutoAllocate: false, IdempotencyKey: "PG34-M-IDEM"));
+            payMId = payM.Id;
+            await ar.AllocatePaymentAsync(payMId, invM1, 75m);
+
+            var conflictAutoResp = await http.SendAsync(Authed(HttpMethod.Post, "/api/v1/payments", adminJwt, new
+            {
+                clientId,
+                paymentReference = "PG34-M-AUTO",
+                totalAmount = 150m,
+                paymentMethod = PaymentMethod.Ach,
+                currency = "USD",
+                autoAllocate = true,
+                idempotencyKey = "PG34-M-IDEM"
+            }));
+            if (conflictAutoResp.StatusCode != HttpStatusCode.Conflict)
+                throw new Exception($"PG-126M expected 409 Conflict on conflicting AutoAllocate instruction, got {conflictAutoResp.StatusCode}");
+        }
+
+        // Controlled caller-owned transaction reversal membership change:
+        // scHold locks invM1 FOR UPDATE; scCaller (in caller-owned tx) starts ReversePaymentAsync(payMId) and blocks on invM1;
+        // scAlloc allocates payMId -> invM2 and commits; scHold releases invM1; scCaller unblocks, detects membership change, and throws ConcurrencyException without acquiring invM2 lock.
+        var holdInv1Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allocM2Committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdTask = Task.Run(async () =>
+        {
+            using var scHold = app.Services.CreateScope();
+            var dbHold = scHold.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            await dbHold.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await dbHold.BeginTransactionAsync();
+                try
+                {
+                    await dbHold.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM invoices WHERE invoice_id = {invM1} FOR UPDATE");
+                    holdInv1Started.SetResult();
+                    await allocM2Committed.Task;
+                    await Task.Delay(150);
+                }
+                finally
+                {
+                    await dbHold.RollbackTransactionAsync();
+                }
+            });
+        });
+
+        await holdInv1Started.Task;
+        var callerRevTask = Task.Run(async () =>
+        {
+            using var scCaller = app.Services.CreateScope();
+            scCaller.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            var dbCaller = scCaller.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var arCaller = scCaller.ServiceProvider.GetRequiredService<IAccountsReceivableService>();
+            await dbCaller.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await dbCaller.BeginTransactionAsync();
+                try
+                {
+                    await arCaller.ReversePaymentAsync(payMId, "Caller-owned race");
+                    throw new Exception("PG-126M expected ConcurrencyException on caller-owned reversal membership change.");
+                }
+                catch (ConcurrencyException ex) when (ex.Code == "PAYMENT_ALLOCATION_MEMBERSHIP_CHANGED")
+                {
+                    // Expected
+                }
+                finally
+                {
+                    await dbCaller.RollbackTransactionAsync();
+                }
+            });
+        });
+
+        await Task.Delay(150);
+        using (var scAlloc = app.Services.CreateScope())
+        {
+            scAlloc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
+            await scAlloc.ServiceProvider.GetRequiredService<IAccountsReceivableService>().AllocatePaymentAsync(payMId, invM2, 50m);
+        }
+        allocM2Committed.SetResult();
+        await Task.WhenAll(holdTask, callerRevTask);
+
+        // PG-126N (F03): Populated pre-MDM-3.4 PostgreSQL upgrade verification
+        await VerifyPreUpgradeSequenceContinuityAsync(baseConnectionString, targetConn);
+
+        Console.WriteLine("  [PASS] PG-126: MDM-3.4 NP (2083/84, 13% VAT, CBMS) & US (2026, 8.25%) sequencing, Invoices/Payments APIs, idempotency conflict, R02/F02 concurrency matrix & F03 upgrade continuity passed.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions)
@@ -694,5 +798,196 @@ public static class Mdm34PostgresCheck
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"DROP DATABASE IF EXISTS \"{dbName}\"";
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task VerifyPreUpgradeSequenceContinuityAsync(string baseConnectionString, string _)
+    {
+        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString);
+        var upgDbName = $"mdm34_upg_{Guid.NewGuid():N}"[..24];
+        await CreateDbAsync(adminBuilder.ConnectionString, upgDbName);
+        var upgBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = upgDbName };
+
+        try
+        {
+            var upgCfg = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:DefaultConnection"] = upgBuilder.ConnectionString,
+                    ["Cache:EnableDistributedCache"] = "false",
+                    ["Redis:EnableRedis"] = "false"
+                })
+                .Build();
+            var upgServices = new ServiceCollection();
+            upgServices.AddLogging();
+            upgServices.AddApplicationServices();
+            upgServices.AddInfrastructureServices(upgCfg);
+            await using var upgSp = upgServices.BuildServiceProvider();
+
+            ApplicationDbContext CreateUpgDb(IServiceScope sc)
+            {
+                return sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            }
+
+            Guid upgClientId, leOldId, leNewId, periodId, facOldId, facNewId;
+            var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+            // 1. Migrate ONLY to pre-MDM-3.4 baseline (20261203151537_Mdm32C01SnapshotProvenance) and populate historical data
+            using (var preSc = upgSp.CreateScope())
+            {
+                var preDb = CreateUpgDb(preSc);
+                await preDb.GetService<IMigrator>().MigrateAsync("20261203151537_Mdm32C01SnapshotProvenance");
+
+                preDb.CountryProfiles.Add(CountryProfile.Create("US", "USA", "840", "United States", "USD", "America/New_York", AddressSchemaType.UsStateZip, @"^\d{5}$", null, PrimaryCalendarSystem.Gregorian, FiscalCalendarSystem.Gregorian, 1));
+                preDb.Currencies.Add(new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
+
+                var leOld = LegalEntity.Create("LE-OLD", "Historical US LLC", null, "US", TaxIdentifierType.EIN, "12-1111111", "1 Old St", null, "Chicago", "IL", "60601", false, null, "USD");
+                var leNew = LegalEntity.Create("LE-NEW", "New US LLC", null, "US", TaxIdentifierType.EIN, "12-2222222", "2 New St", null, "Dallas", "TX", "75201", false, null, "USD");
+                preDb.LegalEntities.AddRange(leOld, leNew);
+                leOldId = leOld.Id;
+                leNewId = leNew.Id;
+
+                var facOld = new Facility { FacilityCode = "UPG-OLD", Name = "Old Hub", CountryCode = "US", Timezone = "America/Chicago", DefaultLegalEntityId = leOld.Id, DefaultCurrencyCode = "USD", IsActive = true };
+                var facNew = new Facility { FacilityCode = "UPG-NEW", Name = "New Hub", CountryCode = "US", Timezone = "America/Chicago", DefaultLegalEntityId = leNew.Id, DefaultCurrencyCode = "USD", IsActive = true };
+                preDb.Facilities.AddRange(facOld, facNew);
+                facOldId = facOld.Id;
+                facNewId = facNew.Id;
+
+                var cli = new Client { AccountCode = "UPGCLI", NormalizedAccountCode = "UPGCLI", CompanyName = "Upgrade Client", Currency = "USD", Status = ClientStatus.Active };
+                preDb.Clients.Add(cli);
+                upgClientId = cli.Id;
+
+                var period = BillingPeriod.Create(cli.Id, "2026-01-UPG", "Jan 2026", t0, t0.AddMonths(1));
+                preDb.BillingPeriods.Add(period);
+                periodId = period.Id;
+
+                await preDb.SaveChangesAsync();
+
+                // Insert legacy pre-MDM-3.4 invoice_sequences (without legal_entity_id/country_code columns) + 5 historical invoices + 2 credit notes
+                await preDb.Database.ExecuteSqlInterpolatedAsync(
+                    $@"INSERT INTO invoice_sequences (sequence_id, client_id, fiscal_year, prefix, last_sequence_number, created_at)
+                       VALUES ({Guid.NewGuid()}, {upgClientId}, 2026, 'INV', 5, {t0}),
+                              ({Guid.NewGuid()}, {upgClientId}, 2026, 'CRN', 2, {t0})");
+
+                Guid? firstInvId = null;
+                for (int n = 1; n <= 5; n++)
+                {
+                    var inv = Invoice.Create(upgClientId, periodId, $"INV-2026-UPGCLI-{n:D6}", t0.AddDays(n), 30, "USD", facOldId);
+                    inv.LegalEntityId = leOldId;
+                    inv.SellerCountryCode = "US";
+                    inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Hist", 1m, "UNIT", 100m, 100m));
+                    preDb.Invoices.Add(inv);
+                    firstInvId ??= inv.Id;
+                }
+
+                for (int n = 1; n <= 2; n++)
+                {
+                    var cn = CreditNote.Create(upgClientId, firstInvId!.Value, $"CRN-2026-UPGCLI-{n:D6}", t0.AddDays(10 + n), "USD", "Hist CN");
+                    cn.AddLine(CreditNoteLine.Create(1, "Hist", 1m, 10m, 10m));
+                    preDb.CreditNotes.Add(cn);
+                }
+
+                await preDb.SaveChangesAsync();
+            }
+
+            // 2. Apply all MDM-3.4 migrations (Mdm34LockedInvoiceSequencing -> Mdm34R03SequenceOwnershipScope -> Mdm34F02F03AutoAllocateAndSequenceReconciliation)
+            using (var upgSc = upgSp.CreateScope())
+            {
+                var upgDb = CreateUpgDb(upgSc);
+                await upgDb.Database.MigrateAsync();
+
+                // Historical documents must remain untouched
+                var histInvs = await upgDb.Invoices.IgnoreQueryFilters().AsNoTracking()
+                    .Where(i => i.ClientId == upgClientId)
+                    .Select(i => i.InvoiceNumber)
+                    .OrderBy(x => x)
+                    .ToListAsync();
+                if (!histInvs.SequenceEqual(["INV-2026-UPGCLI-000001", "INV-2026-UPGCLI-000002", "INV-2026-UPGCLI-000003", "INV-2026-UPGCLI-000004", "INV-2026-UPGCLI-000005"]))
+                    throw new Exception($"PG-126N historical invoices altered during upgrade: {string.Join(", ", histInvs)}");
+
+                // DryRun preview for leOld must be INV-2026-UPGCLI-000006, and leNew must be INV-2026-UPGCLI-000001
+                var prevOld = await InvoiceSequenceAllocator.PreviewNumbersAsync(upgDb, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leOldId);
+                var prevCrnOld = await InvoiceSequenceAllocator.PreviewNumbersAsync(upgDb, upgClientId, 2026, "CRN", "UPGCLI", 1, CancellationToken.None, "2026", "US", leOldId);
+                var prevNew = await InvoiceSequenceAllocator.PreviewNumbersAsync(upgDb, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leNewId);
+
+                if (prevOld[0] != "INV-2026-UPGCLI-000006" || prevCrnOld[0] != "CRN-2026-UPGCLI-000003" || prevNew[0] != "INV-2026-UPGCLI-000001")
+                    throw new Exception($"PG-126N post-upgrade preview mismatch: oldInv={prevOld[0]}, oldCrn={prevCrnOld[0]}, newInv={prevNew[0]}");
+
+                // Rollback check: allocate inside ExecutionStrategy tx and roll back -> sequence must remain at 5
+                await upgDb.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+                {
+                    await upgDb.BeginTransactionAsync();
+                    try
+                    {
+                        var rolledBack = await InvoiceSequenceAllocator.AllocateNumbersAsync(upgDb, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leOldId);
+                        if (rolledBack[0] != "INV-2026-UPGCLI-000006")
+                            throw new Exception($"PG-126N expected 000006 before rollback, got {rolledBack[0]}");
+                        await upgDb.SaveChangesAsync();
+                        throw new InvalidOperationException("Simulated upgrade allocation rollback");
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        await upgDb.RollbackTransactionAsync();
+                    }
+                });
+            }
+
+            // 3. Concurrent allocation against migrated sequence state for leOld (2 parallel workers -> 000006, 000007) and leNew (000001)
+            var concGate = new Barrier(3);
+            var allocTasks = new[]
+            {
+                Task.Run(async () =>
+                {
+                    concGate.SignalAndWait();
+                    using var sc = upgSp.CreateScope();
+                    var db = CreateUpgDb(sc);
+                    return await db.ExecuteWithFinancialLocksAsync(
+                        sequenceScopes: new[] { new SequenceLockScope(upgClientId, leOldId, "US", 2026, "INV") },
+                        action: async () =>
+                        {
+                            var nums = await InvoiceSequenceAllocator.AllocateNumbersAsync(db, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leOldId);
+                            await db.SaveChangesAsync();
+                            return nums[0];
+                        });
+                }),
+                Task.Run(async () =>
+                {
+                    concGate.SignalAndWait();
+                    using var sc = upgSp.CreateScope();
+                    var db = CreateUpgDb(sc);
+                    return await db.ExecuteWithFinancialLocksAsync(
+                        sequenceScopes: new[] { new SequenceLockScope(upgClientId, leOldId, "US", 2026, "INV") },
+                        action: async () =>
+                        {
+                            var nums = await InvoiceSequenceAllocator.AllocateNumbersAsync(db, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leOldId);
+                            await db.SaveChangesAsync();
+                            return nums[0];
+                        });
+                }),
+                Task.Run(async () =>
+                {
+                    concGate.SignalAndWait();
+                    using var sc = upgSp.CreateScope();
+                    var db = CreateUpgDb(sc);
+                    return await db.ExecuteWithFinancialLocksAsync(
+                        sequenceScopes: new[] { new SequenceLockScope(upgClientId, leNewId, "US", 2026, "INV") },
+                        action: async () =>
+                        {
+                            var nums = await InvoiceSequenceAllocator.AllocateNumbersAsync(db, upgClientId, 2026, "INV", "UPGCLI", 1, CancellationToken.None, "2026", "US", leNewId);
+                            await db.SaveChangesAsync();
+                            return nums[0];
+                        });
+                })
+            };
+
+            var allocResults = await Task.WhenAll(allocTasks);
+            var oldResults = allocResults.Take(2).OrderBy(x => x).ToArray();
+            if (!oldResults.SequenceEqual(["INV-2026-UPGCLI-000006", "INV-2026-UPGCLI-000007"]) || allocResults[2] != "INV-2026-UPGCLI-000001")
+                throw new Exception($"PG-126N concurrent post-upgrade allocation mismatch: {string.Join(", ", allocResults)}");
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await DropDbAsync(adminBuilder.ConnectionString, upgDbName);
+        }
     }
 }

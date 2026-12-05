@@ -476,6 +476,7 @@ public class InvoiceService : IInvoiceService
             {
                 var creditNote = await _dbContext.CreditNotes
                     .Include(c => c.Lines)
+                    .Include(c => c.OriginalInvoice)
                     .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
@@ -490,6 +491,15 @@ public class InvoiceService : IInvoiceService
                 if (creditNote.ClientId != invoice.ClientId)
                 {
                     throw new UnauthorizedException("Credit note and target invoice belong to different client tenants.");
+                }
+
+                var creditNoteLegalEntityId = creditNote.LegalEntityId ?? creditNote.OriginalInvoice?.LegalEntityId;
+                if ((creditNoteLegalEntityId.HasValue || invoice.LegalEntityId.HasValue) &&
+                    creditNoteLegalEntityId != invoice.LegalEntityId)
+                {
+                    throw new DomainException(
+                        "Credit note and target invoice belong to different issuing legal entities.",
+                        "CREDIT_NOTE_LEGAL_ENTITY_MISMATCH");
                 }
 
                 if (!string.Equals(creditNote.Currency, invoice.Currency, StringComparison.OrdinalIgnoreCase))

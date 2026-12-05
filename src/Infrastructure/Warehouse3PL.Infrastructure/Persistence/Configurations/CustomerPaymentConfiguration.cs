@@ -73,6 +73,9 @@ public class CustomerPaymentConfiguration : IEntityTypeConfiguration<CustomerPay
             .HasColumnName("idempotency_key")
             .HasMaxLength(128);
 
+        builder.Property(p => p.AutoAllocateRequested)
+            .HasColumnName("auto_allocate_requested");
+
         // Auditing
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(p => p.CreatedBy).HasColumnName("created_by");

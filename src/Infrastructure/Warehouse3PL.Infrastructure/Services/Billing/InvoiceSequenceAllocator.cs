@@ -10,7 +10,7 @@ namespace Warehouse3PL.Infrastructure.Services.Billing;
 /// On PostgreSQL, callers must execute <see cref="AllocateNumbersAsync"/> inside
 /// <see cref="IApplicationDbContext.ExecuteWithInvoiceSequenceLockAsync{TResult}"/>.
 /// </summary>
-internal static class InvoiceSequenceAllocator
+public static class InvoiceSequenceAllocator
 {
     public static string NormalizePrefix(string? prefix) =>
         string.IsNullOrWhiteSpace(prefix) ? "INV" : prefix.Trim().ToUpperInvariant();
@@ -36,7 +36,7 @@ internal static class InvoiceSequenceAllocator
         var resolvedLabel = string.IsNullOrWhiteSpace(fiscalYearLabel) ? fiscalYear.ToString() : fiscalYearLabel.Trim();
         var resolvedCountry = string.IsNullOrWhiteSpace(countryCode) ? null : countryCode.Trim().ToUpperInvariant();
         var resolvedLegalEntityId = legalEntityId.HasValue && legalEntityId.Value != Guid.Empty ? legalEntityId : null;
-        InvoiceSequence sequence;
+        InvoiceSequence? sequence;
 
         if (!dbContext.IsRelationalDatabase)
         {
@@ -54,8 +54,15 @@ internal static class InvoiceSequenceAllocator
                              s.CountryCode == resolvedCountry &&
                              s.FiscalYear == fiscalYear &&
                              s.Prefix == normalizedPrefix,
-                        cancellationToken)
-                ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+                        cancellationToken);
+
+            if (sequence == null)
+            {
+                var initialSeq = await ComputeHistoricalHighWaterMarkAsync(
+                    dbContext, clientId, fiscalYear, resolvedLabel, normalizedPrefix, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+                sequence = await CreateAndAddSequenceAsync(
+                    dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, resolvedLegalEntityId, initialSeq, cancellationToken);
+            }
         }
         else
         {
@@ -70,19 +77,24 @@ internal static class InvoiceSequenceAllocator
 
             if (appDb.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
             {
-                var createdAt = DateTime.UtcNow;
-                await appDb.Database.ExecuteSqlInterpolatedAsync(
-                    $@"INSERT INTO invoice_sequences (sequence_id, client_id, fiscal_year, fiscal_year_label, country_code, legal_entity_id, prefix, last_sequence_number, created_at)
-                       VALUES ({Guid.NewGuid()}, {clientId}, {fiscalYear}, {resolvedLabel}, {resolvedCountry}, {resolvedLegalEntityId}, {normalizedPrefix}, 0, {createdAt})
-                       ON CONFLICT DO NOTHING",
-                    cancellationToken);
-
                 var trackedEntry = appDb.ChangeTracker.Entries<InvoiceSequence>()
                     .FirstOrDefault(e => e.Entity.ClientId == clientId &&
                                          e.Entity.LegalEntityId == resolvedLegalEntityId &&
                                          string.Equals(e.Entity.CountryCode, resolvedCountry, StringComparison.OrdinalIgnoreCase) &&
                                          e.Entity.FiscalYear == fiscalYear &&
                                          string.Equals(e.Entity.Prefix, normalizedPrefix, StringComparison.OrdinalIgnoreCase));
+
+                if (trackedEntry == null)
+                {
+                    var initialSeq = await ComputeHistoricalHighWaterMarkAsync(
+                        dbContext, clientId, fiscalYear, resolvedLabel, normalizedPrefix, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+                    var createdAt = DateTime.UtcNow;
+                    await appDb.Database.ExecuteSqlInterpolatedAsync(
+                        $@"INSERT INTO invoice_sequences (sequence_id, client_id, fiscal_year, fiscal_year_label, country_code, legal_entity_id, prefix, last_sequence_number, created_at)
+                           VALUES ({Guid.NewGuid()}, {clientId}, {fiscalYear}, {resolvedLabel}, {resolvedCountry}, {resolvedLegalEntityId}, {normalizedPrefix}, {initialSeq}, {createdAt})
+                           ON CONFLICT DO NOTHING",
+                        cancellationToken);
+                }
 
                 if (trackedEntry != null)
                 {
@@ -129,8 +141,15 @@ internal static class InvoiceSequenceAllocator
                              s.CountryCode == resolvedCountry &&
                              s.FiscalYear == fiscalYear &&
                              s.Prefix == normalizedPrefix,
-                        cancellationToken)
-                    ?? await CreateAndAddSequenceAsync(dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+                        cancellationToken);
+
+                if (sequence == null)
+                {
+                    var initialSeq = await ComputeHistoricalHighWaterMarkAsync(
+                        dbContext, clientId, fiscalYear, resolvedLabel, normalizedPrefix, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+                    sequence = await CreateAndAddSequenceAsync(
+                        dbContext, clientId, fiscalYear, normalizedPrefix, resolvedLabel, resolvedCountry, resolvedLegalEntityId, initialSeq, cancellationToken);
+                }
             }
         }
 
@@ -188,6 +207,10 @@ internal static class InvoiceSequenceAllocator
             .Select(s => new { s.LastSequenceNumber, s.FiscalYearLabel })
             .FirstOrDefaultAsync(cancellationToken);
 
+        var initialLastSeq = existing?.LastSequenceNumber
+            ?? await ComputeHistoricalHighWaterMarkAsync(
+                dbContext, clientId, fiscalYear, resolvedLabel, normalizedPrefix, resolvedCountry, resolvedLegalEntityId, cancellationToken);
+
         var previewSequence = InvoiceSequence.Create(
             clientId,
             fiscalYear,
@@ -195,7 +218,7 @@ internal static class InvoiceSequenceAllocator
             existing?.FiscalYearLabel ?? resolvedLabel,
             resolvedCountry,
             resolvedLegalEntityId);
-        previewSequence.LastSequenceNumber = existing?.LastSequenceNumber ?? 0;
+        previewSequence.LastSequenceNumber = initialLastSeq;
 
         var numbers = new string[count];
         for (int i = 0; i < count; i++)
@@ -206,6 +229,90 @@ internal static class InvoiceSequenceAllocator
         return numbers;
     }
 
+    private static async Task<int> ComputeHistoricalHighWaterMarkAsync(
+        IApplicationDbContext dbContext,
+        Guid clientId,
+        int fiscalYear,
+        string resolvedLabel,
+        string normalizedPrefix,
+        string? resolvedCountry,
+        Guid? resolvedLegalEntityId,
+        CancellationToken cancellationToken)
+    {
+        var prefixToken = $"{normalizedPrefix}-{resolvedLabel}-";
+        int maxDocSeq = 0;
+
+        if (string.Equals(normalizedPrefix, "INV", StringComparison.OrdinalIgnoreCase))
+        {
+            var invNumbers = await dbContext.Invoices
+                .AsNoTracking()
+                .IgnoreQueryFilters()
+                .Where(i => i.ClientId == clientId &&
+                            i.LegalEntityId == resolvedLegalEntityId &&
+                            i.InvoiceNumber.StartsWith(prefixToken))
+                .Select(i => i.InvoiceNumber)
+                .ToListAsync(cancellationToken);
+
+            foreach (var num in invNumbers)
+            {
+                maxDocSeq = Math.Max(maxDocSeq, ParseTrailingSequenceNumber(num));
+            }
+        }
+        else if (string.Equals(normalizedPrefix, "CRN", StringComparison.OrdinalIgnoreCase))
+        {
+            var crnNumbers = await dbContext.CreditNotes
+                .AsNoTracking()
+                .IgnoreQueryFilters()
+                .Where(c => c.ClientId == clientId &&
+                            (c.LegalEntityId == resolvedLegalEntityId ||
+                             (c.LegalEntityId == null && c.OriginalInvoice.LegalEntityId == resolvedLegalEntityId)) &&
+                            c.CreditNoteNumber.StartsWith(prefixToken))
+                .Select(c => c.CreditNoteNumber)
+                .ToListAsync(cancellationToken);
+
+            foreach (var num in crnNumbers)
+            {
+                maxDocSeq = Math.Max(maxDocSeq, ParseTrailingSequenceNumber(num));
+            }
+        }
+
+        if (!resolvedLegalEntityId.HasValue || maxDocSeq > 0)
+        {
+            var legacyMax = await dbContext.InvoiceSequences
+                .AsNoTracking()
+                .IgnoreQueryFilters()
+                .Where(s => s.ClientId == clientId &&
+                            s.LegalEntityId == null &&
+                            s.FiscalYear == fiscalYear &&
+                            s.Prefix == normalizedPrefix &&
+                            (s.CountryCode == null || s.CountryCode == resolvedCountry))
+                .Select(s => (int?)s.LastSequenceNumber)
+                .MaxAsync(cancellationToken) ?? 0;
+
+            maxDocSeq = Math.Max(maxDocSeq, legacyMax);
+        }
+
+        return maxDocSeq;
+    }
+
+    private static int ParseTrailingSequenceNumber(string? documentNumber)
+    {
+        if (string.IsNullOrWhiteSpace(documentNumber))
+        {
+            return 0;
+        }
+
+        var lastDash = documentNumber.LastIndexOf('-');
+        if (lastDash < 0 || lastDash >= documentNumber.Length - 1)
+        {
+            return 0;
+        }
+
+        return int.TryParse(documentNumber.AsSpan(lastDash + 1), out var parsed) && parsed > 0
+            ? parsed
+            : 0;
+    }
+
     private static async Task<InvoiceSequence> CreateAndAddSequenceAsync(
         IApplicationDbContext dbContext,
         Guid clientId,
@@ -214,9 +321,11 @@ internal static class InvoiceSequenceAllocator
         string? fiscalYearLabel,
         string? countryCode,
         Guid? legalEntityId,
+        int initialLastSequenceNumber,
         CancellationToken cancellationToken)
     {
         var sequence = InvoiceSequence.Create(clientId, fiscalYear, normalizedPrefix, fiscalYearLabel, countryCode, legalEntityId);
+        sequence.LastSequenceNumber = initialLastSequenceNumber;
         await dbContext.InvoiceSequences.AddAsync(sequence, cancellationToken);
         return sequence;
     }

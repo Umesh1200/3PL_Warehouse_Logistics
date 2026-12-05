@@ -372,7 +372,7 @@ public class Mdm34InvoicingAndPaymentsTests
         var facAStaffJwt = MintJwt(fix.FacAStaffId, UserType.Staff, facilityId: fix.FacAId, permissions: [Permissions.Billing.View, Permissions.Billing.GenerateInvoices]);
         var clientAJwt = MintJwt(fix.ClientAUserId, UserType.Client, clientId: fix.ClientAId, permissions: [Permissions.Billing.View]);
 
-        Guid invFacAId, invFacBId, invClientWideId, invClientBId, cnFacAId, cnFacBId, paymentId;
+        Guid invFacAId, invFacBId, invClientWideId, invClientBId, cnFacAId, cnFacBId, cnClientWideId, dspClientWideId, paymentId;
         using (var sc = fix.App.Services.CreateScope())
         {
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -407,10 +407,17 @@ public class Mdm34InvoicingAndPaymentsTests
             cnB.AddLine(CreditNoteLine.Create(1, "B", 1, 25m, 25m));
             cnB.Issue();
 
+            var cnWide = CreditNote.Create(fix.ClientAId, invWide.Id, "CRN-R01-WIDE", new DateTime(2026, 7, 21), "USD", "Adj Wide");
+            cnWide.AddLine(CreditNoteLine.Create(1, "Wide", 1, 20m, 20m));
+            cnWide.Issue();
+
+            var dspWide = InvoiceDispute.Create(fix.ClientAId, invWide.Id, "DSP-INV-R01-WIDE-01", 20m, DisputeReasonCode.PricingError, "Wide dispute", fix.SuperAdminId);
+
             var pay = CustomerPayment.Create(fix.ClientAId, "PAY-R01-1", 50m, PaymentMethod.Ach, new DateTime(2026, 7, 20), "USD");
 
             db.Invoices.AddRange(invFacA, invFacB, invWide, invOtherClient);
-            db.CreditNotes.AddRange(cnA, cnB);
+            db.CreditNotes.AddRange(cnA, cnB, cnWide);
+            db.InvoiceDisputes.Add(dspWide);
             db.CustomerPayments.Add(pay);
             await db.SaveChangesAsync();
 
@@ -420,6 +427,8 @@ public class Mdm34InvoicingAndPaymentsTests
             invClientBId = invOtherClient.Id;
             cnFacAId = cnA.Id;
             cnFacBId = cnB.Id;
+            cnClientWideId = cnWide.Id;
+            dspClientWideId = dspWide.Id;
             paymentId = pay.Id;
         }
 
@@ -433,6 +442,18 @@ public class Mdm34InvoicingAndPaymentsTests
         // Foreign facility or client rejected
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/credit-notes?clientId={fix.ClientAId}&facilityId={fix.FacBId}", facAStaffJwt))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/credit-notes?clientId={fix.ClientBId}", facAStaffJwt))).StatusCode);
+
+        // F01: Direct-ID and nested reads on client-wide (FacilityId == null) invoice, credit note, and dispute rejected for facility-scoped Staff, allowed for Client and SuperAdmin
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/{invClientWideId}", facAStaffJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/credit-notes/{cnClientWideId}", facAStaffJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/credit-notes?originalInvoiceId={invClientWideId}", facAStaffJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/{invClientWideId}/disputes", facAStaffJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/disputes/{dspClientWideId}", facAStaffJwt))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/{invClientWideId}", clientAJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/credit-notes/{cnClientWideId}", clientAJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/disputes/{dspClientWideId}", clientAJwt))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/invoices/{invClientWideId}", adminJwt))).StatusCode);
 
         // 2. Credit-note application authorizes BOTH source and destination resources
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/invoices/credit-notes/{cnFacBId}/apply", facAStaffJwt, new { invoiceId = invFacAId, amount = 10m }))).StatusCode);
@@ -616,6 +637,90 @@ public class Mdm34InvoicingAndPaymentsTests
             var seqs = await db.InvoiceSequences.IgnoreQueryFilters().Where(s => s.ClientId == clientMultiId).ToListAsync();
             Assert.Equal(3, seqs.Count);
             Assert.All(seqs, s => Assert.Equal(1, s.LastSequenceNumber));
+        }
+    }
+
+    [Fact]
+    public async Task F02_And_F03_CreditLegalEntityCompatibility_VoidCreditGuard_AutoAllocateIdempotency_And_LegacySequenceContinuity()
+    {
+        var fix = await BuildHttpFixtureAsync();
+        await using var _ = fix.App;
+
+        Guid le2Id, invLe1Id, invLe2Id, cnLe1Id;
+        using (var sc = fix.App.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+            var le2 = LegalEntity.Create("LE-US34-F02", "US Second LE", null, "US", TaxIdentifierType.EIN, "12-8888888", "200 Oak", null, "Dallas", "TX", "75201", false, null, "USD");
+            db.LegalEntities.Add(le2);
+            le2Id = le2.Id;
+
+            var inv1 = Invoice.Create(fix.ClientAId, Guid.NewGuid(), "INV-2026-CLIA34-000001", new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc), 30, "USD", fix.FacAId);
+            inv1.LegalEntityId = fix.LeUsId;
+            inv1.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "S1", 1, "UNIT", 100m, 100m));
+            inv1.Approve(fix.SuperAdminId);
+            inv1.Issue(fix.SuperAdminId);
+
+            var inv2 = Invoice.Create(fix.ClientAId, Guid.NewGuid(), "INV-2026-CLIA34-000001", new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc), 30, "USD", fix.FacAId);
+            inv2.LegalEntityId = le2Id;
+            inv2.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "S2", 1, "UNIT", 100m, 100m));
+            inv2.Approve(fix.SuperAdminId);
+            inv2.Issue(fix.SuperAdminId);
+
+            var cn1 = CreditNote.Create(fix.ClientAId, inv1.Id, "CRN-2026-CLIA34-000001", new DateTime(2026, 7, 20, 0, 0, 0, DateTimeKind.Utc), "USD", "LE1 CN", legalEntityId: fix.LeUsId);
+            cn1.AddLine(CreditNoteLine.Create(1, "Adj", 1, 25m, 25m));
+            cn1.Issue();
+
+            // Seed legacy NULL-LE sequence at 5 for ClientA (simulating pre-MDM-3.4 sequence continuity)
+            var legacySeq = InvoiceSequence.Create(fix.ClientAId, 2026, "INV", "2026", null, null);
+            legacySeq.LastSequenceNumber = 5;
+
+            db.Invoices.AddRange(inv1, inv2);
+            db.CreditNotes.Add(cn1);
+            db.InvoiceSequences.Add(legacySeq);
+            await db.SaveChangesAsync();
+
+            invLe1Id = inv1.Id;
+            invLe2Id = inv2.Id;
+            cnLe1Id = cn1.Id;
+        }
+
+        using (var sc = fix.App.Services.CreateScope())
+        {
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientAId);
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invSvc = sc.ServiceProvider.GetRequiredService<IInvoiceService>();
+            var arSvc = sc.ServiceProvider.GetRequiredService<IAccountsReceivableService>();
+
+            // F02: Cross-LegalEntity CreditNote application rejected
+            var exLe = await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.DomainException>(() =>
+                invSvc.ApplyCreditNoteToInvoiceAsync(cnLe1Id, invLe2Id, 10m));
+            Assert.Equal("CREDIT_NOTE_LEGAL_ENTITY_MISMATCH", exLe.Code);
+
+            // F02: Same-LegalEntity CreditNote application succeeds, then VoidInvoiceAsync is blocked while CreditedAmount > 0
+            await invSvc.ApplyCreditNoteToInvoiceAsync(cnLe1Id, invLe1Id, 10m);
+            await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.InvalidDomainStateException>(() =>
+                invSvc.VoidInvoiceAsync(invLe1Id, fix.SuperAdminId, "Attempt void after partial credit"));
+
+            // F02: Conflicting AutoAllocate instructions with identical IdempotencyKey rejected (even when no open invoices match)
+            await arSvc.RecordPaymentAsync(new RecordCustomerPaymentRequest(
+                fix.ClientAId, "PAY-AUTO-1", 50m, PaymentMethod.Ach, Currency: "EUR", AutoAllocate: true, IdempotencyKey: "IDEM-AUTO-1"));
+            var exAuto = await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ConcurrencyException>(() =>
+                arSvc.RecordPaymentAsync(new RecordCustomerPaymentRequest(
+                    fix.ClientAId, "PAY-AUTO-1", 50m, PaymentMethod.Ach, Currency: "EUR", AutoAllocate: false, IdempotencyKey: "IDEM-AUTO-1")));
+            Assert.Equal("PAYMENT_IDEMPOTENCY_CONFLICT", exAuto.Code);
+
+            // F03: Historical sequence continuity — DryRun & Commit for LE1 continue at 000006 (not 000001!)
+            var previewLe1 = await InvoiceSequenceAllocator.PreviewNumbersAsync(
+                db, fix.ClientAId, 2026, "INV", "CLIA34", 1, CancellationToken.None, "2026", "US", fix.LeUsId);
+            Assert.Equal("INV-2026-CLIA34-000006", previewLe1[0]);
+
+            // Genuinely new LE3 (0 existing docs) starts independently at 000001
+            var le3Id = Guid.NewGuid();
+            var previewLe3 = await InvoiceSequenceAllocator.PreviewNumbersAsync(
+                db, fix.ClientAId, 2026, "INV", "CLIA34", 1, CancellationToken.None, "2026", "US", le3Id);
+            Assert.Equal("INV-2026-CLIA34-000001", previewLe3[0]);
         }
     }
 }

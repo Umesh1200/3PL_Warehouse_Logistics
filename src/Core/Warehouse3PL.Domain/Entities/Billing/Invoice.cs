@@ -517,6 +517,11 @@ public class Invoice : AuditableEntity<Guid>, ITenantEntity
             throw new InvalidDomainStateException("Cannot void an invoice with active payment allocations. Payments must be reversed first.");
         }
 
+        if (CreditedAmount > 0)
+        {
+            throw new InvalidDomainStateException("Cannot void an invoice with active credit note allocations. Credit allocations must be reversed first.");
+        }
+
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new ValidationException(nameof(reason), "Void reason is required.");

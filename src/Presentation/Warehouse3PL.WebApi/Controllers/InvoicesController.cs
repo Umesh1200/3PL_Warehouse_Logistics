@@ -89,8 +89,9 @@ public sealed class InvoicesController : BaseApiController
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
 
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             header.ClientId, header.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureResourceFacilityMatchesScope(scope, header.FacilityId, "invoice");
 
         var dto = await _invoiceService.GetInvoiceByIdAsync(invoiceId, cancellationToken);
         return dto == null ? NotFound() : Ok(dto);
@@ -202,6 +203,10 @@ public sealed class InvoicesController : BaseApiController
 
         var scope = await _auth.AuthorizeClientOperationAsync(
             clientId, facilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        if (originalInvoiceId.HasValue)
+        {
+            EnsureResourceFacilityMatchesScope(scope, facilityId, "credit-note");
+        }
 
         return Ok(await _invoiceService.GetCreditNotesAsync(
             scope.ScopedClientId!.Value, originalInvoiceId, status, page, pageSize, cancellationToken, scope.ScopedFacilityId));
@@ -218,8 +223,9 @@ public sealed class InvoicesController : BaseApiController
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             header.ClientId, header.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureResourceFacilityMatchesScope(scope, header.FacilityId, "credit note");
 
         var dto = await _invoiceService.GetCreditNoteByIdAsync(creditNoteId, cancellationToken);
         return dto == null ? NotFound() : Ok(dto);
@@ -348,6 +354,7 @@ public sealed class InvoicesController : BaseApiController
 
         var scope = await _auth.AuthorizeClientOperationAsync(
             header.ClientId, header.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureResourceFacilityMatchesScope(scope, header.FacilityId, "invoice dispute");
 
         return Ok(await _disputeService.GetDisputesAsync(
             scope.ScopedClientId!.Value, invoiceId, status, page, pageSize, cancellationToken));
@@ -364,8 +371,9 @@ public sealed class InvoicesController : BaseApiController
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new EntityNotFoundException(nameof(InvoiceDispute), disputeId);
 
-        await _auth.AuthorizeClientOperationAsync(
+        var scope = await _auth.AuthorizeClientOperationAsync(
             header.ClientId, header.FacilityId, BillingAccessMode.Read, requireClientId: true, cancellationToken: cancellationToken);
+        EnsureResourceFacilityMatchesScope(scope, header.FacilityId, "invoice dispute");
 
         var dto = await _disputeService.GetDisputeByIdAsync(disputeId, cancellationToken);
         return dto == null ? NotFound() : Ok(dto);
@@ -449,5 +457,18 @@ public sealed class InvoicesController : BaseApiController
             Accept: request.Accept,
             ApprovedCreditAmount: request.ApprovedCreditAmount,
             ResolutionNotes: request.ResolutionNotes ?? string.Empty), cancellationToken));
+    }
+
+    private static void EnsureResourceFacilityMatchesScope(
+        BillingAuthorization.AuthorizedScope scope,
+        Guid? resourceFacilityId,
+        string resourceName)
+    {
+        if (scope.Caller.UserType == UserType.Staff && !scope.Caller.IsSuperAdmin &&
+            (!resourceFacilityId.HasValue || resourceFacilityId.Value != scope.ScopedFacilityId))
+        {
+            throw new ForbiddenException(
+                $"Facility-scoped Staff cannot access client-wide or cross-facility {resourceName} resources; platform-wide administration is required.");
+        }
     }
 }

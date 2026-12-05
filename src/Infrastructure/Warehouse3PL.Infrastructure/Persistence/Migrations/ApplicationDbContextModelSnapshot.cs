@@ -6108,6 +6108,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("allocated_amount");
 
+                    b.Property<bool?>("AutoAllocateRequested")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_allocate_requested");
+
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid")
                         .HasColumnName("client_id");

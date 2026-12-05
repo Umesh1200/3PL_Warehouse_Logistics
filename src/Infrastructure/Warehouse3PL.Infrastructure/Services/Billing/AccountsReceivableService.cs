@@ -132,7 +132,8 @@ public class AccountsReceivableService : IAccountsReceivableService
                     paymentDate: request.PaymentDate ?? DateTime.UtcNow.Date,
                     currency: normalizedCurrency,
                     notes: request.Notes,
-                    idempotencyKey: normalizedKey);
+                    idempotencyKey: normalizedKey,
+                    autoAllocateRequested: request.AutoAllocate);
 
                 await _dbContext.CustomerPayments.AddAsync(payment, cancellationToken);
 
@@ -311,12 +312,14 @@ public class AccountsReceivableService : IAccountsReceivableService
         var requestedAmount = decimal.Round(request.TotalAmount, 4, MidpointRounding.AwayFromZero);
         var requestedRef = request.PaymentReference.Trim();
         var dateMatches = !request.PaymentDate.HasValue || existing.PaymentDate.Date == request.PaymentDate.Value.Date;
+        var autoAllocateMatches = !existing.AutoAllocateRequested.HasValue || existing.AutoAllocateRequested.Value == request.AutoAllocate;
 
         if (existing.TotalAmount != requestedAmount ||
             !string.Equals(existing.Currency, normalizedCurrency, StringComparison.OrdinalIgnoreCase) ||
             existing.PaymentMethod != request.PaymentMethod ||
             !string.Equals(existing.PaymentReference, requestedRef, StringComparison.Ordinal) ||
-            !dateMatches)
+            !dateMatches ||
+            !autoAllocateMatches)
         {
             throw new ConcurrencyException(
                 $"IdempotencyKey '{existing.IdempotencyKey}' was already used with a different payment payload.",
@@ -337,7 +340,8 @@ public class AccountsReceivableService : IAccountsReceivableService
             throw new EntityNotFoundException(nameof(CustomerPayment), paymentId);
         }
 
-        const int maxAttempts = 5;
+        bool isCallerOwnedTransaction = _dbContext.HasActiveTransaction;
+        int maxAttempts = isCallerOwnedTransaction ? 1 : 5;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             var preInvoiceIds = await _dbContext.PaymentAllocations
@@ -379,7 +383,7 @@ public class AccountsReceivableService : IAccountsReceivableService
 
                         if (invoiceIds.Any(id => !preInvoiceIdSet.Contains(id)))
                         {
-                            if (attempt >= maxAttempts)
+                            if (isCallerOwnedTransaction || attempt >= maxAttempts)
                             {
                                 throw new ConcurrencyException(
                                     "Payment allocation membership changed concurrently during reversal; retry reversal.",
