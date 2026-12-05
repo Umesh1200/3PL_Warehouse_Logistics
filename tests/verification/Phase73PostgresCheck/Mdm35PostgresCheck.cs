@@ -256,7 +256,172 @@ public static class Mdm35PostgresCheck
         if (win != 1 || fail != 1)
             throw new Exception($"PG-127C expected 1 winner and 1 loser, got win={win}, fail={fail}");
 
-        Console.WriteLine("  [PASS] PG-127: MDM-3.5 CBMS readiness, conditional queueing, rollback atomicity & concurrent lifecycle transitions passed.");
+        // PG-127D: Concurrent duplicate registration -> 1 entry & 1 initial audit log; + failure after registration rolls back completely
+        Guid histInvId;
+        using (var sc = app.Services.CreateScope())
+        {
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var histInv = Invoice.Create(clientNpId, pNp!.Id, "INV-2083/84-PG35-HIST", tFrom.AddDays(1), 30, "NPR", facNpId, taxRate: 0.13m);
+            histInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Handling, "Hist", 1m, "PALLET", 1000m, 1000m));
+            histInv.ApplyFinancialSnapshot(
+                leNpId, "NP35", "NP Legal 35", TaxIdentifierType.PAN, "601234567", "NP", "Kathmandu", true, 1,
+                null, null, "Client NP 35", "Lalitpur", TaxIdentifierType.PAN, "301112223", TaxExemptionStatus.Taxable, null,
+                jurNpId, "NP-VAT", 1, null, "NP_VAT_13", 1, TaxCalculationBasis.NetAmount, 13m, 1,
+                "NPR", 1m, null, null, null, tFrom);
+            histInv.Approve(superAdminId);
+            histInv.Issue(superAdminId);
+            db.Invoices.Add(histInv);
+            await db.SaveChangesAsync();
+            histInvId = histInv.Id;
+
+            // Simulate failure after EnsureQueuedForIssuedInvoiceAsync before transaction completion -> full rollback
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                try
+                {
+                    var tracked = await db.Invoices.Include(i => i.Lines).SingleAsync(i => i.Id == histInvId);
+                    await sc.ServiceProvider.GetRequiredService<ICbmsQueueService>().EnsureQueuedForIssuedInvoiceAsync(tracked, superAdminId);
+                    await db.SaveChangesAsync();
+                    throw new InvalidOperationException("Simulated failure after registration");
+                }
+                catch (InvalidOperationException)
+                {
+                    await db.RollbackTransactionAsync();
+                }
+            });
+            if (await db.CbmsStatutoryQueueEntries.AsNoTracking().AnyAsync(e => e.DocumentId == histInvId))
+                throw new Exception("PG-127D rollback after queue registration leaked queue entry.");
+        }
+
+        var regGate = new Barrier(2);
+        var r1 = Task.Run(async () =>
+        {
+            regGate.SignalAndWait();
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+            return await sc.ServiceProvider.GetRequiredService<ICbmsQueueService>().ReconcileIssuedInvoiceAsync(histInvId, superAdminId);
+        });
+        var r2 = Task.Run(async () =>
+        {
+            regGate.SignalAndWait();
+            using var sc = app.Services.CreateScope();
+            sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+            return await sc.ServiceProvider.GetRequiredService<ICbmsQueueService>().ReconcileIssuedInvoiceAsync(histInvId, superAdminId);
+        });
+        var recResults = await Task.WhenAll(r1, r2);
+        if (recResults[0] == null || recResults[1] == null || recResults[0]!.Id != recResults[1]!.Id)
+            throw new Exception("PG-127D concurrent reconciliation did not converge on a single queue entry.");
+
+        using (var scCheck = app.Services.CreateScope())
+        {
+            scCheck.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+            var db = scCheck.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var entries = await db.CbmsStatutoryQueueEntries.Include(e => e.AuditLogs).Where(e => e.DocumentId == histInvId).ToListAsync();
+            if (entries.Count != 1 || entries[0].AuditLogs.Count != 1 || entries[0].Status != CbmsQueueStatus.QueuedPendingConnector)
+                throw new Exception($"PG-127D expected 1 entry & 1 initial audit log in QueuedPendingConnector, got count={entries.Count}, logs={entries.FirstOrDefault()?.AuditLogs.Count}");
+
+            // PG-127G: Mandatory cancellation guard & recovery without duplication
+            var cbms = scCheck.ServiceProvider.GetRequiredService<ICbmsQueueService>();
+            bool blockedCancel = false;
+            try { await cbms.CancelQueueEntryAsync(entries[0].Id, superAdminId, "Suppress"); }
+            catch (DomainException ex) when (ex.Code == "CBMS_MANDATORY_CANCELLATION_FORBIDDEN") { blockedCancel = true; }
+            if (!blockedCancel) throw new Exception("PG-127G expected CBMS_MANDATORY_CANCELLATION_FORBIDDEN.");
+
+            // Simulate historical cancelled entry on active document and recover without duplication
+            var log = entries[0].Cancel(superAdminId, "Historical cancellation", tFrom.AddDays(2));
+            await db.CbmsStatutoryQueueAuditLogs.AddAsync(log);
+            await db.SaveChangesAsync();
+            var recovered = await cbms.RecoverQueueEntryAsync(entries[0].Id, superAdminId, "Restore valid obligation");
+            if (recovered.Id != entries[0].Id || recovered.Status != CbmsQueueStatus.QueuedPendingConnector)
+                throw new Exception("PG-127G recovery failed or duplicated entry.");
+            if (await db.CbmsStatutoryQueueEntries.CountAsync(e => e.DocumentId == histInvId) != 1)
+                throw new Exception("PG-127G recovery created duplicate queue entry.");
+        }
+
+        // PG-127E & PG-127H: Manual full-reversal credit note (resolved tax) vs partial credit note (unresolved tax -> OnHold & Ready blocked) + dispute credit note
+        using (var scCn = app.Services.CreateScope())
+        {
+            scCn.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+            var db = scCn.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invSvc = scCn.ServiceProvider.GetRequiredService<IInvoiceService>();
+            var cbms = scCn.ServiceProvider.GetRequiredService<ICbmsQueueService>();
+            var dispSvc = scCn.ServiceProvider.GetRequiredService<IDisputeManagementService>();
+
+            // 1. Full reversal on taxable histInvId (1130.00 = 1000 + 130 VAT)
+            var fullCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, histInvId, "Full reversal", new[] { new CreditNoteLineDto(null, "Full reversal", 1m, 1130m, 1130m) }, tFrom.AddDays(3)));
+            await invSvc.IssueCreditNoteAsync(fullCn.Id);
+            var fullEval = await cbms.EvaluateCreditNoteReadinessAsync(fullCn.Id);
+            if (fullEval.ReadinessStatus != CbmsReadinessStatus.Ready || fullEval.IsTaxBreakdownResolved != true || fullEval.TaxBreakdownStatus != "RESOLVED_FULL_INVOICE_REVERSAL")
+                throw new Exception($"PG-127E full reversal credit note readiness failed: {fullEval.ReadinessStatus}, {fullEval.TaxBreakdownStatus}");
+            var fullQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == fullCn.Id);
+            if (fullQueue.SubtotalAmount != 1000m || fullQueue.TaxAmount != 130m)
+                throw new Exception($"PG-127E expected Subtotal=1000, Tax=130, got {fullQueue.SubtotalAmount}/{fullQueue.TaxAmount}");
+            await cbms.MarkReadyForDispatchAsync(fullQueue.Id, superAdminId, "Full reversal verified");
+
+            // 2. Partial credit note on taxable invoice (200 out of 1130) -> unresolved tax -> OnHold & Ready blocked
+            var partialCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, npInvId, "Partial", new[] { new CreditNoteLineDto(null, "Partial", 1m, 200m, 200m) }, tFrom.AddDays(3)));
+            var partialTaxCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, histInvId, "Partial tax", new[] { new CreditNoteLineDto(null, "Partial tax", 1m, 200m, 200m) }, tFrom.AddDays(3)));
+            await invSvc.IssueCreditNoteAsync(partialTaxCn.Id);
+            var partialEval = await cbms.EvaluateCreditNoteReadinessAsync(partialTaxCn.Id);
+            if (partialEval.ReadinessStatus != CbmsReadinessStatus.Incomplete || partialEval.IsTaxBreakdownResolved != false || partialEval.TaxBreakdownStatus != "UNRESOLVED")
+                throw new Exception($"PG-127H expected Incomplete/UNRESOLVED, got {partialEval.ReadinessStatus}/{partialEval.TaxBreakdownStatus}");
+            var partialQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == partialTaxCn.Id);
+            if (partialQueue.Status != CbmsQueueStatus.OnHold)
+                throw new Exception($"PG-127H expected OnHold, got {partialQueue.Status}");
+            bool blockedReady = false;
+            try { await cbms.MarkReadyForDispatchAsync(partialQueue.Id, superAdminId, "Should block"); }
+            catch (DomainException ex) when (ex.Code == "CBMS_READINESS_INCOMPLETE") { blockedReady = true; }
+            if (!blockedReady) throw new Exception("PG-127H failed to block ReadyForDispatch on unresolved tax breakdown.");
+
+            // 3. Dispute-generated credit note on npInvId -> queued with ResolvedByUserId (not ClientId)
+            var disp = await dispSvc.SubmitDisputeAsync(new SubmitDisputeRequest(clientNpId, npInvId, 100m, DisputeReasonCode.PricingError, "Dispute test", superAdminId));
+            var resolved = await dispSvc.ResolveDisputeAsync(new ResolveDisputeRequest(disp.Id, superAdminId, true, 100m, "Approved"));
+            var dispQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == resolved.CreditNoteId!.Value);
+            if (dispQueue.QueuedByUserId != superAdminId || dispQueue.QueuedByUserId == clientNpId)
+                throw new Exception($"PG-127E dispute credit note actor mismatch: {dispQueue.QueuedByUserId}");
+
+            // PG-127F: Credit-note void versus queue readiness race on unallocated issued mandated credit note (partialCn on zero-tax npInvId)
+            await invSvc.IssueCreditNoteAsync(partialCn.Id);
+            var raceQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == partialCn.Id);
+            var raceGate = new Barrier(2);
+            var voidTask = Task.Run(async () =>
+            {
+                raceGate.SignalAndWait();
+                try
+                {
+                    using var scRace = app.Services.CreateScope();
+                    scRace.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+                    await scRace.ServiceProvider.GetRequiredService<IInvoiceService>().VoidCreditNoteAsync(partialCn.Id, "Void race");
+                    return true;
+                }
+                catch (DomainException) { return false; }
+            });
+            var readyTask = Task.Run(async () =>
+            {
+                raceGate.SignalAndWait();
+                try
+                {
+                    using var scRace = app.Services.CreateScope();
+                    scRace.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
+                    await scRace.ServiceProvider.GetRequiredService<ICbmsQueueService>().MarkReadyForDispatchAsync(raceQueue.Id, superAdminId, "Ready race");
+                    return true;
+                }
+                catch (DomainException) { return false; }
+            });
+            var raceOutcomes = await Task.WhenAll(voidTask, readyTask);
+            var finalCn = await db.CreditNotes.AsNoTracking().SingleAsync(c => c.Id == partialCn.Id);
+            var finalQ = await db.CbmsStatutoryQueueEntries.AsNoTracking().SingleAsync(e => e.Id == raceQueue.Id);
+            if (finalCn.Status == CreditNoteStatus.Voided && finalQ.Status != CbmsQueueStatus.Cancelled)
+                throw new Exception($"PG-127F voided credit note left active/ready queue entry: {finalQ.Status}");
+            if (finalQ.Status == CbmsQueueStatus.ReadyForDispatch && finalCn.Status == CreditNoteStatus.Voided)
+                throw new Exception("PG-127F ReadyForDispatch queue entry references voided credit note.");
+            if (raceOutcomes[0] == raceOutcomes[1])
+                throw new Exception($"PG-127F expected exactly 1 race winner, got void={raceOutcomes[0]}, ready={raceOutcomes[1]}");
+        }
+
+        Console.WriteLine("  [PASS] PG-127: MDM-3.5 CBMS readiness, conditional queueing, rollback atomicity, tax resolution, reconciliation & void/ready concurrency passed.");
     }
 
     private static string MintJwt(Guid userId, string[] roles, string[] permissions)

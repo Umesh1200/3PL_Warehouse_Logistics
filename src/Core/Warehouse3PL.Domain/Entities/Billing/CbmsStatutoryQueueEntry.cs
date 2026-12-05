@@ -12,6 +12,12 @@ namespace Warehouse3PL.Domain.Entities.Billing;
 /// </summary>
 public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
 {
+    /// <summary>
+    /// Explicitly modeled system actor used only when an internal automated workflow triggers
+    /// queue registration without an interactive user context. Never substitutes ClientId.
+    /// </summary>
+    public static readonly Guid SystemBillingActorId = new("00000000-0000-0000-0000-00000000cb01");
+
     public Guid ClientId { get; set; }
     public Guid? FacilityId { get; set; }
     public Guid LegalEntityId { get; set; }
@@ -63,7 +69,8 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
         string payloadHashSha256,
         string canonicalPayloadJson,
         Guid actorUserId,
-        DateTime? nowUtc = null)
+        DateTime? nowUtc = null,
+        string? initialHoldReason = null)
     {
         if (clientId == Guid.Empty) throw new ValidationException(nameof(clientId), "ClientId is required.");
         if (legalEntityId == Guid.Empty) throw new ValidationException(nameof(legalEntityId), "LegalEntityId is required.");
@@ -76,8 +83,15 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
         if (string.IsNullOrWhiteSpace(payloadHashSha256)) throw new ValidationException(nameof(payloadHashSha256), "PayloadHashSha256 is required.");
         if (string.IsNullOrWhiteSpace(canonicalPayloadJson)) throw new ValidationException(nameof(canonicalPayloadJson), "CanonicalPayloadJson is required.");
         if (actorUserId == Guid.Empty) throw new ValidationException(nameof(actorUserId), "ActorUserId is required.");
+        if (actorUserId == clientId) throw new ValidationException(nameof(actorUserId), "ClientId cannot be substituted as ActorUserId.");
 
         var ts = nowUtc ?? DateTime.UtcNow;
+        var hasInitialHold = !string.IsNullOrWhiteSpace(initialHoldReason);
+        var initialStatus = hasInitialHold ? CbmsQueueStatus.OnHold : CbmsQueueStatus.QueuedPendingConnector;
+        var statusReason = hasInitialHold
+            ? initialHoldReason!.Trim()
+            : "Queued upon statutory document issuance (external connector deferred to MDM-5.2).";
+
         var entry = new CbmsStatutoryQueueEntry
         {
             Id = Guid.NewGuid(),
@@ -98,8 +112,8 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
             TotalAmount = decimal.Round(totalAmount, 4, MidpointRounding.AwayFromZero),
             PayloadHashSha256 = payloadHashSha256.Trim(),
             CanonicalPayloadJson = canonicalPayloadJson,
-            Status = CbmsQueueStatus.QueuedPendingConnector,
-            StatusReason = "Queued upon statutory document issuance (external connector deferred to MDM-5.2).",
+            Status = initialStatus,
+            StatusReason = statusReason,
             QueuedAtUtc = ts,
             QueuedByUserId = actorUserId,
             LastTransitionAtUtc = ts,
@@ -107,8 +121,9 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
         };
 
         entry.AuditLogs.Add(CbmsStatutoryQueueAuditLog.Create(
-            entry.Id, clientId, fromStatus: null, toStatus: CbmsQueueStatus.QueuedPendingConnector,
-            action: "QueuedOnIssuance", reason: entry.StatusReason, actorUserId: actorUserId, occurredAtUtc: ts));
+            entry.Id, clientId, fromStatus: null, toStatus: initialStatus,
+            action: hasInitialHold ? "QueuedOnIssuanceOnHold" : "QueuedOnIssuance",
+            reason: statusReason, actorUserId: actorUserId, occurredAtUtc: ts));
 
         return entry;
     }
@@ -182,6 +197,37 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
 
         var log = CbmsStatutoryQueueAuditLog.Create(
             Id, ClientId, prev, Status, "Cancelled", StatusReason, actorUserId, ts);
+        AuditLogs.Add(log);
+        return log;
+    }
+
+    public CbmsStatutoryQueueAuditLog RecoverToPending(Guid actorUserId, string reason, DateTime? nowUtc = null)
+    {
+        if (actorUserId == Guid.Empty || actorUserId == ClientId)
+        {
+            throw new ValidationException(nameof(actorUserId), "A valid ActorUserId (not ClientId) is required to recover a CBMS queue entry.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new ValidationException(nameof(reason), "A reason is required to recover a cancelled CBMS queue entry.");
+        }
+
+        if (Status != CbmsQueueStatus.Cancelled)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover CBMS queue entry '{DocumentNumber}' from status '{Status}'; only Cancelled entries can be recovered.");
+        }
+
+        var prev = Status;
+        var ts = nowUtc ?? DateTime.UtcNow;
+        Status = CbmsQueueStatus.QueuedPendingConnector;
+        StatusReason = reason.Trim();
+        LastTransitionAtUtc = ts;
+        LastTransitionByUserId = actorUserId;
+
+        var log = CbmsStatutoryQueueAuditLog.Create(
+            Id, ClientId, prev, Status, "RecoveredToPending", StatusReason, actorUserId, ts);
         AuditLogs.Add(log);
         return log;
     }

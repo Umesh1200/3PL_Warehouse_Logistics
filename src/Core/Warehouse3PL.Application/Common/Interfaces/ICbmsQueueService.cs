@@ -14,7 +14,11 @@ public sealed record CbmsReadinessEvaluationDto(
     string? SellerPan,
     string? IroSoftwarePermitRef,
     string? FiscalYearLabel,
-    IReadOnlyList<string> MissingRequirements);
+    IReadOnlyList<string> MissingRequirements,
+    IReadOnlyList<string>? SnapshotRequirementsMissing = null,
+    IReadOnlyList<string>? ConnectorPrerequisitesMissing = null,
+    bool? IsTaxBreakdownResolved = null,
+    string? TaxBreakdownStatus = null);
 
 public sealed record CbmsQueueAuditLogDto(
     Guid Id,
@@ -74,4 +78,9 @@ public interface ICbmsQueueService
     Task<CbmsQueueEntryDto> MarkReadyForDispatchAsync(Guid queueEntryId, Guid actorUserId, string? notes = null, CancellationToken cancellationToken = default);
     Task<CbmsQueueEntryDto> PlaceOnHoldAsync(Guid queueEntryId, Guid actorUserId, string reason, CancellationToken cancellationToken = default);
     Task<CbmsQueueEntryDto> CancelQueueEntryAsync(Guid queueEntryId, Guid actorUserId, string reason, CancellationToken cancellationToken = default);
+    Task<CbmsQueueEntryDto> RecoverQueueEntryAsync(Guid queueEntryId, Guid actorUserId, string reason, CancellationToken cancellationToken = default);
+
+    Task<CbmsQueueEntryDto?> ReconcileIssuedInvoiceAsync(Guid invoiceId, Guid actorUserId, CancellationToken cancellationToken = default);
+    Task<CbmsQueueEntryDto?> ReconcileIssuedCreditNoteAsync(Guid creditNoteId, Guid actorUserId, CancellationToken cancellationToken = default);
+    Task CancelQueueForVoidedDocumentAsync(CbmsDocumentType documentType, Guid documentId, Guid actorUserId, string reason, CancellationToken cancellationToken = default);
 }

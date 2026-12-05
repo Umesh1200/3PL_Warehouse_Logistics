@@ -320,18 +320,17 @@ public class Mdm35CbmsReadinessAndQueueTests
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue/{qId}", usStaffJwt))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/hold", usStaffJwt, new { reason = "No access" }))).StatusCode);
 
-        // Lifecycle transitions & audit trail
+        // Lifecycle transitions & audit trail: Ready -> OnHold -> Ready; arbitrary Cancel on active mandated invoice is rejected (422)
         Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/ready", npStaffJwt, new { notes = "Verified" }))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/hold", npStaffJwt, new { reason = "Audit check" }))).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/cancel", npStaffJwt, new { reason = "Superseded" }))).StatusCode);
-
-        // Terminal Cancelled -> ReadyForDispatch rejected (422)
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/ready", npStaffJwt, new { }))).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/cancel", npStaffJwt, new { reason = "Attempted suppression" }))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{qId}/ready", npStaffJwt, new { notes = "Resumed" }))).StatusCode);
 
         var detail = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue/{qId}", npStaffJwt))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
-        Assert.Equal(CbmsQueueStatus.Cancelled, detail!.Status);
+        Assert.Equal(CbmsQueueStatus.ReadyForDispatch, detail!.Status);
         Assert.Equal(4, detail.AuditLogs!.Count);
         Assert.NotNull(detail.CanonicalPayloadJson);
+        Assert.All(detail.AuditLogs, l => Assert.NotEqual(fix.ClientNpId, l.ActorUserId));
 
         // Issued CBMS invoice remains immutable; issuing a CreditNote queues a CreditNote CBMS entry
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/invoices/{npInvId}/void", npStaffJwt, new { reason = "Blocked" }))).StatusCode);
@@ -348,6 +347,13 @@ public class Mdm35CbmsReadinessAndQueueTests
         var npQueueAfterCn = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue?clientId={fix.ClientNpId}&documentType={CbmsDocumentType.CreditNote}", npStaffJwt))).Content.ReadFromJsonAsync<List<CbmsQueueEntryDto>>();
         Assert.Single(npQueueAfterCn!);
         Assert.Equal(cnDto.Id, npQueueAfterCn![0].DocumentId);
+
+        // Voiding unallocated non-ReadyForDispatch credit note atomically cancels its queue entry
+        var cnQueueId = npQueueAfterCn![0].Id;
+        Assert.Equal(HttpStatusCode.OK, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/invoices/credit-notes/{cnDto.Id}/void", npStaffJwt, new { reason = "Issued in error" }))).StatusCode);
+        var cnQueueAfterVoid = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue/{cnQueueId}", npStaffJwt))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(CbmsQueueStatus.Cancelled, cnQueueAfterVoid!.Status);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{cnQueueId}/ready", npStaffJwt, new { }))).StatusCode);
     }
 
     [Fact]
@@ -390,5 +396,185 @@ public class Mdm35CbmsReadinessAndQueueTests
             Assert.Equal(InvoiceStatus.Approved, inv.Status);
             Assert.Empty(await db.CbmsStatutoryQueueEntries.ToListAsync());
         }
+    }
+
+    [Fact]
+    public async Task Partial_CreditNote_On_Taxable_Invoice_Marks_Tax_Unresolved_And_Blocks_ReadyForDispatch()
+    {
+        var fix = await BuildFixtureAsync(iroPermitRef: "IRD-CBMS-PERMIT-2083");
+        await using var _ = fix.App;
+
+        var adminJwt = MintJwt(fix.SuperAdminId, UserType.Staff, roles: [SystemRoles.SuperAdmin]);
+        var tFrom = new DateTime(2026, 7, 17, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 8, 16, 23, 59, 59, DateTimeKind.Utc);
+
+        var pNp = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientNpId, facilityId = fix.FacNpId, periodCode = "2083-04-TAX", name = "NP Tax", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+
+        Guid taxInvId;
+        using (var sc = fix.App.Services.CreateScope())
+        {
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var inv = Invoice.Create(
+                fix.ClientNpId,
+                pNp!.Id,
+                "INV-2083/84-NP-0001",
+                tFrom.AddDays(1),
+                30,
+                "NPR",
+                fix.FacNpId,
+                taxRate: 0.13m);
+            inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Handling, "Taxable Rec", 1m, "PALLET", 1000m, 1000m));
+            inv.ApplyFinancialSnapshot(
+                legalEntityId: fix.LeNpId,
+                sellerLegalCode: "NP-LE",
+                sellerLegalName: "Nepal 3PL Pvt Ltd",
+                sellerTaxIdentifierType: TaxIdentifierType.PAN,
+                sellerTaxRegistrationNumber: "601234567",
+                sellerCountryCode: "NP",
+                sellerAddressSnapshot: "Kathmandu, NP",
+                isCbmsMandated: true,
+                legalEntityConfigRevision: 1,
+                buyerTaxProfileId: null,
+                buyerTaxProfileConfigRevision: null,
+                buyerLegalNameSnapshot: "Nepal Client",
+                buyerAddressSnapshot: "Lalitpur, NP",
+                buyerTaxIdentifierType: TaxIdentifierType.PAN,
+                buyerTaxRegistrationNumber: "301112223",
+                buyerExemptionStatus: TaxExemptionStatus.Taxable,
+                buyerExemptionCertificateNumber: null,
+                taxJurisdictionId: fix.JurNpId,
+                taxJurisdictionCode: "NP-VAT",
+                taxJurisdictionConfigRevision: 1,
+                taxRateRuleId: null,
+                taxRateRuleCode: "NP_VAT_13",
+                taxRateRuleConfigRevision: 1,
+                taxCalculationBasis: TaxCalculationBasis.NetAmount,
+                resolvedTaxRatePercentage: 13m,
+                configScopeEpochSnapshot: 1,
+                reportingCurrencyCode: "NPR",
+                exchangeRate: 1m,
+                fxRateRecordId: null,
+                fxSourceAuthority: null,
+                fxEffectiveDateUtc: null,
+                capturedAtUtc: tFrom);
+            inv.Approve(fix.SuperAdminId);
+            inv.Issue(fix.SuperAdminId);
+            db.Invoices.Add(inv);
+            await db.SaveChangesAsync();
+            taxInvId = inv.Id;
+        }
+
+        // Partial credit note (200 out of 1130) -> unresolved tax breakdown, queued as OnHold, ReadyForDispatch blocked
+        var partialCnResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/invoices/{taxInvId}/credit-notes", adminJwt, new
+        {
+            reason = "Partial dispute",
+            issueDate = tFrom.AddDays(2),
+            lines = new[] { new { description = "Partial", quantity = 1m, unitPrice = 200m, totalAmount = 200m } }
+        }));
+        var partialCn = await partialCnResp.Content.ReadFromJsonAsync<CreditNoteDto>();
+        (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/invoices/credit-notes/{partialCn!.Id}/issue", adminJwt))).EnsureSuccessStatusCode();
+
+        var eval = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/readiness/credit-notes/{partialCn.Id}", adminJwt))).Content.ReadFromJsonAsync<CbmsReadinessEvaluationDto>();
+        Assert.Equal(CbmsReadinessStatus.Incomplete, eval!.ReadinessStatus);
+        Assert.False(eval.IsTaxBreakdownResolved);
+        Assert.Equal("UNRESOLVED", eval.TaxBreakdownStatus);
+
+        var queueList = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue?clientId={fix.ClientNpId}&documentType={CbmsDocumentType.CreditNote}", adminJwt))).Content.ReadFromJsonAsync<List<CbmsQueueEntryDto>>();
+        var partialQueue = Assert.Single(queueList!);
+        Assert.Equal(CbmsQueueStatus.OnHold, partialQueue.Status);
+
+        var partialDetail = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue/{partialQueue.Id}", adminJwt))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Contains("\"taxBreakdownStatus\":\"UNRESOLVED\"", partialDetail!.CanonicalPayloadJson);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{partialQueue.Id}/ready", adminJwt, new { }))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Historical_Reconciliation_And_Recovery_Work_Without_Duplication()
+    {
+        var fix = await BuildFixtureAsync(iroPermitRef: "IRD-CBMS-PERMIT-2083");
+        await using var _ = fix.App;
+
+        var adminJwt = MintJwt(fix.SuperAdminId, UserType.Staff, roles: [SystemRoles.SuperAdmin]);
+        var tFrom = new DateTime(2026, 7, 17, 0, 0, 0, DateTimeKind.Utc);
+        var tTo = new DateTime(2026, 8, 16, 23, 59, 59, DateTimeKind.Utc);
+
+        var pNp = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, "/api/v1/billing/periods", adminJwt, new { clientId = fix.ClientNpId, facilityId = fix.FacNpId, periodCode = "2083-04-HIST", name = "NP Hist", startDateUtc = tFrom, endDateUtc = tTo }))).Content.ReadFromJsonAsync<BillingPeriodDto>();
+
+        Guid histInvId;
+        using (var sc = fix.App.Services.CreateScope())
+        {
+            var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var inv = Invoice.Create(
+                fix.ClientNpId,
+                pNp!.Id,
+                "INV-2083/84-NP-0099",
+                tFrom.AddDays(1),
+                30,
+                "NPR",
+                fix.FacNpId,
+                taxRate: 0m);
+            inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Handling, "Hist Rec", 1m, "PALLET", 400m, 400m));
+            inv.ApplyFinancialSnapshot(
+                legalEntityId: fix.LeNpId,
+                sellerLegalCode: "NP-LE",
+                sellerLegalName: "Nepal 3PL Pvt Ltd",
+                sellerTaxIdentifierType: TaxIdentifierType.PAN,
+                sellerTaxRegistrationNumber: "601234567",
+                sellerCountryCode: "NP",
+                sellerAddressSnapshot: "Kathmandu, NP",
+                isCbmsMandated: true,
+                legalEntityConfigRevision: 1,
+                buyerTaxProfileId: null,
+                buyerTaxProfileConfigRevision: null,
+                buyerLegalNameSnapshot: "Nepal Client",
+                buyerAddressSnapshot: "Lalitpur, NP",
+                buyerTaxIdentifierType: TaxIdentifierType.PAN,
+                buyerTaxRegistrationNumber: "301112223",
+                buyerExemptionStatus: TaxExemptionStatus.ZeroRated,
+                buyerExemptionCertificateNumber: null,
+                taxJurisdictionId: fix.JurNpId,
+                taxJurisdictionCode: "NP-VAT",
+                taxJurisdictionConfigRevision: 1,
+                taxRateRuleId: null,
+                taxRateRuleCode: "NP_ZERO",
+                taxRateRuleConfigRevision: 1,
+                taxCalculationBasis: TaxCalculationBasis.NetAmount,
+                resolvedTaxRatePercentage: 0m,
+                configScopeEpochSnapshot: 1,
+                reportingCurrencyCode: "NPR",
+                exchangeRate: 1m,
+                fxRateRecordId: null,
+                fxSourceAuthority: null,
+                fxEffectiveDateUtc: null,
+                capturedAtUtc: tFrom);
+            inv.Approve(fix.SuperAdminId);
+            inv.Issue(fix.SuperAdminId);
+            db.Invoices.Add(inv);
+            await db.SaveChangesAsync();
+            histInvId = inv.Id;
+        }
+
+        // Reconcile historical issued invoice -> creates 1 QueuedPendingConnector entry
+        var recResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/reconcile/invoices/{histInvId}", adminJwt));
+        Assert.Equal(HttpStatusCode.OK, recResp.StatusCode);
+        var recDto = await recResp.Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(CbmsQueueStatus.QueuedPendingConnector, recDto!.Status);
+
+        // Simulate a historically cancelled queue entry on an active document and recover it without duplicating
+        using (var sc2 = fix.App.Services.CreateScope())
+        {
+            sc2.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientNpId);
+            var db = sc2.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var entry = await db.CbmsStatutoryQueueEntries.Include(e => e.AuditLogs).SingleAsync(e => e.Id == recDto.Id);
+            var log = entry.Cancel(fix.SuperAdminId, "Legacy cleanup", tFrom.AddDays(5));
+            await db.CbmsStatutoryQueueAuditLogs.AddAsync(log);
+            await db.SaveChangesAsync();
+        }
+
+        var recoverResp = await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{recDto.Id}/recover", adminJwt, new { reason = "Re-open valid statutory obligation" }));
+        Assert.Equal(HttpStatusCode.OK, recoverResp.StatusCode);
+        var recovered = await recoverResp.Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(CbmsQueueStatus.QueuedPendingConnector, recovered!.Status);
+        Assert.Equal(recDto.Id, recovered.Id);
     }
 }

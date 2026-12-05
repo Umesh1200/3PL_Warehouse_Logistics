@@ -470,7 +470,7 @@ public class InvoiceService : IInvoiceService
                 {
                     var actorId = _currentUserContext?.UserId is { } uid && uid != Guid.Empty
                         ? uid
-                        : (creditNote.CreatedBy is { } cb && cb != Guid.Empty ? cb : creditNote.ClientId);
+                        : (creditNote.CreatedBy is { } cb && cb != Guid.Empty ? cb : CbmsStatutoryQueueEntry.SystemBillingActorId);
                     await _cbmsQueueService.EnsureQueuedForIssuedCreditNoteAsync(creditNote, creditNote.OriginalInvoice, actorId, cancellationToken);
                 }
                 await _dbContext.SaveChangesAsync(cancellationToken);
@@ -543,8 +543,14 @@ public class InvoiceService : IInvoiceService
         string reason,
         CancellationToken cancellationToken = default)
     {
+        var queueEntryId = await _dbContext.CbmsStatutoryQueueEntries.AsNoTracking()
+            .Where(e => e.DocumentType == CbmsDocumentType.CreditNote && e.DocumentId == creditNoteId)
+            .Select(e => (Guid?)e.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
         return await _dbContext.ExecuteWithFinancialLocksAsync(
             creditNoteIds: new[] { creditNoteId },
+            cbmsQueueEntryIds: queueEntryId.HasValue ? new[] { queueEntryId.Value } : null,
             cancellationToken: cancellationToken,
             action: async () =>
             {
@@ -555,6 +561,20 @@ public class InvoiceService : IInvoiceService
 
                 await _dbContext.ReloadTrackedEntityIfUnchangedAsync(creditNote, cancellationToken);
                 creditNote.Void(reason);
+
+                if (_cbmsQueueService != null)
+                {
+                    var actorId = _currentUserContext?.UserId is { } uid && uid != Guid.Empty
+                        ? uid
+                        : (creditNote.CreatedBy is { } cb && cb != Guid.Empty ? cb : CbmsStatutoryQueueEntry.SystemBillingActorId);
+                    await _cbmsQueueService.CancelQueueForVoidedDocumentAsync(
+                        CbmsDocumentType.CreditNote,
+                        creditNote.Id,
+                        actorId,
+                        $"Credit note voided: {reason}",
+                        cancellationToken);
+                }
+
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 _logger.LogInformation("Credit note '{CreditNoteNumber}' voided. Reason: {Reason}", creditNote.CreditNoteNumber, reason);

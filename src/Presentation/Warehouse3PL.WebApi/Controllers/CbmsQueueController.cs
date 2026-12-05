@@ -33,6 +33,7 @@ public sealed class CbmsQueueController : BaseApiController
     public sealed record ReadyQueueEntryApiRequest(string? Notes = null);
     public sealed record HoldQueueEntryApiRequest(string Reason);
     public sealed record CancelQueueEntryApiRequest(string Reason);
+    public sealed record RecoverQueueEntryApiRequest(string Reason);
 
     [HttpGet("readiness/invoices/{invoiceId:guid}")]
     [HasPermission(Permissions.Billing.View)]
@@ -182,6 +183,71 @@ public sealed class CbmsQueueController : BaseApiController
             requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
 
         return Ok(await _cbmsService.CancelQueueEntryAsync(queueEntryId, scope.Caller.UserId, request.Reason, cancellationToken));
+    }
+
+    [HttpPost("queue/{queueEntryId:guid}/recover")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    [ProducesResponseType(typeof(CbmsQueueEntryDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CbmsQueueEntryDto>> Recover(
+        Guid queueEntryId,
+        [FromBody] RecoverQueueEntryApiRequest request,
+        CancellationToken cancellationToken)
+    {
+        var header = await _db.CbmsStatutoryQueueEntries.AsNoTracking()
+            .Where(e => e.Id == queueEntryId)
+            .Select(e => new { e.Id, e.ClientId, e.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CbmsStatutoryQueueEntry), queueEntryId);
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            header.ClientId, header.FacilityId, BillingAccessMode.ExecuteBilling,
+            requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+
+        return Ok(await _cbmsService.RecoverQueueEntryAsync(queueEntryId, scope.Caller.UserId, request.Reason, cancellationToken));
+    }
+
+    [HttpPost("reconcile/invoices/{invoiceId:guid}")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    [ProducesResponseType(typeof(CbmsQueueEntryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<ActionResult<CbmsQueueEntryDto>> ReconcileInvoice(
+        Guid invoiceId,
+        CancellationToken cancellationToken)
+    {
+        var header = await _db.Invoices.AsNoTracking()
+            .Where(i => i.Id == invoiceId)
+            .Select(i => new { i.Id, i.ClientId, i.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Invoice), invoiceId);
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            header.ClientId, header.FacilityId, BillingAccessMode.ExecuteBilling,
+            requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+
+        var result = await _cbmsService.ReconcileIssuedInvoiceAsync(invoiceId, scope.Caller.UserId, cancellationToken);
+        return result == null ? NoContent() : Ok(result);
+    }
+
+    [HttpPost("reconcile/credit-notes/{creditNoteId:guid}")]
+    [HasPermission(Permissions.Billing.GenerateInvoices)]
+    [ProducesResponseType(typeof(CbmsQueueEntryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<ActionResult<CbmsQueueEntryDto>> ReconcileCreditNote(
+        Guid creditNoteId,
+        CancellationToken cancellationToken)
+    {
+        var header = await _db.CreditNotes.AsNoTracking()
+            .Where(c => c.Id == creditNoteId)
+            .Select(c => new { c.Id, c.ClientId, c.OriginalInvoice.FacilityId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
+
+        var scope = await _auth.AuthorizeClientOperationAsync(
+            header.ClientId, header.FacilityId, BillingAccessMode.ExecuteBilling,
+            requireClientId: true, allowClientWideForScopedStaffMutation: false, cancellationToken: cancellationToken);
+
+        var result = await _cbmsService.ReconcileIssuedCreditNoteAsync(creditNoteId, scope.Caller.UserId, cancellationToken);
+        return result == null ? NoContent() : Ok(result);
     }
 
     private static void EnsureResourceFacilityMatchesScope(
