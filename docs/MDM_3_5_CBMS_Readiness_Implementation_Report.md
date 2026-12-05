@@ -116,3 +116,30 @@ Implemented in [`CbmsQueueController.cs`](file:///C:/Code/3PL_Warehouse_Logistic
 
 - **MDM-5.2:** External CBMS API connector, live IRD submission, retry/dead-letter external transport, and government acknowledgement ingestion.
 - **MDM-3.6:** Next roadmap phase (not started).
+
+---
+
+## 7. R01–R03 Consolidated Acceptance Remediation
+
+**Remediation Commit:** `d29a3acd08132f514dd354478330e8153e903ccf` (`d29a3ac`)  
+**Verified CI Run:** [Run #341 (`47475591378`)](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47475591378) — `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`8m 14s`)
+
+### R01 — Document & Statutory Queue Lifecycle Consistency
+- **Credit-note voiding & queue synchronization:** [`InvoiceService.VoidCreditNoteAsync`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/InvoiceService.cs) acquires canonical locks (`CreditNote -> CbmsQueueEntry`) before voiding. If the queue entry is already `ReadyForDispatch`, voiding is rejected (`CBMS_DOCUMENT_READY_FOR_DISPATCH_IMMUTABLE`); otherwise, [`CbmsQueueService.CancelQueueForVoidedDocumentAsync`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/CbmsQueueService.cs) atomically transitions the queue entry to `Cancelled` in the same transaction.
+- **Document lifecycle validation on queue transitions:** `MarkReadyForDispatchAsync`, `PlaceOnHoldAsync`, and `RecoverQueueEntryAsync` acquire canonical locks (`Invoice`/`CreditNote` before `CbmsQueueEntry`), reload the underlying document, and reject transitions if the document is `Draft` or `Voided`.
+- **Mandatory obligation cancellation guard & auditable recovery:** `CancelQueueEntryAsync` rejects cancellation on active issued mandated documents (`CBMS_MANDATORY_CANCELLATION_FORBIDDEN`; operators must use `PlaceOnHold`). Cancelled entries on valid active mandated documents can be recovered via [`CbmsStatutoryQueueEntry.RecoverToPending`](file:///C:/Code/3PL_Warehouse_Logistics/src/Core/Warehouse3PL.Domain/Entities/Billing/CbmsStatutoryQueueEntry.cs) (`POST /api/v1/cbms/queue/{queueEntryId}/recover`) without duplicating queue rows.
+
+### R02 — Authoritative Readiness & Payload Integrity
+- **Credit-note tax breakdown resolution:** Removed the hardcoded `taxAmount = 0m` assumption. `ValidateCreditNoteReadinessCoreAsync` resolves tax breakdown authoritatively from `OriginalInvoice` (`RESOLVED_ZERO_TAX` when `TaxRate == 0 && TaxAmount == 0`, `RESOLVED_FULL_INVOICE_REVERSAL` when `TotalAmount == OriginalInvoice.TotalAmount`). Partial credit notes on taxable invoices (`TaxRate > 0`) are marked `UNRESOLVED` (`IsTaxBreakdownResolved = false`), queued in `OnHold` with explicit `taxBreakdownStatus: "UNRESOLVED"` and null `subtotal`/`taxAmount` in `CanonicalPayloadJson`, and blocked from `ReadyForDispatch` (`CBMS_READINESS_INCOMPLETE`).
+- **Credit-note cross-entity & fiscal label validation:** Validates `OriginalInvoice` locked snapshot integrity, `ClientId` ownership, `LegalEntityId` & `Currency` compatibility, and strict fiscal year label policy (`^\d{4}/\d{2}$` consecutive BS years or `^\d{4}$`).
+- **Snapshot vs. connector prerequisite separation:** `CbmsReadinessEvaluationDto` distinguishes `SnapshotRequirementsMissing` from `ConnectorPrerequisitesMissing`.
+- **Explicit actor identity:** Replaced `creditNote.ClientId` fallback in `InvoiceService.IssueCreditNoteAsync` with `CbmsStatutoryQueueEntry.SystemBillingActorId`, and enforced `actorUserId != Guid.Empty && actorUserId != clientId`.
+
+### R03 — Transaction Guarantees, Historical Reconciliation & Extended PG-127
+- **Enforced contracts:** `EnsureQueuedForIssuedInvoiceAsync` and `EnsureQueuedForIssuedCreditNoteAsync` enforce active relational transactions (`HasActiveTransaction`) and issued document status.
+- **Historical reconciliation policy:** Added `ReconcileIssuedInvoiceAsync` / `ReconcileIssuedCreditNoteAsync` (`POST /api/v1/cbms/reconcile/invoices/{invoiceId}` and `/credit-notes/{creditNoteId}`) to enqueue pre-MDM-3.5 issued mandated documents into `QueuedPendingConnector` (never `Submitted`/`Acknowledged`) under canonical locks.
+- **Verification Results (Post-R01–R03):**
+  - **`.NET` Unit & Regression (`Warehouse3PL.UnitTests`):** `1,565` passed, `0` failed, `0` skipped (`2 m 50 s`).
+  - **`Phase73PostgresCheck` Build:** `0` warnings, `0` errors.
+  - **Frontend Vitest (`npx vitest run --maxWorkers=2`):** `14/14` files, `122/122` tests passed (`41.86s`).
+  - **GitHub Actions CI ([Run #341](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47475591378)):** `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`8m 14s`), covering `PG-127A`–`PG-127I` (concurrent duplicate registration, post-registration rollback, manual & dispute credit-note queueing, void vs. ready race, mandatory cancellation & recovery, unresolved partial credit-note tax, and historical reconciliation).
