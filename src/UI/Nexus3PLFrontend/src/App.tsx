@@ -23,6 +23,9 @@ import { PickingWorkstationPage } from './pages/outbound/PickingWorkstationPage'
 import { PackingWorkstationPage } from './pages/outbound/PackingWorkstationPage';
 import { ShipmentConsolidationPage } from './pages/outbound/ShipmentConsolidationPage';
 import { DispatchAndCourierPage } from './pages/transportation/DispatchAndCourierPage';
+import { BillingWorkbenchPage } from './pages/billing/BillingWorkbenchPage';
+import { TaxMasterAdminPage } from './pages/admin/TaxMasterAdminPage';
+import { UserType } from './types/auth';
 import './styles/base.css';
 
 const AppRoutes: React.FC = () => {
@@ -61,6 +64,36 @@ const AppRoutes: React.FC = () => {
       content = <NormalizationQuarantinePage />;
       pageTitle = 'Country Normalization & Quarantine Diagnostics';
       breadcrumb = 'GLOBAL & PLATFORM / COUNTRY QUARANTINE';
+    } else if (path === '/app/admin/tax-jurisdictions') {
+      content = (
+        <TaxMasterAdminPage
+          section="jurisdictions"
+          requiredPermissions={['global:compliance:view', 'global:compliance:manage', 'global:legal-entities:view', 'global:legal-entities:manage', 'billing:view', 'billing:manage-rates']}
+          allowedUserTypes={[UserType.Staff]}
+        />
+      );
+      pageTitle = 'Tax Jurisdictions';
+      breadcrumb = 'GLOBAL & PLATFORM / TAX JURISDICTIONS';
+    } else if (path === '/app/admin/tax-rate-rules') {
+      content = (
+        <TaxMasterAdminPage
+          section="rules"
+          requiredPermissions={['global:compliance:view', 'global:compliance:manage', 'global:legal-entities:view', 'global:legal-entities:manage', 'billing:view', 'billing:manage-rates']}
+          allowedUserTypes={[UserType.Staff]}
+        />
+      );
+      pageTitle = 'Tax Rate Rules';
+      breadcrumb = 'GLOBAL & PLATFORM / TAX RATE RULES';
+    } else if (path === '/app/admin/client-tax-profiles') {
+      content = (
+        <TaxMasterAdminPage
+          section="profiles"
+          requiredPermissions={['clients:view', 'billing:view', 'billing:manage-rates', 'global:compliance:view', 'global:compliance:manage']}
+          allowedUserTypes={[UserType.Staff, UserType.Client]}
+        />
+      );
+      pageTitle = 'Client Tax Profiles';
+      breadcrumb = 'GLOBAL & PLATFORM / CLIENT TAX PROFILES';
     } else if (ADMIN_SCHEMA_ROUTE_MAP.has(path)) {
       const routeEntry = ADMIN_SCHEMA_ROUTE_MAP.get(path)!;
       content = (
@@ -109,30 +142,9 @@ const AppRoutes: React.FC = () => {
       pageTitle = 'Dispatch, Tracking & Courier Operations';
       breadcrumb = 'OPERATIONAL WORKFLOWS / DISPATCH & COURIER';
     } else if (path === '/app/billing') {
-      content = (
-        <div className="card-placeholder" role="region" aria-label="Workflow module placeholder">
-          <h3>Workflow Integration Pending</h3>
-          <p>
-            This module will be connected to live operational endpoints during Subphases 7.3 &ndash; 7.5.
-          </p>
-          <style>{`
-            .card-placeholder {
-              background: #ffffff;
-              padding: 40px;
-              border-radius: var(--radius-md);
-              border: 1px solid var(--border-subtle);
-              text-align: center;
-              color: var(--text-muted);
-            }
-            .card-placeholder h3 {
-              color: var(--text-main);
-              margin-bottom: 8px;
-            }
-          `}</style>
-        </div>
-      );
-      pageTitle = 'Operational Module';
-      breadcrumb = 'OPERATIONAL WORKFLOWS';
+      content = <BillingWorkbenchPage />;
+      pageTitle = 'Billing, Tax & CBMS Workbench';
+      breadcrumb = 'OPERATIONAL WORKFLOWS / BILLING & INVOICING';
     }
 
     return (
