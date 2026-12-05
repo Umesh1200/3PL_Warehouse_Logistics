@@ -900,14 +900,14 @@ public static class Mdm34PostgresCheck
                     firstInvId ??= inv.Id;
                 }
 
+                await preDb.SaveChangesAsync();
+
                 for (int n = 1; n <= 2; n++)
                 {
-                    var cn = CreditNote.Create(upgClientId, firstInvId!.Value, $"CRN-2026-UPGCLI-{n:D6}", t0.AddDays(10 + n), "USD", "Hist CN");
-                    cn.AddLine(CreditNoteLine.Create(1, "Hist", 1m, 10m, 10m));
-                    preDb.CreditNotes.Add(cn);
+                    await preDb.Database.ExecuteSqlInterpolatedAsync(
+                        $@"INSERT INTO credit_notes (credit_note_id, client_id, original_invoice_id, credit_note_number, status, issue_date, currency, total_amount, allocated_amount, unallocated_amount, reason, created_at)
+                           VALUES ({Guid.NewGuid()}, {upgClientId}, {firstInvId!.Value}, {$"CRN-2026-UPGCLI-{n:D6}"}, 'Issued', {t0.AddDays(10 + n)}, 'USD', 10.0, 0.0, 10.0, 'Hist CN', {t0})");
                 }
-
-                await preDb.SaveChangesAsync();
             }
 
             // 2. Apply all MDM-3.4 migrations (Mdm34LockedInvoiceSequencing -> Mdm34R03SequenceOwnershipScope -> Mdm34F02F03AutoAllocateAndSequenceReconciliation)
