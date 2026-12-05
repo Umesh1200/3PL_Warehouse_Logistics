@@ -370,17 +370,44 @@ public static class Mdm35PostgresCheck
             var partialQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == partialTaxCn.Id);
             if (partialQueue.Status != CbmsQueueStatus.OnHold)
                 throw new Exception($"PG-127H expected OnHold, got {partialQueue.Status}");
+            if (partialQueue.SubtotalAmount.HasValue || partialQueue.TaxAmount.HasValue || partialQueue.IsTaxBreakdownResolved || partialQueue.TaxBreakdownStatus != "UNRESOLVED")
+                throw new Exception($"PG-127H expected null Subtotal/Tax & UNRESOLVED, got {partialQueue.SubtotalAmount}/{partialQueue.TaxAmount}/{partialQueue.IsTaxBreakdownResolved}/{partialQueue.TaxBreakdownStatus}");
             bool blockedReady = false;
             try { await cbms.MarkReadyForDispatchAsync(partialQueue.Id, superAdminId, "Should block"); }
             catch (DomainException ex) when (ex.Code == "CBMS_READINESS_INCOMPLETE") { blockedReady = true; }
             if (!blockedReady) throw new Exception("PG-127H failed to block ReadyForDispatch on unresolved tax breakdown.");
 
-            // 3. Dispute-generated credit note on npInvId -> queued with ResolvedByUserId (not ClientId)
+            // C03: Direct recovery & historical reconciliation of unresolved credit note retain OnHold
+            var trackedUnresolved = await db.CbmsStatutoryQueueEntries.Include(e => e.AuditLogs).SingleAsync(e => e.Id == partialQueue.Id);
+            var cLog = trackedUnresolved.Cancel(superAdminId, "Test cancel unresolved", tFrom.AddDays(4));
+            await db.CbmsStatutoryQueueAuditLogs.AddAsync(cLog);
+            await db.SaveChangesAsync();
+            var recUnresolved = await cbms.RecoverQueueEntryAsync(partialQueue.Id, superAdminId, "Recover unresolved");
+            if (recUnresolved.Status != CbmsQueueStatus.OnHold || recUnresolved.SubtotalAmount.HasValue || recUnresolved.TaxAmount.HasValue)
+                throw new Exception($"PG-127H direct recovery of unresolved credit note expected OnHold with null amounts, got {recUnresolved.Status}");
+            var reconUnresolved = await cbms.ReconcileIssuedCreditNoteAsync(partialTaxCn.Id, superAdminId);
+            if (reconUnresolved!.Id != partialQueue.Id || reconUnresolved.Status != CbmsQueueStatus.OnHold)
+                throw new Exception($"PG-127H historical reconciliation expected OnHold without duplication, got {reconUnresolved.Status}");
+
+            // 3. Dispute-generated credit note on npInvId (zero-tax) -> genuine resolved zero tax (Subtotal=100, Tax=0, IsTaxBreakdownResolved=true)
             var disp = await dispSvc.SubmitDisputeAsync(new SubmitDisputeRequest(clientNpId, npInvId, 100m, DisputeReasonCode.PricingError, "Dispute test", superAdminId));
             var resolved = await dispSvc.ResolveDisputeAsync(new ResolveDisputeRequest(disp.Id, superAdminId, true, 100m, "Approved"));
             var dispQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == resolved.CreditNoteId!.Value);
             if (dispQueue.QueuedByUserId != superAdminId || dispQueue.QueuedByUserId == clientNpId)
                 throw new Exception($"PG-127E dispute credit note actor mismatch: {dispQueue.QueuedByUserId}");
+            if (!dispQueue.IsTaxBreakdownResolved || dispQueue.TaxBreakdownStatus != "RESOLVED_ZERO_TAX" || dispQueue.SubtotalAmount != 100m || dispQueue.TaxAmount != 0m)
+                throw new Exception($"PG-127E genuine zero-tax credit note mismatch: resolved={dispQueue.IsTaxBreakdownResolved}, status={dispQueue.TaxBreakdownStatus}, sub={dispQueue.SubtotalAmount}, tax={dispQueue.TaxAmount}");
+
+            // C01: Mutable LegalEntity change (IsCbmsMandated=false) must NOT allow cancelling an immutable mandatory queue entry
+            var le = await db.LegalEntities.SingleAsync(l => l.Id == leNpId);
+            le.IsCbmsMandated = false;
+            await db.SaveChangesAsync();
+            bool stillBlockedCancel = false;
+            try { await cbms.CancelQueueEntryAsync(dispQueue.Id, superAdminId, "Try cancel after LE disabled"); }
+            catch (DomainException ex) when (ex.Code == "CBMS_MANDATORY_CANCELLATION_FORBIDDEN") { stillBlockedCancel = true; }
+            if (!stillBlockedCancel) throw new Exception("PG-127G C01 failed: mutable LegalEntity change allowed mandatory cancellation.");
+            le.IsCbmsMandated = true;
+            await db.SaveChangesAsync();
 
             // PG-127F: Credit-note void versus queue readiness race on unallocated issued mandated credit note (partialCn on zero-tax npInvId)
             await invSvc.IssueCreditNoteAsync(partialCn.Id);

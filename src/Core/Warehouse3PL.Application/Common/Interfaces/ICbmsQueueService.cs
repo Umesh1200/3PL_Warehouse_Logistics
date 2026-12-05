@@ -43,8 +43,8 @@ public sealed record CbmsQueueEntryDto(
     string BuyerNameSnapshot,
     string? BuyerTaxNumberSnapshot,
     string Currency,
-    decimal SubtotalAmount,
-    decimal TaxAmount,
+    decimal? SubtotalAmount,
+    decimal? TaxAmount,
     decimal TotalAmount,
     string PayloadHashSha256,
     CbmsQueueStatus Status,
@@ -54,7 +54,9 @@ public sealed record CbmsQueueEntryDto(
     DateTime LastTransitionAtUtc,
     Guid LastTransitionByUserId,
     string? CanonicalPayloadJson = null,
-    IReadOnlyList<CbmsQueueAuditLogDto>? AuditLogs = null);
+    IReadOnlyList<CbmsQueueAuditLogDto>? AuditLogs = null,
+    bool IsTaxBreakdownResolved = true,
+    string TaxBreakdownStatus = "RESOLVED");
 
 public interface ICbmsQueueService
 {

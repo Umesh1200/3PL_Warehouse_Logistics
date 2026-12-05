@@ -24,9 +24,11 @@ public class CbmsStatutoryQueueEntryConfiguration : IEntityTypeConfiguration<Cbm
         builder.Property(e => e.BuyerNameSnapshot).HasColumnName("buyer_name_snapshot").HasMaxLength(200).IsRequired();
         builder.Property(e => e.BuyerTaxNumberSnapshot).HasColumnName("buyer_tax_number_snapshot").HasMaxLength(64);
         builder.Property(e => e.Currency).HasColumnName("currency").HasMaxLength(3).IsRequired();
-        builder.Property(e => e.SubtotalAmount).HasColumnName("subtotal_amount").HasPrecision(18, 4).IsRequired();
-        builder.Property(e => e.TaxAmount).HasColumnName("tax_amount").HasPrecision(18, 4).IsRequired();
+        builder.Property(e => e.SubtotalAmount).HasColumnName("subtotal_amount").HasPrecision(18, 4);
+        builder.Property(e => e.TaxAmount).HasColumnName("tax_amount").HasPrecision(18, 4);
         builder.Property(e => e.TotalAmount).HasColumnName("total_amount").HasPrecision(18, 4).IsRequired();
+        builder.Property(e => e.IsTaxBreakdownResolved).HasColumnName("is_tax_breakdown_resolved").HasDefaultValue(true).IsRequired();
+        builder.Property(e => e.TaxBreakdownStatus).HasColumnName("tax_breakdown_status").HasMaxLength(64).HasDefaultValue("RESOLVED").IsRequired();
         builder.Property(e => e.PayloadHashSha256).HasColumnName("payload_hash_sha256").HasMaxLength(64).IsRequired();
         builder.Property(e => e.CanonicalPayloadJson).HasColumnName("canonical_payload_json").IsRequired();
         builder.Property(e => e.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(40).IsRequired();

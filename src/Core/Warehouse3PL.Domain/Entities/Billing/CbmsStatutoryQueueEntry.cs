@@ -30,9 +30,11 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
     public string BuyerNameSnapshot { get; set; } = string.Empty;
     public string? BuyerTaxNumberSnapshot { get; set; }
     public string Currency { get; set; } = "NPR";
-    public decimal SubtotalAmount { get; set; }
-    public decimal TaxAmount { get; set; }
+    public decimal? SubtotalAmount { get; set; }
+    public decimal? TaxAmount { get; set; }
     public decimal TotalAmount { get; set; }
+    public bool IsTaxBreakdownResolved { get; set; } = true;
+    public string TaxBreakdownStatus { get; set; } = "RESOLVED";
     public string PayloadHashSha256 { get; set; } = string.Empty;
     public string CanonicalPayloadJson { get; set; } = string.Empty;
     public CbmsQueueStatus Status { get; set; } = CbmsQueueStatus.QueuedPendingConnector;
@@ -63,14 +65,16 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
         string buyerNameSnapshot,
         string? buyerTaxNumberSnapshot,
         string currency,
-        decimal subtotalAmount,
-        decimal taxAmount,
+        decimal? subtotalAmount,
+        decimal? taxAmount,
         decimal totalAmount,
         string payloadHashSha256,
         string canonicalPayloadJson,
         Guid actorUserId,
         DateTime? nowUtc = null,
-        string? initialHoldReason = null)
+        string? initialHoldReason = null,
+        bool isTaxBreakdownResolved = true,
+        string taxBreakdownStatus = "RESOLVED")
     {
         if (clientId == Guid.Empty) throw new ValidationException(nameof(clientId), "ClientId is required.");
         if (legalEntityId == Guid.Empty) throw new ValidationException(nameof(legalEntityId), "LegalEntityId is required.");
@@ -82,8 +86,19 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
         if (string.IsNullOrWhiteSpace(buyerNameSnapshot)) throw new ValidationException(nameof(buyerNameSnapshot), "BuyerNameSnapshot is required.");
         if (string.IsNullOrWhiteSpace(payloadHashSha256)) throw new ValidationException(nameof(payloadHashSha256), "PayloadHashSha256 is required.");
         if (string.IsNullOrWhiteSpace(canonicalPayloadJson)) throw new ValidationException(nameof(canonicalPayloadJson), "CanonicalPayloadJson is required.");
+        if (string.IsNullOrWhiteSpace(taxBreakdownStatus)) throw new ValidationException(nameof(taxBreakdownStatus), "TaxBreakdownStatus is required.");
         if (actorUserId == Guid.Empty) throw new ValidationException(nameof(actorUserId), "ActorUserId is required.");
         if (actorUserId == clientId) throw new ValidationException(nameof(actorUserId), "ClientId cannot be substituted as ActorUserId.");
+
+        if (isTaxBreakdownResolved && (!subtotalAmount.HasValue || !taxAmount.HasValue))
+        {
+            throw new ValidationException(nameof(subtotalAmount), "Resolved CBMS queue entries must provide both SubtotalAmount and TaxAmount.");
+        }
+
+        if (!isTaxBreakdownResolved && (subtotalAmount.HasValue || taxAmount.HasValue))
+        {
+            throw new ValidationException(nameof(subtotalAmount), "Unresolved CBMS queue entries must keep SubtotalAmount and TaxAmount null rather than substituting zero.");
+        }
 
         var ts = nowUtc ?? DateTime.UtcNow;
         var hasInitialHold = !string.IsNullOrWhiteSpace(initialHoldReason);
@@ -107,9 +122,11 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
             BuyerNameSnapshot = buyerNameSnapshot.Trim(),
             BuyerTaxNumberSnapshot = string.IsNullOrWhiteSpace(buyerTaxNumberSnapshot) ? null : buyerTaxNumberSnapshot.Trim(),
             Currency = string.IsNullOrWhiteSpace(currency) ? "NPR" : currency.Trim().ToUpperInvariant(),
-            SubtotalAmount = decimal.Round(subtotalAmount, 4, MidpointRounding.AwayFromZero),
-            TaxAmount = decimal.Round(taxAmount, 4, MidpointRounding.AwayFromZero),
+            SubtotalAmount = subtotalAmount.HasValue ? decimal.Round(subtotalAmount.Value, 4, MidpointRounding.AwayFromZero) : null,
+            TaxAmount = taxAmount.HasValue ? decimal.Round(taxAmount.Value, 4, MidpointRounding.AwayFromZero) : null,
             TotalAmount = decimal.Round(totalAmount, 4, MidpointRounding.AwayFromZero),
+            IsTaxBreakdownResolved = isTaxBreakdownResolved,
+            TaxBreakdownStatus = taxBreakdownStatus.Trim(),
             PayloadHashSha256 = payloadHashSha256.Trim(),
             CanonicalPayloadJson = canonicalPayloadJson,
             Status = initialStatus,
@@ -228,6 +245,38 @@ public class CbmsStatutoryQueueEntry : AuditableEntity<Guid>, ITenantEntity
 
         var log = CbmsStatutoryQueueAuditLog.Create(
             Id, ClientId, prev, Status, "RecoveredToPending", StatusReason, actorUserId, ts);
+        AuditLogs.Add(log);
+        return log;
+    }
+
+    public CbmsStatutoryQueueAuditLog RecoverToOnHold(Guid actorUserId, string reason, DateTime? nowUtc = null)
+    {
+        if (actorUserId == Guid.Empty || actorUserId == ClientId)
+        {
+            throw new ValidationException(nameof(actorUserId), "A valid ActorUserId (not ClientId) is required to recover a CBMS queue entry.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new ValidationException(nameof(reason), "A reason is required to recover a CBMS queue entry to OnHold.");
+        }
+
+        if (Status != CbmsQueueStatus.Cancelled && Status != CbmsQueueStatus.OnHold)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover CBMS queue entry '{DocumentNumber}' to OnHold from status '{Status}'.");
+        }
+
+        var prev = Status;
+        var ts = nowUtc ?? DateTime.UtcNow;
+        Status = CbmsQueueStatus.OnHold;
+        StatusReason = reason.Trim();
+        LastTransitionAtUtc = ts;
+        LastTransitionByUserId = actorUserId;
+
+        var action = prev == CbmsQueueStatus.Cancelled ? "RecoveredToOnHold" : "RetainedOnHold";
+        var log = CbmsStatutoryQueueAuditLog.Create(
+            Id, ClientId, prev, Status, action, StatusReason, actorUserId, ts);
         AuditLogs.Add(log);
         return log;
     }

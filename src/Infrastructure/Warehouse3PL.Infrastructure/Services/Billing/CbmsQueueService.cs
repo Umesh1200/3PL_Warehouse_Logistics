@@ -206,7 +206,9 @@ public partial class CbmsQueueService : ICbmsQueueService
             payloadHashSha256: hashHex,
             canonicalPayloadJson: canonicalJson,
             actorUserId: actorUserId,
-            nowUtc: nowUtc);
+            nowUtc: nowUtc,
+            isTaxBreakdownResolved: true,
+            taxBreakdownStatus: "RESOLVED_INVOICE");
 
         await _dbContext.CbmsStatutoryQueueEntries.AddAsync(entry, cancellationToken);
         _logger.LogInformation("Queued CBMS-mandated Invoice '{InvoiceNumber}' for statutory tracking (QueueId={QueueId}).", invoice.InvoiceNumber, entry.Id);
@@ -318,14 +320,16 @@ public partial class CbmsQueueService : ICbmsQueueService
             buyerNameSnapshot: originalInvoice.BuyerLegalNameSnapshot!,
             buyerTaxNumberSnapshot: originalInvoice.BuyerTaxRegistrationNumber,
             currency: creditNote.Currency,
-            subtotalAmount: tax.SubtotalAmount ?? 0m,
-            taxAmount: tax.TaxAmount ?? 0m,
+            subtotalAmount: tax.SubtotalAmount,
+            taxAmount: tax.TaxAmount,
             totalAmount: creditNote.TotalAmount,
             payloadHashSha256: hashHex,
             canonicalPayloadJson: canonicalJson,
             actorUserId: actorUserId,
             nowUtc: nowUtc,
-            initialHoldReason: initialHoldReason);
+            initialHoldReason: initialHoldReason,
+            isTaxBreakdownResolved: tax.IsResolved,
+            taxBreakdownStatus: tax.Status);
 
         await _dbContext.CbmsStatutoryQueueEntries.AddAsync(entry, cancellationToken);
         _logger.LogInformation(
@@ -511,11 +515,14 @@ public partial class CbmsQueueService : ICbmsQueueService
 
                 await _dbContext.ReloadTrackedEntityIfUnchangedAsync(entry, cancellationToken);
                 ValidateActorUserId(actorUserId, entry.ClientId);
-                await EnsureUnderlyingDocumentNotDraftOrVoidedAsync(entry, cancellationToken);
 
-                var nowUtc = _dateTimeProvider?.UtcNow ?? DateTime.UtcNow;
-                var log = entry.RecoverToPending(actorUserId, reason, nowUtc);
-                await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
+                if (entry.Status != CbmsQueueStatus.Cancelled && entry.Status != CbmsQueueStatus.OnHold)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Cannot recover CBMS queue entry '{entry.DocumentNumber}' from status '{entry.Status}'; only Cancelled or OnHold entries can be recovered.");
+                }
+
+                await RecoverOrReconcileExistingEntryAsync(entry, actorUserId, reason, cancellationToken);
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 return MapToDto(entry, includePayloadAndLogs: true);
@@ -561,12 +568,8 @@ public partial class CbmsQueueService : ICbmsQueueService
                 if (existing != null)
                 {
                     await _dbContext.ReloadTrackedEntityIfUnchangedAsync(existing, cancellationToken);
-                    if (existing.Status == CbmsQueueStatus.Cancelled)
-                    {
-                        var log = existing.RecoverToPending(actorUserId, "Recovered via historical issued invoice reconciliation.", _dateTimeProvider?.UtcNow ?? DateTime.UtcNow);
-                        await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
-                        await _dbContext.SaveChangesAsync(cancellationToken);
-                    }
+                    await RecoverOrReconcileExistingInvoiceEntryAsync(existing, invoice, actorUserId, "Reconciled via historical issued invoice reconciliation.", cancellationToken);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
                     return MapToDto(existing, includePayloadAndLogs: true);
                 }
 
@@ -619,12 +622,8 @@ public partial class CbmsQueueService : ICbmsQueueService
                 if (existing != null)
                 {
                     await _dbContext.ReloadTrackedEntityIfUnchangedAsync(existing, cancellationToken);
-                    if (existing.Status == CbmsQueueStatus.Cancelled)
-                    {
-                        var log = existing.RecoverToPending(actorUserId, "Recovered via historical issued credit note reconciliation.", _dateTimeProvider?.UtcNow ?? DateTime.UtcNow);
-                        await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
-                        await _dbContext.SaveChangesAsync(cancellationToken);
-                    }
+                    await RecoverOrReconcileExistingCreditNoteEntryAsync(existing, creditNote, orig, actorUserId, "Reconciled via historical issued credit note reconciliation.", cancellationToken);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
                     return MapToDto(existing, includePayloadAndLogs: true);
                 }
 
@@ -832,9 +831,184 @@ public partial class CbmsQueueService : ICbmsQueueService
             return true;
         }
 
-        var le = await _dbContext.LegalEntities.AsNoTracking()
-            .FirstOrDefaultAsync(l => l.Id == entry.LegalEntityId && !l.IsDeleted && l.IsActive, cancellationToken);
-        return le == null || !le.IsCbmsMandated;
+        // C01: An issued document whose immutable snapshot establishes a mandatory CBMS obligation
+        // must never become eligible for cancellation merely because its LegalEntity is inactive,
+        // missing, or no longer CBMS-mandated.
+        return false;
+    }
+
+    private async Task RecoverOrReconcileExistingEntryAsync(
+        CbmsStatutoryQueueEntry entry,
+        Guid actorUserId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (entry.DocumentType == CbmsDocumentType.Invoice)
+        {
+            var inv = await _dbContext.Invoices
+                .Include(i => i.Lines)
+                .FirstOrDefaultAsync(i => i.Id == entry.DocumentId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(Invoice), entry.DocumentId);
+            await _dbContext.ReloadTrackedEntityIfUnchangedAsync(inv, cancellationToken);
+            await RecoverOrReconcileExistingInvoiceEntryAsync(entry, inv, actorUserId, reason, cancellationToken);
+        }
+        else
+        {
+            var cn = await _dbContext.CreditNotes
+                .Include(c => c.Lines)
+                .Include(c => c.OriginalInvoice)
+                .FirstOrDefaultAsync(c => c.Id == entry.DocumentId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(CreditNote), entry.DocumentId);
+            await _dbContext.ReloadTrackedEntityIfUnchangedAsync(cn, cancellationToken);
+            var orig = cn.OriginalInvoice
+                ?? throw new EntityNotFoundException(nameof(Invoice), cn.OriginalInvoiceId);
+            await RecoverOrReconcileExistingCreditNoteEntryAsync(entry, cn, orig, actorUserId, reason, cancellationToken);
+        }
+    }
+
+    private async Task RecoverOrReconcileExistingInvoiceEntryAsync(
+        CbmsStatutoryQueueEntry entry,
+        Invoice invoice,
+        Guid actorUserId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (invoice.Status == InvoiceStatus.Draft || invoice.Status == InvoiceStatus.Voided)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover or reconcile CBMS queue entry '{entry.DocumentNumber}' because underlying Invoice is '{invoice.Status}'.");
+        }
+
+        if (invoice.IsLegacyPreMdm32 || invoice.IsCbmsMandatedSnapshot != true)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover or reconcile CBMS queue entry '{entry.DocumentNumber}' because underlying Invoice is not CBMS-mandated.");
+        }
+
+        var eval = await ValidateInvoiceReadinessCoreAsync(invoice, requireLockedSnapshot: true, cancellationToken);
+        VerifyImmutablePayloadConsistency(
+            entry,
+            expectedClientId: invoice.ClientId,
+            expectedLegalEntityId: invoice.LegalEntityId ?? Guid.Empty,
+            expectedCurrency: invoice.Currency,
+            expectedTotalAmount: invoice.TotalAmount,
+            expectedSubtotalAmount: invoice.SubtotalAmount,
+            expectedTaxAmount: invoice.TaxAmount,
+            expectedIsTaxResolved: true,
+            expectedTaxStatus: "RESOLVED_INVOICE",
+            expectedFiscalLabel: eval.FiscalLabel);
+
+        await ApplyReadinessAwareRecoveryTransitionAsync(entry, eval, actorUserId, reason, cancellationToken);
+    }
+
+    private async Task RecoverOrReconcileExistingCreditNoteEntryAsync(
+        CbmsStatutoryQueueEntry entry,
+        CreditNote creditNote,
+        Invoice originalInvoice,
+        Guid actorUserId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (creditNote.Status == CreditNoteStatus.Draft || creditNote.Status == CreditNoteStatus.Voided)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover or reconcile CBMS queue entry '{entry.DocumentNumber}' because underlying CreditNote is '{creditNote.Status}'.");
+        }
+
+        if (originalInvoice.IsLegacyPreMdm32 || originalInvoice.IsCbmsMandatedSnapshot != true)
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot recover or reconcile CBMS queue entry '{entry.DocumentNumber}' because OriginalInvoice is not CBMS-mandated.");
+        }
+
+        var eval = await ValidateCreditNoteReadinessCoreAsync(creditNote, originalInvoice, cancellationToken);
+        var expectedLeId = (creditNote.LegalEntityId ?? originalInvoice.LegalEntityId) ?? Guid.Empty;
+        VerifyImmutablePayloadConsistency(
+            entry,
+            expectedClientId: creditNote.ClientId,
+            expectedLegalEntityId: expectedLeId,
+            expectedCurrency: creditNote.Currency,
+            expectedTotalAmount: creditNote.TotalAmount,
+            expectedSubtotalAmount: eval.TaxBreakdown.SubtotalAmount,
+            expectedTaxAmount: eval.TaxBreakdown.TaxAmount,
+            expectedIsTaxResolved: eval.TaxBreakdown.IsResolved,
+            expectedTaxStatus: eval.TaxBreakdown.Status,
+            expectedFiscalLabel: eval.FiscalLabel);
+
+        await ApplyReadinessAwareRecoveryTransitionAsync(entry, eval, actorUserId, reason, cancellationToken);
+    }
+
+    private static void VerifyImmutablePayloadConsistency(
+        CbmsStatutoryQueueEntry entry,
+        Guid expectedClientId,
+        Guid expectedLegalEntityId,
+        string expectedCurrency,
+        decimal expectedTotalAmount,
+        decimal? expectedSubtotalAmount,
+        decimal? expectedTaxAmount,
+        bool expectedIsTaxResolved,
+        string expectedTaxStatus,
+        string? expectedFiscalLabel)
+    {
+        if (string.IsNullOrWhiteSpace(entry.CanonicalPayloadJson) ||
+            !string.Equals(entry.PayloadHashSha256, ComputeSha256Hex(entry.CanonicalPayloadJson), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainException(
+                $"Existing CBMS queue entry '{entry.DocumentNumber}' failed immutable payload hash verification.",
+                "CBMS_PAYLOAD_INCONSISTENT");
+        }
+
+        if (entry.ClientId != expectedClientId ||
+            (expectedLegalEntityId != Guid.Empty && entry.LegalEntityId != expectedLegalEntityId) ||
+            !string.Equals(entry.Currency, expectedCurrency, StringComparison.OrdinalIgnoreCase) ||
+            decimal.Round(entry.TotalAmount, 4, MidpointRounding.AwayFromZero) != decimal.Round(expectedTotalAmount, 4, MidpointRounding.AwayFromZero) ||
+            (!string.IsNullOrWhiteSpace(expectedFiscalLabel) && !string.Equals(entry.FiscalYearLabel, expectedFiscalLabel, StringComparison.Ordinal)))
+        {
+            throw new DomainException(
+                $"Existing CBMS queue entry '{entry.DocumentNumber}' metadata does not match the underlying document snapshot.",
+                "CBMS_PAYLOAD_INCONSISTENT");
+        }
+
+        if (entry.IsTaxBreakdownResolved != expectedIsTaxResolved ||
+            (expectedIsTaxResolved && (entry.SubtotalAmount != expectedSubtotalAmount || entry.TaxAmount != expectedTaxAmount)) ||
+            (!expectedIsTaxResolved && (entry.SubtotalAmount.HasValue || entry.TaxAmount.HasValue)))
+        {
+            throw new DomainException(
+                $"Existing CBMS queue entry '{entry.DocumentNumber}' tax breakdown ({entry.TaxBreakdownStatus}) is inconsistent with current authoritative document evaluation ({expectedTaxStatus}).",
+                "CBMS_PAYLOAD_INCONSISTENT");
+        }
+    }
+
+    private async Task ApplyReadinessAwareRecoveryTransitionAsync(
+        CbmsStatutoryQueueEntry entry,
+        ReadinessCoreResult eval,
+        Guid actorUserId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var nowUtc = _dateTimeProvider?.UtcNow ?? DateTime.UtcNow;
+
+        if (eval.AllMissing.Count == 0)
+        {
+            if (entry.Status == CbmsQueueStatus.Cancelled)
+            {
+                var log = entry.RecoverToPending(actorUserId, reason, nowUtc);
+                await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
+            }
+            return;
+        }
+
+        var holdReason = $"{reason.Trim()} (Held due to unresolved readiness: {string.Join("; ", eval.AllMissing)})";
+        if (entry.Status == CbmsQueueStatus.Cancelled || entry.Status == CbmsQueueStatus.OnHold)
+        {
+            var log = entry.RecoverToOnHold(actorUserId, holdReason, nowUtc);
+            await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
+        }
+        else if (entry.Status == CbmsQueueStatus.QueuedPendingConnector || entry.Status == CbmsQueueStatus.ReadyForDispatch)
+        {
+            var log = entry.PlaceOnHold(actorUserId, holdReason, nowUtc);
+            await _dbContext.CbmsStatutoryQueueAuditLogs.AddAsync(log, cancellationToken);
+        }
     }
 
     private sealed record TaxBreakdownResolution(bool IsResolved, string Status, decimal? SubtotalAmount, decimal? TaxAmount);
@@ -1097,5 +1271,7 @@ public partial class CbmsQueueService : ICbmsQueueService
             AuditLogs: includePayloadAndLogs
                 ? e.AuditLogs.OrderBy(a => a.OccurredAtUtc).Select(a => new CbmsQueueAuditLogDto(
                     a.Id, a.FromStatus, a.ToStatus, a.Action, a.Reason, a.ActorUserId, a.OccurredAtUtc)).ToList()
-                : null);
+                : null,
+            IsTaxBreakdownResolved: e.IsTaxBreakdownResolved,
+            TaxBreakdownStatus: e.TaxBreakdownStatus);
 }

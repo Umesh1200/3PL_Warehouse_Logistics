@@ -482,10 +482,39 @@ public class Mdm35CbmsReadinessAndQueueTests
         var queueList = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue?clientId={fix.ClientNpId}&documentType={CbmsDocumentType.CreditNote}", adminJwt))).Content.ReadFromJsonAsync<List<CbmsQueueEntryDto>>();
         var partialQueue = Assert.Single(queueList!);
         Assert.Equal(CbmsQueueStatus.OnHold, partialQueue.Status);
+        // C02: Unresolved amounts must be null (never 0m) in queue list & detail APIs
+        Assert.Null(partialQueue.SubtotalAmount);
+        Assert.Null(partialQueue.TaxAmount);
+        Assert.False(partialQueue.IsTaxBreakdownResolved);
+        Assert.Equal("UNRESOLVED", partialQueue.TaxBreakdownStatus);
 
         var partialDetail = await (await fix.Http.SendAsync(Authed(HttpMethod.Get, $"/api/v1/cbms/queue/{partialQueue.Id}", adminJwt))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
-        Assert.Contains("\"taxBreakdownStatus\":\"UNRESOLVED\"", partialDetail!.CanonicalPayloadJson);
+        Assert.Null(partialDetail!.SubtotalAmount);
+        Assert.Null(partialDetail.TaxAmount);
+        Assert.False(partialDetail.IsTaxBreakdownResolved);
+        Assert.Equal("UNRESOLVED", partialDetail.TaxBreakdownStatus);
+        Assert.Contains("\"taxBreakdownStatus\":\"UNRESOLVED\"", partialDetail.CanonicalPayloadJson);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{partialQueue.Id}/ready", adminJwt, new { }))).StatusCode);
+
+        // C03: Direct recovery and historical reconciliation of an unresolved credit note retain OnHold
+        using (var scHold = fix.App.Services.CreateScope())
+        {
+            scHold.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientNpId);
+            var db = scHold.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var entry = await db.CbmsStatutoryQueueEntries.Include(e => e.AuditLogs).SingleAsync(e => e.Id == partialQueue.Id);
+            var log = entry.Cancel(fix.SuperAdminId, "Test cancel before recovery", tFrom.AddDays(4));
+            await db.CbmsStatutoryQueueAuditLogs.AddAsync(log);
+            await db.SaveChangesAsync();
+        }
+
+        var recUnresolved = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{partialQueue.Id}/recover", adminJwt, new { reason = "Recover unresolved" }))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(CbmsQueueStatus.OnHold, recUnresolved!.Status);
+        Assert.Null(recUnresolved.SubtotalAmount);
+        Assert.Null(recUnresolved.TaxAmount);
+
+        var reconUnresolved = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/reconcile/credit-notes/{partialCn.Id}", adminJwt))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(partialQueue.Id, reconUnresolved!.Id);
+        Assert.Equal(CbmsQueueStatus.OnHold, reconUnresolved.Status);
     }
 
     [Fact]
@@ -576,5 +605,30 @@ public class Mdm35CbmsReadinessAndQueueTests
         var recovered = await recoverResp.Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
         Assert.Equal(CbmsQueueStatus.QueuedPendingConnector, recovered!.Status);
         Assert.Equal(recDto.Id, recovered.Id);
+
+        // C01: Mutable LegalEntity changes (disabling IsCbmsMandated / deactivating) must NOT enable cancellation of an immutable mandatory obligation
+        using (var scLe = fix.App.Services.CreateScope())
+        {
+            var db = scLe.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var le = await db.LegalEntities.SingleAsync(l => l.Id == fix.LeNpId);
+            le.IsCbmsMandated = false;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{recDto.Id}/cancel", adminJwt, new { reason = "Attempt cancel after LE config change" }))).StatusCode);
+
+        // C03: Direct recovery / reconciliation when LegalEntity prerequisite is missing retains OnHold rather than QueuedPendingConnector
+        using (var scCancel = fix.App.Services.CreateScope())
+        {
+            scCancel.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(fix.ClientNpId);
+            var db = scCancel.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var entry = await db.CbmsStatutoryQueueEntries.Include(e => e.AuditLogs).SingleAsync(e => e.Id == recDto.Id);
+            var log = entry.Cancel(fix.SuperAdminId, "Pre-recovery test state", tFrom.AddDays(6));
+            await db.CbmsStatutoryQueueAuditLogs.AddAsync(log);
+            await db.SaveChangesAsync();
+        }
+
+        var recoverWithMissingLe = await (await fix.Http.SendAsync(Authed(HttpMethod.Post, $"/api/v1/cbms/queue/{recDto.Id}/recover", adminJwt, new { reason = "Recover with disabled LE" }))).Content.ReadFromJsonAsync<CbmsQueueEntryDto>();
+        Assert.Equal(CbmsQueueStatus.OnHold, recoverWithMissingLe!.Status);
     }
 }

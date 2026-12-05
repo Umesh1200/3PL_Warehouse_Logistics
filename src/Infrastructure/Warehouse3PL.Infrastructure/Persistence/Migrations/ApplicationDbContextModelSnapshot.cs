@@ -5743,6 +5743,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(128)")
                         .HasColumnName("iro_software_permit_ref_snapshot");
 
+                    b.Property<bool>("IsTaxBreakdownResolved")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_tax_breakdown_resolved");
+
                     b.Property<DateTime>("LastTransitionAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_transition_at_utc");
@@ -5786,15 +5792,23 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("status_reason");
 
-                    b.Property<decimal>("SubtotalAmount")
+                    b.Property<decimal?>("SubtotalAmount")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("subtotal_amount");
 
-                    b.Property<decimal>("TaxAmount")
+                    b.Property<decimal?>("TaxAmount")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("tax_amount");
+
+                    b.Property<string>("TaxBreakdownStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("RESOLVED")
+                        .HasColumnName("tax_breakdown_status");
 
                     b.Property<decimal>("TotalAmount")
                         .HasPrecision(18, 4)
