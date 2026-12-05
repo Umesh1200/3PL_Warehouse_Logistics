@@ -1263,6 +1263,8 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<CustomerPayment> CustomerPayments => Set<CustomerPayment>();
     public DbSet<PaymentAllocation> PaymentAllocations => Set<PaymentAllocation>();
     public DbSet<InvoiceDispute> InvoiceDisputes => Set<InvoiceDispute>();
+    public DbSet<CbmsStatutoryQueueEntry> CbmsStatutoryQueueEntries => Set<CbmsStatutoryQueueEntry>();
+    public DbSet<CbmsStatutoryQueueAuditLog> CbmsStatutoryQueueAuditLogs => Set<CbmsStatutoryQueueAuditLog>();
 
     // Phase 6 Analytics Projections & Read Models
     public DbSet<ProjectionCheckpoint> ProjectionCheckpoints => Set<ProjectionCheckpoint>();
@@ -1948,12 +1950,14 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         IReadOnlyCollection<Guid>? invoiceIds = null,
         IReadOnlyCollection<Guid>? creditNoteIds = null,
         IReadOnlyCollection<Guid>? paymentIds = null,
-        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null)
+        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null,
+        IReadOnlyCollection<Guid>? cbmsQueueEntryIds = null)
     {
         var sortedDisputes = (disputeIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
         var sortedInvoices = (invoiceIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
         var sortedCreditNotes = (creditNoteIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
         var sortedPayments = (paymentIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
+        var sortedCbmsQueueEntries = (cbmsQueueEntryIds ?? Array.Empty<Guid>()).Where(id => id != Guid.Empty).Distinct().OrderBy(id => id).ToList();
         var sortedSeqKeys = (sequenceScopes ?? Array.Empty<SequenceLockScope>())
             .Select(BuildSequenceLockKey)
             .Distinct(StringComparer.Ordinal)
@@ -1997,6 +2001,13 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                 foreach (var id in sortedPayments)
                 {
                     var gate = InMemoryBillingLocks.GetOrAdd($"PAYMENT:{id:N}", _ => new SemaphoreSlim(1, 1));
+                    await gate.WaitAsync(cancellationToken);
+                    acquired.Add(gate);
+                }
+
+                foreach (var id in sortedCbmsQueueEntries)
+                {
+                    var gate = InMemoryBillingLocks.GetOrAdd($"CBMSQ:{id:N}", _ => new SemaphoreSlim(1, 1));
                     await gate.WaitAsync(cancellationToken);
                     acquired.Add(gate);
                 }
@@ -2054,6 +2065,13 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
             {
                 await Database.ExecuteSqlInterpolatedAsync(
                     $"SELECT 1 FROM customer_payments WHERE payment_id = {id} FOR UPDATE",
+                    cancellationToken);
+            }
+
+            foreach (var id in sortedCbmsQueueEntries)
+            {
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM cbms_statutory_queue_entries WHERE queue_entry_id = {id} FOR UPDATE",
                     cancellationToken);
             }
 

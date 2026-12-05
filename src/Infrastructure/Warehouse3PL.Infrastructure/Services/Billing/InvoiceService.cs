@@ -18,17 +18,23 @@ public class InvoiceService : IInvoiceService
     private readonly ILogger<InvoiceService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
     private readonly IDateTimeProvider? _dateTimeProvider;
+    private readonly ICbmsQueueService? _cbmsQueueService;
+    private readonly ICurrentUserContext? _currentUserContext;
 
     public InvoiceService(
         IApplicationDbContext dbContext,
         ILogger<InvoiceService> logger,
         IFinancialConfigurationResolver? financialResolver = null,
-        IDateTimeProvider? dateTimeProvider = null)
+        IDateTimeProvider? dateTimeProvider = null,
+        ICbmsQueueService? cbmsQueueService = null,
+        ICurrentUserContext? currentUserContext = null)
     {
         _dbContext = dbContext;
         _logger = logger;
         _financialResolver = financialResolver;
         _dateTimeProvider = dateTimeProvider;
+        _cbmsQueueService = cbmsQueueService;
+        _currentUserContext = currentUserContext;
     }
 
     public async Task<InvoiceDto?> GetInvoiceByIdAsync(
@@ -170,6 +176,10 @@ public class InvoiceService : IInvoiceService
 
                 await _dbContext.ReloadTrackedEntityIfUnchangedAsync(invoice, cancellationToken);
                 invoice.Issue(issuedByUserId);
+                if (_cbmsQueueService != null)
+                {
+                    await _cbmsQueueService.EnsureQueuedForIssuedInvoiceAsync(invoice, issuedByUserId, cancellationToken);
+                }
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 _logger.LogInformation("Invoice '{InvoiceNumber}' issued by user {UserId}.", invoice.InvoiceNumber, issuedByUserId);
@@ -450,11 +460,19 @@ public class InvoiceService : IInvoiceService
             {
                 var creditNote = await _dbContext.CreditNotes
                     .Include(c => c.Lines)
+                    .Include(c => c.OriginalInvoice)
                     .FirstOrDefaultAsync(c => c.Id == creditNoteId, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(CreditNote), creditNoteId);
 
                 await _dbContext.ReloadTrackedEntityIfUnchangedAsync(creditNote, cancellationToken);
                 creditNote.Issue();
+                if (_cbmsQueueService != null && creditNote.OriginalInvoice != null)
+                {
+                    var actorId = _currentUserContext?.UserId is { } uid && uid != Guid.Empty
+                        ? uid
+                        : (creditNote.CreatedBy is { } cb && cb != Guid.Empty ? cb : creditNote.ClientId);
+                    await _cbmsQueueService.EnsureQueuedForIssuedCreditNoteAsync(creditNote, creditNote.OriginalInvoice, actorId, cancellationToken);
+                }
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 _logger.LogInformation("Credit note '{CreditNoteNumber}' formally issued.", creditNote.CreditNoteNumber);

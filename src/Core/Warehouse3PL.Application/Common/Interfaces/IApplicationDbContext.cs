@@ -156,6 +156,8 @@ public interface IApplicationDbContext
     DbSet<CustomerPayment> CustomerPayments { get; }
     DbSet<PaymentAllocation> PaymentAllocations { get; }
     DbSet<InvoiceDispute> InvoiceDisputes { get; }
+    DbSet<CbmsStatutoryQueueEntry> CbmsStatutoryQueueEntries { get; }
+    DbSet<CbmsStatutoryQueueAuditLog> CbmsStatutoryQueueAuditLogs { get; }
 
     // Phase 6 Analytics Projections & Read Models
     DbSet<ProjectionCheckpoint> ProjectionCheckpoints { get; }
@@ -249,7 +251,8 @@ public interface IApplicationDbContext
         IReadOnlyCollection<Guid>? invoiceIds = null,
         IReadOnlyCollection<Guid>? creditNoteIds = null,
         IReadOnlyCollection<Guid>? paymentIds = null,
-        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null);
+        IReadOnlyCollection<SequenceLockScope>? sequenceScopes = null,
+        IReadOnlyCollection<Guid>? cbmsQueueEntryIds = null);
     Task<IAsyncDisposable> AcquireInvoiceSequenceLocksAsync(
         IReadOnlyCollection<SequenceLockScope> sequenceScopes,
         CancellationToken cancellationToken = default);

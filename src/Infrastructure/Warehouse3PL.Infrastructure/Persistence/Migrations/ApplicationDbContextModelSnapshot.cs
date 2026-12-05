@@ -5602,6 +5602,226 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("carrier_rate_tiers", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueAuditLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("audit_log_id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("from_status");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<Guid>("QueueEntryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("queue_entry_id");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("ToStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("to_status");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_cbms_statutory_queue_audit_logs");
+
+                    b.HasIndex("QueueEntryId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_cbms_queue_audit_logs_entry_time");
+
+                    b.ToTable("cbms_statutory_queue_audit_logs", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("queue_entry_id");
+
+                    b.Property<string>("BuyerNameSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("buyer_name_snapshot");
+
+                    b.Property<string>("BuyerTaxNumberSnapshot")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("buyer_tax_number_snapshot");
+
+                    b.Property<string>("CanonicalPayloadJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("canonical_payload_json");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("document_id");
+
+                    b.Property<string>("DocumentNumber")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("document_number");
+
+                    b.Property<string>("DocumentType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("document_type");
+
+                    b.Property<Guid?>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<string>("FiscalYearLabel")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("fiscal_year_label");
+
+                    b.Property<string>("IroSoftwarePermitRefSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("iro_software_permit_ref_snapshot");
+
+                    b.Property<DateTime>("LastTransitionAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_transition_at_utc");
+
+                    b.Property<Guid>("LastTransitionByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("last_transition_by_user_id");
+
+                    b.Property<Guid>("LegalEntityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("legal_entity_id");
+
+                    b.Property<string>("PayloadHashSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payload_hash_sha256");
+
+                    b.Property<DateTime>("QueuedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("queued_at_utc");
+
+                    b.Property<Guid>("QueuedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("queued_by_user_id");
+
+                    b.Property<string>("SellerPanSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("seller_pan_snapshot");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("StatusReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("status_reason");
+
+                    b.Property<decimal>("SubtotalAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("subtotal_amount");
+
+                    b.Property<decimal>("TaxAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("tax_amount");
+
+                    b.Property<decimal>("TotalAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("total_amount");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_cbms_statutory_queue_entries");
+
+                    b.HasIndex("DocumentType", "DocumentId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_cbms_queue_entries_doc_unique");
+
+                    b.HasIndex("ClientId", "FacilityId", "Status", "QueuedAtUtc")
+                        .HasDatabaseName("ix_cbms_queue_entries_client_fac_status");
+
+                    b.ToTable("cbms_statutory_queue_entries", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.ClientAccessorialRule", b =>
                 {
                     b.Property<Guid>("Id")
@@ -21184,6 +21404,30 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("CarrierRateAgreement");
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueAuditLog", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry", "QueueEntry")
+                        .WithMany("AuditLogs")
+                        .HasForeignKey("QueueEntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_cbms_statutory_queue_audit_logs_cbms_statutory_queue_entrie");
+
+                    b.Navigation("QueueEntry");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_cbms_statutory_queue_entries_clients_client_id");
+
+                    b.Navigation("Client");
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.ClientAccessorialRule", b =>
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Billing.ClientFreightAgreement", "ClientFreightAgreement")
@@ -25112,6 +25356,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CarrierRateAgreement", b =>
                 {
                     b.Navigation("Tiers");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry", b =>
+                {
+                    b.Navigation("AuditLogs");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.ClientFreightAgreement", b =>

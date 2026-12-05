@@ -96,6 +96,7 @@ public static class DependencyInjection
         services.AddScoped<IInvoiceService, Warehouse3PL.Infrastructure.Services.Billing.InvoiceService>();
         services.AddScoped<IAccountsReceivableService, Warehouse3PL.Infrastructure.Services.Billing.AccountsReceivableService>();
         services.AddScoped<IDisputeManagementService, Warehouse3PL.Infrastructure.Services.Billing.DisputeManagementService>();
+        services.AddScoped<ICbmsQueueService, Warehouse3PL.Infrastructure.Services.Billing.CbmsQueueService>();
 
         // Analytics Foundation & Read Models (Phase 6.0 & Phase 6.3)
         services.AddScoped<IAnalyticsProjectionService, Warehouse3PL.Infrastructure.Services.Analytics.AnalyticsProjectionService>();

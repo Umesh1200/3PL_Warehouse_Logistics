@@ -17,15 +17,18 @@ public class DisputeManagementService : IDisputeManagementService
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<DisputeManagementService> _logger;
     private readonly IDateTimeProvider? _dateTimeProvider;
+    private readonly ICbmsQueueService? _cbmsQueueService;
 
     public DisputeManagementService(
         IApplicationDbContext dbContext,
         ILogger<DisputeManagementService> logger,
-        IDateTimeProvider? dateTimeProvider = null)
+        IDateTimeProvider? dateTimeProvider = null,
+        ICbmsQueueService? cbmsQueueService = null)
     {
         _dbContext = dbContext;
         _logger = logger;
         _dateTimeProvider = dateTimeProvider;
+        _cbmsQueueService = cbmsQueueService;
     }
 
     public async Task<InvoiceDisputeDto> SubmitDisputeAsync(
@@ -217,6 +220,11 @@ public class DisputeManagementService : IDisputeManagementService
 
                     creditNote.AddLine(creditLine);
                     creditNote.Issue();
+
+                    if (_cbmsQueueService != null)
+                    {
+                        await _cbmsQueueService.EnsureQueuedForIssuedCreditNoteAsync(creditNote, invoice, request.ResolvedByUserId, cancellationToken);
+                    }
 
                     // Apply credit note against invoice
                     creditNote.Apply(approvedAmount);
