@@ -53,11 +53,18 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       'X-Facility-Id': activeFacilityId!,
     };
 
-    // Fetch a real seeded client
-    const clientsResp = await request.get('/api/v1/clients?pageSize=10', { headers });
-    expect(clientsResp.ok()).toBe(true);
-    const clientsJson = await clientsResp.json();
-    const client = clientsJson.items[0];
+    // Create an isolated client for this commercial E2E run (prevents collisions with seeded schedules/invoices)
+    const cliCode = `BIL${suffix}`;
+    const createCliResp = await request.post('/api/v1/clients', {
+      headers,
+      data: {
+        accountCode: cliCode,
+        companyName: `Billing E2E Client ${suffix}`,
+        currency: 'USD',
+      },
+    });
+    expect(createCliResp.ok()).toBe(true);
+    const client = await createCliResp.json();
     expect(client?.id).toBeTruthy();
 
     // Navigate to /app/billing
@@ -66,8 +73,9 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await billingLink.click();
     await page.waitForURL('**/app/billing', { timeout: 15000 });
 
+    await page.locator('#billing-client-search').fill(cliCode);
     const clientSelect = page.getByTestId('billing-client-select');
-    await expect(clientSelect).toBeVisible();
+    await expect(clientSelect.locator(`option[value="${client.id}"]`)).toBeAttached({ timeout: 15000 });
     await clientSelect.selectOption(client.id);
 
     // 2. Configure Rate Card + Effective Schedule + Pricing Line via UI
@@ -117,7 +125,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
         facilityId: activeFacilityId,
         activityType: 1,
         sourceType: 'LiveE2E',
-        sourceId: '00000000-0000-0000-0000-000000000001',
+        sourceId: crypto.randomUUID(),
         sourceReference: `ACT-E2E-${suffix}`,
         quantity: 2,
         unitOfMeasure: 'PALLET',
