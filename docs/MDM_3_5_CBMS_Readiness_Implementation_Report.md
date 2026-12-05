@@ -143,3 +143,32 @@ Implemented in [`CbmsQueueController.cs`](file:///C:/Code/3PL_Warehouse_Logistic
   - **`Phase73PostgresCheck` Build:** `0` warnings, `0` errors.
   - **Frontend Vitest (`npx vitest run --maxWorkers=2`):** `14/14` files, `122/122` tests passed (`41.86s`).
   - **GitHub Actions CI ([Run #341](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47475591378)):** `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`8m 14s`), covering `PG-127A`–`PG-127I` (concurrent duplicate registration, post-registration rollback, manual & dispute credit-note queueing, void vs. ready race, mandatory cancellation & recovery, unresolved partial credit-note tax, and historical reconciliation).
+
+---
+
+## 8. C01–C03 Final Acceptance Micro-Correction
+
+**Implementation Commits:** `194d8925c5b1dfd2ae15c5ee92bd351f300e79b2` (`194d892`) + `31514cf6fb94118bf43f446a60c816dc44f102ba` (`31514cf`)  
+**Verified CI Run:** [Run #344 (`47520667055`)](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47520667055) — `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`7m 25s`)
+
+### C01 — Immutable Mandatory Obligation
+- Updated [`CbmsQueueService.CanCancelQueueEntryAsync`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/CbmsQueueService.cs) so issued documents whose immutable financial snapshot establishes a mandatory CBMS obligation (`!IsLegacyPreMdm32 && IsCbmsMandatedSnapshot == true`) never become eligible for cancellation when mutable `LegalEntity` master data is deactivated, missing, or has `IsCbmsMandated = false`.
+- Preserved atomic void cancellation (`isVoided`) and explicit orphan cleanup (`inv == null` / `cn == null`).
+
+### C02 — Consistent Unresolved Financial Amounts
+- Made `SubtotalAmount` and `TaxAmount` nullable (`decimal?`) and added `IsTaxBreakdownResolved` (`bool`) and `TaxBreakdownStatus` (`string`) on [`CbmsStatutoryQueueEntry.cs`](file:///C:/Code/3PL_Warehouse_Logistics/src/Core/Warehouse3PL.Domain/Entities/Billing/CbmsStatutoryQueueEntry.cs), [`CbmsStatutoryQueueEntryConfiguration.cs`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Configurations/CbmsStatutoryQueueEntryConfiguration.cs), and [`ICbmsQueueService.cs`](file:///C:/Code/3PL_Warehouse_Logistics/src/Core/Warehouse3PL.Application/Common/Interfaces/ICbmsQueueService.cs) (`CbmsQueueEntryDto`).
+- Removed `0m` substitution for unresolved credit-note amounts (`SubtotalAmount == null`, `TaxAmount == null`, `IsTaxBreakdownResolved == false`, `TaxBreakdownStatus == "UNRESOLVED"`), while preserving genuine resolved zero-tax entries (`SubtotalAmount != null`, `TaxAmount == 0m`, `IsTaxBreakdownResolved == true`, `TaxBreakdownStatus == "RESOLVED_ZERO_TAX"`).
+- Added additive migration [`20261205120757_Mdm35C02NullableUnresolvedAmounts.cs`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/20261205120757_Mdm35C02NullableUnresolvedAmounts.cs) with SQL reconciliation from immutable `canonical_payload_json` evidence without fabricating tax values or modifying `canonical_payload_json`.
+
+### C03 — Readiness-Aware Recovery & Payload Consistency
+- Unified direct recovery (`RecoverQueueEntryAsync`) and historical reconciliation (`ReconcileIssuedInvoiceAsync`, `ReconcileIssuedCreditNoteAsync`) through `RecoverOrReconcileExistingEntryAsync` / `ApplyReadinessAwareRecoveryTransitionAsync` in [`CbmsQueueService.cs`](file:///C:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Billing/CbmsQueueService.cs):
+  - Rejects `Draft`, `Voided`, or non-mandated documents.
+  - Verifies immutable `CanonicalPayloadJson` SHA-256 hash and metadata/tax-breakdown consistency (`CBMS_PAYLOAD_INCONSISTENT`).
+  - Recovers fully resolved mandatory documents to `QueuedPendingConnector` (never `ReadyForDispatch` automatically) and recovers/retains documents with unresolved readiness in `OnHold` via `CbmsStatutoryQueueEntry.RecoverToOnHold`.
+
+### Verification Results (Post-C01–C03)
+- **Focused MDM-3.5 Tests (`Mdm35CbmsReadinessAndQueueTests`):** `4` passed, `0` failed, `0` skipped (`33 s`).
+- **Full `.NET` Regression (`Warehouse3PL.UnitTests --no-build`):** `1,565` passed, `0` failed, `0` skipped (`3 m 46 s`).
+- **`Phase73PostgresCheck` Build:** `0` warnings, `0` errors.
+- **Frontend Vitest (`npx vitest run --maxWorkers=1`):** `14/14` files, `122/122` tests passed (`77.82s`).
+- **GitHub Actions CI ([Run #344](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47520667055)):** `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`7m 25s`), covering `.NET Unit & Security Regression Tests`, `rollback-retry` (`PG-1`–`PG-127`), and `MDM-2.6 Live Backend Playwright E2E`.
