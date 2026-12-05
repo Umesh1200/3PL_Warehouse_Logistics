@@ -172,3 +172,11 @@ Implemented in [`CbmsQueueController.cs`](file:///C:/Code/3PL_Warehouse_Logistic
 - **`Phase73PostgresCheck` Build:** `0` warnings, `0` errors.
 - **Frontend Vitest (`npx vitest run --maxWorkers=1`):** `14/14` files, `122/122` tests passed (`77.82s`).
 - **GitHub Actions CI ([Run #344](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47520667055)):** `WORKFLOW_RUN_CONCLUSION_SUCCESS` (`7m 25s`), covering `.NET Unit & Security Regression Tests`, `rollback-retry` (`PG-1`–`PG-127`), and `MDM-2.6 Live Backend Playwright E2E`.
+
+---
+
+## 9. MDM-3.5 Final Closure Checkpoint
+
+- **Pre-R02 Record Assessment (Greenfield Compatibility Assumption):** `cbms_statutory_queue_entries` was newly introduced in MDM-3.5 (`20261205031009_Mdm35CbmsStatutoryQueue.cs`) on `feature/phase-7-enterprise-frontend` (not yet merged to `main`), with no seeders or retained pre-R02 production/staging queue records lacking `taxBreakdownStatus` metadata. Any hypothetical pre-C02 records created before `20261205120757_Mdm35C02NullableUnresolvedAmounts.cs` are reconciled by that migration's SQL update using `canonical_payload_json` without fabricating historical tax values or rewriting immutable payloads. Accordingly, MDM-3.5 is formally closed under the greenfield compatibility assumption without further implementation changes.
+- **MDM-5.2 Acceptance Requirement (Dispatch Boundary):** When implementing the external CBMS connector in **MDM-5.2**, the actual external dispatch boundary MUST re-verify immutable payload SHA-256 integrity, `IsTaxBreakdownResolved == true`, `Status == ReadyForDispatch`, and authoritative financial/document consistency (`Invoice`/`CreditNote` not `Draft`/`Voided`) before transmitting any statutory payload to IRD/CBMS.
+- **Preserved Baselines & Artifacts:** Implementation baseline `31514cf6fb94118bf43f446a60c816dc44f102ba`, `main` & `origin/main` (`a198f02090194ce4d59dec2941c89d519757f4b4`), and untracked artifacts (`docs/Phase6_7_8_Discovery.md`, `mapnav/`) remain intact.
