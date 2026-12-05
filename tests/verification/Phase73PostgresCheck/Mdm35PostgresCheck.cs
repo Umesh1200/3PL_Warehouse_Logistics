@@ -258,6 +258,7 @@ public static class Mdm35PostgresCheck
 
         // PG-127D: Concurrent duplicate registration -> 1 entry & 1 initial audit log; + failure after registration rolls back completely
         Guid histInvId;
+        Guid zeroTaxInvId;
         using (var sc = app.Services.CreateScope())
         {
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -270,9 +271,21 @@ public static class Mdm35PostgresCheck
                 "NPR", 1m, null, null, null, tFrom);
             histInv.Approve(superAdminId);
             histInv.Issue(superAdminId);
-            db.Invoices.Add(histInv);
+
+            var zeroTaxInv = Invoice.Create(clientNpId, pNp!.Id, "INV-2083/84-PG35-ZERO", tFrom.AddDays(1), 30, "NPR", facNpId, taxRate: 0m);
+            zeroTaxInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Handling, "ZeroRated", 1m, "PALLET", 500m, 500m));
+            zeroTaxInv.ApplyFinancialSnapshot(
+                leNpId, "NP35", "NP Legal 35", TaxIdentifierType.PAN, "601234567", "NP", "Kathmandu", true, 1,
+                null, null, "Client NP 35", "Lalitpur", TaxIdentifierType.PAN, "301112223", TaxExemptionStatus.ZeroRated, null,
+                jurNpId, "NP-VAT", 1, null, "NP_ZERO", 1, TaxCalculationBasis.NetAmount, 0m, 1,
+                "NPR", 1m, null, null, null, tFrom);
+            zeroTaxInv.Approve(superAdminId);
+            zeroTaxInv.Issue(superAdminId);
+
+            db.Invoices.AddRange(histInv, zeroTaxInv);
             await db.SaveChangesAsync();
             histInvId = histInv.Id;
+            zeroTaxInvId = zeroTaxInv.Id;
 
             // Simulate failure after EnsureQueuedForIssuedInvoiceAsync before transaction completion -> full rollback
             sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientNpId);
@@ -361,7 +374,7 @@ public static class Mdm35PostgresCheck
             await cbms.MarkReadyForDispatchAsync(fullQueue.Id, superAdminId, "Full reversal verified");
 
             // 2. Partial credit note on taxable invoice (200 out of 1130) -> unresolved tax -> OnHold & Ready blocked
-            var partialCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, npInvId, "Partial", new[] { new CreditNoteLineDto(null, "Partial", 1m, 200m, 200m) }, tFrom.AddDays(3)));
+            var partialCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, zeroTaxInvId, "Partial", new[] { new CreditNoteLineDto(null, "Partial", 1m, 200m, 200m) }, tFrom.AddDays(3)));
             var partialTaxCn = await invSvc.CreateCreditNoteAsync(new CreateCreditNoteRequest(clientNpId, histInvId, "Partial tax", new[] { new CreditNoteLineDto(null, "Partial tax", 1m, 200m, 200m) }, tFrom.AddDays(3)));
             await invSvc.IssueCreditNoteAsync(partialTaxCn.Id);
             var partialEval = await cbms.EvaluateCreditNoteReadinessAsync(partialTaxCn.Id);
@@ -389,8 +402,8 @@ public static class Mdm35PostgresCheck
             if (reconUnresolved!.Id != partialQueue.Id || reconUnresolved.Status != CbmsQueueStatus.OnHold)
                 throw new Exception($"PG-127H historical reconciliation expected OnHold without duplication, got {reconUnresolved.Status}");
 
-            // 3. Dispute-generated credit note on npInvId (zero-tax) -> genuine resolved zero tax (Subtotal=100, Tax=0, IsTaxBreakdownResolved=true)
-            var disp = await dispSvc.SubmitDisputeAsync(new SubmitDisputeRequest(clientNpId, npInvId, 100m, DisputeReasonCode.PricingError, "Dispute test", superAdminId));
+            // 3. Dispute-generated credit note on zeroTaxInvId (zero-tax) -> genuine resolved zero tax (Subtotal=100, Tax=0, IsTaxBreakdownResolved=true)
+            var disp = await dispSvc.SubmitDisputeAsync(new SubmitDisputeRequest(clientNpId, zeroTaxInvId, 100m, DisputeReasonCode.PricingError, "Dispute test", superAdminId));
             var resolved = await dispSvc.ResolveDisputeAsync(new ResolveDisputeRequest(disp.Id, superAdminId, true, 100m, "Approved"));
             var dispQueue = (await cbms.GetQueueEntriesAsync(clientNpId, documentType: CbmsDocumentType.CreditNote)).Single(e => e.DocumentId == resolved.CreditNoteId!.Value);
             if (dispQueue.QueuedByUserId != superAdminId || dispQueue.QueuedByUserId == clientNpId)
