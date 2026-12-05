@@ -67,6 +67,76 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     const client = await createCliResp.json();
     expect(client?.id).toBeTruthy();
 
+    // Ensure an active LegalEntity, TaxJurisdiction & TaxRateRule exist for the active facility's country
+    const facResp = await request.get(`/api/v1/facilities/${activeFacilityId}`, { headers });
+    expect(facResp.ok()).toBe(true);
+    const activeFac = await facResp.json();
+    const facCountry = activeFac.countryCode || 'US';
+    const facCurrency = facCountry === 'NP' ? 'NPR' : 'USD';
+
+    const leListResp = await request.get(`/api/v1/legal-entities?countryCode=${facCountry}&isActive=true`, { headers });
+    const leList = leListResp.ok() ? await leListResp.json() : [];
+    let legalEntityId: string = leList[0]?.id;
+    if (!legalEntityId) {
+      const createLe = await request.post('/api/v1/legal-entities', {
+        headers,
+        data: {
+          legalCode: `LE${suffix}`,
+          legalName: `Live E2E Legal ${suffix}`,
+          countryCode: facCountry,
+          taxIdentifierType: facCountry === 'NP' ? 1 : 3,
+          taxRegistrationNumber: facCountry === 'NP' ? '601234567' : '12-3456789',
+          registeredAddressLine1: '100 Logistics Way',
+          registeredCity: facCountry === 'NP' ? 'Kathmandu' : 'Chicago',
+          registeredPostalCode: facCountry === 'NP' ? '44600' : '60601',
+          isCbmsMandated: facCountry === 'NP',
+          iroSoftwarePermitRef: facCountry === 'NP' ? 'IRD-E2E-2083' : null,
+          defaultCurrencyCode: facCurrency,
+        },
+      });
+      expect(createLe.ok()).toBe(true);
+      legalEntityId = (await createLe.json()).id;
+    }
+
+    const jurListResp = await request.get(`/api/v1/tax-jurisdictions?countryCode=${facCountry}&isActive=true`, { headers });
+    const jurList = jurListResp.ok() ? await jurListResp.json() : [];
+    let taxJurisdictionId: string = jurList[0]?.id;
+    if (!taxJurisdictionId) {
+      const createJur = await request.post('/api/v1/tax-jurisdictions', {
+        headers,
+        data: {
+          jurisdictionCode: `JUR-${suffix}`,
+          name: `Live E2E Jurisdiction ${suffix}`,
+          countryCode: facCountry,
+          jurisdictionLevel: 1,
+          taxAuthorityName: facCountry === 'NP' ? 'IRD' : 'State Revenue',
+          defaultCurrencyCode: facCurrency,
+        },
+      });
+      expect(createJur.ok()).toBe(true);
+      taxJurisdictionId = (await createJur.json()).id;
+    }
+
+    const rulesResp = await request.get(`/api/v1/tax-rate-rules?taxJurisdictionId=${taxJurisdictionId}&isActive=true`, { headers });
+    const rulesList = rulesResp.ok() ? await rulesResp.json() : [];
+    if (!rulesList.length) {
+      const createRule = await request.post('/api/v1/tax-rate-rules', {
+        headers,
+        data: {
+          taxJurisdictionId,
+          legalEntityId,
+          ruleCode: `RULE-${suffix}`,
+          ruleName: `Live E2E Tax Rule ${suffix}`,
+          taxType: facCountry === 'NP' ? 1 : 3,
+          exemptionTreatment: 1,
+          calculationBasis: 1,
+          ratePercentage: 0,
+          effectiveFromUtc: '2026-01-01T00:00:00Z',
+        },
+      });
+      expect(createRule.ok()).toBe(true);
+    }
+
     // Navigate to /app/billing
     const billingLink = page.locator('aside a[href="/app/billing"]').first();
     await billingLink.waitFor({ state: 'visible', timeout: 15000 });
@@ -145,7 +215,9 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.getByRole('button', { name: 'Rate Batch' }).click();
     await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
 
-    // 4. Preview Billing Run (non-mutating) -> Committed Billing Run
+    // 4. Select LegalEntity & TaxJurisdiction, Preview Billing Run (non-mutating) -> Committed Billing Run
+    await page.locator('#run-le').selectOption(legalEntityId);
+    await page.locator('#run-jur').selectOption(taxJurisdictionId);
     await page.getByRole('button', { name: /Preview Billing Run/i }).click();
     await expect(page.getByText(/DRY-RUN PREVIEW/i)).toBeVisible({ timeout: 15000 });
 
