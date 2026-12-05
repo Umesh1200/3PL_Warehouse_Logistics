@@ -10,7 +10,7 @@ import {
   TaxRateRuleDto,
 } from '../../types/billing';
 import { formatBillingApiError, formatNullableMoney, formatUtcDate, isAbortError } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, useScopeGuard, useSingleFlight } from './BillingShared';
 import { Modal } from '../common/Modal';
 
 export type TaxMastersSection = 'jurisdictions' | 'rules' | 'profiles' | 'fx-converter';
@@ -70,7 +70,8 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
 }) => {
   const { isStaff, hasAnyPermission } = useAuth();
   const { navigate } = useRouter();
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, run } = useSingleFlight(scopeGeneration, clientId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId);
 
   const canManageTax = isStaff && hasAnyPermission(['global:compliance:manage', 'billing:manage-rates']);
   const canManageClientProfiles = isStaff && hasAnyPermission(['billing:manage-rates', 'clients:edit', 'global:compliance:manage']);
@@ -141,9 +142,16 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
   const [fxDate, setFxDate] = useState(new Date().toISOString().slice(0, 10));
   const [fxResult, setFxResult] = useState<FxConversionResultDto | null>(null);
 
-  // Clear stale scope state on scope change
+  // R01: Clear stale scope state & close/clear all editing dialogs on scope changes
   useEffect(() => {
     setProfiles([]);
+    setFxResult(null);
+    setJurModalOpen(false);
+    setEditingJur(null);
+    setRuleModalOpen(false);
+    setEditingRule(null);
+    setProfileModalOpen(false);
+    setEditingProfile(null);
     setProfileForm((p) => ({ ...p, clientId: clientId ?? '' }));
     setError(null);
     setSuccess(null);
@@ -151,11 +159,13 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
 
   const loadData = useCallback(
     async (signal?: AbortSignal) => {
+      const snap = capture();
       setLoading(true);
       setError(null);
       try {
         if (isStaff && (section === 'jurisdictions' || section === 'rules' || section === 'profiles')) {
           const jurs = await taxMastersApi.listTaxJurisdictions({}, signal);
+          if (!isCurrent(snap)) return;
           setJurisdictions(jurs);
         }
         if (isStaff && section === 'rules') {
@@ -163,25 +173,30 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
             taxMastersApi.listTaxRateRules({}, signal),
             canViewLegalEntities ? taxMastersApi.listLegalEntities({}, signal) : Promise.resolve([]),
           ]);
+          if (!isCurrent(snap)) return;
           setRules(rList);
           setLegalEntities(leList);
         }
         if (section === 'profiles' && clientId) {
           const pList = await taxMastersApi.listClientTaxProfiles({ clientId }, signal);
+          if (!isCurrent(snap)) return;
           setProfiles(pList);
         } else if (section === 'profiles' && isStaff && !clientId) {
           const pList = await taxMastersApi.listClientTaxProfiles({}, signal);
+          if (!isCurrent(snap)) return;
           setProfiles(pList);
         }
       } catch (err) {
-        if (!isAbortError(err)) {
+        if (isCurrent(snap) && !isAbortError(err)) {
           setError(formatBillingApiError(err));
         }
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) {
+          setLoading(false);
+        }
       }
     },
-    [section, clientId, isStaff, canViewLegalEntities],
+    [section, clientId, isStaff, canViewLegalEntities, capture, isCurrent],
   );
 
   useEffect(() => {

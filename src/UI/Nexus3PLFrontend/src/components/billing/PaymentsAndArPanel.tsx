@@ -10,7 +10,7 @@ import {
   isAbortError,
   normalizeEnumLabel,
 } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useScopeGuard, useSingleFlight } from './BillingShared';
 import { Modal } from '../common/Modal';
 
 interface PaymentsAndArPanelProps {
@@ -33,9 +33,12 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId);
 
+  const PAGE_SIZE = 25;
   const [payments, setPayments] = useState<CustomerPaymentDto[]>([]);
+  const [paymentPage, setPaymentPage] = useState(1);
   const [selectedPayment, setSelectedPayment] = useState<CustomerPaymentDto | null>(null);
   const [eligibleInvoices, setEligibleInvoices] = useState<InvoiceDto[]>([]);
   const [statement, setStatement] = useState<CustomerStatementDto | null>(null);
@@ -47,7 +50,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [needsRefreshBeforeRetry, setNeedsRefreshBeforeRetry] = useState(false);
+  const pendingPayKeyRef = React.useRef<string>(generateIdempotencyKey('PAY'));
 
   // Record Payment modal
   const [recordOpen, setRecordOpen] = useState(false);
@@ -71,36 +74,40 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
 
   useEffect(() => {
     setPayments([]);
+    setPaymentPage(1);
     setSelectedPayment(null);
     setEligibleInvoices([]);
     setStatement(null);
     setRecordOpen(false);
     setAllocTarget(null);
     setReverseTarget(null);
-    setNeedsRefreshBeforeRetry(false);
+    pendingPayKeyRef.current = generateIdempotencyKey('PAY');
     setError(null);
     setSuccess(null);
   }, [scopeGeneration, clientId]);
 
   const loadPayments = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!clientId) return;
+    async (signal?: AbortSignal): Promise<boolean> => {
+      if (!clientId) return false;
+      const snap = capture();
       setLoading(true);
       setError(null);
-      setNeedsRefreshBeforeRetry(false);
       try {
         const list = await paymentsApi.list(
-          { clientId, currency: currencyFilter.trim() || undefined, pageSize: 100 },
+          { clientId, currency: currencyFilter.trim() || undefined, page: paymentPage, pageSize: PAGE_SIZE },
           signal,
         );
-        setPayments(list);
+        if (!isCurrent(snap)) return false;
+        setPayments(list.filter((p) => p.clientId === clientId));
+        return true;
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
+        return false;
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) setLoading(false);
       }
     },
-    [clientId, currencyFilter],
+    [clientId, currencyFilter, paymentPage, capture, isCurrent],
   );
 
   useEffect(() => {
@@ -109,14 +116,24 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
     return () => ac.abort();
   }, [loadPayments]);
 
+  const handleAuthoritativeRefresh = async () => {
+    const ok = await loadPayments();
+    if (ok) {
+      clearAmbiguousOnAuthoritativeRefresh();
+    }
+  };
+
   const openAllocateModal = async (p: CustomerPaymentDto) => {
     if (!clientId) return;
+    const snap = capture();
     setError(null);
     try {
       const invs = await invoicesApi.list({ clientId, pageSize: 100 });
+      if (!isCurrent(snap)) return;
       const matching = invs.filter((i) => {
         const st = normalizeEnumLabel(i.status);
         return (
+          i.clientId === clientId &&
           i.currency.toUpperCase() === p.currency.toUpperCase() &&
           i.outstandingBalance > 0 &&
           (st === 'Issued' || st === 'PartiallyPaid' || st === 'Disputed')
@@ -130,7 +147,9 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         notes: '',
       });
     } catch (err) {
-      setError(formatBillingApiError(err));
+      if (isCurrent(snap) && !isAbortError(err)) {
+        setError(formatBillingApiError(err));
+      }
     }
   };
 
@@ -146,11 +165,15 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
     <div className="billing-panel">
       <BillingAlert tone="error" message={error} onDismiss={() => setError(null)} />
       <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
-      {needsRefreshBeforeRetry && (
-        <BillingAlert
-          tone="warning"
-          message="An ambiguous error occurred during payment submission. Refresh authoritative payment state before retrying to prevent duplicate entries."
-        />
+      {ambiguousLock && (
+        <div className="billing-alert billing-alert-warning" role="alert">
+          <span>
+            An ambiguous error occurred during a payment mutation. Refresh authoritative payment state before retrying to prevent duplicate entries.
+          </span>
+          <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void handleAuthoritativeRefresh()}>
+            Refresh Authoritative State
+          </button>
+        </div>
       )}
 
       {/* Payments List */}
@@ -168,18 +191,14 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
               <button
                 type="button"
                 className="btn btn-primary billing-btn-sm"
+                disabled={ambiguousLock}
                 onClick={() => {
-                  setPayForm({
-                    paymentReference: '',
-                    totalAmount: '',
-                    paymentMethod: 1,
-                    paymentDate: new Date().toISOString().slice(0, 10),
-                    currency: currencyFilter || 'USD',
-                    notes: '',
-                    autoAllocate: false,
-                    idempotencyKey: generateIdempotencyKey('PAY'),
-                  });
-                  setNeedsRefreshBeforeRetry(false);
+                  setPayForm((prev) => ({
+                    ...prev,
+                    paymentDate: prev.paymentDate || new Date().toISOString().slice(0, 10),
+                    currency: prev.currency || currencyFilter || 'USD',
+                    idempotencyKey: pendingPayKeyRef.current,
+                  }));
                   setRecordOpen(true);
                 }}
               >
@@ -192,7 +211,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         <div className="billing-toolbar">
           <div className="form-field-group" style={{ maxWidth: 120 }}>
             <label className="field-label" htmlFor="pay-curr-filter">Currency</label>
-            <input id="pay-curr-filter" className="form-input" maxLength={3} placeholder="USD / NPR" value={currencyFilter} onChange={(e) => setCurrencyFilter(e.target.value.toUpperCase())} />
+            <input id="pay-curr-filter" className="form-input" maxLength={3} placeholder="USD / NPR" value={currencyFilter} onChange={(e) => { setCurrencyFilter(e.target.value.toUpperCase()); setPaymentPage(1); }} />
           </div>
         </div>
 
@@ -239,12 +258,12 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                           Detail
                         </button>
                         {canMutate && !p.isReversed && p.unallocatedAmount > 0 && (
-                          <button type="button" className="btn btn-primary billing-btn-sm" onClick={() => void openAllocateModal(p)}>
+                          <button type="button" className="btn btn-primary billing-btn-sm" disabled={ambiguousLock} onClick={() => void openAllocateModal(p)}>
                             Allocate
                           </button>
                         )}
                         {canMutate && !p.isReversed && (
-                          <button type="button" className="btn btn-danger billing-btn-sm" onClick={() => setReverseTarget(p)}>
+                          <button type="button" className="btn btn-danger billing-btn-sm" disabled={ambiguousLock} onClick={() => setReverseTarget(p)}>
                             Reverse
                           </button>
                         )}
@@ -256,6 +275,18 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
             </table>
           </div>
         )}
+
+        <div className="billing-actions-row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Page {paymentPage}</span>
+          <div className="billing-actions-row">
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={paymentPage <= 1 || loading} onClick={() => setPaymentPage((p) => Math.max(1, p - 1))}>
+              Previous
+            </button>
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={payments.length < PAGE_SIZE || loading} onClick={() => setPaymentPage((p) => p + 1)}>
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Selected Payment Detail */}
@@ -373,7 +404,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (needsRefreshBeforeRetry) return;
+            if (ambiguousLock) return;
             void run(
               () =>
                 paymentsApi.record({
@@ -385,19 +416,28 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                   currency: payForm.currency.trim().toUpperCase(),
                   notes: payForm.notes.trim() || null,
                   autoAllocate: payForm.autoAllocate,
-                  idempotencyKey: payForm.idempotencyKey,
+                  idempotencyKey: pendingPayKeyRef.current,
                 }),
               async (created) => {
+                pendingPayKeyRef.current = generateIdempotencyKey('PAY');
+                setPayForm({
+                  paymentReference: '',
+                  totalAmount: '',
+                  paymentMethod: 1,
+                  paymentDate: new Date().toISOString().slice(0, 10),
+                  currency: currencyFilter || 'USD',
+                  notes: '',
+                  autoAllocate: false,
+                  idempotencyKey: pendingPayKeyRef.current,
+                });
                 setRecordOpen(false);
                 setSuccess(`Payment ${created.paymentReference} recorded.`);
                 await loadPayments();
               },
               (err) => {
                 setError(formatBillingApiError(err));
-                if (!(err instanceof Error && 'status' in err)) {
-                  setNeedsRefreshBeforeRetry(true);
-                }
               },
+              { blockIfAmbiguous: true, trackAmbiguity: true },
             );
           }}
           className="outbound-form-stack"
@@ -432,7 +472,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
           </label>
           <div className="modal-footer" style={{ padding: 0, borderTop: 'none' }}>
             <button type="button" className="btn btn-secondary" onClick={() => setRecordOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={isBusy || needsRefreshBeforeRetry}>
+            <button type="submit" className="btn btn-primary" disabled={isBusy || ambiguousLock}>
               {isBusy ? 'Recording...' : 'Record Payment'}
             </button>
           </div>
@@ -461,6 +501,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                   await loadPayments();
                 },
                 (err) => setError(formatBillingApiError(err)),
+                { blockIfAmbiguous: true, trackAmbiguity: true },
               );
             }}
             className="outbound-form-stack"
@@ -498,6 +539,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         requireReason
         reasonLabel="Reversal Reason"
         isBusy={isBusy}
+        boundContextKey={reverseTarget ? `${scopeGeneration}:${reverseTarget.id}` : undefined}
         onCancel={() => setReverseTarget(null)}
         onConfirm={(reason) => {
           if (!reverseTarget || !reason) return;
@@ -512,6 +554,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
               setReverseTarget(null);
               setError(formatBillingApiError(err));
             },
+            { blockIfAmbiguous: true, trackAmbiguity: true },
           );
         }}
       />

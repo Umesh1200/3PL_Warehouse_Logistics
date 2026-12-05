@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { rateCardsApi } from '../../services/billingApi';
 import { EffectiveRateLineDto, RateCardDto, RateCardScheduleDto } from '../../types/billing';
 import { formatBillingApiError, formatNullableMoney, formatUtcDate, isAbortError, normalizeEnumLabel } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, useScopeGuard, useSingleFlight } from './BillingShared';
 import { Modal } from '../common/Modal';
 
 interface RateCardsPanelProps {
@@ -45,7 +45,8 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canManageRates = isStaff && hasPermission('billing:manage-rates');
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, run } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
   const [cards, setCards] = useState<RateCardDto[]>([]);
   const [selectedCard, setSelectedCard] = useState<RateCardDto | null>(null);
@@ -106,6 +107,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
   const loadCards = useCallback(
     async (signal?: AbortSignal) => {
       if (!clientId) return;
+      const snap = capture();
       setLoading(true);
       setError(null);
       try {
@@ -118,18 +120,17 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
           },
           signal,
         );
-        setCards(list);
-        if (selectedCard) {
-          const updated = list.find((c) => c.id === selectedCard.id) ?? null;
-          setSelectedCard(updated);
-        }
+        if (!isCurrent(snap)) return;
+        const scoped = list.filter((c) => c.clientId === clientId);
+        setCards(scoped);
+        setSelectedCard((prev) => (prev ? scoped.find((c) => c.id === prev.id) ?? null : null));
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) setLoading(false);
       }
     },
-    [clientId, facilityId, statusFilter, currencyFilter, selectedCard],
+    [clientId, facilityId, statusFilter, currencyFilter, capture, isCurrent],
   );
 
   useEffect(() => {
@@ -139,7 +140,9 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
   }, [clientId, facilityId, statusFilter, currencyFilter]);
 
   const refreshSelected = async (cardId: string) => {
+    const snap = capture();
     const fresh = await rateCardsApi.getById(cardId);
+    if (!isCurrent(snap) || fresh.clientId !== clientId) return;
     setSelectedCard(fresh);
     setCards((prev) => prev.map((c) => (c.id === fresh.id ? fresh : c)));
   };

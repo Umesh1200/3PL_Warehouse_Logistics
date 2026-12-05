@@ -452,16 +452,14 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
     // Never displays fabricated Submitted or Acknowledged states
     expect(screen.queryByText(/IRD accepted/i)).toBeNull();
 
-    // Cancel on active mandatory entry surfaces 422 error cleanly
-    const cancelButtons = screen.getAllByRole('button', { name: 'Cancel' });
-    fireEvent.click(cancelButtons[0]);
-    const reasonInput = await screen.findByLabelText(/Reason/i);
-    fireEvent.change(reasonInput, { target: { value: 'Test cancel' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel Entry' }));
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('Cannot cancel active CBMS-mandated obligation');
-    });
+    // R02: Tax Resolved vs Tax Unresolved badges, Mark Ready disabled on unresolved, and Cancel suppressed on active mandatory entries
+    expect(screen.getByText('Tax Resolved')).toBeTruthy();
+    expect(screen.getByText('Tax Unresolved')).toBeTruthy();
+    expect(screen.getByText(/Mark Ready blocked until tax breakdown is resolved/i)).toBeTruthy();
+    const markReadyButtons = screen.getAllByRole('button', { name: 'Mark Ready' });
+    expect(markReadyButtons).toHaveLength(1);
+    expect((markReadyButtons[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 
   it('supports Payment recording, allocation against eligible invoices, and reversal (no void button)', async () => {
@@ -533,5 +531,179 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
     await waitFor(() => {
       expect(screen.getByText('Payment reversed.')).toBeTruthy();
     });
+  });
+
+  it('locks retry on ambiguous 500 payment failure, preserves idempotencyKey, and unlocks only after successful refresh', async () => {
+    tokenManager.setTokens('staff-jwt', 'staff-ref');
+    window.history.pushState({}, '', '/app/billing');
+
+    const seenKeys: string[] = [];
+    let paymentListCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
+      if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/schemas')) return okJson([]);
+      if (url.includes('/api/v1/clients')) {
+        return okJson({ items: [{ id: 'cli-np', accountCode: 'NP-1', companyName: 'Nepal Client' }], totalCount: 1, page: 1, pageSize: 50 });
+      }
+      if (url.endsWith('/api/v1/payments') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        seenKeys.push(body.idempotencyKey);
+        if (seenKeys.length === 1) {
+          return errJson(503, { detail: 'Gateway timeout' });
+        }
+        return okJson({
+          id: 'pay-new',
+          clientId: 'cli-np',
+          paymentReference: body.paymentReference,
+          paymentDate: '2026-07-20T00:00:00Z',
+          paymentMethod: 'WireTransfer',
+          currency: 'NPR',
+          totalAmount: body.totalAmount,
+          allocatedAmount: 0,
+          unallocatedAmount: body.totalAmount,
+          isReversed: false,
+          allocations: [],
+        }, 201);
+      }
+      if (url.includes('/api/v1/payments')) {
+        paymentListCalls++;
+        if (paymentListCalls === 2) {
+          // First refresh attempt fails -> retry lock must remain engaged
+          return errJson(500, { detail: 'Temporary refresh failure' });
+        }
+        return okJson([]);
+      }
+      return okJson([]);
+    });
+
+    render(<App />);
+    const clientSelect = await screen.findByTestId('billing-client-select');
+    await waitFor(() => expect(screen.getByText(/NP-1 — Nepal Client/)).toBeTruthy());
+    fireEvent.change(clientSelect, { target: { value: 'cli-np' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Payments & AR/i }));
+    const openRecBtn = await screen.findByRole('button', { name: 'Record Payment' });
+    fireEvent.click(openRecBtn);
+
+    fireEvent.change(screen.getByLabelText(/Payment Reference/i), { target: { value: 'PAY-AMB-1' } });
+    fireEvent.change(screen.getByLabelText(/Total Amount/i), { target: { value: '250' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Record Payment' }).pop()!);
+
+    await waitFor(() => {
+      expect(screen.getByText(/An ambiguous error occurred during a payment mutation/i)).toBeTruthy();
+    });
+    expect(seenKeys).toHaveLength(1);
+
+    // Close modal -> Record Payment button remains disabled by ambiguousLock
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect((screen.getByRole('button', { name: 'Record Payment' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Failed refresh must NOT clear ambiguousLock
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Authoritative State' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Temporary refresh failure/i)).toBeTruthy();
+    });
+    expect((screen.getByRole('button', { name: 'Record Payment' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Successful refresh clears ambiguousLock and preserves original idempotencyKey
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Authoritative State' }));
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Record Payment' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record Payment' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Record Payment' }).pop()!);
+    await waitFor(() => {
+      expect(screen.getByText('Payment PAY-AMB-1 recorded.')).toBeTruthy();
+    });
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+
+  it('preserves 0-day payment terms on billing preview and restricts read-only Staff from mutations', async () => {
+    const readOnlyStaff = {
+      ...staffAdminProfile,
+      roles: ['BillingViewer'],
+      permissions: ['billing:view', 'facilities:view', 'clients:view'],
+    };
+    tokenManager.setTokens('ro-jwt', 'ro-ref');
+    window.history.pushState({}, '', '/app/billing');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(readOnlyStaff);
+      if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/schemas')) return okJson([]);
+      if (url.includes('/api/v1/clients')) {
+        return okJson({ items: [{ id: 'cli-1', accountCode: 'C-1', companyName: 'Client 1' }], totalCount: 1, page: 1, pageSize: 50 });
+      }
+      return okJson([]);
+    });
+
+    const { unmount } = render(<App />);
+    const clientSelect = await screen.findByTestId('billing-client-select');
+    await waitFor(() => expect(screen.getByText(/C-1 — Client 1/)).toBeTruthy());
+    fireEvent.change(clientSelect, { target: { value: 'cli-1' } });
+
+    // Read-only Staff sees Invoices & Rate Cards tabs but no Rate Card creation controls
+    fireEvent.click(screen.getByRole('tab', { name: /Rate Cards & Schedules/i }));
+    expect(screen.queryByRole('button', { name: 'New Rate Card' })).toBeNull();
+    unmount();
+
+    // Now verify 0-day payment terms are preserved (not converted to 30) for Billing Operator
+    tokenManager.setTokens('op-jwt', 'op-ref');
+    let capturedTerms: number | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
+      if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/schemas')) return okJson([]);
+      if (url.includes('/api/v1/clients')) {
+        return okJson({ items: [{ id: 'cli-1', accountCode: 'C-1', companyName: 'Client 1' }], totalCount: 1, page: 1, pageSize: 50 });
+      }
+      if (url.includes('/api/v1/billing/periods')) {
+        return okJson([
+          {
+            id: 'bp-0',
+            clientId: 'cli-1',
+            periodCode: '2083-04',
+            name: 'Shrawan',
+            startDateUtc: '2026-07-17T00:00:00Z',
+            endDateUtc: '2026-08-16T23:59:59Z',
+            status: 'Open',
+            frequency: 'Monthly',
+            activityCount: 1,
+          },
+        ]);
+      }
+      if (url.endsWith('/api/v1/billing/runs/preview')) {
+        const body = JSON.parse(String(init?.body));
+        capturedTerms = body.paymentTermsDays;
+        return okJson({
+          billingPeriodId: 'bp-0',
+          clientId: 'cli-1',
+          isSuccess: true,
+          dryRun: true,
+          invoicesCreatedCount: 0,
+          totalActivitiesInvoicedCount: 0,
+          totalInvoicedAmount: 0,
+          invoiceSummaries: [],
+        });
+      }
+      return okJson([]);
+    });
+
+    render(<App />);
+    const clientSelect2 = await screen.findByTestId('billing-client-select');
+    await waitFor(() => expect(screen.getByText(/C-1 — Client 1/)).toBeTruthy());
+    fireEvent.change(clientSelect2, { target: { value: 'cli-1' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Billing Periods & Runs/i }));
+    const termsInput = await screen.findByLabelText(/Payment Terms/i);
+    fireEvent.change(termsInput, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /Preview Billing Run/i }));
+    await waitFor(() => expect(capturedTerms).toBe(0));
   });
 });

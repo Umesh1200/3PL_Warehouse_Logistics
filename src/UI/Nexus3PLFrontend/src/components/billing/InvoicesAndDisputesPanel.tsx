@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { invoicesApi } from '../../services/billingApi';
 import { CreditNoteDto, InvoiceDisputeDto, InvoiceDto } from '../../types/billing';
 import { formatBillingApiError, formatNullableMoney, formatUtcDate, isAbortError, normalizeEnumLabel } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useScopeGuard, useSingleFlight } from './BillingShared';
 import { Modal } from '../common/Modal';
 
 interface InvoicesAndDisputesPanelProps {
@@ -32,10 +32,14 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
+  const PAGE_SIZE = 25;
   const [invoices, setInvoices] = useState<InvoiceDto[]>([]);
   const [creditNotes, setCreditNotes] = useState<CreditNoteDto[]>([]);
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [cnPage, setCnPage] = useState(1);
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceDto | null>(null);
   const [disputes, setDisputes] = useState<InvoiceDisputeDto[]>([]);
   const [statusFilter, setStatusFilter] = useState('');
@@ -66,6 +70,8 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
   useEffect(() => {
     setInvoices([]);
     setCreditNotes([]);
+    setInvoicePage(1);
+    setCnPage(1);
     setSelectedInvoice(null);
     setDisputes([]);
     setVoidInvoiceTarget(null);
@@ -79,24 +85,28 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
   }, [scopeGeneration, clientId, facilityId]);
 
   const loadList = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!clientId) return;
+    async (signal?: AbortSignal): Promise<boolean> => {
+      if (!clientId) return false;
+      const snap = capture();
       setLoading(true);
       setError(null);
       try {
         const [invList, cnList] = await Promise.all([
-          invoicesApi.list({ clientId, facilityId, status: statusFilter || undefined, pageSize: 100 }, signal),
-          invoicesApi.listCreditNotes({ clientId, facilityId, pageSize: 100 }, signal),
+          invoicesApi.list({ clientId, facilityId, status: statusFilter || undefined, page: invoicePage, pageSize: PAGE_SIZE }, signal),
+          invoicesApi.listCreditNotes({ clientId, facilityId, page: cnPage, pageSize: PAGE_SIZE }, signal),
         ]);
-        setInvoices(invList);
-        setCreditNotes(cnList);
+        if (!isCurrent(snap)) return false;
+        setInvoices(invList.filter((i) => i.clientId === clientId));
+        setCreditNotes(cnList.filter((c) => c.clientId === clientId));
+        return true;
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
+        return false;
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) setLoading(false);
       }
     },
-    [clientId, facilityId, statusFilter],
+    [clientId, facilityId, statusFilter, invoicePage, cnPage, capture, isCurrent],
   );
 
   useEffect(() => {
@@ -105,11 +115,20 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
     return () => ac.abort();
   }, [loadList]);
 
+  const handleAuthoritativeRefresh = async () => {
+    const ok = await loadList();
+    if (ok) {
+      clearAmbiguousOnAuthoritativeRefresh();
+    }
+  };
+
   const loadInvoiceDetail = async (invoiceId: string) => {
+    const snap = capture();
     const [inv, disp] = await Promise.all([
       invoicesApi.getById(invoiceId),
       invoicesApi.listDisputes(invoiceId),
     ]);
+    if (!isCurrent(snap) || inv.clientId !== clientId) return;
     setSelectedInvoice(inv);
     setDisputes(disp);
   };
@@ -137,6 +156,14 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
     <div className="billing-panel">
       <BillingAlert tone="error" message={error} onDismiss={() => setError(null)} />
       <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
+      {ambiguousLock && (
+        <div className="billing-alert billing-alert-warning" role="alert">
+          <span>An ambiguous financial mutation outcome occurred. Refresh authoritative state before retrying.</span>
+          <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void handleAuthoritativeRefresh()}>
+            Refresh Authoritative State
+          </button>
+        </div>
+      )}
 
       {/* Invoices List */}
       <div className="billing-card">
@@ -153,7 +180,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
         <div className="billing-toolbar">
           <div className="form-field-group" style={{ minWidth: 180 }}>
             <label className="field-label" htmlFor="inv-status-filter">Invoice Status</label>
-            <select id="inv-status-filter" className="form-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <select id="inv-status-filter" className="form-select" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setInvoicePage(1); }}>
               <option value="">All Statuses</option>
               <option value="Draft">Draft</option>
               <option value="Approved">Approved</option>
@@ -216,6 +243,18 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
             </table>
           </div>
         )}
+
+        <div className="billing-actions-row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Page {invoicePage}</span>
+          <div className="billing-actions-row">
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={invoicePage <= 1 || loading} onClick={() => setInvoicePage((p) => Math.max(1, p - 1))}>
+              Previous
+            </button>
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={invoices.length < PAGE_SIZE || loading} onClick={() => setInvoicePage((p) => p + 1)}>
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Selected Invoice Detail */}
@@ -245,7 +284,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
                 <button
                   type="button"
                   className="btn btn-primary billing-btn-sm"
-                  disabled={isBusy}
+                  disabled={isBusy || ambiguousLock}
                   onClick={() =>
                     void run(
                       () => invoicesApi.approve(selectedInvoice.id),
@@ -255,6 +294,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
                         await loadList();
                       },
                       (err) => setError(formatBillingApiError(err)),
+                      { blockIfAmbiguous: true, trackAmbiguity: true },
                     )
                   }
                 >
@@ -265,7 +305,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
                 <button
                   type="button"
                   className="btn btn-primary billing-btn-sm"
-                  disabled={isBusy}
+                  disabled={isBusy || ambiguousLock}
                   onClick={() =>
                     void run(
                       () => invoicesApi.issue(selectedInvoice.id),
@@ -275,6 +315,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
                         await loadList();
                       },
                       (err) => setError(formatBillingApiError(err)),
+                      { blockIfAmbiguous: true, trackAmbiguity: true },
                     )
                   }
                 >
@@ -536,6 +577,18 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
             </table>
           </div>
         )}
+
+        <div className="billing-actions-row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Page {cnPage}</span>
+          <div className="billing-actions-row">
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={cnPage <= 1 || loading} onClick={() => setCnPage((p) => Math.max(1, p - 1))}>
+              Previous
+            </button>
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={creditNotes.length < PAGE_SIZE || loading} onClick={() => setCnPage((p) => p + 1)}>
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Confirm Void Invoice */}
@@ -549,6 +602,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
         requireReason
         reasonLabel="Void Reason"
         isBusy={isBusy}
+        boundContextKey={voidInvoiceTarget ? `${scopeGeneration}:${voidInvoiceTarget.id}` : undefined}
         onCancel={() => setVoidInvoiceTarget(null)}
         onConfirm={(reason) => {
           if (!voidInvoiceTarget || !reason) return;
@@ -564,6 +618,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
               setVoidInvoiceTarget(null);
               setError(formatBillingApiError(err));
             },
+            { blockIfAmbiguous: true, trackAmbiguity: true },
           );
         }}
       />
@@ -579,6 +634,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
         requireReason
         reasonLabel="Void Reason"
         isBusy={isBusy}
+        boundContextKey={voidCnTarget ? `${scopeGeneration}:${voidCnTarget.id}` : undefined}
         onCancel={() => setVoidCnTarget(null)}
         onConfirm={(reason) => {
           if (!voidCnTarget || !reason) return;
@@ -593,6 +649,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
               setVoidCnTarget(null);
               setError(formatBillingApiError(err));
             },
+            { blockIfAmbiguous: true, trackAmbiguity: true },
           );
         }}
       />

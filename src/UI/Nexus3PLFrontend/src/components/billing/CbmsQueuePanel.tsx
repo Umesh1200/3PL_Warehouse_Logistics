@@ -9,7 +9,7 @@ import {
   isAbortError,
   normalizeEnumLabel,
 } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useScopeGuard, useSingleFlight } from './BillingShared';
 
 interface CbmsQueuePanelProps {
   clientId: string | null;
@@ -26,9 +26,12 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
+  const PAGE_SIZE = 25;
   const [queue, setQueue] = useState<CbmsQueueEntryDto[]>([]);
+  const [queuePage, setQueuePage] = useState(1);
   const [selectedEntry, setSelectedEntry] = useState<CbmsQueueEntryDto | null>(null);
   const [docTypeFilter, setDocTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -57,16 +60,21 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
 
   useEffect(() => {
     setQueue([]);
+    setQueuePage(1);
     setSelectedEntry(null);
     setReadiness(null);
     setActionTarget(null);
+    if (!initialInvoiceIdForReadiness) {
+      setEvalDocId('');
+    }
     setError(null);
     setSuccess(null);
-  }, [scopeGeneration, clientId, facilityId]);
+  }, [scopeGeneration, clientId, facilityId, initialInvoiceIdForReadiness]);
 
   const loadQueue = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!clientId) return;
+    async (signal?: AbortSignal): Promise<boolean> => {
+      if (!clientId) return false;
+      const snap = capture();
       setLoading(true);
       setError(null);
       try {
@@ -76,18 +84,22 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
             facilityId,
             documentType: docTypeFilter || undefined,
             status: statusFilter || undefined,
-            pageSize: 100,
+            page: queuePage,
+            pageSize: PAGE_SIZE,
           },
           signal,
         );
-        setQueue(list);
+        if (!isCurrent(snap)) return false;
+        setQueue(list.filter((e) => e.clientId === clientId));
+        return true;
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
+        return false;
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) setLoading(false);
       }
     },
-    [clientId, facilityId, docTypeFilter, statusFilter],
+    [clientId, facilityId, docTypeFilter, statusFilter, queuePage, capture, isCurrent],
   );
 
   useEffect(() => {
@@ -95,6 +107,13 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
     void loadQueue(ac.signal);
     return () => ac.abort();
   }, [loadQueue]);
+
+  const handleAuthoritativeRefresh = async () => {
+    const ok = await loadQueue();
+    if (ok) {
+      clearAmbiguousOnAuthoritativeRefresh();
+    }
+  };
 
   const evaluateReadiness = (docId: string, type: 'Invoice' | 'CreditNote') => {
     if (!docId.trim()) return;
@@ -125,6 +144,14 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
       />
       <BillingAlert tone="error" message={error} onDismiss={() => setError(null)} />
       <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
+      {ambiguousLock && (
+        <div className="billing-alert billing-alert-warning" role="alert">
+          <span>An ambiguous CBMS queue transition occurred. Refresh authoritative queue state before retrying.</span>
+          <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void handleAuthoritativeRefresh()}>
+            Refresh Authoritative State
+          </button>
+        </div>
+      )}
 
       {/* Readiness Evaluator & Historical Reconciliation */}
       <div className="billing-card">
@@ -158,7 +185,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
             <button
               type="button"
               className="btn btn-outline billing-btn-sm"
-              disabled={isBusy || !evalDocId.trim()}
+              disabled={isBusy || ambiguousLock || !evalDocId.trim()}
               onClick={() =>
                 void run(
                   () =>
@@ -166,6 +193,10 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                       ? cbmsApi.reconcileInvoice(evalDocId.trim())
                       : cbmsApi.reconcileCreditNote(evalDocId.trim()),
                   (res) => {
+                    if (res && res.clientId !== clientId) {
+                      setError('Reconciled document belongs to a different client scope.');
+                      return;
+                    }
                     setSuccess(
                       res
                         ? `Reconciled ${res.documentNumber} into queue status ${normalizeEnumLabel(res.status)}.`
@@ -174,6 +205,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                     void loadQueue();
                   },
                   (err) => setError(formatBillingApiError(err)),
+                  { blockIfAmbiguous: true, trackAmbiguity: true },
                 )
               }
             >
@@ -244,7 +276,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
         <div className="billing-toolbar">
           <div className="form-field-group" style={{ maxWidth: 160 }}>
             <label className="field-label" htmlFor="cbms-doc-filter">Doc Type</label>
-            <select id="cbms-doc-filter" className="form-select" value={docTypeFilter} onChange={(e) => setDocTypeFilter(e.target.value)}>
+            <select id="cbms-doc-filter" className="form-select" value={docTypeFilter} onChange={(e) => { setDocTypeFilter(e.target.value); setQueuePage(1); }}>
               <option value="">All Types</option>
               <option value="Invoice">Invoice</option>
               <option value="CreditNote">CreditNote</option>
@@ -252,7 +284,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
           </div>
           <div className="form-field-group" style={{ maxWidth: 220 }}>
             <label className="field-label" htmlFor="cbms-st-filter">Queue Status</label>
-            <select id="cbms-st-filter" className="form-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <select id="cbms-st-filter" className="form-select" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setQueuePage(1); }}>
               <option value="">All Statuses</option>
               <option value="QueuedPendingConnector">QueuedPendingConnector</option>
               <option value="ReadyForDispatch">ReadyForDispatch</option>
@@ -292,8 +324,16 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                       <td className="billing-num">{formatNullableMoney(e.taxAmount, e.currency, 'Unresolved')}</td>
                       <td className="billing-num"><strong>{formatNullableMoney(e.totalAmount, e.currency)}</strong></td>
                       <td>
-                        <BillingStatusBadge status={e.isTaxBreakdownResolved ? 'Ready' : 'Incomplete'} />{' '}
+                        <BillingStatusBadge
+                          status={e.isTaxBreakdownResolved ? 'TaxResolved' : 'TaxUnresolved'}
+                          labelOverride={e.isTaxBreakdownResolved ? 'Tax Resolved' : 'Tax Unresolved'}
+                        />{' '}
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{e.taxBreakdownStatus}</span>
+                        {!e.isTaxBreakdownResolved && (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--status-warning-text)' }}>
+                            Mark Ready blocked until tax breakdown is resolved
+                          </div>
+                        )}
                       </td>
                       <td><BillingStatusBadge status={e.status} /></td>
                       <td>
@@ -304,7 +344,9 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                             onClick={() =>
                               void run(
                                 () => cbmsApi.getQueueEntryById(e.id),
-                                (full) => setSelectedEntry(full),
+                                (full) => {
+                                  if (full.clientId === clientId) setSelectedEntry(full);
+                                },
                                 (err) => setError(formatBillingApiError(err)),
                               )
                             }
@@ -315,7 +357,8 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                             <button
                               type="button"
                               className="btn btn-primary billing-btn-sm"
-                              disabled={isBusy}
+                              disabled={isBusy || ambiguousLock || e.isTaxBreakdownResolved !== true}
+                              title={e.isTaxBreakdownResolved !== true ? 'Mark Ready blocked: tax breakdown is unresolved.' : undefined}
                               onClick={() => setActionTarget({ entry: e, kind: 'ready' })}
                             >
                               Mark Ready
@@ -325,7 +368,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                             <button
                               type="button"
                               className="btn btn-secondary billing-btn-sm"
-                              disabled={isBusy}
+                              disabled={isBusy || ambiguousLock}
                               onClick={() => setActionTarget({ entry: e, kind: 'hold' })}
                             >
                               Hold
@@ -335,20 +378,10 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
                             <button
                               type="button"
                               className="btn btn-outline billing-btn-sm"
-                              disabled={isBusy}
+                              disabled={isBusy || ambiguousLock}
                               onClick={() => setActionTarget({ entry: e, kind: 'recover' })}
                             >
                               Recover
-                            </button>
-                          )}
-                          {canMutate && st !== 'Cancelled' && (
-                            <button
-                              type="button"
-                              className="btn btn-danger billing-btn-sm"
-                              disabled={isBusy}
-                              onClick={() => setActionTarget({ entry: e, kind: 'cancel' })}
-                            >
-                              Cancel
                             </button>
                           )}
                         </div>
@@ -360,6 +393,18 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
             </table>
           </div>
         )}
+
+        <div className="billing-actions-row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Page {queuePage}</span>
+          <div className="billing-actions-row">
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={queuePage <= 1 || loading} onClick={() => setQueuePage((p) => Math.max(1, p - 1))}>
+              Previous
+            </button>
+            <button type="button" className="btn btn-secondary billing-btn-sm" disabled={queue.length < PAGE_SIZE || loading} onClick={() => setQueuePage((p) => p + 1)}>
+              Next
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Selected Queue Entry Detail (Canonical Payload & Audit History) */}
@@ -463,6 +508,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
         requireReason={actionTarget?.kind !== 'ready'}
         reasonLabel="Reason"
         isBusy={isBusy}
+        boundContextKey={actionTarget ? `${scopeGeneration}:${actionTarget.entry.id}:${actionTarget.kind}` : undefined}
         onCancel={() => setActionTarget(null)}
         onConfirm={(reason) => {
           if (!actionTarget) return;
@@ -484,6 +530,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
               setActionTarget(null);
               setError(formatBillingApiError(err));
             },
+            { blockIfAmbiguous: true, trackAmbiguity: true },
           );
         }}
       />

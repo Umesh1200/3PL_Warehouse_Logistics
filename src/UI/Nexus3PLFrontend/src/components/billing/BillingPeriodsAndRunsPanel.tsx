@@ -12,7 +12,7 @@ import {
   TaxJurisdictionDto,
 } from '../../types/billing';
 import { formatBillingApiError, formatNullableMoney, formatUtcDate, isAbortError, normalizeEnumLabel } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useSingleFlight } from './BillingShared';
+import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useScopeGuard, useSingleFlight } from './BillingShared';
 import { Modal } from '../common/Modal';
 
 interface BillingPeriodsAndRunsPanelProps {
@@ -30,7 +30,15 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
 }) => {
   const { isStaff, isSuperAdmin, hasPermission } = useAuth();
   const canExecuteBilling = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, run } = useSingleFlight(scopeGeneration);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
+
+  const resolvePaymentTerms = (): number => {
+    const raw = runParams.paymentTermsDays.trim();
+    if (raw === '') return 30;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30;
+  };
 
   const [periods, setPeriods] = useState<BillingPeriodDto[]>([]);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
@@ -106,7 +114,8 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
 
   const loadPeriodsAndMasters = useCallback(
     async (signal?: AbortSignal) => {
-      if (!clientId) return;
+      if (!clientId) return false;
+      const snap = capture();
       setLoading(true);
       setError(null);
       try {
@@ -115,35 +124,50 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
           isStaff ? taxMastersApi.listLegalEntities({ isActive: true }, signal).catch(() => []) : Promise.resolve([]),
           isStaff ? taxMastersApi.listTaxJurisdictions({ isActive: true }, signal).catch(() => []) : Promise.resolve([]),
         ]);
-        setPeriods(pList);
+        if (!isCurrent(snap)) return false;
+        const scopedPeriods = pList.filter((p) => p.clientId === clientId);
+        setPeriods(scopedPeriods);
         setLegalEntities(leList);
         setJurisdictions(jList);
-        if (pList.length > 0 && !pList.some((p) => p.id === selectedPeriodId)) {
-          setSelectedPeriodId(pList[0].id);
+        if (scopedPeriods.length > 0 && !scopedPeriods.some((p) => p.id === selectedPeriodId)) {
+          setSelectedPeriodId(scopedPeriods[0].id);
         }
+        return true;
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
+        return false;
       } finally {
-        setLoading(false);
+        if (isCurrent(snap)) setLoading(false);
       }
     },
-    [clientId, isStaff, selectedPeriodId],
+    [clientId, isStaff, selectedPeriodId, capture, isCurrent],
   );
 
   const loadActivities = useCallback(
     async (signal?: AbortSignal) => {
-      if (!clientId) return;
+      if (!clientId) return false;
+      const snap = capture();
       try {
         const list = showUnratedOnly
           ? await billingApi.listUnratedActivities({ clientId, periodId: selectedPeriodId || null }, signal)
           : await billingApi.listActivities({ clientId, facilityId, periodId: selectedPeriodId || null }, signal);
-        setActivities(list);
+        if (!isCurrent(snap)) return false;
+        setActivities(list.filter((a) => a.clientId === clientId));
+        return true;
       } catch (err) {
-        if (!isAbortError(err)) setError(formatBillingApiError(err));
+        if (isCurrent(snap) && !isAbortError(err)) setError(formatBillingApiError(err));
+        return false;
       }
     },
-    [clientId, facilityId, selectedPeriodId, showUnratedOnly],
+    [clientId, facilityId, selectedPeriodId, showUnratedOnly, capture, isCurrent],
   );
+
+  const handleAuthoritativeRefresh = async () => {
+    const [pOk, aOk] = await Promise.all([loadPeriodsAndMasters(), loadActivities()]);
+    if (pOk && aOk) {
+      clearAmbiguousOnAuthoritativeRefresh();
+    }
+  };
 
   useEffect(() => {
     const ac = new AbortController();
@@ -175,6 +199,16 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
     <div className="billing-panel">
       <BillingAlert tone="error" message={error} onDismiss={() => setError(null)} />
       <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
+      {ambiguousLock && (
+        <div className="billing-alert billing-alert-warning" role="alert">
+          <span>
+            An ambiguous billing run outcome occurred. Refresh authoritative period and activity state before retrying committed execution.
+          </span>
+          <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void handleAuthoritativeRefresh()}>
+            Refresh Authoritative State
+          </button>
+        </div>
+      )}
 
       {/* Billing Periods */}
       <div className="billing-card">
@@ -520,7 +554,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
                       billingPeriodId: selectedPeriod.id,
                       facilityId,
                       consolidateByFacility: runParams.consolidateByFacility,
-                      paymentTermsDays: Number(runParams.paymentTermsDays) || 30,
+                      paymentTermsDays: resolvePaymentTerms(),
                       legalEntityId: runParams.legalEntityId || null,
                       taxJurisdictionId: runParams.taxJurisdictionId || null,
                     }),
@@ -538,7 +572,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
             <button
               type="button"
               className="btn btn-primary"
-              disabled={isBusy || isClientWidePeriodForScopedStaff || selectedPeriodStatus === 'Closed' || selectedPeriodStatus === 'Invoiced'}
+              disabled={isBusy || ambiguousLock || isClientWidePeriodForScopedStaff || selectedPeriodStatus === 'Closed' || selectedPeriodStatus === 'Invoiced'}
               onClick={() => setConfirmCommitOpen(true)}
             >
               Execute Committed Billing Run
@@ -645,9 +679,14 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
         description="Executing a committed billing run allocates fiscal invoice sequences, creates draft/invoiced records with locked financial snapshots, marks activities Invoiced, and seals the billing period. Proceed?"
         confirmLabel="Execute Committed Run"
         isBusy={isBusy}
+        boundContextKey={currentFingerprint}
         onCancel={() => setConfirmCommitOpen(false)}
-        onConfirm={() => {
-          if (!selectedPeriod) return;
+        onConfirm={(_reason, capturedKey) => {
+          if (!selectedPeriod || capturedKey !== currentFingerprint) {
+            setConfirmCommitOpen(false);
+            setError('Scope or billing run parameters changed; confirmation rejected.');
+            return;
+          }
           void run(
             () =>
               billingApi.executeRun({
@@ -655,7 +694,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
                 billingPeriodId: selectedPeriod.id,
                 facilityId,
                 consolidateByFacility: runParams.consolidateByFacility,
-                paymentTermsDays: Number(runParams.paymentTermsDays) || 30,
+                paymentTermsDays: resolvePaymentTerms(),
                 legalEntityId: runParams.legalEntityId || null,
                 taxJurisdictionId: runParams.taxJurisdictionId || null,
               }),
@@ -672,6 +711,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
               setConfirmCommitOpen(false);
               setError(formatBillingApiError(err));
             },
+            { blockIfAmbiguous: true, trackAmbiguity: true },
           );
         }}
       />

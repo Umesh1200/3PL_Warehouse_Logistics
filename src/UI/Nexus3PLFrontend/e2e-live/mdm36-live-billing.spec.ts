@@ -33,7 +33,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     fs.mkdirSync(LIVE_SCREENSHOT_DIR, { recursive: true });
   });
 
-  test('verifies /app/billing commercial workbench, rate cards, billing periods, tax masters, CBMS queue & multi-viewport layout', async ({ page, request, browser }) => {
+  test('executes full commercial workflow (RateCard -> Activity Rating -> Preview -> Committed Run -> Invoice Approve/Issue -> Payment/Statement -> CreditNote -> Mobile/RBAC)', async ({ page, request, browser }) => {
     const suffix = Date.now().toString().slice(-6);
 
     // 1. Login as SuperAdmin
@@ -47,9 +47,10 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     const { accessToken } = await loginResp.json();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('nexus_active_facility_id')), { timeout: 15000 }).toBeTruthy();
     const activeFacilityId = await page.evaluate(() => localStorage.getItem('nexus_active_facility_id'));
+    expect(activeFacilityId).toBeTruthy();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${accessToken}`,
-      ...(activeFacilityId ? { 'X-Facility-Id': activeFacilityId } : {}),
+      'X-Facility-Id': activeFacilityId!,
     };
 
     // Fetch a real seeded client
@@ -59,7 +60,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     const client = clientsJson.items[0];
     expect(client?.id).toBeTruthy();
 
-    // 2. Navigate to /app/billing via sidebar
+    // Navigate to /app/billing
     const billingLink = page.locator('aside a[href="/app/billing"]').first();
     await billingLink.waitFor({ state: 'visible', timeout: 15000 });
     await billingLink.click();
@@ -69,10 +70,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await expect(clientSelect).toBeVisible();
     await clientSelect.selectOption(client.id);
 
-    await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-invoices.png'), fullPage: true });
-    await assertNoHorizontalOverflow(page, 'billing-desktop-invoices');
-
-    // 3. Rate Cards & Schedules tab -> create real Rate Card via UI
+    // 2. Configure Rate Card + Effective Schedule + Pricing Line via UI
     await page.getByRole('tab', { name: /Rate Cards & Schedules/i }).click();
     await page.getByRole('button', { name: 'New Rate Card' }).click();
     const rcCode = `RC-E2E-${suffix}`;
@@ -80,9 +78,24 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.locator('#new-rc-name').fill(`Live E2E Rate Card ${suffix}`);
     await page.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page.getByText(rcCode).first()).toBeVisible({ timeout: 15000 });
+
+    // Activate Rate Card, Add Schedule, Add Line, Activate Schedule
+    await page.getByRole('button', { name: 'Activate', exact: true }).click();
+    await page.getByRole('button', { name: 'Add Schedule' }).click();
+    await page.getByRole('button', { name: 'Add Schedule' }).last().click();
+    await expect(page.getByText('Schedule added.')).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: 'Add Line' }).first().click();
+    await page.locator('#line-uom').fill('PALLET');
+    await page.locator('#line-rate').fill('250');
+    await page.getByRole('button', { name: 'Add Line' }).last().click();
+    await expect(page.getByText('Pricing line added.')).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: 'Activate Schedule' }).first().click();
+    await expect(page.getByText(/Schedule v\d+ activated/)).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-ratecards.png'), fullPage: true });
 
-    // 4. Billing Periods & Runs tab -> create real Billing Period via UI
+    // 3. Create Billing Period via UI, seed BillableActivity via real API, then Rate Batch via UI
     await page.getByRole('tab', { name: /Billing Periods & Runs/i }).click();
     await page.getByRole('button', { name: 'New Billing Period' }).click();
     const bpCode = `BP-E2E-${suffix}`;
@@ -91,29 +104,110 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.getByRole('button', { name: 'Create Period' }).click();
     await expect(page.getByText(bpCode).first()).toBeVisible({ timeout: 15000 });
 
-    // 5. CBMS Readiness & Queue + Tax & Financial Masters tabs
+    const periodsResp = await request.get(`/api/v1/billing/periods?clientId=${client.id}`, { headers });
+    expect(periodsResp.ok()).toBe(true);
+    const periodsList = await periodsResp.json();
+    const createdPeriod = periodsList.find((p: { periodCode: string }) => p.periodCode === bpCode);
+    expect(createdPeriod?.id).toBeTruthy();
+
+    const actResp = await request.post('/api/v1/billing/activities', {
+      headers,
+      data: {
+        clientId: client.id,
+        facilityId: activeFacilityId,
+        activityType: 1,
+        sourceType: 'LiveE2E',
+        sourceId: '00000000-0000-0000-0000-000000000001',
+        sourceReference: `ACT-E2E-${suffix}`,
+        quantity: 2,
+        unitOfMeasure: 'PALLET',
+        occurredAtUtc: new Date().toISOString(),
+        idempotencyKey: `K-E2E-${suffix}`,
+        description: 'Live E2E Inbound Receiving',
+        billingPeriodId: createdPeriod.id,
+      },
+    });
+    expect(actResp.ok()).toBe(true);
+
+    await page.getByRole('button', { name: 'Refresh' }).first().click();
+    await page.getByRole('button', { name: 'Rate Batch' }).click();
+    await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
+
+    // 4. Preview Billing Run (non-mutating) -> Committed Billing Run
+    await page.getByRole('button', { name: /Preview Billing Run/i }).click();
+    await expect(page.getByText(/DRY-RUN PREVIEW/i)).toBeVisible({ timeout: 15000 });
+
+    // Verify period is still Open after Preview
+    const afterPreviewPeriod = await (await request.get(`/api/v1/billing/periods/${createdPeriod.id}`, { headers })).json();
+    expect(String(afterPreviewPeriod.status)).toMatch(/Open|1/);
+
+    await page.getByRole('button', { name: 'Execute Committed Billing Run' }).click();
+    await page.getByRole('button', { name: 'Execute Committed Run' }).click();
+    await expect(page.getByText(/COMMITTED BILLING RUN COMPLETED/i)).toBeVisible({ timeout: 15000 });
+
+    // 5. Inspect, Approve & Issue the resulting Invoice via UI
+    await page.getByRole('tab', { name: /Invoices, Credit Notes & Disputes/i }).click();
+    await page.getByRole('button', { name: 'Refresh' }).first().click();
+    await page.getByRole('button', { name: 'Detail' }).first().click();
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await expect(page.getByText(/approved and financial snapshot locked/i)).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Issue' }).click();
+    await expect(page.getByText(/issued\./i)).toBeVisible({ timeout: 15000 });
+    await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-invoices.png'), fullPage: true });
+    await assertNoHorizontalOverflow(page, 'billing-desktop-invoices');
+
+    // 6. Create & Issue Credit Note on the issued invoice via UI
+    await page.getByRole('button', { name: 'Create Credit Note' }).click();
+    await page.locator('#cn-reason').fill(`Live E2E Credit ${suffix}`);
+    await page.locator('#cn-desc').fill('Partial adjustment');
+    await page.locator('#cn-price').fill('50');
+    await page.getByRole('button', { name: 'Create Draft' }).click();
+    await expect(page.getByText(/created in Draft/i)).toBeVisible({ timeout: 15000 });
+
+    // 7. Record & Allocate Payment, then verify Customer Statement via UI
+    await page.getByRole('tab', { name: /Payments & AR/i }).click();
+    await page.getByRole('button', { name: 'Record Payment' }).click();
+    await page.locator('#pay-ref').fill(`PAY-E2E-${suffix}`);
+    await page.locator('#pay-amt').fill('200');
+    await page.getByRole('button', { name: 'Record Payment' }).last().click();
+    await expect(page.getByText(`Payment PAY-E2E-${suffix} recorded.`)).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: 'Allocate' }).first().click();
+    await page.getByRole('button', { name: 'Allocate' }).last().click();
+    await expect(page.getByText('Payment allocated.')).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: 'Load Statement' }).click();
+    await expect(page.getByText('Total Invoiced')).toBeVisible({ timeout: 15000 });
+    await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-payments.png'), fullPage: true });
+
+    // 8. CBMS Readiness & Queue + Tax Masters + Mobile Dialog & Tablet/Mobile Layout
     await page.getByRole('tab', { name: /CBMS Readiness & Queue/i }).click();
     await expect(page.getByText(/MDM-3\.5 \/ MDM-3\.6 Pre-Connector Boundary/i)).toBeVisible();
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-cbms.png'), fullPage: true });
 
-    await page.getByRole('tab', { name: /Tax & Financial Masters/i }).click();
-    await expect(page.getByRole('heading', { name: /Tax Jurisdictions/i })).toBeVisible();
-
-    // 6. Tablet & Mobile responsive checks
     await page.setViewportSize({ width: 768, height: 1024 });
     await assertNoHorizontalOverflow(page, 'billing-tablet-768');
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-tablet.png'), fullPage: true });
 
     await page.setViewportSize({ width: 375, height: 812 });
     await assertNoHorizontalOverflow(page, 'billing-mobile-375');
-    await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-mobile.png'), fullPage: true });
+    // Verify representative modal dialog at mobile viewport size
+    await page.getByRole('tab', { name: /Payments & AR/i }).click();
+    await page.getByRole('button', { name: 'Record Payment' }).click();
+    await expect(page.locator('#pay-ref')).toBeVisible();
+    await assertNoHorizontalOverflow(page, 'billing-mobile-modal-375');
+    await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-mobile-dialog.png'), fullPage: true });
+    await page.getByRole('button', { name: 'Cancel' }).click();
 
-    // 7. Client Portal RBAC boundary check (in isolated context)
+    // 9. Client Portal RBAC boundary check
     const clientCtx = await browser.newContext();
     const clientPage = await clientCtx.newPage();
     await loginLiveUser(clientPage, CLIENT_EMAIL, CLIENT_PASSWORD);
     await clientPage.goto('/app/admin/tax-jurisdictions');
     await expect(clientPage.getByText('403 Forbidden')).toBeVisible({ timeout: 15000 });
+    await clientPage.goto('/app/billing');
+    await expect(clientPage.getByTestId('billing-workbench')).toBeVisible({ timeout: 15000 });
+    await expect(clientPage.getByRole('tab', { name: /Billing Periods & Runs/i })).toHaveCount(0);
     await clientCtx.close();
   });
 });

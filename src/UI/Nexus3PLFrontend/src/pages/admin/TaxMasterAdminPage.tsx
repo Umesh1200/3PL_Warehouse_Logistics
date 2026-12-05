@@ -1,16 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { TaxMastersPanel, TaxMastersSection } from '../../components/billing/TaxMastersPanel';
 import { adminApi } from '../../services/adminApi';
+import { UserType } from '../../types/auth';
+import { isAbortError } from '../../utils/billingFormatters';
+import '../../styles/billing.css';
 
 interface ClientOption {
   id: string;
   accountCode: string;
   companyName: string;
 }
-import { UserType } from '../../types/auth';
-import '../../styles/billing.css';
 
 interface TaxMasterAdminPageProps {
   section: TaxMastersSection;
@@ -27,14 +28,22 @@ export const TaxMasterAdminPage: React.FC<TaxMasterAdminPageProps> = ({
   const [clients, setClients] = useState<ClientOption[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>(isClient && user?.tenantId ? user.tenantId : '');
   const [scopeGen, setScopeGen] = useState(1);
+  const fetchGenRef = useRef(0);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (section !== 'profiles' || !isStaff) return;
     const ac = new AbortController();
+    const gen = ++fetchGenRef.current;
     adminApi
       .getClients({ pageSize: 100 }, ac.signal)
-      .then((res) => setClients(res.items ?? []))
-      .catch(() => setClients([]));
+      .then((res) => {
+        if (fetchGenRef.current !== gen) return;
+        setClients(res.items ?? []);
+      })
+      .catch((err) => {
+        if (fetchGenRef.current !== gen || isAbortError(err)) return;
+        setClients([]);
+      });
     return () => ac.abort();
   }, [section, isStaff]);
 
