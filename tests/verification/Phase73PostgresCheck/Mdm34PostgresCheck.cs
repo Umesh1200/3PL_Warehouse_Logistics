@@ -695,6 +695,7 @@ public static class Mdm34PostgresCheck
         // scHold locks invM1 FOR UPDATE; scCaller (in caller-owned tx) starts ReversePaymentAsync(payMId) and blocks on invM1;
         // scAlloc allocates payMId -> invM2 and commits; scHold releases invM1; scCaller unblocks, detects membership change, and throws ConcurrencyException without acquiring invM2 lock.
         var holdInv1Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callerRevStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allocM2Committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdTask = Task.Run(async () =>
         {
@@ -729,6 +730,7 @@ public static class Mdm34PostgresCheck
                 await dbCaller.BeginTransactionAsync();
                 try
                 {
+                    callerRevStarted.TrySetResult();
                     await arCaller.ReversePaymentAsync(payMId, "Caller-owned race");
                     throw new Exception("PG-126M expected ConcurrencyException on caller-owned reversal membership change.");
                 }
@@ -743,7 +745,24 @@ public static class Mdm34PostgresCheck
             });
         });
 
-        await Task.Delay(150);
+        await callerRevStarted.Task;
+        // Wait deterministically until callerRevTask has read preInvoiceIds and is blocked on invM1's FOR UPDATE lock
+        using (var scWait = app.Services.CreateScope())
+        {
+            var dbWait = scWait.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                var blocked = await dbWait.Database
+                    .SqlQueryRaw<int>("SELECT COUNT(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'")
+                    .FirstAsync();
+                if (blocked > 0)
+                {
+                    break;
+                }
+                await Task.Delay(25);
+            }
+        }
         using (var scAlloc = app.Services.CreateScope())
         {
             scAlloc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
