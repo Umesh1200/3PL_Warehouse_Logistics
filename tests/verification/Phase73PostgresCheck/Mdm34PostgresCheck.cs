@@ -326,6 +326,8 @@ public static class Mdm34PostgresCheck
             sc.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(clientId);
             var db = sc.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var inv = Invoice.Create(clientId, pUs.Id, invNumber, new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc), 30, "USD", facUsId);
+            inv.LegalEntityId = leUsId;
+            inv.SellerCountryCode = "US";
             inv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Item", 1m, "UNIT", amount, amount));
             inv.Approve(superAdminId);
             inv.Issue(superAdminId);
