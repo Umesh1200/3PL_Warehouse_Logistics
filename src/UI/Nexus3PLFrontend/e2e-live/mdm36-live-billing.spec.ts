@@ -217,7 +217,13 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(actResp.ok()).toBe(true);
 
     await page.getByRole('button', { name: 'Refresh' }).first().click();
+    const rateBatchRespPromise = page.waitForResponse((r) => r.url().includes('/api/v1/billing/activities/rate-batch') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Rate Batch' }).click();
+    const rateBatchResp = await rateBatchRespPromise;
+    const rateBatchText = await rateBatchResp.text();
+    expect(rateBatchResp.status(), `RateBatch HTTP ${rateBatchResp.status()}: ${rateBatchText}`).toBe(200);
+    const rateBatchJson = JSON.parse(rateBatchText);
+    expect(rateBatchJson.successfullyRatedCount, `RateBatch JSON: ${rateBatchText}`).toBe(1);
     await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
 
     // 4. Select LegalEntity & TaxJurisdiction, Preview Billing Run (non-mutating) -> Committed Billing Run
