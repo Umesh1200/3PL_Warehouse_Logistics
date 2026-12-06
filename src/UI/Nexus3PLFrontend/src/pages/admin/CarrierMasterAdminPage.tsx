@@ -840,33 +840,39 @@ export const CarrierMasterAdminPage: React.FC = () => {
               <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-carrier">Carrier *</label>
                 <select id="ag-carrier" className="form-select" value={agreeForm.carrierMasterId} onChange={(e) => {
-                  const c = carriers.find((x) => x.id === e.target.value);
-                  setAgreeForm({ ...agreeForm, carrierMasterId: e.target.value, carrierCode: c?.carrierCode || '', currency: c?.defaultCurrencyCode || agreeForm.currency });
+                  const nextCarrierId = e.target.value;
+                  const c = carriers.find((x) => x.id === nextCarrierId);
+                  setAgreeForm((prev) => ({
+                    ...prev,
+                    carrierMasterId: nextCarrierId,
+                    carrierCode: c?.carrierCode || '',
+                    currency: c?.defaultCurrencyCode || prev.currency,
+                  }));
                 }}>
                   {carriers.map((c) => <option key={c.id} value={c.id}>{c.carrierCode} — {c.name}</option>)}
                 </select>
               </div>
               <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-code">Agreement Code *</label>
-                <input id="ag-code" className="form-input" value={agreeForm.agreementCode} onChange={(e) => setAgreeForm({ ...agreeForm, agreementCode: e.target.value })} required />
+                <input id="ag-code" className="form-input" value={agreeForm.agreementCode} onChange={(e) => { const v = e.target.value; setAgreeForm((prev) => ({ ...prev, agreementCode: v })); }} required />
               </div>
             </div>
             <div className="form-field-group">
               <label className="field-label" htmlFor="ag-name">Name *</label>
-              <input id="ag-name" className="form-input" value={agreeForm.name} onChange={(e) => setAgreeForm({ ...agreeForm, name: e.target.value })} required />
+              <input id="ag-name" className="form-input" value={agreeForm.name} onChange={(e) => { const v = e.target.value; setAgreeForm((prev) => ({ ...prev, name: v })); }} required />
             </div>
             <div className="billing-grid-3">
               <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-rate">Base Rate *</label>
-                <input id="ag-rate" type="number" step="0.01" min="0" className="form-input" value={agreeForm.baseRate} onChange={(e) => setAgreeForm({ ...agreeForm, baseRate: e.target.value })} required />
+                <input id="ag-rate" type="number" step="0.01" min="0" className="form-input" value={agreeForm.baseRate} onChange={(e) => { const v = e.target.value; setAgreeForm((prev) => ({ ...prev, baseRate: v })); }} required />
               </div>
               <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-curr">Currency *</label>
-                <input id="ag-curr" className="form-input" maxLength={3} value={agreeForm.currency} onChange={(e) => setAgreeForm({ ...agreeForm, currency: e.target.value.toUpperCase() })} required />
+                <input id="ag-curr" className="form-input" maxLength={3} value={agreeForm.currency} onChange={(e) => { const v = e.target.value.toUpperCase(); setAgreeForm((prev) => ({ ...prev, currency: v })); }} required />
               </div>
               <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-uom">UOM</label>
-                <select id="ag-uom" className="form-select" value={agreeForm.unitOfMeasure} onChange={(e) => setAgreeForm({ ...agreeForm, unitOfMeasure: e.target.value })}>
+                <select id="ag-uom" className="form-select" value={agreeForm.unitOfMeasure} onChange={(e) => { const v = e.target.value; setAgreeForm((prev) => ({ ...prev, unitOfMeasure: v })); }}>
                   <option value="KG">KG</option>
                   <option value="LB">LB</option>
                   <option value="UNIT">UNIT</option>

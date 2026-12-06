@@ -24,16 +24,21 @@ export const Modal: React.FC<ModalProps> = ({
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedElement = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const uniqueTitleId = useId();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
 
-    previouslyFocusedElement.current = document.activeElement as HTMLElement;
+    previouslyFocusedElement.current = document.activeElement as HTMLElement | null;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -62,21 +67,25 @@ export const Modal: React.FC<ModalProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
 
-    // Focus the first input or modal container
-    setTimeout(() => {
-      if (modalRef.current) {
-        const firstInput = modalRef.current.querySelector<HTMLElement>('input, select, textarea, button');
+    // Autofocus only on initial open if focus is not already inside the modal
+    const focusTimer = window.setTimeout(() => {
+      if (modalRef.current && !modalRef.current.contains(document.activeElement)) {
+        const firstInput = modalRef.current.querySelector<HTMLElement>(
+          '.modal-body input:not([disabled]), .modal-body select:not([disabled]), .modal-body textarea:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+        );
         firstInput?.focus();
       }
     }, 50);
 
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', handleKeyDown);
-      if (previouslyFocusedElement.current) {
+      if (previouslyFocusedElement.current && typeof previouslyFocusedElement.current.focus === 'function') {
         previouslyFocusedElement.current.focus();
       }
+      previouslyFocusedElement.current = null;
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

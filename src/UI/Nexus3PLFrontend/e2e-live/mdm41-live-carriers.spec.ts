@@ -84,6 +84,26 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
     await page.locator('#ag-uom').selectOption('KG');
     await page.locator('#ag-service-level').selectOption('2');
     await page.locator('#ag-zone').selectOption(createdZone.id);
+
+    await expect(page.locator('#ag-carrier')).toHaveValue(createdCarrier.id);
+    await expect(page.locator('#ag-code')).toHaveValue(agreeCode);
+    await expect(page.locator('#ag-name')).toHaveValue(`Rate Agreement ${suffix}`);
+    await expect(page.locator('#ag-rate')).toHaveValue('25');
+    await expect(page.locator('#ag-curr')).toHaveValue('USD');
+    await expect(page.locator('#ag-uom')).toHaveValue('KG');
+    await expect(page.locator('#ag-service-level')).toHaveValue('2');
+    await expect(page.locator('#ag-zone')).toHaveValue(createdZone.id);
+
+    const invalidFields = await page.evaluate(() => {
+      const form = document.querySelector('#ag-curr')?.closest('form');
+      if (!form) return ['Agreement form not found'];
+      return Array.from(form.elements)
+        .filter((el): el is HTMLInputElement | HTMLSelectElement => el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
+        .filter((el) => !el.checkValidity())
+        .map((el) => `${el.id || el.name}: ${el.validationMessage} (value="${el.value}")`);
+    });
+    expect(invalidFields, `Invalid agreement form fields: ${invalidFields.join('; ')}`).toEqual([]);
+
     const createAgreePromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/carrier-rate-agreements') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Agreement' }).click();
     const createAgreeResp = await createAgreePromise;

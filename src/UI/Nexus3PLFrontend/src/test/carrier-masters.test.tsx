@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { App } from '../App';
+import { Modal } from '../components/common/Modal';
 import { tokenManager } from '../services/apiClient';
 import { UserType, UserStatus } from '../types/auth';
 
@@ -166,15 +167,59 @@ describe('MDM-4.1: Carrier, Service, Zone & Rate Masters Admin UI', () => {
     expect(serviceLevelSelect.value).toBe('');
     fireEvent.change(serviceLevelSelect, { target: { value: '2' } });
     expect(serviceLevelSelect.value).toBe('2');
+    const currencyInput = screen.getByLabelText(/Currency \*/i) as HTMLInputElement;
+    fireEvent.change(currencyInput, { target: { value: 'usd' } });
+    expect(currencyInput.value).toBe('USD');
+    fireEvent.change(screen.getByLabelText(/UOM/i), { target: { value: 'KG' } });
     fireEvent.change(screen.getByLabelText(/Agreement Code/i), { target: { value: 'AGR-UI-2' } });
     fireEvent.change(screen.getByLabelText(/^Name \*/i), { target: { value: 'Express Agreement' } });
     fireEvent.change(screen.getByLabelText(/Base Rate \*/i), { target: { value: '25' } });
+    expect(currencyInput.value).toBe('USD');
     fireEvent.click(screen.getByRole('button', { name: 'Create Agreement' }));
     expect(await screen.findByText('Carrier rate agreement AGR-UI-2 created.')).toBeTruthy();
     const agreePostCall = fetchSpy.mock.calls.find(
       ([u, i]) => String(u).endsWith('/api/v1/carrier-rate-agreements') && i?.method === 'POST',
     );
     expect(agreePostCall).toBeDefined();
-    expect(JSON.parse(String((agreePostCall![1] as RequestInit).body)).carrierServiceLevel).toBe(2);
+    const agreeBody = JSON.parse(String((agreePostCall![1] as RequestInit).body));
+    expect(agreeBody.carrierServiceLevel).toBe(2);
+    expect(agreeBody.currency).toBe('USD');
+  });
+
+  it('preserves active input focus in Modal across parent rerenders with inline onClose and restores focus on Escape', async () => {
+    const Wrapper: React.FC = () => {
+      const [open, setOpen] = React.useState(false);
+      const [curr, setCurr] = React.useState('USD');
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>Open Modal</button>
+          <Modal isOpen={open} onClose={() => setOpen(false)} title="Focus Lifecycle Test">
+            <input id="modal-first" defaultValue="first" />
+            <input id="modal-curr" value={curr} onChange={(e) => setCurr(e.target.value.toUpperCase())} />
+          </Modal>
+        </div>
+      );
+    };
+
+    render(<Wrapper />);
+    const trigger = screen.getByRole('button', { name: 'Open Modal' });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    await new Promise((r) => setTimeout(r, 70));
+    const currInput = document.getElementById('modal-curr') as HTMLInputElement;
+    currInput.focus();
+    expect(document.activeElement).toBe(currInput);
+
+    // Trigger parent re-render (new inline onClose reference) while typing
+    fireEvent.change(currInput, { target: { value: 'npr' } });
+    await new Promise((r) => setTimeout(r, 70));
+    expect(currInput.value).toBe('NPR');
+    expect(document.activeElement).toBe(currInput);
+
+    // Escape closes modal and restores previous focus to trigger
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });
