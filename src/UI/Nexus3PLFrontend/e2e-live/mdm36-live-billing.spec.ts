@@ -334,16 +334,10 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(Number(persistedPays[0].allocatedAmount)).toBe(200);
     expect(Number(persistedPays[0].unallocatedAmount)).toBe(0);
 
-    // 8. CBMS Readiness & Queue + Tax Masters Admin + Mobile Dialog & Tablet/Mobile Layout
+    // 8. CBMS Readiness & Queue + Mobile Dialog & Tablet/Mobile Layout + Tax Masters Admin
     await page.getByRole('tab', { name: /CBMS Readiness & Queue/i }).click();
     await expect(page.getByText(/MDM-3\.5 \/ MDM-3\.6 Pre-Connector Boundary/i)).toBeVisible();
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-cbms.png'), fullPage: true });
-
-    await page.goto('/app/admin/tax-jurisdictions');
-    await expect(page.getByRole('heading', { name: /Financial & Tax Master Administration/i })).toBeVisible({ timeout: 15000 });
-    await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
-    await page.goto('/app/billing');
-    await expect(page.getByTestId('billing-workbench')).toBeVisible({ timeout: 15000 });
 
     await page.setViewportSize({ width: 768, height: 1024 });
     await assertNoHorizontalOverflow(page, 'billing-tablet-768');
@@ -351,13 +345,18 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     await page.setViewportSize({ width: 375, height: 812 });
     await assertNoHorizontalOverflow(page, 'billing-mobile-375');
-    // Verify representative modal dialog at mobile viewport size
+    // Verify representative modal dialog at mobile viewport size (client still selected)
     await page.getByRole('tab', { name: /Payments & AR/i }).click();
     await page.getByRole('button', { name: 'Record Payment' }).click();
     await expect(page.locator('#pay-ref')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'billing-mobile-modal-375');
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-mobile-dialog.png'), fullPage: true });
     await page.getByRole('button', { name: 'Cancel' }).click();
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/app/admin/tax-jurisdictions');
+    await expect(page.getByRole('heading', { name: /Financial & Tax Master Administration/i })).toBeVisible({ timeout: 15000 });
+    await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
 
     // 9. Client Portal RBAC boundary check
     const clientCtx = await browser.newContext();
