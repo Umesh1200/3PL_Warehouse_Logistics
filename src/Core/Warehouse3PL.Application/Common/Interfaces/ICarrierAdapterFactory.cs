@@ -18,7 +18,7 @@ public interface ICarrierAdapterFactory
 
     IShippingCarrierService GetAdapter(CarrierMaster carrier);
 
-    Task EnsureCarrierEligibleForOperationAsync(
+    Task<bool> EnsureCarrierEligibleForOperationAsync(
         string carrierCode,
         CarrierServiceLevel? serviceLevel = null,
         Guid? facilityId = null,

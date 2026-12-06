@@ -77,7 +77,7 @@ public sealed class CarrierAdapterFactory : ICarrierAdapterFactory
         return new SimulatedCarrierService(_simLogger, this);
     }
 
-    public async Task EnsureCarrierEligibleForOperationAsync(
+    public async Task<bool> EnsureCarrierEligibleForOperationAsync(
         string carrierCode,
         CarrierServiceLevel? serviceLevel = null,
         Guid? facilityId = null,
@@ -103,10 +103,16 @@ public sealed class CarrierAdapterFactory : ICarrierAdapterFactory
             .Where(c => c.CarrierCode == normCode)
             .ToListAsync(cancellationToken);
 
+        if (allMatching.Count == 0)
+        {
+            return false;
+        }
+
         var matched = SelectMostSpecificCarrier(allMatching, facilityCountry, facilityId, clientId);
         if (matched == null)
         {
-            throw new EntityNotFoundException(nameof(CarrierMaster), normCode);
+            throw new InvalidDomainStateException(
+                $"Carrier '{normCode}' is not eligible for the requested facility/client/country scope.");
         }
 
         if (matched.IntegrationMode == CarrierIntegrationMode.ExternalConnector)
@@ -134,6 +140,8 @@ public sealed class CarrierAdapterFactory : ICarrierAdapterFactory
             throw new InvalidDomainStateException(
                 $"Carrier '{matched.CarrierCode}' does not have an active service configured for '{serviceLevel.Value}'.");
         }
+
+        return true;
     }
 
     public async Task EnsureCarrierNotExternalGatedAsync(

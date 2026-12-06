@@ -35,9 +35,10 @@ public class SimulatedCarrierService : IShippingCarrierService
             Guid? facilityId = request.FacilityId == Guid.Empty ? null : request.FacilityId;
             Guid? clientId = request.ClientId == Guid.Empty ? null : request.ClientId;
 
+            var hasPersistedCarrier = true;
             if (!string.IsNullOrWhiteSpace(request.PreferredCarrierCode))
             {
-                await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
+                hasPersistedCarrier = await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
                     request.PreferredCarrierCode,
                     request.PreferredServiceLevel,
                     facilityId,
@@ -46,33 +47,36 @@ public class SimulatedCarrierService : IShippingCarrierService
                     cancellationToken);
             }
 
-            var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
-                new Application.Common.Models.CarrierRateResolutionRequest(
-                    CarrierCode: request.PreferredCarrierCode,
-                    FacilityId: facilityId,
-                    ClientId: clientId,
-                    DestinationCountryCode: string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode) ? "US" : request.DestinationAddress.CountryCode,
-                    DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
-                    DestinationPostalCode: request.DestinationAddress.PostalCode,
-                    DestinationCity: request.DestinationAddress.City,
-                    WeightKg: request.Parcel.WeightKg,
-                    LengthCm: request.Parcel.LengthCm,
-                    WidthCm: request.Parcel.WidthCm,
-                    HeightCm: request.Parcel.HeightCm,
-                    ServiceLevel: request.PreferredServiceLevel),
-                cancellationToken);
-
-            return resolved.Quotes.Select(q => new CarrierRateQuote
+            if (hasPersistedCarrier)
             {
-                CarrierCode = q.CarrierCode,
-                CarrierName = q.CarrierName,
-                ServiceLevel = q.ServiceLevel,
-                ServiceDescription = $"{q.CarrierName} - {q.ServiceName}" + (q.ResolvedZoneCode != null ? $" [{q.ResolvedZoneCode}]" : string.Empty),
-                TotalAmount = q.TotalAmount,
-                Currency = q.Currency,
-                EstimatedDeliveryDays = q.EstimatedDeliveryDays,
-                IsGuaranteed = q.IsGuaranteed
-            }).ToList();
+                var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
+                    new Application.Common.Models.CarrierRateResolutionRequest(
+                        CarrierCode: request.PreferredCarrierCode,
+                        FacilityId: facilityId,
+                        ClientId: clientId,
+                        DestinationCountryCode: string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode) ? "US" : request.DestinationAddress.CountryCode,
+                        DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
+                        DestinationPostalCode: request.DestinationAddress.PostalCode,
+                        DestinationCity: request.DestinationAddress.City,
+                        WeightKg: request.Parcel.WeightKg,
+                        LengthCm: request.Parcel.LengthCm,
+                        WidthCm: request.Parcel.WidthCm,
+                        HeightCm: request.Parcel.HeightCm,
+                        ServiceLevel: request.PreferredServiceLevel),
+                    cancellationToken);
+
+                return resolved.Quotes.Select(q => new CarrierRateQuote
+                {
+                    CarrierCode = q.CarrierCode,
+                    CarrierName = q.CarrierName,
+                    ServiceLevel = q.ServiceLevel,
+                    ServiceDescription = $"{q.CarrierName} - {q.ServiceName}" + (q.ResolvedZoneCode != null ? $" [{q.ResolvedZoneCode}]" : string.Empty),
+                    TotalAmount = q.TotalAmount,
+                    Currency = q.Currency,
+                    EstimatedDeliveryDays = q.EstimatedDeliveryDays,
+                    IsGuaranteed = q.IsGuaranteed
+                }).ToList();
+            }
         }
 
         var quotes = new List<CarrierRateQuote>();
@@ -166,7 +170,7 @@ public class SimulatedCarrierService : IShippingCarrierService
             Guid? facilityId = request.FacilityId == Guid.Empty ? null : request.FacilityId;
             Guid? clientId = request.ClientId == Guid.Empty ? null : request.ClientId;
 
-            await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
+            var hasPersistedCarrier = await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
                 request.CarrierCode,
                 request.ServiceLevel,
                 facilityId,
@@ -174,35 +178,38 @@ public class SimulatedCarrierService : IShippingCarrierService
                 requireLabelGeneration: true,
                 cancellationToken);
 
-            var destCountry = string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode)
-                ? "US"
-                : request.DestinationAddress.CountryCode;
+            if (hasPersistedCarrier)
+            {
+                var destCountry = string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode)
+                    ? "US"
+                    : request.DestinationAddress.CountryCode;
 
-            var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
-                new Application.Common.Models.CarrierRateResolutionRequest(
-                    CarrierCode: request.CarrierCode,
-                    FacilityId: facilityId,
-                    ClientId: clientId,
-                    DestinationCountryCode: destCountry,
-                    DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
-                    DestinationPostalCode: request.DestinationAddress.PostalCode,
-                    DestinationCity: request.DestinationAddress.City,
-                    WeightKg: request.Parcel.WeightKg,
-                    LengthCm: request.Parcel.LengthCm,
-                    WidthCm: request.Parcel.WidthCm,
-                    HeightCm: request.Parcel.HeightCm,
-                    ServiceLevel: request.ServiceLevel),
-                cancellationToken);
+                var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
+                    new Application.Common.Models.CarrierRateResolutionRequest(
+                        CarrierCode: request.CarrierCode,
+                        FacilityId: facilityId,
+                        ClientId: clientId,
+                        DestinationCountryCode: destCountry,
+                        DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
+                        DestinationPostalCode: request.DestinationAddress.PostalCode,
+                        DestinationCity: request.DestinationAddress.City,
+                        WeightKg: request.Parcel.WeightKg,
+                        LengthCm: request.Parcel.LengthCm,
+                        WidthCm: request.Parcel.WidthCm,
+                        HeightCm: request.Parcel.HeightCm,
+                        ServiceLevel: request.ServiceLevel),
+                    cancellationToken);
 
-            var matchedQuote = resolved.Quotes.FirstOrDefault(q =>
-                string.Equals(q.CarrierCode, request.CarrierCode.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                q.ServiceLevel == request.ServiceLevel)
-                ?? throw new Warehouse3PL.Domain.Exceptions.InvalidDomainStateException(
-                    $"No eligible rate quote resolved for carrier '{request.CarrierCode}' and service level '{request.ServiceLevel}'.");
+                var matchedQuote = resolved.Quotes.FirstOrDefault(q =>
+                    string.Equals(q.CarrierCode, request.CarrierCode.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    q.ServiceLevel == request.ServiceLevel)
+                    ?? throw new Warehouse3PL.Domain.Exceptions.InvalidDomainStateException(
+                        $"No eligible rate quote resolved for carrier '{request.CarrierCode}' and service level '{request.ServiceLevel}'.");
 
-            rate = matchedQuote.TotalAmount;
-            currency = matchedQuote.Currency;
-            isSimulated = matchedQuote.IntegrationMode == CarrierIntegrationMode.Simulated;
+                rate = matchedQuote.TotalAmount;
+                currency = matchedQuote.Currency;
+                isSimulated = matchedQuote.IntegrationMode == CarrierIntegrationMode.Simulated;
+            }
         }
 
         // Generate deterministic tracking number based on Carrier, PackageNumber, and Zip
