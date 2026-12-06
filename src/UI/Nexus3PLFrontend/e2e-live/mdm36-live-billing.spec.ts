@@ -420,7 +420,12 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/app/admin/tax-jurisdictions');
-    await expect(page.getByRole('heading', { name: /Financial & Tax Master Administration/i })).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.getByRole('heading', {
+        name: 'Tax Jurisdictions',
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 15000 });
     await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
 
     // 9. Client Portal RBAC boundary check
