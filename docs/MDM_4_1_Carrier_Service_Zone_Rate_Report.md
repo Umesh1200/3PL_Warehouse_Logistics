@@ -1,11 +1,11 @@
 # MDM-4.1 — Carrier, Service, Zone & Rate Masters Implementation & Verification Report
 
-**Stage:** MDM-4.1 — Carrier, Service, Zone & Rate Masters (including Consolidated Acceptance Remediation R01–R03 & C01)  
+**Stage:** MDM-4.1 — Carrier, Service, Zone & Rate Masters (including R01–R03, C01, and Final Remediation F01–F03)  
 **Branch:** `feature/phase-7-enterprise-frontend`  
-**Verified Implementation SHA:** `8d725a68738f60d174583a33c36f9efb8d1a5ad8`  
+**Verified Implementation SHA:** `45bf65f6e447bde47330475afd8ee89ff5262d50`  
 **Previous MDM-3 Accepted Baseline:** `eaa50ff232dfb2aa3f10665b510bdeb20173f429`  
 **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
-**CI Run:** [GitHub Actions Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) — **All 3 jobs passed (`success`)**
+**CI Run:** [GitHub Actions Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) — **All 3 jobs passed (`success`)**
 
 ---
 
@@ -29,8 +29,8 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
 ### 1.2 Consolidated Acceptance Remediation (R01–R03)
 - **R01 — Authorization & Resource Isolation (`CarrierMasterAuthorization.cs`):**
   - Enforces DB-authoritative `Users`, `UserRoles`, `RolePermissions`, `AssignedFacilityId`, `AssignedClientId`, and active `ClientFacilityAccess` checks.
-  - Rejects unauthenticated (`401`), inactive/deleted accounts, `UserType.Driver` (`403`), forged `SuperAdmin` claims (`403`), empty GUIDs, and conflicting `X-Tenant-Id` / `X-Facility-Id` headers (`422`).
-  - Enforces scope before list filtering, detail retrieval (`Get*ById`), mutations, parent carrier/zone child operations (`AddService`/`UpdateService`/`SetServiceStatus`/`AddZoneRule`/`RemoveZoneRule`), and quote/zone resolution.
+  - Rejects unauthenticated (`401`), inactive/deleted accounts, `UserType.Driver` (`403`), forged `SuperAdmin` claims (`403`), empty GUIDs, and conflicting `X-Tenant-Id` / `X-Facility-Id` headers (`400`).
+  - Enforces scope before list filtering, detail retrieval (`Get*ById`), mutations, parent carrier/zone child operations, and quote/zone resolution.
   - Blocks facility-scoped Staff from creating or modifying global, country-level, or client-wide (`FacilityId == null`) masters while preserving authorized global reference reads and legitimate Client/Staff operational access.
 - **R02 — Deterministic Resolution & UOM Pricing (`CarrierMasterService.cs`, `CarrierAdapterFactory.cs`):**
   - Requires exact `CarrierMasterId` matching when populated; permits `CarrierCode` matching only for legacy agreements without `CarrierMasterId`.
@@ -45,12 +45,21 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
 
 ### 1.3 Acceptance Remediation C01 (Modal Focus Lifecycle & E2E Determinism)
 - **C01-A — `Modal.tsx` Focus Lifecycle & `CarrierMasterAdminPage.tsx`:**
-  - Decoupled the `Modal.tsx` focus/keydown `useEffect` from inline `onClose` callbacks by storing `onClose` in `onCloseRef`, ensuring the effect runs only on `[isOpen]`.
-  - Cancelled the pending autofocus timer (`clearTimeout`) on cleanup, targeted `.modal-body` inputs first without stealing focus from an already-focused element inside the modal, and restored focus to the previously focused trigger element when closing.
-  - Updated `CarrierMasterAdminPage.tsx` rate agreement field handlers (`#ag-carrier`, `#ag-code`, `#ag-name`, `#ag-rate`, `#ag-curr`, `#ag-uom`) to use functional state updates.
+  - Decoupled `Modal.tsx` focus/keydown `useEffect` from inline `onClose` callbacks via `onCloseRef` (`[isOpen]` dependency only), cancelled autofocus timers on cleanup, targeted `.modal-body` inputs without stealing active focus, and restored focus on close.
+  - Updated `CarrierMasterAdminPage.tsx` rate agreement field handlers to use functional state updates.
 - **C01-B — Deterministic Carrier E2E & Regression Coverage:**
-  - Updated `src/UI/Nexus3PLFrontend/e2e-live/mdm41-live-carriers.spec.ts` to assert all required agreement fields (`#ag-carrier`, `#ag-code`, `#ag-name`, `#ag-rate`, `#ag-curr` = `'USD'`, `#ag-uom`, `#ag-service-level`, `#ag-zone`) and native HTML form validity (`checkValidity()`) immediately before submission, preserving HTTP 201 checks, dynamic quote `USD 100`, mobile overflow checks, and Client RBAC verification.
-  - Added regression tests in `src/UI/Nexus3PLFrontend/src/test/carrier-masters.test.tsx` verifying `Modal` focus retention across parent rerenders with inline `onClose`, Escape focus restoration, and `#ag-curr` value retention across subsequent field edits.
+  - Updated `src/UI/Nexus3PLFrontend/e2e-live/mdm41-live-carriers.spec.ts` to assert all required fields (`#ag-curr` = `'USD'`) and native `checkValidity()` before submission.
+  - Added Vitest regression tests in `src/UI/Nexus3PLFrontend/src/test/carrier-masters.test.tsx`.
+
+### 1.4 Final Acceptance Remediation (F01–F03)
+- **F01 — Authoritative Active Access (`CarrierMasterAuthorization.cs`):**
+  - Consolidated `ActiveClientFacilityAccessQuery()` across Client read, Staff read, and Staff write paths: requires `Status == FacilityAccessStatus.Active`, `!RevokedAtUtc.HasValue`, `!Client.IsDeleted && Client.Status == ClientStatus.Active`, and `!Facility.IsDeleted && Facility.IsActive`, plus `EnsureFacilityActiveAsync` for Staff's assigned facility.
+  - Verified that `Pending`/inactive relationships without `RevokedAtUtc`, revoked relationships with `RevokedAtUtc`, and active relationships to soft-deleted clients are all rejected (`403 Forbidden`), while global reference carrier reads remain permitted.
+- **F02 — Shipping Zone Parent Ownership (`ShippingZonesController.cs`, `CarrierMasterAuthorization.cs`):**
+  - Enforced parent `CarrierMaster` client/facility ownership in `FilterAuthorizedZonesAsync`, `EnsureCanReadZoneAsync`, and `EnsureCanResolveZoneAsync` regardless of whether `carrierMasterId` is supplied as a query filter, failing closed on missing or inaccessible parent references while preserving shared global zones.
+- **F03 — Indirect Agreement Reference Isolation (`CarrierRateAgreementsController.cs`, `CarrierMasterAuthorization.cs`, `CarrierMasterService.cs`):**
+  - Resolved and authorized `CarrierMasterId`, `CarrierServiceId` (and its parent `CarrierMaster`), and `ShippingZoneId` (and its parent `CarrierMaster`) in `AuthorizeRateAgreementWriteReferencesAsync`, `EnsureCanAccessRateAgreementAsync`, and `FilterAuthorizedAgreementsAsync` across agreement creation, list/detail reads, and activate/deactivate lifecycle transitions.
+  - Rejected contradictory `CarrierMasterId` / `CarrierServiceId` / `ShippingZoneId` combinations (`400 BadRequest`) and prevented omitted `CarrierMasterId` from bypassing parent authorization, while preserving legitimate legacy carrier-code-only agreements (`201 Created`).
 
 ---
 
@@ -58,11 +67,11 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
 
 | Check | Scope | Result | Reference |
 | :--- | :--- | :--- | :--- |
-| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests`) | **1,571 / 1,571 passed** (0 failed, 0 skipped) | Local on `8d725a6` + [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
-| `Phase73PostgresCheck` Build & PostgreSQL Verification | `rollback-retry` (`PG-1`–`PG-128`) | **Passed (`success`)** | [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
-| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local on `8d725a6` |
-| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 134 / 134 tests passed** | Local on `8d725a6` |
-| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (5/5 live scenarios) | **Passed (`success`)** | [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
+| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests` covering R01–R03 and F01–F03 negative & positive HTTP tests) | **1,572 / 1,572 passed** (0 failed, 0 skipped) | Local on `45bf65f` + [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
+| `Phase73PostgresCheck` Build & PostgreSQL Verification | `rollback-retry` (`PG-1`–`PG-128`, including F01–F03 live PostgreSQL checks) | **Passed (`success`)** | [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
+| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local on `45bf65f` |
+| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 134 / 134 tests passed** | Local on `45bf65f` |
+| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (5/5 live scenarios) | **Passed (`success`)** | [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
 
 ---
 
