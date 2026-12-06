@@ -424,6 +424,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       page.getByRole('heading', {
         name: 'Tax Jurisdictions',
         exact: true,
+        level: 4,
       }),
     ).toBeVisible({ timeout: 15000 });
     await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
