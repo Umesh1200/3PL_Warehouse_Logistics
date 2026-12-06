@@ -569,6 +569,7 @@ public sealed class CarrierMasterService : ICarrierMasterService
             normCarrier = carrier.CarrierCode;
         }
 
+        Guid? resolvedServiceCarrierId = null;
         if (request.CarrierServiceId.HasValue)
         {
             var svc = await _db.CarrierServices.AsNoTracking()
@@ -582,6 +583,18 @@ public sealed class CarrierMasterService : ICarrierMasterService
                     $"CarrierService '{svc.ServiceCode}' does not belong to CarrierMaster '{request.CarrierMasterId.Value}'.");
             }
 
+            if (svc.CarrierMaster.FacilityId.HasValue && svc.CarrierMaster.FacilityId.Value != request.FacilityId)
+            {
+                throw new ValidationException(nameof(request.FacilityId),
+                    $"RateAgreement facility '{request.FacilityId}' is incompatible with CarrierService parent CarrierMaster '{svc.CarrierMaster.CarrierCode}' facility '{svc.CarrierMaster.FacilityId}'.");
+            }
+
+            if (svc.CarrierMaster.ClientId.HasValue && svc.CarrierMaster.ClientId.Value != request.ClientId)
+            {
+                throw new ValidationException(nameof(request.ClientId),
+                    $"RateAgreement client '{request.ClientId}' is incompatible with CarrierService parent CarrierMaster '{svc.CarrierMaster.CarrierCode}' client '{svc.CarrierMaster.ClientId}'.");
+            }
+
             if (!string.Equals(svc.CarrierMaster.CarrierCode, normCarrier, StringComparison.OrdinalIgnoreCase))
             {
                 throw new ValidationException(nameof(request.CarrierServiceId),
@@ -593,6 +606,8 @@ public sealed class CarrierMasterService : ICarrierMasterService
                 throw new ValidationException(nameof(request.CarrierServiceLevel),
                     $"CarrierServiceLevel '{request.CarrierServiceLevel.Value}' conflicts with CarrierService '{svc.ServiceCode}' level '{svc.ServiceLevel}'.");
             }
+
+            resolvedServiceCarrierId = svc.CarrierMasterId;
         }
 
         if (request.ShippingZoneId.HasValue)
@@ -605,6 +620,12 @@ public sealed class CarrierMasterService : ICarrierMasterService
             {
                 throw new ValidationException(nameof(request.ShippingZoneId),
                     $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster.");
+            }
+
+            if (resolvedServiceCarrierId.HasValue && zone.CarrierMasterId.HasValue && zone.CarrierMasterId.Value != resolvedServiceCarrierId.Value)
+            {
+                throw new ValidationException(nameof(request.ShippingZoneId),
+                    $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster than CarrierService '{request.CarrierServiceId}'.");
             }
 
             if (zone.OriginFacilityId.HasValue && zone.OriginFacilityId.Value != request.FacilityId)

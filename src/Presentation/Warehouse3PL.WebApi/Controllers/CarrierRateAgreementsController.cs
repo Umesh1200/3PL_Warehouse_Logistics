@@ -38,16 +38,12 @@ public sealed class CarrierRateAgreementsController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(clientId, facilityId, cancellationToken);
         if (carrierMasterId.HasValue)
         {
-            var parent = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
-            if (parent != null)
-            {
-                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
-            }
+            await _auth.EnsureCanResolveZoneAsync(scope, carrierMasterId, null, cancellationToken);
         }
 
         var list = await _carrierService.GetRateAgreementsAsync(
             carrierCode, carrierMasterId, scope.ScopedClientId, scope.ScopedFacilityId, isActive, effectiveAtUtc, cancellationToken);
-        return Ok(list.Where(a => _auth.CanReadScopedRecord(scope, a.FacilityId, a.ClientId)).ToList());
+        return Ok(await _auth.FilterAuthorizedAgreementsAsync(scope, list, cancellationToken));
     }
 
     [HttpGet("{id:guid}")]
@@ -59,7 +55,7 @@ public sealed class CarrierRateAgreementsController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(null, null, cancellationToken);
         var agreement = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
         if (agreement == null) return NotFound();
-        _auth.EnsureCanReadScopedRecord(scope, agreement.FacilityId, agreement.ClientId, "CarrierRateAgreement");
+        await _auth.EnsureCanAccessRateAgreementAsync(scope, agreement, isWrite: false, cancellationToken);
         return Ok(agreement);
     }
 
@@ -70,20 +66,7 @@ public sealed class CarrierRateAgreementsController : BaseApiController
         [FromBody] CreateCarrierRateAgreementRequest request,
         CancellationToken cancellationToken = default)
     {
-        CarrierMasterAuthorization.RejectEmptyGuid(request.CarrierMasterId, nameof(request.CarrierMasterId));
-        CarrierMasterAuthorization.RejectEmptyGuid(request.CarrierServiceId, nameof(request.CarrierServiceId));
-        CarrierMasterAuthorization.RejectEmptyGuid(request.ShippingZoneId, nameof(request.ShippingZoneId));
-
-        var scope = await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, cancellationToken);
-        if (request.CarrierMasterId.HasValue)
-        {
-            var parent = await _carrierService.GetCarrierByIdAsync(request.CarrierMasterId.Value, cancellationToken);
-            if (parent != null)
-            {
-                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
-            }
-        }
-
+        await _auth.AuthorizeRateAgreementWriteReferencesAsync(request, cancellationToken);
         var created = await _carrierService.CreateRateAgreementAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetRateAgreementById), new { id = created.Id }, created);
     }
@@ -95,7 +78,7 @@ public sealed class CarrierRateAgreementsController : BaseApiController
     {
         var existing = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
-        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
+        await _auth.EnsureCanAccessRateAgreementAsync(null, existing, isWrite: true, cancellationToken);
         return Ok(await _carrierService.SetRateAgreementStatusAsync(id, true, cancellationToken));
     }
 
@@ -106,7 +89,7 @@ public sealed class CarrierRateAgreementsController : BaseApiController
     {
         var existing = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
-        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
+        await _auth.EnsureCanAccessRateAgreementAsync(null, existing, isWrite: true, cancellationToken);
         return Ok(await _carrierService.SetRateAgreementStatusAsync(id, false, cancellationToken));
     }
 }

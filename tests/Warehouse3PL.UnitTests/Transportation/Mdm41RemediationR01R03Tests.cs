@@ -476,4 +476,221 @@ public class Mdm41RemediationR01R03Tests
         var trackRes = await carrierSvc.TrackShipmentAsync(persistedLabel.TrackingNumber, persistedLabel.CarrierCode);
         Assert.True(trackRes.IsSuccess);
     }
+
+    [Fact]
+    public async Task F01_F03_HttpIsolation_EnforcesActiveAccessZoneParentOwnershipAndIndirectAgreementReferences()
+    {
+        var dbName = $"mdm41-f01f03-{Guid.NewGuid():N}";
+        var facAId = Guid.NewGuid();
+        var clientAId = Guid.NewGuid();
+        var clientSuspendedAccessId = Guid.NewGuid();
+        var clientRevokedId = Guid.NewGuid();
+        var clientDeletedId = Guid.NewGuid();
+        var superAdminId = Guid.NewGuid();
+        var staffAId = Guid.NewGuid();
+        var clientAUserId = Guid.NewGuid();
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });
+        builder.WebHost.UseTestServer();
+
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddMemoryCache();
+        builder.Services.AddScoped<ITenantProvider, TenantProvider>();
+        builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
+        builder.Services.AddSingleton<IDateTimeProvider, TestClock>();
+        builder.Services.AddSingleton<ICacheService, NoopCache>();
+        builder.Services.AddScoped<AuditableEntityInterceptor>();
+        builder.Services.AddDbContext<ApplicationDbContext>(o =>
+            o.UseInMemoryDatabase(dbName).ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+        builder.Services.AddApplicationServices();
+        builder.Services.AddScoped<CarrierMasterAuthorization>();
+        builder.Services.AddScoped<ICarrierMasterService, CarrierMasterService>();
+        builder.Services.AddScoped<ICarrierAdapterFactory, CarrierAdapterFactory>();
+        builder.Services.AddScoped<IShippingCarrierService, SimulatedCarrierService>();
+
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(opt =>
+            {
+                opt.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidIssuer = JwtIssuer,
+                    ValidateAudience = false,
+                    ValidateLifetime = true,
+                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSecret)),
+                    ClockSkew = TimeSpan.FromMinutes(1)
+                };
+            });
+
+        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+        builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(CarriersController).Assembly);
+
+        var app = builder.Build();
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        try
+        {
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                await ReferenceCatalogSeeder.SeedAsync(db);
+                db.Facilities.Add(new Facility
+                {
+                    Id = facAId,
+                    FacilityCode = "FAC-A",
+                    Name = "Facility A",
+                    CountryCode = "US",
+                    Timezone = "America/Chicago",
+                    IsActive = true
+                });
+                db.Clients.AddRange(
+                    new Client { Id = clientAId, AccountCode = "CLI-A", CompanyName = "Client A", Currency = "USD", Status = ClientStatus.Active },
+                    new Client { Id = clientSuspendedAccessId, AccountCode = "CLI-SUSP", CompanyName = "Client Susp", Currency = "USD", Status = ClientStatus.Active },
+                    new Client { Id = clientRevokedId, AccountCode = "CLI-REV", CompanyName = "Client Rev", Currency = "USD", Status = ClientStatus.Active },
+                    new Client { Id = clientDeletedId, AccountCode = "CLI-DEL", CompanyName = "Client Del", Currency = "USD", Status = ClientStatus.Active, IsDeleted = true, DeletedAt = DateTime.UtcNow });
+
+                db.ClientFacilityAccesses.AddRange(
+                    new ClientFacilityAccess { ClientId = clientAId, FacilityId = facAId, Status = FacilityAccessStatus.Active },
+                    // Inactive/Pending WITHOUT RevokedAtUtc
+                    new ClientFacilityAccess { ClientId = clientSuspendedAccessId, FacilityId = facAId, Status = FacilityAccessStatus.Pending, RevokedAtUtc = null },
+                    // Active Status WITH RevokedAtUtc
+                    new ClientFacilityAccess { ClientId = clientRevokedId, FacilityId = facAId, Status = FacilityAccessStatus.Active, RevokedAtUtc = DateTime.UtcNow.AddDays(-1) },
+                    // Active access to soft-deleted Client
+                    new ClientFacilityAccess { ClientId = clientDeletedId, FacilityId = facAId, Status = FacilityAccessStatus.Active });
+
+                var rSuper = new Role { RoleName = SystemRoles.SuperAdmin };
+                var rStaff = new Role { RoleName = "FacilityDispatchBilling" };
+                var rClient = new Role { RoleName = "ClientViewer" };
+                db.Roles.AddRange(rSuper, rStaff, rClient);
+
+                db.Users.AddRange(
+                    new User { Id = superAdminId, Email = "super@test.local", PasswordHash = "x", FirstName = "Super", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active },
+                    new User { Id = staffAId, Email = "staffa@test.local", PasswordHash = "x", FirstName = "Staff", LastName = "A", UserType = UserType.Staff, AssignedFacilityId = facAId, Status = UserStatus.Active },
+                    new User { Id = clientAUserId, Email = "clienta@test.local", PasswordHash = "x", FirstName = "Client", LastName = "A", UserType = UserType.Client, ClientId = clientAId, Status = UserStatus.Active });
+
+                await db.SaveChangesAsync();
+
+                foreach (var perm in new[] { Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns, Permissions.Billing.View, Permissions.Billing.ManageRates })
+                {
+                    db.RolePermissions.Add(new RolePermission { RoleId = rStaff.Id, PermissionKey = perm });
+                }
+                db.RolePermissions.Add(new RolePermission { RoleId = rClient.Id, PermissionKey = Permissions.Billing.View });
+
+                db.UserRoles.AddRange(
+                    new UserRole { UserId = superAdminId, RoleId = rSuper.Id },
+                    new UserRole { UserId = staffAId, RoleId = rStaff.Id },
+                    new UserRole { UserId = clientAUserId, RoleId = rClient.Id });
+
+                await db.SaveChangesAsync();
+            }
+
+            var client = app.GetTestClient();
+            var superToken = IssueJwt(superAdminId, UserType.Staff, null, null, [SystemRoles.SuperAdmin], []);
+            var staffAToken = IssueJwt(staffAId, UserType.Staff, null, facAId, ["FacilityDispatchBilling"],
+                [Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns, Permissions.Billing.View, Permissions.Billing.ManageRates]);
+            var clientAToken = IssueJwt(clientAUserId, UserType.Client, clientAId, null, ["ClientViewer"], [Permissions.Billing.View]);
+
+            // SuperAdmin seeds:
+            // 1. Global carrier + service + shared global zone
+            // 2. Same-facility (facA) carrier for clientSuspendedAccessId + zone + service + agreement
+            // 3. Same-facility (facA) carrier for clientAId
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", superToken);
+
+            var glbCar = await (await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "GLB-F", "Global", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD"))).Content.ReadFromJsonAsync<CarrierMasterDto>();
+            var glbSvc = await (await client.PostAsJsonAsync($"/api/v1/carriers/{glbCar!.Id}/services", new UpsertCarrierServiceRequest(
+                "GLB-S", "Global Svc", CarrierServiceLevel.StandardGround, 2, 4, false))).Content.ReadFromJsonAsync<CarrierServiceDto>();
+
+            var glbZone = await (await client.PostAsJsonAsync("/api/v1/shipping-zones", new CreateShippingZoneRequest(
+                "ZN-GLB-SHARED", "Shared Global Zone", "US", ShippingZoneType.Domestic))).Content.ReadFromJsonAsync<ShippingZoneDto>();
+            await client.PostAsJsonAsync($"/api/v1/shipping-zones/{glbZone!.Id}/rules", new CreateShippingZoneRuleRequest("US", PostalCodePrefix: "606", Priority: 1));
+
+            var suspCar = await (await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "SUSP-CAR", "Suspended Client Carrier", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", FacilityId: facAId, ClientId: clientSuspendedAccessId))).Content.ReadFromJsonAsync<CarrierMasterDto>();
+            var suspSvc = await (await client.PostAsJsonAsync($"/api/v1/carriers/{suspCar!.Id}/services", new UpsertCarrierServiceRequest(
+                "SUSP-S", "Susp Svc", CarrierServiceLevel.NextDayAir, 1, 1, true))).Content.ReadFromJsonAsync<CarrierServiceDto>();
+            var suspZone = await (await client.PostAsJsonAsync("/api/v1/shipping-zones", new CreateShippingZoneRequest(
+                "ZN-SUSP-FACA", "Susp Client Zone at FacA", "US", ShippingZoneType.Metro, CarrierMasterId: suspCar.Id, OriginFacilityId: facAId))).Content.ReadFromJsonAsync<ShippingZoneDto>();
+            await client.PostAsJsonAsync($"/api/v1/shipping-zones/{suspZone!.Id}/rules", new CreateShippingZoneRuleRequest("US", PostalCodePrefix: "606", Priority: 1));
+
+            var suspAgreeResp = await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "SUSP-CAR", "AGR-SUSP-INDIRECT", "Indirectly Bound Agreement", 22m,
+                CarrierMasterId: null, CarrierServiceId: suspSvc!.Id, ShippingZoneId: suspZone.Id, FacilityId: facAId, ClientId: clientSuspendedAccessId));
+            Assert.Equal(HttpStatusCode.Created, suspAgreeResp.StatusCode);
+            var suspAgree = await suspAgreeResp.Content.ReadFromJsonAsync<CarrierRateAgreementDto>();
+
+            var facACar = await (await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "FACA-OK", "FacA ClientA Carrier", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", FacilityId: facAId, ClientId: clientAId))).Content.ReadFromJsonAsync<CarrierMasterDto>();
+
+            // F01: StaffA cannot read/write for suspended (no RevokedAtUtc), revoked, or deleted client
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", staffAToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/carriers?clientId={clientSuspendedAccessId}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/carriers?clientId={clientRevokedId}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/carriers?clientId={clientDeletedId}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "TRY-SUSP", "Try", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", FacilityId: facAId, ClientId: clientSuspendedAccessId))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "TRY-REV", "Try", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", FacilityId: facAId, ClientId: clientRevokedId))).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/v1/carriers/{glbCar.Id}")).StatusCode);
+
+            // F02: Same-facility, different/inaccessible-client ShippingZone isolation (without CarrierMasterId query filter!)
+            var staffZones = await (await client.GetAsync("/api/v1/shipping-zones")).Content.ReadFromJsonAsync<List<ShippingZoneDto>>();
+            Assert.Contains(staffZones!, z => z.Id == glbZone.Id);
+            Assert.DoesNotContain(staffZones!, z => z.Id == suspZone.Id);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/shipping-zones/{suspZone.Id}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/shipping-zones/resolve?destinationCountryCode=US&postalCode=60601&carrierMasterId={suspCar.Id}")).StatusCode);
+            var resolvedShared = await client.GetAsync("/api/v1/shipping-zones/resolve?destinationCountryCode=US&postalCode=60601");
+            Assert.Equal(HttpStatusCode.OK, resolvedShared.StatusCode);
+            Assert.Equal(glbZone.Id, (await resolvedShared.Content.ReadFromJsonAsync<ResolvedShippingZoneResult>())!.ZoneId);
+
+            // ClientA same-facility zone isolation
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientAToken);
+            var clientZones = await (await client.GetAsync("/api/v1/shipping-zones")).Content.ReadFromJsonAsync<List<ShippingZoneDto>>();
+            Assert.Contains(clientZones!, z => z.Id == glbZone.Id);
+            Assert.DoesNotContain(clientZones!, z => z.Id == suspZone.Id);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/shipping-zones/{suspZone.Id}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/shipping-zones/resolve?destinationCountryCode=US&postalCode=60601&carrierMasterId={suspCar.Id}")).StatusCode);
+
+            // F03: Indirect agreement reference isolation (omitted CarrierMasterId cannot bypass parent authorization)
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", staffAToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "GLB-F", "AGR-BYPASS-SVC", "Bypass Global Svc", 10m,
+                CarrierMasterId: null, CarrierServiceId: glbSvc!.Id, FacilityId: facAId, ClientId: clientAId))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "SUSP-CAR", "AGR-BYPASS-ZN", "Bypass Susp Zone", 10m,
+                CarrierMasterId: null, ShippingZoneId: suspZone.Id, FacilityId: facAId, ClientId: clientAId))).StatusCode);
+
+            // Contradictory CarrierMasterId vs CarrierServiceId -> 400 BadRequest
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", superToken);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "FACA-OK", "AGR-CONTRADICT", "Contradict", 10m,
+                CarrierMasterId: facACar!.Id, CarrierServiceId: glbSvc.Id, FacilityId: facAId, ClientId: clientAId))).StatusCode);
+
+            // StaffA cannot read, list, or deactivate indirectly bound agreement
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", staffAToken);
+            var staffAgrees = await (await client.GetAsync("/api/v1/carrier-rate-agreements")).Content.ReadFromJsonAsync<List<CarrierRateAgreementDto>>();
+            Assert.DoesNotContain(staffAgrees!, a => a.Id == suspAgree!.Id);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/carrier-rate-agreements/{suspAgree!.Id}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/v1/carrier-rate-agreements/{suspAgree.Id}/deactivate", null)).StatusCode);
+
+            // Legitimate legacy carrier-code-only agreement succeeds for StaffA at facA + clientA
+            var legacyOk = await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "LEGACY-CODE", "AGR-LEGACY-OK", "Legacy OK", 14m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: null, FacilityId: facAId, ClientId: clientAId));
+            Assert.Equal(HttpStatusCode.Created, legacyOk.StatusCode);
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+    }
 }

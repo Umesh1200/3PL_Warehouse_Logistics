@@ -38,15 +38,11 @@ public sealed class ShippingZonesController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(null, originFacilityId, cancellationToken);
         if (carrierMasterId.HasValue)
         {
-            var parentCarrier = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
-            if (parentCarrier != null)
-            {
-                _auth.EnsureCanReadScopedRecord(scope, parentCarrier.FacilityId, parentCarrier.ClientId, "CarrierMaster");
-            }
+            await _auth.EnsureCanResolveZoneAsync(scope, carrierMasterId, null, cancellationToken);
         }
 
         var zones = await _carrierService.GetZonesAsync(countryCode, carrierMasterId, scope.ScopedFacilityId, isActive, cancellationToken);
-        return Ok(zones.Where(z => _auth.CanReadScopedRecord(scope, z.OriginFacilityId, null)).ToList());
+        return Ok(await _auth.FilterAuthorizedZonesAsync(scope, zones, cancellationToken));
     }
 
     [HttpGet("{id:guid}")]
@@ -58,15 +54,7 @@ public sealed class ShippingZonesController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(null, null, cancellationToken);
         var zone = await _carrierService.GetZoneByIdAsync(id, cancellationToken);
         if (zone == null) return NotFound();
-        _auth.EnsureCanReadScopedRecord(scope, zone.OriginFacilityId, null, "ShippingZone");
-        if (zone.CarrierMasterId.HasValue)
-        {
-            var parent = await _carrierService.GetCarrierByIdAsync(zone.CarrierMasterId.Value, cancellationToken);
-            if (parent != null)
-            {
-                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
-            }
-        }
+        await _auth.EnsureCanReadZoneAsync(scope, zone, cancellationToken);
         return Ok(zone);
     }
 
@@ -152,15 +140,11 @@ public sealed class ShippingZonesController : BaseApiController
     {
         CarrierMasterAuthorization.RejectEmptyGuid(carrierMasterId, nameof(carrierMasterId));
         var scope = await _auth.AuthorizeReadAsync(null, originFacilityId, cancellationToken);
-        if (carrierMasterId.HasValue)
-        {
-            var parent = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
-            if (parent == null) return NotFound();
-            _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
-        }
+        await _auth.EnsureCanResolveZoneAsync(scope, carrierMasterId, null, cancellationToken);
 
         var resolved = await _carrierService.ResolveZoneAsync(
             destinationCountryCode, stateOrProvince, postalCode, city, carrierMasterId, scope.ScopedFacilityId, cancellationToken);
+        await _auth.EnsureCanResolveZoneAsync(scope, carrierMasterId, resolved, cancellationToken);
         return resolved == null ? NotFound() : Ok(resolved);
     }
 

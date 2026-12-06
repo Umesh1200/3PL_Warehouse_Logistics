@@ -1,6 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -156,14 +160,8 @@ public sealed class CarrierMasterAuthorization
                 throw new ForbiddenException("Client accounts cannot access another client's carrier or rate records.");
             }
 
-            var activeFacilityIds = (await _db.ClientFacilityAccesses
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(a => a.ClientId == caller.AssignedClientId.Value &&
-                            a.Status == FacilityAccessStatus.Active &&
-                            !a.RevokedAtUtc.HasValue &&
-                            !a.Client.IsDeleted &&
-                            a.Client.Status == UserStatusToClientStatusActive())
+            var activeFacilityIds = (await ActiveClientFacilityAccessQuery()
+                .Where(a => a.ClientId == caller.AssignedClientId.Value)
                 .Select(a => a.FacilityId)
                 .ToListAsync(cancellationToken))
                 .ToHashSet();
@@ -207,6 +205,7 @@ public sealed class CarrierMasterAuthorization
             throw new ForbiddenException("Non-SuperAdmin Staff user has no assigned facility scope.");
         }
 
+        await EnsureFacilityActiveAsync(caller.AssignedFacilityId.Value, cancellationToken);
         EnsureHeaderConsistency(effectiveClientId, caller.AssignedFacilityId.Value);
 
         if (requestedFacilityId.HasValue && requestedFacilityId.Value != caller.AssignedFacilityId.Value)
@@ -221,10 +220,8 @@ public sealed class CarrierMasterAuthorization
                 $"Claimed facility context '{_currentUser.FacilityId.Value}' does not match authoritative assigned facility '{caller.AssignedFacilityId.Value}'.");
         }
 
-        var allowedClients = (await _db.ClientFacilityAccesses
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(a => a.FacilityId == caller.AssignedFacilityId.Value && !a.RevokedAtUtc.HasValue)
+        var allowedClients = (await ActiveClientFacilityAccessQuery()
+            .Where(a => a.FacilityId == caller.AssignedFacilityId.Value)
             .Select(a => a.ClientId)
             .ToListAsync(cancellationToken))
             .ToHashSet();
@@ -288,6 +285,7 @@ public sealed class CarrierMasterAuthorization
                 $"Staff user is not authorized to mutate records for facility '{targetFacilityId.Value}' outside assigned facility '{caller.AssignedFacilityId.Value}'.");
         }
 
+        await EnsureFacilityActiveAsync(caller.AssignedFacilityId.Value, cancellationToken);
         EnsureHeaderConsistency(targetClientId, caller.AssignedFacilityId.Value);
 
         if (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != caller.AssignedFacilityId.Value)
@@ -296,12 +294,8 @@ public sealed class CarrierMasterAuthorization
                 $"Claimed facility context '{_currentUser.FacilityId.Value}' does not match authoritative assigned facility '{caller.AssignedFacilityId.Value}'.");
         }
 
-        var activeClients = (await _db.ClientFacilityAccesses
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(a => a.FacilityId == caller.AssignedFacilityId.Value &&
-                        a.Status == FacilityAccessStatus.Active &&
-                        !a.RevokedAtUtc.HasValue)
+        var activeClients = (await ActiveClientFacilityAccessQuery()
+            .Where(a => a.FacilityId == caller.AssignedFacilityId.Value)
             .Select(a => a.ClientId)
             .ToListAsync(cancellationToken))
             .ToHashSet();
@@ -410,5 +404,390 @@ public sealed class CarrierMasterAuthorization
         }
     }
 
-    private static ClientStatus UserStatusToClientStatusActive() => ClientStatus.Active;
+    private IQueryable<ClientFacilityAccess> ActiveClientFacilityAccessQuery()
+        => _db.ClientFacilityAccesses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(a => a.Status == FacilityAccessStatus.Active &&
+                        !a.RevokedAtUtc.HasValue &&
+                        !a.Client.IsDeleted &&
+                        a.Client.Status == ClientStatus.Active &&
+                        !a.Facility.IsDeleted &&
+                        a.Facility.IsActive);
+
+    private async Task EnsureFacilityActiveAsync(Guid facilityId, CancellationToken cancellationToken)
+    {
+        bool isActiveFacility = await _db.Facilities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(f => f.Id == facilityId && !f.IsDeleted && f.IsActive, cancellationToken);
+
+        if (!isActiveFacility)
+        {
+            throw new ForbiddenException($"Assigned facility '{facilityId}' is inactive or deleted.");
+        }
+    }
+
+    public async Task<IReadOnlyList<ShippingZoneDto>> FilterAuthorizedZonesAsync(
+        AuthorizedCarrierScope scope,
+        IReadOnlyList<ShippingZoneDto> zones,
+        CancellationToken cancellationToken)
+    {
+        var parentCarrierIds = zones
+            .Where(z => z.CarrierMasterId.HasValue)
+            .Select(z => z.CarrierMasterId!.Value)
+            .Distinct()
+            .ToList();
+
+        var parentCarriers = parentCarrierIds.Count == 0
+            ? new Dictionary<Guid, (Guid? FacilityId, Guid? ClientId)>()
+            : (await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => parentCarrierIds.Contains(c.Id) && !c.IsDeleted)
+                .Select(c => new { c.Id, c.FacilityId, c.ClientId })
+                .ToListAsync(cancellationToken))
+                .ToDictionary(c => c.Id, c => (c.FacilityId, c.ClientId));
+
+        var result = new List<ShippingZoneDto>(zones.Count);
+        foreach (var z in zones)
+        {
+            if (!CanReadScopedRecord(scope, z.OriginFacilityId, null))
+                continue;
+
+            if (z.CarrierMasterId.HasValue)
+            {
+                if (!parentCarriers.TryGetValue(z.CarrierMasterId.Value, out var parent))
+                    continue; // Fail closed on inaccessible or deleted parent CarrierMaster
+
+                if (!CanReadScopedRecord(scope, parent.FacilityId, parent.ClientId))
+                    continue;
+            }
+
+            result.Add(z);
+        }
+
+        return result;
+    }
+
+    public async Task EnsureCanReadZoneAsync(
+        AuthorizedCarrierScope scope,
+        ShippingZoneDto zone,
+        CancellationToken cancellationToken)
+    {
+        EnsureCanReadScopedRecord(scope, zone.OriginFacilityId, null, "ShippingZone");
+        if (zone.CarrierMasterId.HasValue)
+        {
+            var parent = await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => c.Id == zone.CarrierMasterId.Value && !c.IsDeleted)
+                .Select(c => new { c.FacilityId, c.ClientId })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (parent == null)
+            {
+                throw new ForbiddenException("ShippingZone references an inaccessible or deleted CarrierMaster.");
+            }
+
+            EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+        }
+    }
+
+    public async Task EnsureCanResolveZoneAsync(
+        AuthorizedCarrierScope scope,
+        Guid? requestedCarrierMasterId,
+        ResolvedShippingZoneResult? resolved,
+        CancellationToken cancellationToken)
+    {
+        if (requestedCarrierMasterId.HasValue)
+        {
+            var parent = await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => c.Id == requestedCarrierMasterId.Value && !c.IsDeleted)
+                .Select(c => new { c.FacilityId, c.ClientId })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (parent == null)
+            {
+                throw new ForbiddenException("Requested CarrierMaster is inaccessible or does not exist.");
+            }
+
+            EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+        }
+
+        if (resolved != null)
+        {
+            var zone = await _db.ShippingZones
+                .AsNoTracking()
+                .Where(z => z.Id == resolved.ZoneId && !z.IsDeleted)
+                .Select(z => new { z.OriginFacilityId, z.CarrierMasterId })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (zone == null)
+            {
+                throw new ForbiddenException("Resolved ShippingZone is inaccessible or does not exist.");
+            }
+
+            EnsureCanReadScopedRecord(scope, zone.OriginFacilityId, null, "ShippingZone");
+            if (zone.CarrierMasterId.HasValue)
+            {
+                var parent = await _db.CarrierMasters
+                    .AsNoTracking()
+                    .Where(c => c.Id == zone.CarrierMasterId.Value && !c.IsDeleted)
+                    .Select(c => new { c.FacilityId, c.ClientId })
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (parent == null)
+                {
+                    throw new ForbiddenException("Resolved ShippingZone references an inaccessible or deleted CarrierMaster.");
+                }
+
+                EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+            }
+        }
+    }
+
+    public async Task AuthorizeRateAgreementWriteReferencesAsync(
+        CreateCarrierRateAgreementRequest request,
+        CancellationToken cancellationToken)
+    {
+        RejectEmptyGuid(request.CarrierMasterId, nameof(request.CarrierMasterId));
+        RejectEmptyGuid(request.CarrierServiceId, nameof(request.CarrierServiceId));
+        RejectEmptyGuid(request.ShippingZoneId, nameof(request.ShippingZoneId));
+
+        await AuthorizeWriteAsync(request.ClientId, request.FacilityId, cancellationToken);
+
+        Guid? resolvedCarrierId = request.CarrierMasterId;
+
+        if (request.CarrierMasterId.HasValue)
+        {
+            var carrier = await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => c.Id == request.CarrierMasterId.Value && !c.IsDeleted)
+                .Select(c => new { c.Id, c.FacilityId, c.ClientId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(CarrierMaster), request.CarrierMasterId.Value);
+
+            await AuthorizeWriteAsync(carrier.ClientId, carrier.FacilityId, cancellationToken);
+        }
+
+        if (request.CarrierServiceId.HasValue)
+        {
+            var svc = await _db.CarrierServices
+                .AsNoTracking()
+                .Where(s => s.Id == request.CarrierServiceId.Value && !s.IsDeleted)
+                .Select(s => new
+                {
+                    s.Id,
+                    s.CarrierMasterId,
+                    ParentDeleted = s.CarrierMaster.IsDeleted,
+                    s.CarrierMaster.FacilityId,
+                    s.CarrierMaster.ClientId
+                })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(CarrierService), request.CarrierServiceId.Value);
+
+            if (svc.ParentDeleted)
+            {
+                throw new ForbiddenException("CarrierService references a deleted CarrierMaster.");
+            }
+
+            await AuthorizeWriteAsync(svc.ClientId, svc.FacilityId, cancellationToken);
+
+            if (resolvedCarrierId.HasValue && resolvedCarrierId.Value != svc.CarrierMasterId)
+            {
+                throw new ValidationException(nameof(request.CarrierServiceId),
+                    $"CarrierService '{request.CarrierServiceId.Value}' does not belong to CarrierMaster '{resolvedCarrierId.Value}'.");
+            }
+
+            resolvedCarrierId ??= svc.CarrierMasterId;
+        }
+
+        if (request.ShippingZoneId.HasValue)
+        {
+            var zone = await _db.ShippingZones
+                .AsNoTracking()
+                .Where(z => z.Id == request.ShippingZoneId.Value && !z.IsDeleted)
+                .Select(z => new { z.Id, z.OriginFacilityId, z.CarrierMasterId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(ShippingZone), request.ShippingZoneId.Value);
+
+            await AuthorizeWriteAsync(null, zone.OriginFacilityId, cancellationToken);
+
+            if (zone.CarrierMasterId.HasValue)
+            {
+                var zoneParent = await _db.CarrierMasters
+                    .AsNoTracking()
+                    .Where(c => c.Id == zone.CarrierMasterId.Value && !c.IsDeleted)
+                    .Select(c => new { c.Id, c.FacilityId, c.ClientId })
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (zoneParent == null)
+                {
+                    throw new ForbiddenException("ShippingZone references an inaccessible or deleted CarrierMaster.");
+                }
+
+                await AuthorizeWriteAsync(zoneParent.ClientId, zoneParent.FacilityId, cancellationToken);
+
+                if (resolvedCarrierId.HasValue && resolvedCarrierId.Value != zoneParent.Id)
+                {
+                    throw new ValidationException(nameof(request.ShippingZoneId),
+                        $"ShippingZone '{request.ShippingZoneId.Value}' belongs to CarrierMaster '{zoneParent.Id}', which conflicts with '{resolvedCarrierId.Value}'.");
+                }
+            }
+        }
+    }
+
+    public async Task EnsureCanAccessRateAgreementAsync(
+        AuthorizedCarrierScope? readScope,
+        CarrierRateAgreementDto agreement,
+        bool isWrite,
+        CancellationToken cancellationToken)
+    {
+        if (isWrite)
+        {
+            await AuthorizeWriteAsync(agreement.ClientId, agreement.FacilityId, cancellationToken);
+        }
+        else
+        {
+            EnsureCanReadScopedRecord(readScope!, agreement.FacilityId, agreement.ClientId, "CarrierRateAgreement");
+        }
+
+        if (agreement.CarrierMasterId.HasValue)
+        {
+            var parent = await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => c.Id == agreement.CarrierMasterId.Value && !c.IsDeleted)
+                .Select(c => new { c.FacilityId, c.ClientId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new ForbiddenException("CarrierRateAgreement references an inaccessible or deleted CarrierMaster.");
+
+            if (isWrite)
+                await AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
+            else
+                EnsureCanReadScopedRecord(readScope!, parent.FacilityId, parent.ClientId, "CarrierMaster");
+        }
+
+        if (agreement.CarrierServiceId.HasValue)
+        {
+            var svc = await _db.CarrierServices
+                .AsNoTracking()
+                .Where(s => s.Id == agreement.CarrierServiceId.Value && !s.IsDeleted && !s.CarrierMaster.IsDeleted)
+                .Select(s => new { s.CarrierMaster.FacilityId, s.CarrierMaster.ClientId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new ForbiddenException("CarrierRateAgreement references an inaccessible or deleted CarrierService.");
+
+            if (isWrite)
+                await AuthorizeWriteAsync(svc.ClientId, svc.FacilityId, cancellationToken);
+            else
+                EnsureCanReadScopedRecord(readScope!, svc.FacilityId, svc.ClientId, "CarrierService");
+        }
+
+        if (agreement.ShippingZoneId.HasValue)
+        {
+            var zone = await _db.ShippingZones
+                .AsNoTracking()
+                .Where(z => z.Id == agreement.ShippingZoneId.Value && !z.IsDeleted)
+                .Select(z => new { z.OriginFacilityId, z.CarrierMasterId })
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new ForbiddenException("CarrierRateAgreement references an inaccessible or deleted ShippingZone.");
+
+            if (isWrite)
+                await AuthorizeWriteAsync(null, zone.OriginFacilityId, cancellationToken);
+            else
+                EnsureCanReadScopedRecord(readScope!, zone.OriginFacilityId, null, "ShippingZone");
+
+            if (zone.CarrierMasterId.HasValue)
+            {
+                var zoneParent = await _db.CarrierMasters
+                    .AsNoTracking()
+                    .Where(c => c.Id == zone.CarrierMasterId.Value && !c.IsDeleted)
+                    .Select(c => new { c.FacilityId, c.ClientId })
+                    .FirstOrDefaultAsync(cancellationToken)
+                    ?? throw new ForbiddenException("ShippingZone references an inaccessible or deleted CarrierMaster.");
+
+                if (isWrite)
+                    await AuthorizeWriteAsync(zoneParent.ClientId, zoneParent.FacilityId, cancellationToken);
+                else
+                    EnsureCanReadScopedRecord(readScope!, zoneParent.FacilityId, zoneParent.ClientId, "CarrierMaster");
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<CarrierRateAgreementDto>> FilterAuthorizedAgreementsAsync(
+        AuthorizedCarrierScope scope,
+        IReadOnlyList<CarrierRateAgreementDto> agreements,
+        CancellationToken cancellationToken)
+    {
+        var carrierIds = agreements.Where(a => a.CarrierMasterId.HasValue).Select(a => a.CarrierMasterId!.Value).Distinct().ToList();
+        var serviceIds = agreements.Where(a => a.CarrierServiceId.HasValue).Select(a => a.CarrierServiceId!.Value).Distinct().ToList();
+        var zoneIds = agreements.Where(a => a.ShippingZoneId.HasValue).Select(a => a.ShippingZoneId!.Value).Distinct().ToList();
+
+        var serviceParents = serviceIds.Count == 0
+            ? new Dictionary<Guid, (Guid? FacilityId, Guid? ClientId)>()
+            : (await _db.CarrierServices
+                .AsNoTracking()
+                .Where(s => serviceIds.Contains(s.Id) && !s.IsDeleted && !s.CarrierMaster.IsDeleted)
+                .Select(s => new { s.Id, s.CarrierMaster.FacilityId, s.CarrierMaster.ClientId })
+                .ToListAsync(cancellationToken))
+                .ToDictionary(s => s.Id, s => (s.FacilityId, s.ClientId));
+
+        var zones = zoneIds.Count == 0
+            ? new Dictionary<Guid, (Guid? OriginFacilityId, Guid? CarrierMasterId)>()
+            : (await _db.ShippingZones
+                .AsNoTracking()
+                .Where(z => zoneIds.Contains(z.Id) && !z.IsDeleted)
+                .Select(z => new { z.Id, z.OriginFacilityId, z.CarrierMasterId })
+                .ToListAsync(cancellationToken))
+                .ToDictionary(z => z.Id, z => (z.OriginFacilityId, z.CarrierMasterId));
+
+        foreach (var z in zones.Values)
+        {
+            if (z.CarrierMasterId.HasValue && !carrierIds.Contains(z.CarrierMasterId.Value))
+                carrierIds.Add(z.CarrierMasterId.Value);
+        }
+
+        var carriers = carrierIds.Count == 0
+            ? new Dictionary<Guid, (Guid? FacilityId, Guid? ClientId)>()
+            : (await _db.CarrierMasters
+                .AsNoTracking()
+                .Where(c => carrierIds.Contains(c.Id) && !c.IsDeleted)
+                .Select(c => new { c.Id, c.FacilityId, c.ClientId })
+                .ToListAsync(cancellationToken))
+                .ToDictionary(c => c.Id, c => (c.FacilityId, c.ClientId));
+
+        var result = new List<CarrierRateAgreementDto>(agreements.Count);
+        foreach (var a in agreements)
+        {
+            if (!CanReadScopedRecord(scope, a.FacilityId, a.ClientId))
+                continue;
+
+            if (a.CarrierMasterId.HasValue)
+            {
+                if (!carriers.TryGetValue(a.CarrierMasterId.Value, out var cp) || !CanReadScopedRecord(scope, cp.FacilityId, cp.ClientId))
+                    continue;
+            }
+
+            if (a.CarrierServiceId.HasValue)
+            {
+                if (!serviceParents.TryGetValue(a.CarrierServiceId.Value, out var sp) || !CanReadScopedRecord(scope, sp.FacilityId, sp.ClientId))
+                    continue;
+            }
+
+            if (a.ShippingZoneId.HasValue)
+            {
+                if (!zones.TryGetValue(a.ShippingZoneId.Value, out var zp) || !CanReadScopedRecord(scope, zp.OriginFacilityId, null))
+                    continue;
+
+                if (zp.CarrierMasterId.HasValue)
+                {
+                    if (!carriers.TryGetValue(zp.CarrierMasterId.Value, out var zcp) || !CanReadScopedRecord(scope, zcp.FacilityId, zcp.ClientId))
+                        continue;
+                }
+            }
+
+            result.Add(a);
+        }
+
+        return result;
+    }
 }
