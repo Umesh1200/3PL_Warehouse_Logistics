@@ -320,7 +320,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(String(persistedInvs[0].status)).toMatch(/PartiallyPaid|4/);
     expect(Number(persistedInvs[0].totalAmount)).toBe(500);
     expect(Number(persistedInvs[0].paidAmount)).toBe(200);
-    expect(Number(persistedInvs[0].balanceDue)).toBe(300);
+    expect(Number(persistedInvs[0].outstandingBalance)).toBe(300);
 
     const persistedCnResp = await request.get(`/api/v1/billing/credit-notes?clientId=${client.id}`, { headers });
     expect(persistedCnResp.ok()).toBe(true);
@@ -340,7 +340,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-cbms.png'), fullPage: true });
 
     await page.goto('/app/admin/tax-jurisdictions');
-    await expect(page.getByRole('heading', { name: /Tax Master & Compliance Administration/i })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: /Financial & Tax Master Administration/i })).toBeVisible({ timeout: 15000 });
     await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
     await page.goto('/app/billing');
     await expect(page.getByTestId('billing-workbench')).toBeVisible({ timeout: 15000 });
