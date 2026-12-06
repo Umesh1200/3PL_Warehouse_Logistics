@@ -122,7 +122,8 @@ public sealed record CarrierRateResolutionRequest(
     decimal? WidthCm = null,
     decimal? HeightCm = null,
     CarrierServiceLevel? ServiceLevel = null,
-    DateTime? EffectiveAtUtc = null);
+    DateTime? EffectiveAtUtc = null,
+    int? PieceCount = null);
 
 public sealed record CarrierRateQuoteItem(
     Guid CarrierMasterId,

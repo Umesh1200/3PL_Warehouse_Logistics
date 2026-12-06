@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Infrastructure.Authorization;
 
@@ -13,10 +14,12 @@ namespace Warehouse3PL.WebApi.Controllers;
 public sealed class ShippingZonesController : BaseApiController
 {
     private readonly ICarrierMasterService _carrierService;
+    private readonly CarrierMasterAuthorization _auth;
 
-    public ShippingZonesController(ICarrierMasterService carrierService)
+    public ShippingZonesController(ICarrierMasterService carrierService, CarrierMasterAuthorization auth)
     {
         _carrierService = carrierService;
+        _auth = auth;
     }
 
     public sealed record ZoneStatusRequest(bool IsActive);
@@ -31,7 +34,19 @@ public sealed class ShippingZonesController : BaseApiController
         [FromQuery] bool? isActive = null,
         CancellationToken cancellationToken = default)
     {
-        return Ok(await _carrierService.GetZonesAsync(countryCode, carrierMasterId, originFacilityId, isActive, cancellationToken));
+        CarrierMasterAuthorization.RejectEmptyGuid(carrierMasterId, nameof(carrierMasterId));
+        var scope = await _auth.AuthorizeReadAsync(null, originFacilityId, cancellationToken);
+        if (carrierMasterId.HasValue)
+        {
+            var parentCarrier = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
+            if (parentCarrier != null)
+            {
+                _auth.EnsureCanReadScopedRecord(scope, parentCarrier.FacilityId, parentCarrier.ClientId, "CarrierMaster");
+            }
+        }
+
+        var zones = await _carrierService.GetZonesAsync(countryCode, carrierMasterId, scope.ScopedFacilityId, isActive, cancellationToken);
+        return Ok(zones.Where(z => _auth.CanReadScopedRecord(scope, z.OriginFacilityId, null)).ToList());
     }
 
     [HttpGet("{id:guid}")]
@@ -40,8 +55,19 @@ public sealed class ShippingZonesController : BaseApiController
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ShippingZoneDto>> GetZoneById(Guid id, CancellationToken cancellationToken = default)
     {
+        var scope = await _auth.AuthorizeReadAsync(null, null, cancellationToken);
         var zone = await _carrierService.GetZoneByIdAsync(id, cancellationToken);
-        return zone == null ? NotFound() : Ok(zone);
+        if (zone == null) return NotFound();
+        _auth.EnsureCanReadScopedRecord(scope, zone.OriginFacilityId, null, "ShippingZone");
+        if (zone.CarrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(zone.CarrierMasterId.Value, cancellationToken);
+            if (parent != null)
+            {
+                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+            }
+        }
+        return Ok(zone);
     }
 
     [HttpPost]
@@ -51,6 +77,15 @@ public sealed class ShippingZonesController : BaseApiController
         [FromBody] CreateShippingZoneRequest request,
         CancellationToken cancellationToken = default)
     {
+        CarrierMasterAuthorization.RejectEmptyGuid(request.CarrierMasterId, nameof(request.CarrierMasterId));
+        await _auth.AuthorizeWriteAsync(null, request.OriginFacilityId, cancellationToken);
+        if (request.CarrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(request.CarrierMasterId.Value, cancellationToken);
+            if (parent == null) return NotFound();
+            await _auth.AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
+        }
+
         var created = await _carrierService.CreateZoneAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetZoneById), new { id = created.Id }, created);
     }
@@ -63,6 +98,7 @@ public sealed class ShippingZonesController : BaseApiController
         [FromBody] UpdateShippingZoneRequest request,
         CancellationToken cancellationToken = default)
     {
+        await AuthorizeZoneWriteScopeAsync(id, cancellationToken);
         return Ok(await _carrierService.UpdateZoneAsync(id, request, cancellationToken));
     }
 
@@ -74,6 +110,7 @@ public sealed class ShippingZonesController : BaseApiController
         [FromBody] ZoneStatusRequest request,
         CancellationToken cancellationToken = default)
     {
+        await AuthorizeZoneWriteScopeAsync(id, cancellationToken);
         return Ok(await _carrierService.SetZoneStatusAsync(id, request.IsActive, cancellationToken));
     }
 
@@ -85,6 +122,7 @@ public sealed class ShippingZonesController : BaseApiController
         [FromBody] CreateShippingZoneRuleRequest request,
         CancellationToken cancellationToken = default)
     {
+        await AuthorizeZoneWriteScopeAsync(id, cancellationToken);
         var created = await _carrierService.AddZoneRuleAsync(id, request, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, created);
     }
@@ -94,6 +132,7 @@ public sealed class ShippingZonesController : BaseApiController
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> RemoveZoneRule(Guid id, Guid ruleId, CancellationToken cancellationToken = default)
     {
+        await AuthorizeZoneWriteScopeAsync(id, cancellationToken);
         await _carrierService.RemoveZoneRuleAsync(id, ruleId, cancellationToken);
         return NoContent();
     }
@@ -111,8 +150,32 @@ public sealed class ShippingZonesController : BaseApiController
         [FromQuery] Guid? originFacilityId = null,
         CancellationToken cancellationToken = default)
     {
+        CarrierMasterAuthorization.RejectEmptyGuid(carrierMasterId, nameof(carrierMasterId));
+        var scope = await _auth.AuthorizeReadAsync(null, originFacilityId, cancellationToken);
+        if (carrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
+            if (parent == null) return NotFound();
+            _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+        }
+
         var resolved = await _carrierService.ResolveZoneAsync(
-            destinationCountryCode, stateOrProvince, postalCode, city, carrierMasterId, originFacilityId, cancellationToken);
+            destinationCountryCode, stateOrProvince, postalCode, city, carrierMasterId, scope.ScopedFacilityId, cancellationToken);
         return resolved == null ? NotFound() : Ok(resolved);
+    }
+
+    private async Task AuthorizeZoneWriteScopeAsync(Guid zoneId, CancellationToken cancellationToken)
+    {
+        var zone = await _carrierService.GetZoneByIdAsync(zoneId, cancellationToken)
+            ?? throw new Warehouse3PL.Domain.Exceptions.EntityNotFoundException(nameof(Domain.Entities.Transportation.ShippingZone), zoneId);
+
+        await _auth.AuthorizeWriteAsync(null, zone.OriginFacilityId, cancellationToken);
+
+        if (zone.CarrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(zone.CarrierMasterId.Value, cancellationToken)
+                ?? throw new Warehouse3PL.Domain.Exceptions.EntityNotFoundException(nameof(Domain.Entities.Transportation.CarrierMaster), zone.CarrierMasterId.Value);
+            await _auth.AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
+        }
     }
 }

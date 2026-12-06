@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Infrastructure.Authorization;
@@ -15,11 +16,16 @@ public sealed class CarriersController : BaseApiController
 {
     private readonly ICarrierMasterService _carrierService;
     private readonly ICarrierAdapterFactory _adapterFactory;
+    private readonly CarrierMasterAuthorization _auth;
 
-    public CarriersController(ICarrierMasterService carrierService, ICarrierAdapterFactory adapterFactory)
+    public CarriersController(
+        ICarrierMasterService carrierService,
+        ICarrierAdapterFactory adapterFactory,
+        CarrierMasterAuthorization auth)
     {
         _carrierService = carrierService;
         _adapterFactory = adapterFactory;
+        _auth = auth;
     }
 
     public sealed record LifecycleReasonRequest(string? Reason = null);
@@ -37,9 +43,10 @@ public sealed class CarriersController : BaseApiController
         [FromQuery] string? searchTerm = null,
         CancellationToken cancellationToken = default)
     {
+        var scope = await _auth.AuthorizeReadAsync(clientId, facilityId, cancellationToken);
         var result = await _carrierService.GetCarriersAsync(
-            countryCode, facilityId, clientId, status, isActive, searchTerm, cancellationToken);
-        return Ok(result);
+            countryCode, scope.ScopedFacilityId, scope.ScopedClientId, status, isActive, searchTerm, cancellationToken);
+        return Ok(result.Where(c => _auth.CanReadScopedRecord(scope, c.FacilityId, c.ClientId)).ToList());
     }
 
     [HttpGet("{id:guid}")]
@@ -48,8 +55,11 @@ public sealed class CarriersController : BaseApiController
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<CarrierMasterDto>> GetCarrierById(Guid id, CancellationToken cancellationToken = default)
     {
+        var scope = await _auth.AuthorizeReadAsync(null, null, cancellationToken);
         var result = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
-        return result == null ? NotFound() : Ok(result);
+        if (result == null) return NotFound();
+        _auth.EnsureCanReadScopedRecord(scope, result.FacilityId, result.ClientId, "CarrierMaster");
+        return Ok(result);
     }
 
     [HttpPost]
@@ -59,6 +69,7 @@ public sealed class CarriersController : BaseApiController
         [FromBody] CreateCarrierMasterRequest request,
         CancellationToken cancellationToken = default)
     {
+        await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, cancellationToken);
         var created = await _carrierService.CreateCarrierAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetCarrierById), new { id = created.Id }, created);
     }
@@ -71,6 +82,10 @@ public sealed class CarriersController : BaseApiController
         [FromBody] UpdateCarrierMasterRequest request,
         CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
+        await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, cancellationToken);
         return Ok(await _carrierService.UpdateCarrierAsync(id, request, cancellationToken));
     }
 
@@ -79,6 +94,9 @@ public sealed class CarriersController : BaseApiController
     [ProducesResponseType(typeof(CarrierMasterDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<CarrierMasterDto>> ActivateCarrier(Guid id, CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
         return Ok(await _carrierService.ActivateCarrierAsync(id, cancellationToken));
     }
 
@@ -90,6 +108,9 @@ public sealed class CarriersController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
         return Ok(await _carrierService.SuspendCarrierAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -101,6 +122,9 @@ public sealed class CarriersController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
         return Ok(await _carrierService.RetireCarrierAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -112,6 +136,9 @@ public sealed class CarriersController : BaseApiController
         [FromBody] UpsertCarrierServiceRequest request,
         CancellationToken cancellationToken = default)
     {
+        var parent = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (parent == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
         var created = await _carrierService.AddServiceAsync(id, request, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, created);
     }
@@ -125,6 +152,9 @@ public sealed class CarriersController : BaseApiController
         [FromBody] UpsertCarrierServiceRequest request,
         CancellationToken cancellationToken = default)
     {
+        var parent = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (parent == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
         return Ok(await _carrierService.UpdateServiceAsync(id, serviceId, request, cancellationToken));
     }
 
@@ -137,6 +167,9 @@ public sealed class CarriersController : BaseApiController
         [FromBody] ServiceStatusRequest request,
         CancellationToken cancellationToken = default)
     {
+        var parent = await _carrierService.GetCarrierByIdAsync(id, cancellationToken);
+        if (parent == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(parent.ClientId, parent.FacilityId, cancellationToken);
         return Ok(await _carrierService.SetServiceStatusAsync(id, serviceId, request.IsActive, cancellationToken));
     }
 
@@ -147,6 +180,12 @@ public sealed class CarriersController : BaseApiController
         [FromBody] CarrierRateResolutionRequest request,
         CancellationToken cancellationToken = default)
     {
-        return Ok(await _adapterFactory.ResolveCarrierAndRateAsync(request, cancellationToken));
+        var scope = await _auth.AuthorizeReadAsync(request.ClientId, request.FacilityId, cancellationToken);
+        var scopedRequest = request with
+        {
+            FacilityId = scope.ScopedFacilityId,
+            ClientId = scope.ScopedClientId
+        };
+        return Ok(await _adapterFactory.ResolveCarrierAndRateAsync(scopedRequest, cancellationToken));
     }
 }

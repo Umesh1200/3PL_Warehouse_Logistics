@@ -1,5 +1,6 @@
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Entities.Transportation;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Application.Common.Interfaces;
 
@@ -16,6 +17,18 @@ public interface ICarrierAdapterFactory
         CancellationToken cancellationToken = default);
 
     IShippingCarrierService GetAdapter(CarrierMaster carrier);
+
+    Task EnsureCarrierEligibleForOperationAsync(
+        string carrierCode,
+        CarrierServiceLevel? serviceLevel = null,
+        Guid? facilityId = null,
+        Guid? clientId = null,
+        bool requireLabelGeneration = false,
+        CancellationToken cancellationToken = default);
+
+    Task EnsureCarrierNotExternalGatedAsync(
+        string carrierCode,
+        CancellationToken cancellationToken = default);
 
     Task<CarrierRateResolutionResult> ResolveCarrierAndRateAsync(
         CarrierRateResolutionRequest request,

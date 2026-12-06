@@ -328,8 +328,22 @@ public sealed class CarrierMasterService : ICarrierMasterService
 
         if (request.CarrierMasterId.HasValue)
         {
-            var exists = await _db.CarrierMasters.AsNoTracking().AnyAsync(c => c.Id == request.CarrierMasterId.Value, cancellationToken);
-            if (!exists) throw new EntityNotFoundException(nameof(CarrierMaster), request.CarrierMasterId.Value);
+            var carrier = await _db.CarrierMasters.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == request.CarrierMasterId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(CarrierMaster), request.CarrierMasterId.Value);
+
+            if (carrier.FacilityId.HasValue && carrier.FacilityId.Value != request.OriginFacilityId)
+            {
+                throw new ValidationException(nameof(request.OriginFacilityId),
+                    $"ShippingZone origin facility '{request.OriginFacilityId}' is incompatible with CarrierMaster '{carrier.CarrierCode}' facility '{carrier.FacilityId}'.");
+            }
+
+            if (carrier.CountryCode != null &&
+                !string.Equals(carrier.CountryCode, request.CountryCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(nameof(request.CountryCode),
+                    $"ShippingZone country '{request.CountryCode}' is incompatible with CarrierMaster '{carrier.CarrierCode}' country '{carrier.CountryCode}'.");
+            }
         }
 
         var normCode = request.ZoneCode.Trim().ToUpperInvariant();
@@ -437,8 +451,8 @@ public sealed class CarrierMasterService : ICarrierMasterService
             .AsNoTracking()
             .Include(z => z.Rules.Where(r => !r.IsDeleted && r.IsActive))
             .Where(z => z.IsActive
-                     && (!carrierMasterId.HasValue || z.CarrierMasterId == null || z.CarrierMasterId == carrierMasterId.Value)
-                     && (!originFacilityId.HasValue || z.OriginFacilityId == null || z.OriginFacilityId == originFacilityId.Value))
+                     && (!carrierMasterId.HasValue ? z.CarrierMasterId == null : (z.CarrierMasterId == null || z.CarrierMasterId == carrierMasterId.Value))
+                     && (!originFacilityId.HasValue ? z.OriginFacilityId == null : (z.OriginFacilityId == null || z.OriginFacilityId == originFacilityId.Value)))
             .ToListAsync(cancellationToken);
 
         var best = zones
@@ -455,6 +469,7 @@ public sealed class CarrierMasterService : ICarrierMasterService
             .ThenByDescending(x => x.Score)
             .ThenBy(x => x.Rule.Priority)
             .ThenBy(x => x.Zone.ZoneCode, StringComparer.Ordinal)
+            .ThenBy(x => x.Zone.Id)
             .FirstOrDefault();
 
         if (best == null) return null;
@@ -532,26 +547,78 @@ public sealed class CarrierMasterService : ICarrierMasterService
         await ValidateScopeReferencesAsync(null, request.FacilityId, request.ClientId, cancellationToken);
 
         var normCarrier = request.CarrierCode.Trim().ToUpperInvariant();
+        CarrierMaster? carrier = null;
         if (request.CarrierMasterId.HasValue)
         {
-            var carrier = await _db.CarrierMasters.AsNoTracking()
+            carrier = await _db.CarrierMasters.AsNoTracking()
                 .FirstOrDefaultAsync(c => c.Id == request.CarrierMasterId.Value, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(CarrierMaster), request.CarrierMasterId.Value);
+
+            if (carrier.FacilityId.HasValue && carrier.FacilityId.Value != request.FacilityId)
+            {
+                throw new ValidationException(nameof(request.FacilityId),
+                    $"RateAgreement facility '{request.FacilityId}' is incompatible with CarrierMaster '{carrier.CarrierCode}' facility '{carrier.FacilityId}'.");
+            }
+
+            if (carrier.ClientId.HasValue && carrier.ClientId.Value != request.ClientId)
+            {
+                throw new ValidationException(nameof(request.ClientId),
+                    $"RateAgreement client '{request.ClientId}' is incompatible with CarrierMaster '{carrier.CarrierCode}' client '{carrier.ClientId}'.");
+            }
+
             normCarrier = carrier.CarrierCode;
         }
 
         if (request.CarrierServiceId.HasValue)
         {
-            var svcExists = await _db.CarrierServices.AsNoTracking()
-                .AnyAsync(s => s.Id == request.CarrierServiceId.Value, cancellationToken);
-            if (!svcExists) throw new EntityNotFoundException(nameof(CarrierService), request.CarrierServiceId.Value);
+            var svc = await _db.CarrierServices.AsNoTracking()
+                .Include(s => s.CarrierMaster)
+                .FirstOrDefaultAsync(s => s.Id == request.CarrierServiceId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(CarrierService), request.CarrierServiceId.Value);
+
+            if (request.CarrierMasterId.HasValue && svc.CarrierMasterId != request.CarrierMasterId.Value)
+            {
+                throw new ValidationException(nameof(request.CarrierServiceId),
+                    $"CarrierService '{svc.ServiceCode}' does not belong to CarrierMaster '{request.CarrierMasterId.Value}'.");
+            }
+
+            if (!string.Equals(svc.CarrierMaster.CarrierCode, normCarrier, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(nameof(request.CarrierServiceId),
+                    $"CarrierService '{svc.ServiceCode}' belongs to carrier '{svc.CarrierMaster.CarrierCode}', not '{normCarrier}'.");
+            }
+
+            if (request.CarrierServiceLevel.HasValue && svc.ServiceLevel != request.CarrierServiceLevel.Value)
+            {
+                throw new ValidationException(nameof(request.CarrierServiceLevel),
+                    $"CarrierServiceLevel '{request.CarrierServiceLevel.Value}' conflicts with CarrierService '{svc.ServiceCode}' level '{svc.ServiceLevel}'.");
+            }
         }
 
         if (request.ShippingZoneId.HasValue)
         {
-            var zoneExists = await _db.ShippingZones.AsNoTracking()
-                .AnyAsync(z => z.Id == request.ShippingZoneId.Value, cancellationToken);
-            if (!zoneExists) throw new EntityNotFoundException(nameof(ShippingZone), request.ShippingZoneId.Value);
+            var zone = await _db.ShippingZones.AsNoTracking()
+                .FirstOrDefaultAsync(z => z.Id == request.ShippingZoneId.Value, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(ShippingZone), request.ShippingZoneId.Value);
+
+            if (request.CarrierMasterId.HasValue && zone.CarrierMasterId.HasValue && zone.CarrierMasterId.Value != request.CarrierMasterId.Value)
+            {
+                throw new ValidationException(nameof(request.ShippingZoneId),
+                    $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster.");
+            }
+
+            if (zone.OriginFacilityId.HasValue && zone.OriginFacilityId.Value != request.FacilityId)
+            {
+                throw new ValidationException(nameof(request.ShippingZoneId),
+                    $"ShippingZone '{zone.ZoneCode}' is scoped to facility '{zone.OriginFacilityId.Value}' and is incompatible with agreement facility '{request.FacilityId}'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.DestinationCountryCode) &&
+                !string.Equals(zone.CountryCode, request.DestinationCountryCode.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(nameof(request.DestinationCountryCode),
+                    $"DestinationCountryCode '{request.DestinationCountryCode}' is incompatible with ShippingZone '{zone.ZoneCode}' country '{zone.CountryCode}'.");
+            }
         }
 
         var effFrom = request.EffectiveFromUtc ?? DateTime.UtcNow;

@@ -329,7 +329,7 @@ public class ShippingLabelService : IShippingLabelService
                 RateCharged = carrierResponse.RateCharged,
                 PackageStatus = package.Status,
                 LabelStatus = shippingLabel.Status,
-                IsSimulated = true,
+                IsSimulated = carrierResponse.IsSimulated,
                 Message = "Shipping label generated successfully."
             };
         }
@@ -351,7 +351,7 @@ public class ShippingLabelService : IShippingLabelService
                 CarrierCode = request.CarrierCode,
                 ServiceLevel = request.ServiceLevel,
                 PackageStatus = package.Status, // Strictly remains unchanged
-                IsSimulated = true,
+                IsSimulated = carrierResponse.IsSimulated,
                 ErrorMessage = carrierResponse.ErrorMessage,
                 Message = "Failed to generate shipping label from carrier."
             };

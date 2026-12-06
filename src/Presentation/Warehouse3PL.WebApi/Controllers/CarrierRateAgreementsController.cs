@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Infrastructure.Authorization;
 
@@ -13,10 +14,12 @@ namespace Warehouse3PL.WebApi.Controllers;
 public sealed class CarrierRateAgreementsController : BaseApiController
 {
     private readonly ICarrierMasterService _carrierService;
+    private readonly CarrierMasterAuthorization _auth;
 
-    public CarrierRateAgreementsController(ICarrierMasterService carrierService)
+    public CarrierRateAgreementsController(ICarrierMasterService carrierService, CarrierMasterAuthorization auth)
     {
         _carrierService = carrierService;
+        _auth = auth;
     }
 
     [HttpGet]
@@ -31,8 +34,20 @@ public sealed class CarrierRateAgreementsController : BaseApiController
         [FromQuery] DateTime? effectiveAtUtc = null,
         CancellationToken cancellationToken = default)
     {
-        return Ok(await _carrierService.GetRateAgreementsAsync(
-            carrierCode, carrierMasterId, clientId, facilityId, isActive, effectiveAtUtc, cancellationToken));
+        CarrierMasterAuthorization.RejectEmptyGuid(carrierMasterId, nameof(carrierMasterId));
+        var scope = await _auth.AuthorizeReadAsync(clientId, facilityId, cancellationToken);
+        if (carrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(carrierMasterId.Value, cancellationToken);
+            if (parent != null)
+            {
+                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+            }
+        }
+
+        var list = await _carrierService.GetRateAgreementsAsync(
+            carrierCode, carrierMasterId, scope.ScopedClientId, scope.ScopedFacilityId, isActive, effectiveAtUtc, cancellationToken);
+        return Ok(list.Where(a => _auth.CanReadScopedRecord(scope, a.FacilityId, a.ClientId)).ToList());
     }
 
     [HttpGet("{id:guid}")]
@@ -41,8 +56,11 @@ public sealed class CarrierRateAgreementsController : BaseApiController
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<CarrierRateAgreementDto>> GetRateAgreementById(Guid id, CancellationToken cancellationToken = default)
     {
+        var scope = await _auth.AuthorizeReadAsync(null, null, cancellationToken);
         var agreement = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
-        return agreement == null ? NotFound() : Ok(agreement);
+        if (agreement == null) return NotFound();
+        _auth.EnsureCanReadScopedRecord(scope, agreement.FacilityId, agreement.ClientId, "CarrierRateAgreement");
+        return Ok(agreement);
     }
 
     [HttpPost]
@@ -52,6 +70,20 @@ public sealed class CarrierRateAgreementsController : BaseApiController
         [FromBody] CreateCarrierRateAgreementRequest request,
         CancellationToken cancellationToken = default)
     {
+        CarrierMasterAuthorization.RejectEmptyGuid(request.CarrierMasterId, nameof(request.CarrierMasterId));
+        CarrierMasterAuthorization.RejectEmptyGuid(request.CarrierServiceId, nameof(request.CarrierServiceId));
+        CarrierMasterAuthorization.RejectEmptyGuid(request.ShippingZoneId, nameof(request.ShippingZoneId));
+
+        var scope = await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, cancellationToken);
+        if (request.CarrierMasterId.HasValue)
+        {
+            var parent = await _carrierService.GetCarrierByIdAsync(request.CarrierMasterId.Value, cancellationToken);
+            if (parent != null)
+            {
+                _auth.EnsureCanReadScopedRecord(scope, parent.FacilityId, parent.ClientId, "CarrierMaster");
+            }
+        }
+
         var created = await _carrierService.CreateRateAgreementAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetRateAgreementById), new { id = created.Id }, created);
     }
@@ -61,6 +93,9 @@ public sealed class CarrierRateAgreementsController : BaseApiController
     [ProducesResponseType(typeof(CarrierRateAgreementDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<CarrierRateAgreementDto>> ActivateRateAgreement(Guid id, CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
         return Ok(await _carrierService.SetRateAgreementStatusAsync(id, true, cancellationToken));
     }
 
@@ -69,6 +104,9 @@ public sealed class CarrierRateAgreementsController : BaseApiController
     [ProducesResponseType(typeof(CarrierRateAgreementDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<CarrierRateAgreementDto>> DeactivateRateAgreement(Guid id, CancellationToken cancellationToken = default)
     {
+        var existing = await _carrierService.GetRateAgreementByIdAsync(id, cancellationToken);
+        if (existing == null) return NotFound();
+        await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, cancellationToken);
         return Ok(await _carrierService.SetRateAgreementStatusAsync(id, false, cancellationToken));
     }
 }
