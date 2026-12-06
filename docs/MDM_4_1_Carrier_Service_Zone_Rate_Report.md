@@ -1,10 +1,11 @@
 # MDM-4.1 — Carrier, Service, Zone & Rate Masters Implementation & Verification Report
 
-**Stage:** MDM-4.1 — Carrier, Service, Zone & Rate Masters (including Consolidated Acceptance Remediation R01–R03)  
+**Stage:** MDM-4.1 — Carrier, Service, Zone & Rate Masters (including Consolidated Acceptance Remediation R01–R03 & C01)  
 **Branch:** `feature/phase-7-enterprise-frontend`  
-**Verified Implementation SHA:** `59cc0ffc232e866b4fd7e11fb9215204955aa6ec`  
+**Verified Implementation SHA:** `8d725a68738f60d174583a33c36f9efb8d1a5ad8`  
 **Previous MDM-3 Accepted Baseline:** `eaa50ff232dfb2aa3f10665b510bdeb20173f429`  
 **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
+**CI Run:** [GitHub Actions Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) — **All 3 jobs passed (`success`)**
 
 ---
 
@@ -42,22 +43,30 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
   - Computes `CreateShipmentAsync` `RateCharged`, `Currency`, and `IsSimulated` from `ResolveCarrierAndRateAsync` for persisted carriers, and preserves `IsSimulated = carrierResponse.IsSimulated` in `ShippingLabelService`.
   - Blocks `ExternalConnector` fabrication in `VoidShipmentAsync` and `TrackShipmentAsync`, while preserving historical shipment tracking/voiding and explicitly-identified simulated fallback for unconfigured dev/legacy carrier codes.
 
+### 1.3 Acceptance Remediation C01 (Modal Focus Lifecycle & E2E Determinism)
+- **C01-A — `Modal.tsx` Focus Lifecycle & `CarrierMasterAdminPage.tsx`:**
+  - Decoupled the `Modal.tsx` focus/keydown `useEffect` from inline `onClose` callbacks by storing `onClose` in `onCloseRef`, ensuring the effect runs only on `[isOpen]`.
+  - Cancelled the pending autofocus timer (`clearTimeout`) on cleanup, targeted `.modal-body` inputs first without stealing focus from an already-focused element inside the modal, and restored focus to the previously focused trigger element when closing.
+  - Updated `CarrierMasterAdminPage.tsx` rate agreement field handlers (`#ag-carrier`, `#ag-code`, `#ag-name`, `#ag-rate`, `#ag-curr`, `#ag-uom`) to use functional state updates.
+- **C01-B — Deterministic Carrier E2E & Regression Coverage:**
+  - Updated `src/UI/Nexus3PLFrontend/e2e-live/mdm41-live-carriers.spec.ts` to assert all required agreement fields (`#ag-carrier`, `#ag-code`, `#ag-name`, `#ag-rate`, `#ag-curr` = `'USD'`, `#ag-uom`, `#ag-service-level`, `#ag-zone`) and native HTML form validity (`checkValidity()`) immediately before submission, preserving HTTP 201 checks, dynamic quote `USD 100`, mobile overflow checks, and Client RBAC verification.
+  - Added regression tests in `src/UI/Nexus3PLFrontend/src/test/carrier-masters.test.tsx` verifying `Modal` focus retention across parent rerenders with inline `onClose`, Escape focus restoration, and `#ag-curr` value retention across subsequent field edits.
+
 ---
 
 ## 2. Verification Results
 
 | Check | Scope | Result | Reference |
 | :--- | :--- | :--- | :--- |
-| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests`) | **1,571 / 1,571 passed** (0 failed, 0 skipped) | Local on `59cc0ff` + CI |
-| `Phase73PostgresCheck` Build | `Phase73PostgresCheck.csproj` | **Build succeeded** (0 warnings, 0 errors) | Local on `59cc0ff` |
-| PostgreSQL Rollback-Retry & Verification | `rollback-retry` (`PG-1`–`PG-128`) | **Passed (`success`)** | [CI Run #373](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47658717139) |
-| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local build |
-| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 133 / 133 tests passed** | Local Vitest |
-| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`mdm26`, `mdm27`, `mdm36`, `mdm41`) | **Passed (`success`)** on `8859136` ([Run #372](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47656937330)); re-verifying on `HEAD` | Pending CI Run #374 |
+| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests`) | **1,571 / 1,571 passed** (0 failed, 0 skipped) | Local on `8d725a6` + [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
+| `Phase73PostgresCheck` Build & PostgreSQL Verification | `rollback-retry` (`PG-1`–`PG-128`) | **Passed (`success`)** | [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
+| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local on `8d725a6` |
+| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 134 / 134 tests passed** | Local on `8d725a6` |
+| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (5/5 live scenarios) | **Passed (`success`)** | [CI Run 47663198137](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47663198137) |
 
 ---
 
 ## 3. Repository State & Scope Boundaries
 - `main` and `origin/main` remain untouched at `a198f02090194ce4d59dec2941c89d519757f4b4`.
 - `TD-01` remains separate; `MDM-4.2` and external commercial carrier connectors (`MDM-5.2`) have not been started.
-- Ready for independent MDM-4.1 acceptance review.
+- Ready for independent MDM-4.1 acceptance closure.
