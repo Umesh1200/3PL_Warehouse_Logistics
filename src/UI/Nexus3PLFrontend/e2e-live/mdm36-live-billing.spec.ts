@@ -213,9 +213,10 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     );
     expect(effRateResp.ok()).toBe(true);
     const effRate = await effRateResp.json();
-    expect(String(effRate.activityType)).toMatch(/InboundReceiving|1/);
-    expect(String(effRate.unitOfMeasure).toUpperCase()).toBe('PALLET');
-    expect(Number(effRate.baseRate)).toBe(250);
+    expect(String(effRate.schedule?.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+    expect(String(effRate.line?.activityType)).toMatch(/InboundReceiving|1/);
+    expect(String(effRate.line?.unitOfMeasure).toUpperCase()).toBe('PALLET');
+    expect(Number(effRate.line?.baseRate)).toBe(250);
 
     // 3. Create Billing Period via UI, seed BillableActivity via real API, then Rate Batch via UI
     await page.getByRole('tab', { name: /Billing Periods & Runs/i }).click();
