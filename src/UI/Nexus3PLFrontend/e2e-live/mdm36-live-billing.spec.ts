@@ -440,4 +440,230 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await expect(clientPage.getByRole('tab', { name: /Billing Periods & Runs/i })).toHaveCount(0);
     await clientCtx.close();
   });
+
+  test('executes cross-country Nepal (NP / NPR / 13% VAT / CBMS) workflow with statutory readiness and pre-connector boundary', async ({ page, request }) => {
+    const suffix = (Date.now() + 17).toString().slice(-6);
+
+    await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    const loginResp = await request.post('/api/v1/auth/login', {
+      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(loginResp.ok()).toBe(true);
+    const { accessToken } = await loginResp.json();
+    const baseHeaders: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`,
+    };
+
+    // Resolve or create a Nepal (NP) facility
+    const facListResp = await request.get('/api/v1/facilities', { headers: baseHeaders });
+    expect(facListResp.ok()).toBe(true);
+    const facList = await facListResp.json();
+    const facilities = Array.isArray(facList) ? facList : (facList.items ?? []);
+    let npFacility = facilities.find((f: { countryCode?: string; isActive?: boolean }) => f.countryCode === 'NP' && f.isActive !== false);
+    if (!npFacility) {
+      const createNpFac = await request.post('/api/v1/facilities', {
+        headers: baseHeaders,
+        data: {
+          facilityCode: `NP${suffix}`,
+          name: `Kathmandu E2E Hub ${suffix}`,
+          countryCode: 'NP',
+          timeZoneId: 'Asia/Kathmandu',
+          addressLine1: 'Ring Road 10',
+          city: 'Kathmandu',
+          postalCode: '44600',
+        },
+      });
+      expect(createNpFac.ok()).toBe(true);
+      npFacility = await createNpFac.json();
+    }
+    const npFacilityId: string = npFacility.id;
+    const npHeaders: Record<string, string> = {
+      ...baseHeaders,
+      'X-Facility-Id': npFacilityId,
+    };
+
+    // Ensure NP CBMS-mandated LegalEntity (NPR), TaxJurisdiction (NP), and 13% VAT TaxRateRule exist
+    const npLeListResp = await request.get('/api/v1/legal-entities?countryCode=NP&isActive=true', { headers: npHeaders });
+    const npLeList = npLeListResp.ok() ? await npLeListResp.json() : [];
+    const matchedNpLe = npFacility.defaultLegalEntityId
+      ? npLeList.find((le: { id: string; isCbmsMandated?: boolean }) => le.id === npFacility.defaultLegalEntityId && le.isCbmsMandated)
+      : npLeList.find((le: { isCbmsMandated?: boolean; defaultCurrencyCode?: string }) => le.isCbmsMandated && le.defaultCurrencyCode === 'NPR');
+    let npLegalEntityId: string = matchedNpLe?.id;
+    if (!npLegalEntityId) {
+      const createNpLe = await request.post('/api/v1/legal-entities', {
+        headers: npHeaders,
+        data: {
+          legalCode: `NPLE${suffix}`,
+          legalName: `Nepal E2E Logistics Pvt Ltd ${suffix}`,
+          countryCode: 'NP',
+          taxIdentifierType: 1,
+          taxRegistrationNumber: '601234567',
+          registeredAddressLine1: 'Thapathali 1',
+          registeredCity: 'Kathmandu',
+          registeredPostalCode: '44600',
+          isCbmsMandated: true,
+          iroSoftwarePermitRef: 'IRD-E2E-2083',
+          defaultCurrencyCode: 'NPR',
+        },
+      });
+      expect(createNpLe.ok()).toBe(true);
+      npLegalEntityId = (await createNpLe.json()).id;
+    }
+
+    const npJurListResp = await request.get('/api/v1/tax-jurisdictions?countryCode=NP&isActive=true', { headers: npHeaders });
+    const npJurList = npJurListResp.ok() ? await npJurListResp.json() : [];
+    let npJurisdictionId: string = npJurList[0]?.id;
+    if (!npJurisdictionId) {
+      const createNpJur = await request.post('/api/v1/tax-jurisdictions', {
+        headers: npHeaders,
+        data: {
+          jurisdictionCode: `NPJUR-${suffix}`,
+          name: `Nepal National IRD ${suffix}`,
+          countryCode: 'NP',
+          jurisdictionLevel: 1,
+          taxAuthorityName: 'IRD',
+          defaultCurrencyCode: 'NPR',
+        },
+      });
+      expect(createNpJur.ok()).toBe(true);
+      npJurisdictionId = (await createNpJur.json()).id;
+    }
+
+    const npRulesResp = await request.get(`/api/v1/tax-rate-rules?taxJurisdictionId=${npJurisdictionId}&isActive=true`, { headers: npHeaders });
+    const npRulesList = npRulesResp.ok() ? await npRulesResp.json() : [];
+    const has13Vat = Array.isArray(npRulesList) && npRulesList.some((r: { ratePercentage?: number; legalEntityId?: string | null }) => Number(r.ratePercentage) === 13 && (!r.legalEntityId || r.legalEntityId === npLegalEntityId));
+    if (!has13Vat) {
+      const createNpRule = await request.post('/api/v1/tax-rate-rules', {
+        headers: npHeaders,
+        data: {
+          taxJurisdictionId: npJurisdictionId,
+          legalEntityId: npLegalEntityId,
+          ruleCode: `NPVAT13-${suffix}`,
+          ruleName: `Nepal 13% VAT ${suffix}`,
+          taxType: 1,
+          exemptionTreatment: 1,
+          calculationBasis: 1,
+          ratePercentage: 13,
+          effectiveFromUtc: '2026-01-01T00:00:00Z',
+        },
+      });
+      expect(createNpRule.ok()).toBe(true);
+    }
+
+    // Create isolated Nepal client in NPR
+    const npCliCode = `NPB${suffix}`;
+    const createNpCli = await request.post('/api/v1/clients', {
+      headers: npHeaders,
+      data: {
+        accountCode: npCliCode,
+        companyName: `Nepal E2E Client ${suffix}`,
+        currency: 'NPR',
+      },
+    });
+    expect(createNpCli.ok()).toBe(true);
+    const npClient = await createNpCli.json();
+
+    // Switch browser active facility to NP facility & open /app/billing
+    await page.evaluate((fid) => localStorage.setItem('nexus_active_facility_id', fid), npFacilityId);
+    await page.goto('/app/billing');
+    await expect(page.getByTestId('billing-workbench')).toBeVisible({ timeout: 15000 });
+
+    await page.locator('#billing-client-search').fill(npCliCode);
+    const clientSelect = page.getByTestId('billing-client-select');
+    await expect(clientSelect.locator(`option[value="${npClient.id}"]`)).toBeAttached({ timeout: 15000 });
+    await clientSelect.selectOption(npClient.id);
+
+    // Verify RateCard currency defaults to NPR for Nepal client
+    await page.getByRole('tab', { name: /Rate Cards & Schedules/i }).click();
+    await page.getByRole('button', { name: 'New Rate Card' }).click();
+    await expect(page.locator('#new-rc-curr')).toHaveValue('NPR');
+    const npRcCode = `RC-NP-${suffix}`;
+    await page.locator('#new-rc-code').fill(npRcCode);
+    await page.locator('#new-rc-name').fill(`Nepal NPR Rate Card ${suffix}`);
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.getByText(npRcCode).first()).toBeVisible({ timeout: 15000 });
+
+    await page.getByRole('button', { name: 'Activate', exact: true }).click();
+    await expect(page.getByText('Rate card activated.')).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Add Schedule' }).click();
+    await page.getByRole('button', { name: 'Add Schedule' }).last().click();
+    await expect(page.getByText('Schedule added.')).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Add Line' }).first().click();
+    await page.locator('#line-act').selectOption('1');
+    await page.locator('#line-uom').fill('PALLET');
+    await page.locator('#line-rate').fill('1000');
+    await page.getByRole('button', { name: 'Add Line' }).last().click();
+    await expect(page.getByText('Pricing line added.')).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Activate Schedule' }).first().click();
+    await expect(page.getByText(/Schedule v\d+ activated/)).toBeVisible({ timeout: 15000 });
+
+    // Create Period -> Seed Activity -> Rate Batch -> Committed Run
+    await page.getByRole('tab', { name: /Billing Periods & Runs/i }).click();
+    await page.getByRole('button', { name: 'New Billing Period' }).click();
+    const npBpCode = `BP-NP-${suffix}`;
+    await page.locator('#bp-code').fill(npBpCode);
+    await page.locator('#bp-name').fill(`Nepal Period ${suffix}`);
+    await page.getByRole('button', { name: 'Create Period' }).click();
+    await expect(page.getByText(npBpCode).first()).toBeVisible({ timeout: 15000 });
+
+    const npPeriods = await (await request.get(`/api/v1/billing/periods?clientId=${npClient.id}`, { headers: npHeaders })).json();
+    const npPeriod = npPeriods.find((p: { periodCode: string }) => p.periodCode === npBpCode);
+    expect(npPeriod?.id).toBeTruthy();
+
+    const npActResp = await request.post('/api/v1/billing/activities', {
+      headers: npHeaders,
+      data: {
+        clientId: npClient.id,
+        facilityId: npFacilityId,
+        activityType: 1,
+        sourceType: 'LiveE2E-NP',
+        sourceId: crypto.randomUUID(),
+        sourceReference: `ACT-NP-${suffix}`,
+        quantity: 2,
+        unitOfMeasure: 'PALLET',
+        occurredAtUtc: new Date().toISOString(),
+        idempotencyKey: `K-NP-${suffix}`,
+        description: 'Nepal Inbound Receiving',
+        billingPeriodId: npPeriod.id,
+      },
+    });
+    expect(npActResp.ok()).toBe(true);
+
+    await page.getByRole('button', { name: 'Refresh' }).first().click();
+    await page.getByRole('button', { name: 'Rate Batch' }).click();
+    await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
+
+    await page.locator('#run-le').selectOption(npLegalEntityId);
+    await page.locator('#run-jur').selectOption(npJurisdictionId);
+    await page.getByRole('button', { name: 'Execute Committed Billing Run' }).click();
+    await page.getByRole('button', { name: 'Execute Committed Run' }).click();
+    await expect(page.getByText(/COMMITTED BILLING RUN COMPLETED/i)).toBeVisible({ timeout: 15000 });
+
+    // Approve & Issue Nepal invoice -> verify 13% VAT (2000 + 260 = 2260 NPR) and CBMS queue entry
+    await page.getByRole('tab', { name: /Invoices, Credit Notes & Disputes/i }).click();
+    await page.getByRole('button', { name: 'Detail' }).first().click();
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await expect(page.getByText(/approved and financial snapshot locked/i)).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Issue' }).click();
+    await expect(page.getByText(/issued\./i)).toBeVisible({ timeout: 15000 });
+
+    const npInvs = await (await request.get(`/api/v1/invoices?clientId=${npClient.id}`, { headers: npHeaders })).json();
+    expect(npInvs.length).toBeGreaterThanOrEqual(1);
+    expect(String(npInvs[0].currency).toUpperCase()).toBe('NPR');
+    expect(Number(npInvs[0].subtotalAmount)).toBe(2000);
+    expect(Number(npInvs[0].taxAmount)).toBe(260);
+    expect(Number(npInvs[0].totalAmount)).toBe(2260);
+
+    // CBMS Readiness & Queue verification (pre-connector boundary)
+    await page.getByRole('tab', { name: /CBMS Readiness & Queue/i }).click();
+    await expect(page.getByText(npInvs[0].invoiceNumber).first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Tax Resolved').first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Cancel Entry' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Mark Ready' }).first().click();
+    await expect(page.getByRole('button', { name: 'Mark ReadyForDispatch' })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Mark ReadyForDispatch' }).click();
+    await expect(page.getByText(/transitioned to ReadyForDispatch/i)).toBeVisible({ timeout: 15000 });
+  });
 });

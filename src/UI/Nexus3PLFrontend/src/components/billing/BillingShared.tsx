@@ -46,34 +46,74 @@ export function isAmbiguousMutationError(err: unknown): boolean {
   return true;
 }
 
+const memoryBillingStore = new Map<string, string>();
+
+export function readPersistedBillingState(key: string): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage.getItem(key);
+    }
+  } catch {
+    // Fallback to in-memory store when sessionStorage is restricted
+  }
+  return memoryBillingStore.get(key) ?? null;
+}
+
+export function writePersistedBillingState(key: string, value: string | null): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (value === null) {
+        window.sessionStorage.removeItem(key);
+      } else {
+        window.sessionStorage.setItem(key, value);
+      }
+      return;
+    }
+  } catch {
+    // Fallback to in-memory store when sessionStorage is restricted
+  }
+  if (value === null) {
+    memoryBillingStore.delete(key);
+  } else {
+    memoryBillingStore.set(key, value);
+  }
+}
+
 /**
  * Synchronous single-flight mutation guard + scope-generation check + ambiguous-outcome retry lock.
  * When an ambiguous (5xx/network) failure occurs on a material financial mutation, retry remains
- * locked until an authoritative refresh succeeds (never cleared at refresh start or on failed refresh).
+ * locked (persisted per scope in sessionStorage across tab unmounts, scope switches, and route navigation)
+ * until an authoritative refresh succeeds (never cleared at refresh start or on failed refresh).
  */
 export function useSingleFlight(
   scopeGeneration?: number,
   clientId?: string | null,
   facilityId?: string | null,
+  lockNamespace = 'default',
 ) {
   const lockRef = useRef(false);
+  const storageKey = `nexus:billing:ambiguous:${lockNamespace}:${clientId ?? 'none'}:${facilityId ?? 'all'}`;
+  const [ambiguousLock, setAmbiguousLock] = useState<boolean>(
+    () => readPersistedBillingState(storageKey) === '1',
+  );
   const [isBusy, setIsBusy] = useState(false);
-  const [ambiguousLock, setAmbiguousLock] = useState(false);
 
   const scopeRef = useRef({
     scopeGeneration: scopeGeneration ?? 0,
     clientId: clientId ?? null,
     facilityId: facilityId ?? null,
+    storageKey,
   });
   scopeRef.current = {
     scopeGeneration: scopeGeneration ?? 0,
     clientId: clientId ?? null,
     facilityId: facilityId ?? null,
+    storageKey,
   };
 
   useEffect(() => {
-    setAmbiguousLock(false);
-  }, [scopeGeneration, clientId, facilityId]);
+    setAmbiguousLock(readPersistedBillingState(storageKey) === '1');
+  }, [storageKey]);
 
   const run = useCallback(
     async <T,>(
@@ -96,16 +136,24 @@ export function useSingleFlight(
       try {
         const result = await fn();
         if (stillCurrent()) {
-          if (options?.trackAmbiguity) setAmbiguousLock(false);
+          if (options?.trackAmbiguity) {
+            writePersistedBillingState(captured.storageKey, null);
+            setAmbiguousLock(false);
+          }
           if (onSuccess) await onSuccess(result);
+        } else if (options?.trackAmbiguity) {
+          writePersistedBillingState(captured.storageKey, null);
         }
         return result;
       } catch (err) {
-        if (stillCurrent()) {
-          if (options?.trackAmbiguity && isAmbiguousMutationError(err)) {
+        if (options?.trackAmbiguity && isAmbiguousMutationError(err)) {
+          writePersistedBillingState(captured.storageKey, '1');
+          if (stillCurrent()) {
             setAmbiguousLock(true);
           }
-          if (onError) onError(err);
+        }
+        if (stillCurrent() && onError) {
+          onError(err);
         }
         return undefined;
       } finally {
@@ -117,6 +165,7 @@ export function useSingleFlight(
   );
 
   const clearAmbiguousOnAuthoritativeRefresh = useCallback(() => {
+    writePersistedBillingState(scopeRef.current.storageKey, null);
     setAmbiguousLock(false);
   }, []);
 
@@ -219,19 +268,28 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
   const openedKeyRef = useRef<string | undefined>(boundContextKey);
+  const wasOpenRef = useRef(false);
+  const prevDescriptorRef = useRef('');
 
-  // R03: Reset reason & validation error whenever modal opens or switches target/action
+  // R03 / MDM-3.7: Capture boundContextKey strictly on modal open (or target change) and never overwrite on mid-open drift
   useEffect(() => {
-    if (isOpen) {
+    const descriptor = `${title}\u0000${subtitle ?? ''}\u0000${confirmLabel}`;
+    if (isOpen && (!wasOpenRef.current || prevDescriptorRef.current !== descriptor)) {
       setReason('');
       setErr('');
       openedKeyRef.current = boundContextKey;
+      prevDescriptorRef.current = descriptor;
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, title, subtitle, confirmLabel, boundContextKey]);
+
+  const isContextDrifted = Boolean(
+    isOpen && boundContextKey !== undefined && openedKeyRef.current !== boundContextKey,
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (boundContextKey !== undefined && openedKeyRef.current !== boundContextKey) {
+    if (isContextDrifted) {
       setErr('Scope or target parameters changed while confirmation was open. Please reopen to confirm.');
       return;
     }

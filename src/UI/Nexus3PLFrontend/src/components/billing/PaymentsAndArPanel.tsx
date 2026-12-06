@@ -10,7 +10,15 @@ import {
   isAbortError,
   normalizeEnumLabel,
 } from '../../utils/billingFormatters';
-import { BillingAlert, BillingStatusBadge, ConfirmActionModal, useScopeGuard, useSingleFlight } from './BillingShared';
+import {
+  BillingAlert,
+  BillingStatusBadge,
+  ConfirmActionModal,
+  readPersistedBillingState,
+  useScopeGuard,
+  useSingleFlight,
+  writePersistedBillingState,
+} from './BillingShared';
 import { Modal } from '../common/Modal';
 
 interface PaymentsAndArPanelProps {
@@ -36,7 +44,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
   const defaultCurrency = (clientCurrency?.trim() || 'USD').toUpperCase();
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, null, 'payments-ar');
   const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId);
 
   const PAGE_SIZE = 25;
@@ -53,7 +61,15 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const pendingPayKeyRef = React.useRef<string>(generateIdempotencyKey('PAY'));
+  const payKeyStorageKey = `nexus:billing:pay-idemp:${clientId ?? 'none'}`;
+  const getOrCreatePendingPayKey = useCallback((): string => {
+    const existing = readPersistedBillingState(payKeyStorageKey);
+    if (existing) return existing;
+    const next = generateIdempotencyKey('PAY');
+    writePersistedBillingState(payKeyStorageKey, next);
+    return next;
+  }, [payKeyStorageKey]);
+  const pendingPayKeyRef = React.useRef<string>(getOrCreatePendingPayKey());
 
   // Record Payment modal
   const [recordOpen, setRecordOpen] = useState(false);
@@ -90,10 +106,10 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
     setRecordOpen(false);
     setAllocTarget(null);
     setReverseTarget(null);
-    pendingPayKeyRef.current = generateIdempotencyKey('PAY');
+    pendingPayKeyRef.current = getOrCreatePendingPayKey();
     setError(null);
     setSuccess(null);
-  }, [scopeGeneration, clientId, defaultCurrency]);
+  }, [scopeGeneration, clientId, defaultCurrency, getOrCreatePendingPayKey]);
 
   const loadPayments = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
@@ -428,7 +444,9 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                   idempotencyKey: pendingPayKeyRef.current,
                 }),
               async (created) => {
-                pendingPayKeyRef.current = generateIdempotencyKey('PAY');
+                const nextKey = generateIdempotencyKey('PAY');
+                writePersistedBillingState(payKeyStorageKey, nextKey);
+                pendingPayKeyRef.current = nextKey;
                 setPayForm({
                   paymentReference: '',
                   totalAmount: '',

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { App } from '../App';
+import { ConfirmActionModal } from '../components/billing/BillingShared';
 import { tokenManager } from '../services/apiClient';
 import { UserType, UserStatus } from '../types/auth';
 
@@ -73,11 +74,13 @@ function errJson(status: number, body: unknown): Response {
 describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
   beforeEach(() => {
     tokenManager.clearSession();
+    window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
   afterEach(() => {
     tokenManager.clearSession();
+    window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -705,5 +708,132 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
     fireEvent.change(termsInput, { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: /Preview Billing Run/i }));
     await waitFor(() => expect(capturedTerms).toBe(0));
+  });
+
+  it('persists ambiguity lock and payment idempotencyKey across tab unmounting and scope switch A->B->A until authoritative refresh', async () => {
+    tokenManager.setTokens('staff-jwt', 'staff-ref');
+    window.history.pushState({}, '', '/app/billing');
+
+    const seenKeys: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
+      if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/schemas')) return okJson([]);
+      if (url.includes('/api/v1/clients')) {
+        return okJson({
+          items: [
+            { id: 'cli-us', accountCode: 'US-1', companyName: 'US Client', currency: 'USD' },
+            { id: 'cli-np', accountCode: 'NP-1', companyName: 'Nepal Client', currency: 'NPR' },
+          ],
+          totalCount: 2,
+          page: 1,
+          pageSize: 50,
+        });
+      }
+      if (url.endsWith('/api/v1/payments') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        seenKeys.push(body.idempotencyKey);
+        if (seenKeys.length === 1) {
+          return errJson(504, { detail: 'Upstream timeout' });
+        }
+        return okJson({
+          id: 'pay-us-1',
+          clientId: 'cli-us',
+          paymentReference: body.paymentReference,
+          paymentDate: '2026-12-06T00:00:00Z',
+          paymentMethod: 'WireTransfer',
+          currency: body.currency,
+          totalAmount: body.totalAmount,
+          allocatedAmount: 0,
+          unallocatedAmount: body.totalAmount,
+          isReversed: false,
+          allocations: [],
+        }, 201);
+      }
+      return okJson([]);
+    });
+
+    render(<App />);
+    const clientSelect = await screen.findByTestId('billing-client-select');
+    await waitFor(() => expect(screen.getByText(/US-1 — US Client/)).toBeTruthy());
+    fireEvent.change(clientSelect, { target: { value: 'cli-us' } });
+
+    // Trigger ambiguous 504 on Client A (cli-us)
+    fireEvent.click(screen.getByRole('tab', { name: /Payments & AR/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Record Payment' }));
+    fireEvent.change(screen.getByLabelText(/Payment Reference/i), { target: { value: 'PAY-PERSIST-1' } });
+    fireEvent.change(screen.getByLabelText(/Total Amount/i), { target: { value: '100' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Record Payment' }).pop()!);
+    await waitFor(() => {
+      expect(screen.getByText(/An ambiguous error occurred during a payment mutation/i)).toBeTruthy();
+    });
+    expect(seenKeys).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Switch tab (unmounts PaymentsAndArPanel), then switch to Client B (cli-np)
+    fireEvent.click(screen.getByRole('tab', { name: /CBMS Readiness & Queue/i }));
+    fireEvent.change(clientSelect, { target: { value: 'cli-np' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Payments & AR/i }));
+    // Client B is NOT locked and defaults to NPR
+    const recBtnB = await screen.findByRole('button', { name: 'Record Payment' });
+    expect((recBtnB as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText(/^Currency \*/i) as HTMLInputElement).value).toBe('NPR');
+
+    // Switch back to Client A -> ambiguity lock must STILL be persisted across scope switch & remount
+    fireEvent.change(clientSelect, { target: { value: 'cli-us' } });
+    await waitFor(() => {
+      expect(screen.getByText(/An ambiguous error occurred during a payment mutation/i)).toBeTruthy();
+    });
+    expect((screen.getByRole('button', { name: 'Record Payment' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Authoritative refresh clears Client A lock; retry reuses exact same persisted idempotencyKey
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Authoritative State' }));
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Record Payment' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Record Payment' }));
+    fireEvent.change(screen.getByLabelText(/Payment Reference/i), { target: { value: 'PAY-PERSIST-1' } });
+    fireEvent.change(screen.getByLabelText(/Total Amount/i), { target: { value: '100' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Record Payment' }).pop()!);
+    await waitFor(() => {
+      expect(screen.getByText('Payment PAY-PERSIST-1 recorded.')).toBeTruthy();
+    });
+    expect(seenKeys).toHaveLength(2);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+
+  it('ConfirmActionModal rejects mid-open boundContextKey drift without overwriting opening context', async () => {
+    const onConfirm = vi.fn();
+    const { rerender } = render(
+      <ConfirmActionModal
+        isOpen
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-1"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="1:bp-1:false:30"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Mutate boundContextKey while modal remains open (simulating parameter/scope drift)
+    rerender(
+      <ConfirmActionModal
+        isOpen
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-1"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="2:bp-1:false:45"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Committed Run' }));
+    expect(screen.getByText(/Scope or target parameters changed while confirmation was open/i)).toBeTruthy();
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });

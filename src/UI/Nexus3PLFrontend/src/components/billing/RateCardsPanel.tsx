@@ -57,7 +57,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
   const defaultCurrency = (clientCurrency?.trim() || 'USD').toUpperCase();
   const { isStaff, hasPermission } = useAuth();
   const canManageRates = isStaff && hasPermission('billing:manage-rates');
-  const { isBusy, run } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { isBusy, run } = useSingleFlight(scopeGeneration, clientId, facilityId, 'rate-cards');
   const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
   const [cards, setCards] = useState<RateCardDto[]>([]);

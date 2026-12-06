@@ -26,7 +26,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId, 'cbms-queue');
   const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
   const PAGE_SIZE = 25;

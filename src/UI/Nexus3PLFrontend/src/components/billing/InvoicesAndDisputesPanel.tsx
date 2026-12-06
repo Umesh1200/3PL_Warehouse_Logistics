@@ -32,7 +32,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
 }) => {
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId, 'invoices-disputes');
   const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
   const PAGE_SIZE = 25;

@@ -30,7 +30,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
 }) => {
   const { isStaff, isSuperAdmin, hasPermission } = useAuth();
   const canExecuteBilling = isStaff && hasPermission('billing:generate-invoices');
-  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId);
+  const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId, facilityId, 'periods-runs');
   const { capture, isCurrent } = useScopeGuard(scopeGeneration, clientId, facilityId);
 
   const resolvePaymentTerms = (): number => {
