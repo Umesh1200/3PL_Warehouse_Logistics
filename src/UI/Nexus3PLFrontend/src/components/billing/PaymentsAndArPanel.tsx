@@ -16,6 +16,7 @@ import { Modal } from '../common/Modal';
 interface PaymentsAndArPanelProps {
   clientId: string | null;
   scopeGeneration: number;
+  clientCurrency?: string | null;
 }
 
 const PAYMENT_METHODS = [
@@ -30,7 +31,9 @@ const PAYMENT_METHODS = [
 export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
   clientId,
   scopeGeneration,
+  clientCurrency,
 }) => {
+  const defaultCurrency = (clientCurrency?.trim() || 'USD').toUpperCase();
   const { isStaff, hasPermission } = useAuth();
   const canMutate = isStaff && hasPermission('billing:generate-invoices');
   const { isBusy, ambiguousLock, run, clearAmbiguousOnAuthoritativeRefresh } = useSingleFlight(scopeGeneration, clientId);
@@ -44,7 +47,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
   const [statement, setStatement] = useState<CustomerStatementDto | null>(null);
 
   const [currencyFilter, setCurrencyFilter] = useState('');
-  const [statementCurrency, setStatementCurrency] = useState('USD');
+  const [statementCurrency, setStatementCurrency] = useState(defaultCurrency);
   const [statementDate, setStatementDate] = useState(new Date().toISOString().slice(0, 10));
 
   const [loading, setLoading] = useState(false);
@@ -59,7 +62,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
     totalAmount: '',
     paymentMethod: 1,
     paymentDate: new Date().toISOString().slice(0, 10),
-    currency: 'USD',
+    currency: defaultCurrency,
     notes: '',
     autoAllocate: false,
     idempotencyKey: generateIdempotencyKey('PAY'),
@@ -78,13 +81,19 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
     setSelectedPayment(null);
     setEligibleInvoices([]);
     setStatement(null);
+    setCurrencyFilter('');
+    setStatementCurrency(defaultCurrency);
+    setPayForm((prev) => ({
+      ...prev,
+      currency: defaultCurrency,
+    }));
     setRecordOpen(false);
     setAllocTarget(null);
     setReverseTarget(null);
     pendingPayKeyRef.current = generateIdempotencyKey('PAY');
     setError(null);
     setSuccess(null);
-  }, [scopeGeneration, clientId]);
+  }, [scopeGeneration, clientId, defaultCurrency]);
 
   const loadPayments = useCallback(
     async (signal?: AbortSignal): Promise<boolean> => {
@@ -196,7 +205,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                   setPayForm((prev) => ({
                     ...prev,
                     paymentDate: prev.paymentDate || new Date().toISOString().slice(0, 10),
-                    currency: prev.currency || currencyFilter || 'USD',
+                    currency: prev.currency || currencyFilter || defaultCurrency,
                     idempotencyKey: pendingPayKeyRef.current,
                   }));
                   setRecordOpen(true);
@@ -425,7 +434,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
                   totalAmount: '',
                   paymentMethod: 1,
                   paymentDate: new Date().toISOString().slice(0, 10),
-                  currency: currencyFilter || 'USD',
+                  currency: currencyFilter || defaultCurrency,
                   notes: '',
                   autoAllocate: false,
                   idempotencyKey: pendingPayKeyRef.current,

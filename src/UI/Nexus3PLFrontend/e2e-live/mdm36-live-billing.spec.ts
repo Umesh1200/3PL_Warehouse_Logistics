@@ -312,43 +312,90 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.getByRole('button', { name: 'Create Draft' }).click();
     await expect(page.getByText(/created in Draft/i)).toBeVisible({ timeout: 15000 });
 
+    const issueCnBtn = page.getByRole('button', { name: 'Issue', exact: true }).last();
+    await expect(issueCnBtn).toBeVisible({ timeout: 15000 });
+    await issueCnBtn.click();
+    await expect(page.getByText(/Credit note .* issued\./i)).toBeVisible({ timeout: 15000 });
+
+    // Verify issued invoice & issued credit note before payment allocation
+    const preAllocInvResp = await request.get(`/api/v1/invoices?clientId=${client.id}`, { headers });
+    expect(preAllocInvResp.ok()).toBe(true);
+    const preAllocInvs = await preAllocInvResp.json();
+    expect(Array.isArray(preAllocInvs) && preAllocInvs.length).toBeGreaterThanOrEqual(1);
+    const issuedInvoice = preAllocInvs[0];
+    expect(String(issuedInvoice.status)).toMatch(/^(Issued|3)$/);
+    expect(String(issuedInvoice.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+    expect(Number(issuedInvoice.totalAmount)).toBe(500);
+    expect(Number(issuedInvoice.outstandingBalance)).toBe(500);
+
+    const persistedCnResp = await request.get(`/api/v1/invoices/credit-notes?clientId=${client.id}`, { headers });
+    expect(persistedCnResp.ok()).toBe(true);
+    const persistedCns = await persistedCnResp.json();
+    expect(Array.isArray(persistedCns) && persistedCns.length).toBeGreaterThanOrEqual(1);
+    expect(String(persistedCns[0].status)).toMatch(/^(Issued|2)$/);
+    expect(String(persistedCns[0].currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+    expect(Number(persistedCns[0].totalAmount)).toBe(50);
+    expect(Number(persistedCns[0].unallocatedAmount)).toBe(50);
+
     // 7. Record & Allocate Payment, then verify Customer Statement via UI
     await page.getByRole('tab', { name: /Payments & AR/i }).click();
     await page.getByRole('button', { name: 'Record Payment' }).click();
     await expect(page.locator('#pay-ref')).toBeVisible({ timeout: 10000 });
     await page.locator('#pay-ref').fill(`PAY-E2E-${suffix}`);
     await page.locator('#pay-amt').fill('200');
+    await page.locator('#pay-curr').fill(facCurrency);
     await page.getByRole('button', { name: 'Record Payment' }).last().click();
     await expect(page.getByText(`Payment PAY-E2E-${suffix} recorded.`)).toBeVisible({ timeout: 15000 });
 
+    // Verify persisted payment currency & unallocated amount match invoice currency before allocation
+    const preAllocPayResp = await request.get(`/api/v1/payments?clientId=${client.id}`, { headers });
+    expect(preAllocPayResp.ok()).toBe(true);
+    const preAllocPays = await preAllocPayResp.json();
+    expect(Array.isArray(preAllocPays) && preAllocPays.length).toBeGreaterThanOrEqual(1);
+    const recordedPay = preAllocPays[0];
+    expect(String(recordedPay.currency).toUpperCase()).toBe(String(issuedInvoice.currency).toUpperCase());
+    expect(Number(recordedPay.unallocatedAmount)).toBe(200);
+
     await page.getByRole('button', { name: 'Allocate' }).first().click();
     await expect(page.locator('#alloc-inv')).toBeVisible({ timeout: 15000 });
+    await page.locator('#alloc-inv').selectOption(issuedInvoice.id);
+    const allocRespPromise = page.waitForResponse((r) => r.url().includes(`/api/v1/payments/${recordedPay.id}/allocate`) && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Allocate' }).last().click();
+    const allocResp = await allocRespPromise;
+    const allocText = await allocResp.text();
+    expect(allocResp.status(), `Allocate HTTP ${allocResp.status()}: ${allocText}`).toBe(200);
     await expect(page.getByText('Payment allocated.')).toBeVisible({ timeout: 15000 });
 
+    await page.locator('#stmt-curr').fill(facCurrency);
+    const stmtRespPromise = page.waitForResponse((r) => r.url().includes('/api/v1/payments/statement') && r.request().method() === 'GET');
     await page.getByRole('button', { name: 'Load Statement' }).click();
+    const stmtResp = await stmtRespPromise;
+    const stmtText = await stmtResp.text();
+    expect(stmtResp.status(), `Statement HTTP ${stmtResp.status()}: ${stmtText}`).toBe(200);
+    const stmtJson = JSON.parse(stmtText);
+    expect(String(stmtJson.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+    expect(Number(stmtJson.totalInvoiced)).toBe(500);
+    expect(Number(stmtJson.totalPaid)).toBe(200);
+    expect(Number(stmtJson.totalOutstandingBalance)).toBe(300);
     await expect(page.getByText('Total Invoiced')).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-payments.png'), fullPage: true });
 
     // Verify persisted backend financial outcomes after UI actions
-    const persistedInvResp = await request.get(`/api/v1/billing/invoices?clientId=${client.id}`, { headers });
+    const persistedInvResp = await request.get(`/api/v1/invoices?clientId=${client.id}`, { headers });
     expect(persistedInvResp.ok()).toBe(true);
     const persistedInvs = await persistedInvResp.json();
     expect(Array.isArray(persistedInvs) && persistedInvs.length).toBeGreaterThanOrEqual(1);
-    expect(String(persistedInvs[0].status)).toMatch(/PartiallyPaid|4/);
+    expect(String(persistedInvs[0].status)).toMatch(/^(PartiallyPaid|5)$/);
+    expect(String(persistedInvs[0].currency).toUpperCase()).toBe(facCurrency.toUpperCase());
     expect(Number(persistedInvs[0].totalAmount)).toBe(500);
     expect(Number(persistedInvs[0].paidAmount)).toBe(200);
     expect(Number(persistedInvs[0].outstandingBalance)).toBe(300);
 
-    const persistedCnResp = await request.get(`/api/v1/billing/credit-notes?clientId=${client.id}`, { headers });
-    expect(persistedCnResp.ok()).toBe(true);
-    const persistedCns = await persistedCnResp.json();
-    expect(Array.isArray(persistedCns) && persistedCns.length).toBeGreaterThanOrEqual(1);
-
-    const persistedPayResp = await request.get(`/api/v1/billing/payments?clientId=${client.id}`, { headers });
+    const persistedPayResp = await request.get(`/api/v1/payments?clientId=${client.id}`, { headers });
     expect(persistedPayResp.ok()).toBe(true);
     const persistedPays = await persistedPayResp.json();
     expect(Array.isArray(persistedPays) && persistedPays.length).toBeGreaterThanOrEqual(1);
+    expect(String(persistedPays[0].currency).toUpperCase()).toBe(facCurrency.toUpperCase());
     expect(Number(persistedPays[0].allocatedAmount)).toBe(200);
     expect(Number(persistedPays[0].unallocatedAmount)).toBe(0);
 

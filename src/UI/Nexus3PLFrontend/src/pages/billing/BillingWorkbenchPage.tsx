@@ -293,6 +293,7 @@ export const BillingWorkbenchPage: React.FC = () => {
           <PaymentsAndArPanel
             clientId={effectiveClientId}
             scopeGeneration={scopeGeneration}
+            clientCurrency={selectedClient?.currency ?? null}
           />
         )}
 
