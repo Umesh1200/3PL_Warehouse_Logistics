@@ -18,6 +18,7 @@ interface ClientOption {
   id: string;
   accountCode: string;
   companyName: string;
+  currency?: string;
 }
 
 type BillingTabId =
@@ -71,6 +72,7 @@ export const BillingWorkbenchPage: React.FC = () => {
 
   const effectiveClientId = isClient ? (user?.tenantId ?? null) : (selectedClientId || null);
   const effectiveFacilityId = activeFacility?.id ?? null;
+  const selectedClient = clients.find((c) => c.id === effectiveClientId) ?? null;
 
   // Detect activeFacility changes, clear stale client selection & increment scopeGeneration immediately
   useEffect(() => {
@@ -275,6 +277,7 @@ export const BillingWorkbenchPage: React.FC = () => {
             clientId={effectiveClientId}
             facilityId={effectiveFacilityId}
             scopeGeneration={scopeGeneration}
+            clientCurrency={selectedClient?.currency ?? null}
           />
         )}
 

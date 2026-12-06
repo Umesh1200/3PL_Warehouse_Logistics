@@ -10,19 +10,29 @@ interface RateCardsPanelProps {
   clientId: string | null;
   facilityId: string | null;
   scopeGeneration: number;
+  clientCurrency?: string | null;
 }
 
 const ACTIVITY_TYPES = [
   { value: 1, label: 'InboundReceiving' },
-  { value: 2, label: 'Putaway' },
-  { value: 3, label: 'StoragePalletDay' },
-  { value: 4, label: 'StorageCartonDay' },
-  { value: 5, label: 'StorageCbmDay' },
-  { value: 6, label: 'OrderPicking' },
-  { value: 7, label: 'Packing' },
-  { value: 8, label: 'ShippingDispatch' },
-  { value: 9, label: 'ReturnProcessing' },
-  { value: 10, label: 'CycleCount' },
+  { value: 2, label: 'InboundInspection' },
+  { value: 3, label: 'Putaway' },
+  { value: 4, label: 'CrossDock' },
+  { value: 10, label: 'OrderProcessing' },
+  { value: 11, label: 'PickLine' },
+  { value: 12, label: 'PickUnit' },
+  { value: 13, label: 'PackingCarton' },
+  { value: 14, label: 'PackagingMaterial' },
+  { value: 15, label: 'ShippingHandling' },
+  { value: 16, label: 'CarrierFreight' },
+  { value: 20, label: 'ReturnProcessing' },
+  { value: 21, label: 'ReturnInspection' },
+  { value: 22, label: 'Restocking' },
+  { value: 30, label: 'StoragePalletDay' },
+  { value: 31, label: 'StorageCartonDay' },
+  { value: 32, label: 'StorageCbmDay' },
+  { value: 40, label: 'SpecialHandling' },
+  { value: 41, label: 'KittingAndAssembly' },
   { value: 99, label: 'CustomVas' },
 ];
 
@@ -42,7 +52,9 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
   clientId,
   facilityId,
   scopeGeneration,
+  clientCurrency,
 }) => {
+  const defaultCurrency = (clientCurrency?.trim() || 'USD').toUpperCase();
   const { isStaff, hasPermission } = useAuth();
   const canManageRates = isStaff && hasPermission('billing:manage-rates');
   const { isBusy, run } = useSingleFlight(scopeGeneration, clientId, facilityId);
@@ -58,7 +70,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
 
   // Create RateCard modal
   const [createOpen, setCreateOpen] = useState(false);
-  const [rcForm, setRcForm] = useState({ rateCardCode: '', name: '', currency: 'USD', description: '' });
+  const [rcForm, setRcForm] = useState({ rateCardCode: '', name: '', currency: defaultCurrency, description: '' });
 
   // Add Schedule modal
   const [schedModalOpen, setSchedModalOpen] = useState(false);
@@ -87,7 +99,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
 
   // Effective lookup
   const [lookupActivity, setLookupActivity] = useState(1);
-  const [lookupCurrency, setLookupCurrency] = useState('USD');
+  const [lookupCurrency, setLookupCurrency] = useState(defaultCurrency);
   const [effectiveSchedule, setEffectiveSchedule] = useState<RateCardScheduleDto | null>(null);
   const [effectiveRate, setEffectiveRate] = useState<EffectiveRateLineDto | null>(null);
 
@@ -100,9 +112,11 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
     setSchedModalOpen(false);
     setLineScheduleId(null);
     setExpireTarget(null);
+    setRcForm((prev) => ({ ...prev, currency: defaultCurrency }));
+    setLookupCurrency(defaultCurrency);
     setError(null);
     setSuccess(null);
-  }, [scopeGeneration, clientId, facilityId]);
+  }, [scopeGeneration, clientId, facilityId, defaultCurrency]);
 
   const loadCards = useCallback(
     async (signal?: AbortSignal) => {

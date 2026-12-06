@@ -159,10 +159,11 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     const rcCode = `RC-E2E-${suffix}`;
     await page.locator('#new-rc-code').fill(rcCode);
     await page.locator('#new-rc-name').fill(`Live E2E Rate Card ${suffix}`);
+    await page.locator('#new-rc-curr').fill(facCurrency);
     await page.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page.getByText(rcCode).first()).toBeVisible({ timeout: 15000 });
 
-    // Activate Rate Card, Add Schedule, Add Line, Activate Schedule
+    // Activate Rate Card, Add Schedule, Add Line (InboundReceiving = 1, PALLET, 250), Activate Schedule
     await page.getByRole('button', { name: 'Activate', exact: true }).click();
     await expect(page.getByText('Rate card activated.')).toBeVisible({ timeout: 15000 });
 
@@ -173,6 +174,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     await page.getByRole('button', { name: 'Add Line' }).first().click();
     await expect(page.locator('#line-uom')).toBeVisible({ timeout: 10000 });
+    await page.locator('#line-act').selectOption('1');
     await page.locator('#line-uom').fill('PALLET');
     await page.locator('#line-rate').fill('250');
     await page.getByRole('button', { name: 'Add Line' }).last().click();
@@ -181,6 +183,39 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.getByRole('button', { name: 'Activate Schedule' }).first().click();
     await expect(page.getByText(/Schedule v\d+ activated/)).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-ratecards.png'), fullPage: true });
+
+    // Verify persisted client, rate card & schedule currencies + Active status + effective-rate resolution
+    expect(String(client.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+    const rcListResp = await request.get(`/api/v1/rate-cards?clientId=${client.id}`, { headers });
+    expect(rcListResp.ok()).toBe(true);
+    const rcList = await rcListResp.json();
+    const persistedRc = rcList.find((r: { rateCardCode: string }) => r.rateCardCode === rcCode);
+    expect(persistedRc?.id).toBeTruthy();
+    expect(String(persistedRc.status)).toMatch(/Active|2/);
+    expect(String(persistedRc.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+
+    const rcDetailResp = await request.get(`/api/v1/rate-cards/${persistedRc.id}`, { headers });
+    expect(rcDetailResp.ok()).toBe(true);
+    const rcDetail = await rcDetailResp.json();
+    const activeSched = rcDetail.schedules?.find((s: { status: string | number }) => /Active|2/.test(String(s.status)));
+    expect(activeSched?.id).toBeTruthy();
+    expect(String(activeSched.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
+
+    const activityOccurredAtUtc = new Date().toISOString();
+    expect(new Date(activeSched.effectiveFromUtc).getTime()).toBeLessThanOrEqual(new Date(activityOccurredAtUtc).getTime());
+    if (activeSched.effectiveToUtc) {
+      expect(new Date(activeSched.effectiveToUtc).getTime()).toBeGreaterThanOrEqual(new Date(activityOccurredAtUtc).getTime());
+    }
+
+    const effRateResp = await request.get(
+      `/api/v1/rate-cards/effective-rate?activityType=1&clientId=${client.id}&facilityId=${activeFacilityId}&occurredAtUtc=${encodeURIComponent(activityOccurredAtUtc)}&currency=${encodeURIComponent(facCurrency)}`,
+      { headers },
+    );
+    expect(effRateResp.ok()).toBe(true);
+    const effRate = await effRateResp.json();
+    expect(String(effRate.activityType)).toMatch(/InboundReceiving|1/);
+    expect(String(effRate.unitOfMeasure).toUpperCase()).toBe('PALLET');
+    expect(Number(effRate.baseRate)).toBe(250);
 
     // 3. Create Billing Period via UI, seed BillableActivity via real API, then Rate Batch via UI
     await page.getByRole('tab', { name: /Billing Periods & Runs/i }).click();
@@ -208,13 +243,20 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
         sourceReference: `ACT-E2E-${suffix}`,
         quantity: 2,
         unitOfMeasure: 'PALLET',
-        occurredAtUtc: new Date().toISOString(),
+        occurredAtUtc: activityOccurredAtUtc,
         idempotencyKey: `K-E2E-${suffix}`,
         description: 'Live E2E Inbound Receiving',
         billingPeriodId: createdPeriod.id,
       },
     });
     expect(actResp.ok()).toBe(true);
+    const createdActRes = await actResp.json();
+    const persistedActsResp = await request.get(`/api/v1/billing/activities?clientId=${client.id}&periodId=${createdPeriod.id}`, { headers });
+    expect(persistedActsResp.ok()).toBe(true);
+    const persistedActs = await persistedActsResp.json();
+    const persistedAct = persistedActs.find((a: { id: string }) => a.id === createdActRes.billableActivityId);
+    expect(persistedAct?.id).toBeTruthy();
+    expect(String(persistedAct.currency).toUpperCase()).toBe(facCurrency.toUpperCase());
 
     await page.getByRole('button', { name: 'Refresh' }).first().click();
     const rateBatchRespPromise = page.waitForResponse((r) => r.url().includes('/api/v1/billing/activities/rate-batch') && r.request().method() === 'POST');
@@ -224,6 +266,8 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(rateBatchResp.status(), `RateBatch HTTP ${rateBatchResp.status()}: ${rateBatchText}`).toBe(200);
     const rateBatchJson = JSON.parse(rateBatchText);
     expect(rateBatchJson.successfullyRatedCount, `RateBatch JSON: ${rateBatchText}`).toBe(1);
+    expect(rateBatchJson.missingRateCount, `RateBatch JSON: ${rateBatchText}`).toBe(0);
+    expect(Number(rateBatchJson.totalRatedAmount), `RateBatch JSON: ${rateBatchText}`).toBe(500);
     await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
 
     // 4. Select LegalEntity & TaxJurisdiction, Preview Billing Run (non-mutating) -> Committed Billing Run
