@@ -53,30 +53,19 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       'X-Facility-Id': activeFacilityId!,
     };
 
-    // Create an isolated client for this commercial E2E run (prevents collisions with seeded schedules/invoices)
-    const cliCode = `BIL${suffix}`;
-    const createCliResp = await request.post('/api/v1/clients', {
-      headers,
-      data: {
-        accountCode: cliCode,
-        companyName: `Billing E2E Client ${suffix}`,
-        currency: 'USD',
-      },
-    });
-    expect(createCliResp.ok()).toBe(true);
-    const client = await createCliResp.json();
-    expect(client?.id).toBeTruthy();
-
-    // Ensure an active LegalEntity, TaxJurisdiction & TaxRateRule exist for the active facility's country
+    // Ensure an active LegalEntity, CountryCompliancePolicy, TaxJurisdiction & TaxRateRule exist for the active facility's country
     const facResp = await request.get(`/api/v1/facilities/${activeFacilityId}`, { headers });
     expect(facResp.ok()).toBe(true);
     const activeFac = await facResp.json();
     const facCountry = activeFac.countryCode || 'US';
-    const facCurrency = facCountry === 'NP' ? 'NPR' : 'USD';
 
     const leListResp = await request.get(`/api/v1/legal-entities?countryCode=${facCountry}&isActive=true`, { headers });
     const leList = leListResp.ok() ? await leListResp.json() : [];
-    let legalEntityId: string = leList[0]?.id;
+    const matchedLe = activeFac.defaultLegalEntityId
+      ? leList.find((le: { id: string }) => le.id === activeFac.defaultLegalEntityId) || leList[0]
+      : leList[0];
+    let legalEntityId: string = matchedLe?.id ?? activeFac.defaultLegalEntityId;
+    let facCurrency: string = matchedLe?.defaultCurrencyCode || (facCountry === 'NP' ? 'NPR' : 'USD');
     if (!legalEntityId) {
       const createLe = await request.post('/api/v1/legal-entities', {
         headers,
@@ -95,8 +84,61 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
         },
       });
       expect(createLe.ok()).toBe(true);
-      legalEntityId = (await createLe.json()).id;
+      const createdLe = await createLe.json();
+      legalEntityId = createdLe.id;
+      facCurrency = createdLe.defaultCurrencyCode || facCurrency;
     }
+
+    // Ensure an active VerifiedApproved CountryCompliancePolicy exists for facCountry
+    const polListResp = await request.get(`/api/v1/compliance-policies?countryCode=${facCountry}&isActive=true`, { headers });
+    const polList = polListResp.ok() ? await polListResp.json() : [];
+    const hasVerifiedPolicy = Array.isArray(polList) && polList.some(
+      (p: { approvalStatus?: string | number; isActive?: boolean }) =>
+        p.isActive !== false && (p.approvalStatus === 'VerifiedApproved' || p.approvalStatus === 2)
+    );
+    if (!hasVerifiedPolicy) {
+      const createPol = await request.post('/api/v1/compliance-policies', {
+        headers,
+        data: {
+          countryCode: facCountry,
+          policyCode: `POL-E2E-${suffix}`,
+          title: `Live E2E Billing Compliance ${suffix}`,
+          statutorySourceRef: 'E2E-STAT-REF',
+          officialNoticeCitation: 'E2E-NOTICE',
+          applicabilityPredicateJson: '{"obligation":"BILLING"}',
+          enforcementMode: 1,
+          effectiveFromUtc: '2026-01-01T00:00:00Z',
+          effectiveToUtc: null,
+        },
+      });
+      expect(createPol.ok()).toBe(true);
+      const draftPol = await createPol.json();
+      const approvePol = await request.post(`/api/v1/compliance-policies/${draftPol.id}/approve`, {
+        headers,
+        data: {
+          evidenceVerified: true,
+          verificationEvidenceNotes: 'Verified for MDM-3.6 live E2E billing workflow',
+          statutorySourceRef: 'E2E-STAT-REF',
+          officialNoticeCitation: 'E2E-NOTICE',
+          supersedeOverlapping: false,
+        },
+      });
+      expect(approvePol.ok()).toBe(true);
+    }
+
+    // Create an isolated client for this commercial E2E run (prevents collisions with seeded schedules/invoices)
+    const cliCode = `BIL${suffix}`;
+    const createCliResp = await request.post('/api/v1/clients', {
+      headers,
+      data: {
+        accountCode: cliCode,
+        companyName: `Billing E2E Client ${suffix}`,
+        currency: facCurrency,
+      },
+    });
+    expect(createCliResp.ok()).toBe(true);
+    const client = await createCliResp.json();
+    expect(client?.id).toBeTruthy();
 
     const jurListResp = await request.get(`/api/v1/tax-jurisdictions?countryCode=${facCountry}&isActive=true`, { headers });
     const jurList = jurListResp.ok() ? await jurListResp.json() : [];
@@ -270,10 +312,38 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await expect(page.getByText('Total Invoiced')).toBeVisible({ timeout: 15000 });
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-payments.png'), fullPage: true });
 
-    // 8. CBMS Readiness & Queue + Tax Masters + Mobile Dialog & Tablet/Mobile Layout
+    // Verify persisted backend financial outcomes after UI actions
+    const persistedInvResp = await request.get(`/api/v1/billing/invoices?clientId=${client.id}`, { headers });
+    expect(persistedInvResp.ok()).toBe(true);
+    const persistedInvs = await persistedInvResp.json();
+    expect(Array.isArray(persistedInvs) && persistedInvs.length).toBeGreaterThanOrEqual(1);
+    expect(String(persistedInvs[0].status)).toMatch(/PartiallyPaid|4/);
+    expect(Number(persistedInvs[0].totalAmount)).toBe(500);
+    expect(Number(persistedInvs[0].paidAmount)).toBe(200);
+    expect(Number(persistedInvs[0].balanceDue)).toBe(300);
+
+    const persistedCnResp = await request.get(`/api/v1/billing/credit-notes?clientId=${client.id}`, { headers });
+    expect(persistedCnResp.ok()).toBe(true);
+    const persistedCns = await persistedCnResp.json();
+    expect(Array.isArray(persistedCns) && persistedCns.length).toBeGreaterThanOrEqual(1);
+
+    const persistedPayResp = await request.get(`/api/v1/billing/payments?clientId=${client.id}`, { headers });
+    expect(persistedPayResp.ok()).toBe(true);
+    const persistedPays = await persistedPayResp.json();
+    expect(Array.isArray(persistedPays) && persistedPays.length).toBeGreaterThanOrEqual(1);
+    expect(Number(persistedPays[0].allocatedAmount)).toBe(200);
+    expect(Number(persistedPays[0].unallocatedAmount)).toBe(0);
+
+    // 8. CBMS Readiness & Queue + Tax Masters Admin + Mobile Dialog & Tablet/Mobile Layout
     await page.getByRole('tab', { name: /CBMS Readiness & Queue/i }).click();
     await expect(page.getByText(/MDM-3\.5 \/ MDM-3\.6 Pre-Connector Boundary/i)).toBeVisible();
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'billing-desktop-cbms.png'), fullPage: true });
+
+    await page.goto('/app/admin/tax-jurisdictions');
+    await expect(page.getByRole('heading', { name: /Tax Master & Compliance Administration/i })).toBeVisible({ timeout: 15000 });
+    await assertNoHorizontalOverflow(page, 'billing-admin-tax-masters');
+    await page.goto('/app/billing');
+    await expect(page.getByTestId('billing-workbench')).toBeVisible({ timeout: 15000 });
 
     await page.setViewportSize({ width: 768, height: 1024 });
     await assertNoHorizontalOverflow(page, 'billing-tablet-768');
