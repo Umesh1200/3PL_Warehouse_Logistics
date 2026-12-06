@@ -287,7 +287,11 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
 
     await page.getByRole('button', { name: 'Execute Committed Billing Run' }).click();
     await expect(page.getByText('Confirm Committed Billing Run')).toBeVisible({ timeout: 10000 });
+    const commitRunRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/billing/runs') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Execute Committed Run' }).click();
+    const commitRunResp = await commitRunRespPromise;
+    const commitRunText = await commitRunResp.text();
+    expect(commitRunResp.status(), `CommittedRun HTTP ${commitRunResp.status()}: ${commitRunText}`).toBe(200);
     await expect(page.getByText(/COMMITTED BILLING RUN COMPLETED/i)).toBeVisible({ timeout: 15000 });
 
     // 5. Inspect, Approve & Issue the resulting Invoice via UI
@@ -469,14 +473,16 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
           facilityCode: `NP${suffix}`,
           name: `Kathmandu E2E Hub ${suffix}`,
           countryCode: 'NP',
-          timeZoneId: 'Asia/Kathmandu',
+          timezone: 'Asia/Kathmandu',
+          defaultCurrencyCode: 'NPR',
           addressLine1: 'Ring Road 10',
           city: 'Kathmandu',
           postalCode: '44600',
         },
       });
-      expect(createNpFac.ok()).toBe(true);
-      npFacility = await createNpFac.json();
+      const createNpFacText = await createNpFac.text();
+      expect(createNpFac.ok(), `Create NP Facility HTTP ${createNpFac.status()}: ${createNpFacText}`).toBe(true);
+      npFacility = JSON.parse(createNpFacText);
     }
     const npFacilityId: string = npFacility.id;
     const npHeaders: Record<string, string> = {
@@ -484,7 +490,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       'X-Facility-Id': npFacilityId,
     };
 
-    // Ensure NP CBMS-mandated LegalEntity (NPR), TaxJurisdiction (NP), and 13% VAT TaxRateRule exist
+    // Ensure NP CBMS-mandated LegalEntity (NPR), isolated TaxJurisdiction (NP), and 13% VAT TaxRateRule exist
     const npLeListResp = await request.get('/api/v1/legal-entities?countryCode=NP&isActive=true', { headers: npHeaders });
     const npLeList = npLeListResp.ok() ? await npLeListResp.json() : [];
     const matchedNpLe = npFacility.defaultLegalEntityId
@@ -508,49 +514,43 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
           defaultCurrencyCode: 'NPR',
         },
       });
-      expect(createNpLe.ok()).toBe(true);
-      npLegalEntityId = (await createNpLe.json()).id;
+      const createNpLeText = await createNpLe.text();
+      expect(createNpLe.ok(), `Create NP LegalEntity HTTP ${createNpLe.status()}: ${createNpLeText}`).toBe(true);
+      npLegalEntityId = JSON.parse(createNpLeText).id;
     }
 
-    const npJurListResp = await request.get('/api/v1/tax-jurisdictions?countryCode=NP&isActive=true', { headers: npHeaders });
-    const npJurList = npJurListResp.ok() ? await npJurListResp.json() : [];
-    let npJurisdictionId: string = npJurList[0]?.id;
-    if (!npJurisdictionId) {
-      const createNpJur = await request.post('/api/v1/tax-jurisdictions', {
-        headers: npHeaders,
-        data: {
-          jurisdictionCode: `NPJUR-${suffix}`,
-          name: `Nepal National IRD ${suffix}`,
-          countryCode: 'NP',
-          jurisdictionLevel: 1,
-          taxAuthorityName: 'IRD',
-          defaultCurrencyCode: 'NPR',
-        },
-      });
-      expect(createNpJur.ok()).toBe(true);
-      npJurisdictionId = (await createNpJur.json()).id;
-    }
+    // Create an isolated TaxJurisdiction for this Nepal E2E run to prevent active-rule overlap conflicts
+    const createNpJur = await request.post('/api/v1/tax-jurisdictions', {
+      headers: npHeaders,
+      data: {
+        jurisdictionCode: `NPJUR-${suffix}`,
+        name: `Nepal National IRD ${suffix}`,
+        countryCode: 'NP',
+        jurisdictionLevel: 1,
+        taxAuthorityName: 'IRD',
+        defaultCurrencyCode: 'NPR',
+      },
+    });
+    const createNpJurText = await createNpJur.text();
+    expect(createNpJur.ok(), `Create NP TaxJurisdiction HTTP ${createNpJur.status()}: ${createNpJurText}`).toBe(true);
+    const npJurisdictionId: string = JSON.parse(createNpJurText).id;
 
-    const npRulesResp = await request.get(`/api/v1/tax-rate-rules?taxJurisdictionId=${npJurisdictionId}&isActive=true`, { headers: npHeaders });
-    const npRulesList = npRulesResp.ok() ? await npRulesResp.json() : [];
-    const has13Vat = Array.isArray(npRulesList) && npRulesList.some((r: { ratePercentage?: number; legalEntityId?: string | null }) => Number(r.ratePercentage) === 13 && (!r.legalEntityId || r.legalEntityId === npLegalEntityId));
-    if (!has13Vat) {
-      const createNpRule = await request.post('/api/v1/tax-rate-rules', {
-        headers: npHeaders,
-        data: {
-          taxJurisdictionId: npJurisdictionId,
-          legalEntityId: npLegalEntityId,
-          ruleCode: `NPVAT13-${suffix}`,
-          ruleName: `Nepal 13% VAT ${suffix}`,
-          taxType: 1,
-          exemptionTreatment: 1,
-          calculationBasis: 1,
-          ratePercentage: 13,
-          effectiveFromUtc: '2026-01-01T00:00:00Z',
-        },
-      });
-      expect(createNpRule.ok()).toBe(true);
-    }
+    const createNpRule = await request.post('/api/v1/tax-rate-rules', {
+      headers: npHeaders,
+      data: {
+        taxJurisdictionId: npJurisdictionId,
+        legalEntityId: npLegalEntityId,
+        ruleCode: `NPVAT13-${suffix}`,
+        ruleName: `Nepal 13% VAT ${suffix}`,
+        taxType: 1,
+        exemptionTreatment: 1,
+        calculationBasis: 1,
+        ratePercentage: 13,
+        effectiveFromUtc: '2026-01-01T00:00:00Z',
+      },
+    });
+    const createNpRuleText = await createNpRule.text();
+    expect(createNpRule.ok(), `Create NP TaxRateRule HTTP ${createNpRule.status()}: ${createNpRuleText}`).toBe(true);
 
     // Create isolated Nepal client in NPR
     const npCliCode = `NPB${suffix}`;
@@ -562,8 +562,9 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
         currency: 'NPR',
       },
     });
-    expect(createNpCli.ok()).toBe(true);
-    const npClient = await createNpCli.json();
+    const createNpCliText = await createNpCli.text();
+    expect(createNpCli.ok(), `Create NP Client HTTP ${createNpCli.status()}: ${createNpCliText}`).toBe(true);
+    const npClient = JSON.parse(createNpCliText);
 
     // Switch browser active facility to NP facility & open /app/billing
     await page.evaluate((fid) => localStorage.setItem('nexus_active_facility_id', fid), npFacilityId);
@@ -632,13 +633,21 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     expect(npActResp.ok()).toBe(true);
 
     await page.getByRole('button', { name: 'Refresh' }).first().click();
+    const npRateBatchPromise = page.waitForResponse((r) => r.url().includes('/api/v1/billing/activities/rate-batch') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Rate Batch' }).click();
+    const npRateBatchResp = await npRateBatchPromise;
+    const npRateBatchText = await npRateBatchResp.text();
+    expect(npRateBatchResp.status(), `NP RateBatch HTTP ${npRateBatchResp.status()}: ${npRateBatchText}`).toBe(200);
     await expect(page.getByText(/Batch rating finished: 1 rated/i)).toBeVisible({ timeout: 15000 });
 
     await page.locator('#run-le').selectOption(npLegalEntityId);
     await page.locator('#run-jur').selectOption(npJurisdictionId);
     await page.getByRole('button', { name: 'Execute Committed Billing Run' }).click();
+    const npRunPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/billing/runs') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Execute Committed Run' }).click();
+    const npRunResp = await npRunPromise;
+    const npRunText = await npRunResp.text();
+    expect(npRunResp.status(), `NP CommittedRun HTTP ${npRunResp.status()}: ${npRunText}`).toBe(200);
     await expect(page.getByText(/COMMITTED BILLING RUN COMPLETED/i)).toBeVisible({ timeout: 15000 });
 
     // Approve & Issue Nepal invoice -> verify 13% VAT (2000 + 260 = 2260 NPR) and CBMS queue entry
