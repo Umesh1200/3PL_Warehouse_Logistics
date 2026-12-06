@@ -267,29 +267,34 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
 }) => {
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
+  const descriptor = `${title}\u0000${subtitle ?? ''}\u0000${confirmLabel}`;
   const openedKeyRef = useRef<string | undefined>(boundContextKey);
+  const openedDescriptorRef = useRef<string>(descriptor);
+  const latestBoundKeyRef = useRef<string | undefined>(boundContextKey);
+  const latestDescriptorRef = useRef<string>(descriptor);
+  latestBoundKeyRef.current = boundContextKey;
+  latestDescriptorRef.current = descriptor;
   const wasOpenRef = useRef(false);
-  const prevDescriptorRef = useRef('');
 
-  // R03 / MDM-3.7: Capture boundContextKey strictly on modal open (or target change) and never overwrite on mid-open drift
+  // R03 / MDM-3.7: Capture immutable opening context strictly on false -> true open transition.
+  // Never recapture when title, subtitle, parameters, or target change while already open.
   useEffect(() => {
-    const descriptor = `${title}\u0000${subtitle ?? ''}\u0000${confirmLabel}`;
-    if (isOpen && (!wasOpenRef.current || prevDescriptorRef.current !== descriptor)) {
+    if (isOpen && !wasOpenRef.current) {
       setReason('');
       setErr('');
-      openedKeyRef.current = boundContextKey;
-      prevDescriptorRef.current = descriptor;
+      openedKeyRef.current = latestBoundKeyRef.current;
+      openedDescriptorRef.current = latestDescriptorRef.current;
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, title, subtitle, confirmLabel, boundContextKey]);
-
-  const isContextDrifted = Boolean(
-    isOpen && boundContextKey !== undefined && openedKeyRef.current !== boundContextKey,
-  );
+  }, [isOpen]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isContextDrifted) {
+    const currentKey = latestBoundKeyRef.current;
+    if (
+      (currentKey !== undefined && openedKeyRef.current !== currentKey) ||
+      openedDescriptorRef.current !== latestDescriptorRef.current
+    ) {
       setErr('Scope or target parameters changed while confirmation was open. Please reopen to confirm.');
       return;
     }

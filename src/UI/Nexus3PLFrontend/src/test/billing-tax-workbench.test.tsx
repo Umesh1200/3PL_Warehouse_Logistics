@@ -803,9 +803,37 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
     expect(seenKeys[1]).toBe(seenKeys[0]);
   });
 
-  it('ConfirmActionModal rejects mid-open boundContextKey drift without overwriting opening context', async () => {
+  it('ConfirmActionModal captures context on open, rejects mid-open context/subtitle drift, and succeeds on reopen', async () => {
     const onConfirm = vi.fn();
+
+    // 1. Change context while modal is closed, then open and immediately confirm -> executes once
     const { rerender } = render(
+      <ConfirmActionModal
+        isOpen={false}
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-0"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="1:bp-0:false:30"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    rerender(
+      <ConfirmActionModal
+        isOpen={false}
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-1"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="1:bp-1:false:30"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    rerender(
       <ConfirmActionModal
         isOpen
         title="Confirm Committed Billing Run"
@@ -818,7 +846,11 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
       />,
     );
 
-    // Mutate boundContextKey while modal remains open (simulating parameter/scope drift)
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Committed Run' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenLastCalledWith(undefined, '1:bp-1:false:30');
+
+    // 2. Change boundContextKey while modal is open -> rejected
     rerender(
       <ConfirmActionModal
         isOpen
@@ -831,9 +863,54 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
         onConfirm={onConfirm}
       />,
     );
-
     fireEvent.click(screen.getByRole('button', { name: 'Execute Committed Run' }));
     expect(screen.getByText(/Scope or target parameters changed while confirmation was open/i)).toBeTruthy();
-    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // 3. Change target/subtitle while open (even if boundContextKey reverted) -> original confirmation remains invalidated
+    rerender(
+      <ConfirmActionModal
+        isOpen
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-2"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="1:bp-1:false:30"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Committed Run' }));
+    expect(screen.getByText(/Scope or target parameters changed while confirmation was open/i)).toBeTruthy();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // 4. Close and reopen with new context -> confirmation succeeds
+    rerender(
+      <ConfirmActionModal
+        isOpen={false}
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-2"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="2:bp-2:false:45"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+    rerender(
+      <ConfirmActionModal
+        isOpen
+        title="Confirm Committed Billing Run"
+        subtitle="Period: BP-2"
+        description="Proceed?"
+        confirmLabel="Execute Committed Run"
+        boundContextKey="2:bp-2:false:45"
+        onCancel={() => {}}
+        onConfirm={onConfirm}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Committed Run' }));
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(onConfirm).toHaveBeenLastCalledWith(undefined, '2:bp-2:false:45');
   });
 });
