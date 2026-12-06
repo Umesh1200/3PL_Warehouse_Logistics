@@ -160,7 +160,11 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     await page.locator('#new-rc-code').fill(rcCode);
     await page.locator('#new-rc-name').fill(`Live E2E Rate Card ${suffix}`);
     await page.locator('#new-rc-curr').fill(facCurrency);
+    const createRcRespPromise = page.waitForResponse((r) => r.url().includes('/api/v1/rate-cards') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create', exact: true }).click();
+    const createRcResp = await createRcRespPromise;
+    const createRcText = await createRcResp.text();
+    expect(createRcResp.ok(), `Create RateCard HTTP ${createRcResp.status()}: ${createRcText}`).toBe(true);
     await expect(page.getByText(rcCode).first()).toBeVisible({ timeout: 15000 });
 
     // Activate Rate Card, Add Schedule, Add Line (InboundReceiving = 1, PALLET, 250), Activate Schedule
