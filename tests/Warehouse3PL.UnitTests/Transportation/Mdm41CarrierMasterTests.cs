@@ -168,4 +168,108 @@ public class Mdm41CarrierMasterTests
         Assert.Equal(480m, liveQuote.TotalAmount);
         Assert.Equal("NPR", liveQuote.Currency);
     }
+
+    [Fact]
+    public async Task ResolveCarrierAndRateAsync_ExcludesMismatchedServiceLevelAgreement_AndMatchesAllServicesOrExact()
+    {
+        await using var db = CreateDb();
+        await ReferenceCatalogSeeder.SeedAsync(db);
+        var facility = new Facility
+        {
+            Id = Guid.NewGuid(),
+            FacilityCode = "FAC-US1",
+            Name = "Chicago Hub",
+            CountryCode = "US",
+            Timezone = "America/Chicago",
+            IsActive = true
+        };
+        var client = new Client
+        {
+            Id = Guid.NewGuid(),
+            AccountCode = "CLI-US",
+            CompanyName = "Midwest Retail",
+            Currency = "USD",
+            Status = ClientStatus.Active
+        };
+        db.Facilities.Add(facility);
+        db.Clients.Add(client);
+        await db.SaveChangesAsync();
+
+        var service = new CarrierMasterService(db);
+        var factory = new CarrierAdapterFactory(db, service, NullLogger<SimulatedCarrierService>.Instance);
+
+        var carrier = await service.CreateCarrierAsync(new CreateCarrierMasterRequest(
+            CarrierCode: "SL-TEST",
+            Name: "Service Level Carrier",
+            Mode: CarrierMode.Parcel,
+            IntegrationMode: CarrierIntegrationMode.Simulated,
+            DefaultCurrencyCode: "USD"));
+        await service.ActivateCarrierAsync(carrier.Id);
+
+        await service.AddServiceAsync(carrier.Id, new UpsertCarrierServiceRequest(
+            ServiceCode: "EXP",
+            ServiceName: "Express Air",
+            ServiceLevel: CarrierServiceLevel.NextDayAir,
+            TransitDaysMin: 1,
+            TransitDaysMax: 1,
+            IsGuaranteed: true));
+
+        // 1. Agreement scoped to StandardGround (1) must NOT match NextDayAir (2) service
+        await service.CreateRateAgreementAsync(new CreateCarrierRateAgreementRequest(
+            CarrierCode: carrier.CarrierCode,
+            AgreementCode: "AGR-GROUND-ONLY",
+            Name: "Ground Only",
+            BaseRate: 15m,
+            Currency: "USD",
+            UnitOfMeasure: "KG",
+            RateModel: RateModelType.PerUnit,
+            EffectiveFromUtc: DateTime.UtcNow.AddDays(-1),
+            CarrierServiceLevel: CarrierServiceLevel.StandardGround,
+            CarrierMasterId: carrier.Id,
+            FacilityId: facility.Id));
+
+        var mismatchResolution = await factory.ResolveCarrierAndRateAsync(new CarrierRateResolutionRequest(
+            CarrierCode: "SL-TEST",
+            FacilityId: facility.Id,
+            ClientId: client.Id,
+            DestinationCountryCode: "US",
+            DestinationStateOrProvince: null,
+            DestinationPostalCode: "60601",
+            DestinationCity: null,
+            WeightKg: 4m));
+
+        var fallbackQuote = Assert.Single(mismatchResolution.Quotes);
+        Assert.True(fallbackQuote.IsSimulatedFallback);
+        Assert.Null(fallbackQuote.AgreementId);
+        Assert.Null(fallbackQuote.AgreementCode);
+
+        // 2. All-services agreement (CarrierServiceLevel = null) matches NextDayAir service
+        await service.CreateRateAgreementAsync(new CreateCarrierRateAgreementRequest(
+            CarrierCode: carrier.CarrierCode,
+            AgreementCode: "AGR-ALL-SVC",
+            Name: "All Services",
+            BaseRate: 25m,
+            Currency: "USD",
+            UnitOfMeasure: "KG",
+            RateModel: RateModelType.PerUnit,
+            EffectiveFromUtc: DateTime.UtcNow.AddDays(-1),
+            CarrierServiceLevel: null,
+            CarrierMasterId: carrier.Id,
+            FacilityId: facility.Id));
+
+        var allSvcResolution = await factory.ResolveCarrierAndRateAsync(new CarrierRateResolutionRequest(
+            CarrierCode: "SL-TEST",
+            FacilityId: facility.Id,
+            ClientId: client.Id,
+            DestinationCountryCode: "US",
+            DestinationStateOrProvince: null,
+            DestinationPostalCode: "60601",
+            DestinationCity: null,
+            WeightKg: 4m));
+
+        var matchedAllQuote = Assert.Single(allSvcResolution.Quotes);
+        Assert.False(matchedAllQuote.IsSimulatedFallback);
+        Assert.Equal("AGR-ALL-SVC", matchedAllQuote.AgreementCode);
+        Assert.Equal(100m, matchedAllQuote.TotalAmount);
+    }
 }

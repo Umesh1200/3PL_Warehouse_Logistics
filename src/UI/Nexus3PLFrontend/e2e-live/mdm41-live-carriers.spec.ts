@@ -17,6 +17,7 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
   test('configures CarrierMaster -> Service -> ShippingZone -> Rule -> RateAgreement -> Dynamic Quote & verifies RBAC', async ({ page, browser }) => {
     const suffix = Date.now().toString().slice(-6);
     const carrierCode = `CAR${suffix}`;
+    const serviceCode = `EXP${suffix}`;
     const zoneCode = `ZN${suffix}`;
     const agreeCode = `AGR${suffix}`;
 
@@ -25,6 +26,8 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
 
     await page.goto('/app/admin/carriers');
     await expect(page.getByTestId('carrier-master-admin')).toBeVisible({ timeout: 15000 });
+    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(desktopOverflow).toBe(false);
 
     // 1. Create & Activate CarrierMaster
     await page.getByRole('button', { name: 'New Carrier' }).click();
@@ -34,7 +37,9 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
     const createCarPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/carriers') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Carrier' }).click();
     const createCarResp = await createCarPromise;
-    expect(createCarResp.status(), `CreateCarrier HTTP ${createCarResp.status()}: ${await createCarResp.text()}`).toBe(201);
+    const createCarText = await createCarResp.text();
+    expect(createCarResp.status(), `CreateCarrier HTTP ${createCarResp.status()}: ${createCarText}`).toBe(201);
+    const createdCarrier = JSON.parse(createCarText);
     await expect(page.getByText(`Carrier ${carrierCode} created in Draft.`)).toBeVisible({ timeout: 15000 });
 
     await page.getByRole('button', { name: 'Activate' }).first().click();
@@ -42,7 +47,7 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
 
     // 2. Add Service
     await page.getByRole('button', { name: 'Add Service' }).click();
-    await page.locator('#svc-code').fill(`EXP${suffix}`);
+    await page.locator('#svc-code').fill(serviceCode);
     await page.locator('#svc-name').fill('Express Air');
     await page.locator('#svc-level').selectOption('2');
     await page.getByRole('button', { name: 'Add Service' }).last().click();
@@ -54,7 +59,12 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
     await page.locator('#zn-code').fill(zoneCode);
     await page.locator('#zn-name').fill(`Metro Zone ${suffix}`);
     await page.locator('#zn-country').fill('US');
+    const createZonePromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/shipping-zones') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Zone' }).click();
+    const createZoneResp = await createZonePromise;
+    const createZoneText = await createZoneResp.text();
+    expect(createZoneResp.status(), `CreateZone HTTP ${createZoneResp.status()}: ${createZoneText}`).toBe(201);
+    const createdZone = JSON.parse(createZoneText);
     await expect(page.getByText(`Shipping zone ${zoneCode} created.`)).toBeVisible({ timeout: 15000 });
 
     await page.getByRole('button', { name: 'Add Rule' }).click();
@@ -66,11 +76,28 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
     // 4. Create Carrier Rate Agreement
     await page.getByRole('tab', { name: /Carrier Rate Agreements/i }).click();
     await page.getByRole('button', { name: 'New Rate Agreement' }).click();
+    await page.locator('#ag-carrier').selectOption(createdCarrier.id);
     await page.locator('#ag-code').fill(agreeCode);
     await page.locator('#ag-name').fill(`Rate Agreement ${suffix}`);
     await page.locator('#ag-rate').fill('25');
     await page.locator('#ag-curr').fill('USD');
+    await page.locator('#ag-uom').selectOption('KG');
+    await page.locator('#ag-service-level').selectOption('2');
+    await page.locator('#ag-zone').selectOption(createdZone.id);
+    const createAgreePromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/carrier-rate-agreements') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Agreement' }).click();
+    const createAgreeResp = await createAgreePromise;
+    const createAgreeText = await createAgreeResp.text();
+    expect(createAgreeResp.status(), `CreateAgreement HTTP ${createAgreeResp.status()}: ${createAgreeText}`).toBe(201);
+    const createdAgreement = JSON.parse(createAgreeText);
+    expect(createdAgreement.carrierMasterId).toBe(createdCarrier.id);
+    expect(createdAgreement.shippingZoneId).toBe(createdZone.id);
+    expect(['NextDayAir', 2]).toContain(createdAgreement.carrierServiceLevel);
+    expect(createdAgreement.currency).toBe('USD');
+    expect(Number(createdAgreement.baseRate)).toBe(25);
+    expect(createdAgreement.unitOfMeasure).toBe('KG');
+    expect(createdAgreement.isActive).toBe(true);
+    expect(createdAgreement.effectiveFromUtc).toBeTruthy();
     await expect(page.getByText(`Carrier rate agreement ${agreeCode} created.`)).toBeVisible({ timeout: 15000 });
 
     // 5. Dynamic Quote & Zone Resolution
@@ -87,8 +114,20 @@ test.describe('MDM-4.1 Live Backend Carrier, Service, Zone & Rate Masters E2E', 
     const quoteJson = JSON.parse(quoteText);
     expect(quoteJson.resolvedZone?.zoneCode).toBe(zoneCode);
     expect(quoteJson.quotes.length).toBeGreaterThanOrEqual(1);
-    expect(quoteJson.quotes[0].agreementCode).toBe(agreeCode);
-    expect(Number(quoteJson.quotes[0].totalAmount)).toBe(100);
+    const matchedQuote = quoteJson.quotes.find(
+      (q: { carrierCode: string; serviceCode: string }) => q.carrierCode === carrierCode && q.serviceCode === serviceCode,
+    );
+    expect(matchedQuote).toBeDefined();
+    expect(matchedQuote.agreementId).toBe(createdAgreement.id);
+    expect(matchedQuote.agreementCode).toBe(agreeCode);
+    expect(matchedQuote.isSimulatedFallback).toBe(false);
+    expect(matchedQuote.currency).toBe('USD');
+    expect(Number(matchedQuote.totalAmount)).toBe(100);
+
+    // 5b. Mobile layout overflow check
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(mobileOverflow).toBe(false);
 
     // 6. Client Portal RBAC boundary check
     const clientCtx = await browser.newContext();

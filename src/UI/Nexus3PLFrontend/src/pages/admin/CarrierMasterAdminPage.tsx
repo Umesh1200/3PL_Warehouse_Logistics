@@ -120,7 +120,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
     agreementCode: '',
     name: '',
     shippingZoneId: '',
-    carrierServiceLevel: '1',
+    carrierServiceLevel: '',
     baseRate: '10',
     currency: 'USD',
     unitOfMeasure: 'KG',
@@ -523,6 +523,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                       ...prev,
                       carrierMasterId: selectedCarrier?.id || carriers[0]?.id || '',
                       carrierCode: selectedCarrier?.carrierCode || carriers[0]?.carrierCode || '',
+                      carrierServiceLevel: '',
                       currency: selectedCarrier?.defaultCurrencyCode || carriers[0]?.defaultCurrencyCode || 'USD',
                     }));
                     setAgreeModalOpen(true);
@@ -876,16 +877,38 @@ export const CarrierMasterAdminPage: React.FC = () => {
             </div>
             <div className="billing-grid-2">
               <div className="form-field-group">
+                <label className="field-label" htmlFor="ag-service-level">Service Level (Optional)</label>
+                <select
+                  id="ag-service-level"
+                  className="form-select"
+                  value={agreeForm.carrierServiceLevel}
+                  onChange={(e) => setAgreeForm({ ...agreeForm, carrierServiceLevel: e.target.value })}
+                >
+                  <option value="">All Service Levels</option>
+                  {SERVICE_LEVELS.map((sl) => {
+                    const selectedAgreeCarrier = carriers.find((c) => c.id === agreeForm.carrierMasterId);
+                    const isConfigured = (selectedAgreeCarrier?.services ?? []).some(
+                      (svc) => normalizeEnumLabel(svc.serviceLevel) === sl.label || String(svc.serviceLevel) === String(sl.value),
+                    );
+                    return (
+                      <option key={sl.value} value={String(sl.value)}>
+                        {sl.label}{isConfigured ? ' (Configured)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="form-field-group">
                 <label className="field-label" htmlFor="ag-zone">Shipping Zone (Optional)</label>
                 <select id="ag-zone" className="form-select" value={agreeForm.shippingZoneId} onChange={(e) => setAgreeForm({ ...agreeForm, shippingZoneId: e.target.value })}>
                   <option value="">All Zones</option>
                   {zones.map((z) => <option key={z.id} value={z.id}>{z.zoneCode} — {z.name}</option>)}
                 </select>
               </div>
-              <div className="form-field-group">
-                <label className="field-label" htmlFor="ag-min">Minimum Charge</label>
-                <input id="ag-min" type="number" step="0.01" min="0" className="form-input" value={agreeForm.minimumCharge} onChange={(e) => setAgreeForm({ ...agreeForm, minimumCharge: e.target.value })} />
-              </div>
+            </div>
+            <div className="form-field-group">
+              <label className="field-label" htmlFor="ag-min">Minimum Charge</label>
+              <input id="ag-min" type="number" step="0.01" min="0" className="form-input" value={agreeForm.minimumCharge} onChange={(e) => setAgreeForm({ ...agreeForm, minimumCharge: e.target.value })} />
             </div>
             <div className="modal-footer" style={{ padding: 0, borderTop: 'none' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setAgreeModalOpen(false)}>Cancel</button>

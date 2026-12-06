@@ -68,7 +68,7 @@ describe('MDM-4.1: Carrier, Service, Zone & Rate Masters Admin UI', () => {
     const zones: Array<Record<string, unknown>> = [];
     const agreements: Array<Record<string, unknown>> = [];
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input.toString();
       if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
       if (url.includes('/api/v1/facilities')) return okJson([]);
@@ -158,5 +158,23 @@ describe('MDM-4.1: Carrier, Service, Zone & Rate Masters Admin UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Resolve Quotes' }));
     expect(await screen.findByText(/AGR-NP-1/)).toBeTruthy();
     expect(screen.getByText(/NPR 500\.00/)).toBeTruthy();
+
+    // Carrier Rate Agreements tab: #ag-service-level defaults to '' (All Service Levels) and supports selecting '2'
+    fireEvent.click(screen.getByRole('tab', { name: /Carrier Rate Agreements/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'New Rate Agreement' }));
+    const serviceLevelSelect = screen.getByLabelText(/Service Level \(Optional\)/i) as HTMLSelectElement;
+    expect(serviceLevelSelect.value).toBe('');
+    fireEvent.change(serviceLevelSelect, { target: { value: '2' } });
+    expect(serviceLevelSelect.value).toBe('2');
+    fireEvent.change(screen.getByLabelText(/Agreement Code/i), { target: { value: 'AGR-UI-2' } });
+    fireEvent.change(screen.getByLabelText(/^Name \*/i), { target: { value: 'Express Agreement' } });
+    fireEvent.change(screen.getByLabelText(/Base Rate \*/i), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Agreement' }));
+    expect(await screen.findByText('Carrier rate agreement AGR-UI-2 created.')).toBeTruthy();
+    const agreePostCall = fetchSpy.mock.calls.find(
+      ([u, i]) => String(u).endsWith('/api/v1/carrier-rate-agreements') && i?.method === 'POST',
+    );
+    expect(agreePostCall).toBeDefined();
+    expect(JSON.parse(String((agreePostCall![1] as RequestInit).body)).carrierServiceLevel).toBe(2);
   });
 });
