@@ -5400,6 +5400,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("carrier_code");
 
+                    b.Property<Guid?>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<Guid?>("CarrierServiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_service_id");
+
                     b.Property<string>("CarrierServiceLevel")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
@@ -5498,6 +5506,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("rate_model");
 
+                    b.Property<Guid?>("ShippingZoneId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("shipping_zone_id");
+
                     b.Property<string>("TierModel")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -5534,6 +5546,15 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_carrier_rate_agreements");
+
+                    b.HasIndex("CarrierMasterId")
+                        .HasDatabaseName("ix_carrier_rate_agreements_carrier_master_id");
+
+                    b.HasIndex("CarrierServiceId")
+                        .HasDatabaseName("ix_carrier_rate_agreements_carrier_service_id");
+
+                    b.HasIndex("ShippingZoneId")
+                        .HasDatabaseName("ix_carrier_rate_agreements_shipping_zone_id");
 
                     b.HasIndex("CarrierCode", "IsActive", "EffectiveFromUtc")
                         .HasDatabaseName("ix_carrier_rate_agreements_carrier_active");
@@ -21141,6 +21162,428 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("user_roles", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AccountNumber")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("account_number");
+
+                    b.Property<string>("CarrierCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("carrier_code");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("config_revision");
+
+                    b.Property<string>("CountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("DefaultCurrencyCode")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("default_currency_code");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<Guid?>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<string>("IntegrationMode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("integration_mode");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("mode");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("ScacCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("scac_code");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("status");
+
+                    b.Property<bool>("SupportsLabelGeneration")
+                        .HasColumnType("boolean")
+                        .HasColumnName("supports_label_generation");
+
+                    b.Property<bool>("SupportsRateShopping")
+                        .HasColumnType("boolean")
+                        .HasColumnName("supports_rate_shopping");
+
+                    b.Property<bool>("SupportsTrackingWebhooks")
+                        .HasColumnType("boolean")
+                        .HasColumnName("supports_tracking_webhooks");
+
+                    b.Property<string>("TrackingUrlTemplate")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("tracking_url_template");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_carrier_masters");
+
+                    b.HasIndex("ClientId")
+                        .HasDatabaseName("ix_carrier_masters_client_id");
+
+                    b.HasIndex("FacilityId")
+                        .HasDatabaseName("ix_carrier_masters_facility_id");
+
+                    b.HasIndex("IsActive", "Status", "CountryCode")
+                        .HasDatabaseName("ix_carrier_masters_active_country");
+
+                    b.HasIndex("CarrierCode", "CountryCode", "FacilityId", "ClientId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_carrier_masters_scope_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("carrier_masters", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.CarrierService", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("CutoffTimeLocal")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("cutoff_time_local");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<bool>("IsGuaranteed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_guaranteed");
+
+                    b.Property<decimal?>("MaxPackageLengthCm")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("max_package_length_cm");
+
+                    b.Property<decimal?>("MaxPackageWeightKg")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("max_package_weight_kg");
+
+                    b.Property<string>("ServiceCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("service_code");
+
+                    b.Property<string>("ServiceLevel")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("service_level");
+
+                    b.Property<string>("ServiceName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("service_name");
+
+                    b.Property<int>("TransitDaysMax")
+                        .HasColumnType("integer")
+                        .HasColumnName("transit_days_max");
+
+                    b.Property<int>("TransitDaysMin")
+                        .HasColumnType("integer")
+                        .HasColumnName("transit_days_min");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_carrier_services");
+
+                    b.HasIndex("CarrierMasterId", "ServiceCode")
+                        .IsUnique()
+                        .HasDatabaseName("ix_carrier_services_master_code_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("carrier_services", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<string>("CountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<int?>("DefaultTransitDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("default_transit_days");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<Guid?>("OriginFacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("origin_facility_id");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<string>("ZoneCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("zone_code");
+
+                    b.Property<string>("ZoneType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("zone_type");
+
+                    b.HasKey("Id")
+                        .HasName("pk_shipping_zones");
+
+                    b.HasIndex("CarrierMasterId")
+                        .HasDatabaseName("ix_shipping_zones_carrier_master_id");
+
+                    b.HasIndex("OriginFacilityId")
+                        .HasDatabaseName("ix_shipping_zones_origin_facility_id");
+
+                    b.HasIndex("ZoneCode", "CountryCode", "CarrierMasterId", "OriginFacilityId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_shipping_zones_scope_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("shipping_zones", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZoneRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<string>("DestinationCity")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("destination_city");
+
+                    b.Property<string>("DestinationCountryCode")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("destination_country_code");
+
+                    b.Property<string>("DestinationStateOrProvince")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("destination_state_or_province");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("PostalCodePrefix")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("postal_code_prefix");
+
+                    b.Property<string>("PostalCodeRangeEnd")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("postal_code_range_end");
+
+                    b.Property<string>("PostalCodeRangeStart")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("postal_code_range_start");
+
+                    b.Property<int>("Priority")
+                        .HasColumnType("integer")
+                        .HasColumnName("priority");
+
+                    b.Property<Guid>("ShippingZoneId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("shipping_zone_id");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_shipping_zone_rules");
+
+                    b.HasIndex("ShippingZoneId", "DestinationCountryCode", "IsActive")
+                        .HasDatabaseName("ix_shipping_zone_rules_lookup");
+
+                    b.ToTable("shipping_zone_rules", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringAlert", b =>
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Analytics.MonitoringRule", null)
@@ -21389,6 +21832,18 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CarrierRateAgreement", b =>
                 {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany()
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_carrier_rate_agreements_carrier_masters_carrier_master_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierService", "CarrierService")
+                        .WithMany()
+                        .HasForeignKey("CarrierServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_carrier_rate_agreements_carrier_services_carrier_service_id");
+
                     b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
                         .WithMany()
                         .HasForeignKey("ClientId")
@@ -21401,9 +21856,21 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_carrier_rate_agreements_facilities_facility_id");
 
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", "ShippingZone")
+                        .WithMany()
+                        .HasForeignKey("ShippingZoneId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_carrier_rate_agreements_shipping_zones_shipping_zone_id");
+
+                    b.Navigation("CarrierMaster");
+
+                    b.Navigation("CarrierService");
+
                     b.Navigation("Client");
 
                     b.Navigation("Facility");
+
+                    b.Navigation("ShippingZone");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Billing.CarrierRateTier", b =>
@@ -25345,6 +25812,68 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_carrier_masters_clients_client_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
+                        .WithMany()
+                        .HasForeignKey("FacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_carrier_masters_facilities_facility_id");
+
+                    b.Navigation("Client");
+
+                    b.Navigation("Facility");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.CarrierService", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany("Services")
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_carrier_services_carrier_masters_carrier_master_id");
+
+                    b.Navigation("CarrierMaster");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany("Zones")
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_shipping_zones_carrier_masters_carrier_master_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "OriginFacility")
+                        .WithMany()
+                        .HasForeignKey("OriginFacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_shipping_zones_facilities_origin_facility_id");
+
+                    b.Navigation("CarrierMaster");
+
+                    b.Navigation("OriginFacility");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZoneRule", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", "ShippingZone")
+                        .WithMany("Rules")
+                        .HasForeignKey("ShippingZoneId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_shipping_zone_rules_shipping_zones_shipping_zone_id");
+
+                    b.Navigation("ShippingZone");
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.ProductAffinityCluster", b =>
                 {
                     b.Navigation("Members");
@@ -25700,6 +26229,18 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Security.User", b =>
                 {
                     b.Navigation("UserRoles");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", b =>
+                {
+                    b.Navigation("Services");
+
+                    b.Navigation("Zones");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", b =>
+                {
+                    b.Navigation("Rules");
                 });
 #pragma warning restore 612, 618
         }

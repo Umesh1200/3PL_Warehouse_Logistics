@@ -15,6 +15,7 @@ using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
@@ -1265,6 +1266,12 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<InvoiceDispute> InvoiceDisputes => Set<InvoiceDispute>();
     public DbSet<CbmsStatutoryQueueEntry> CbmsStatutoryQueueEntries => Set<CbmsStatutoryQueueEntry>();
     public DbSet<CbmsStatutoryQueueAuditLog> CbmsStatutoryQueueAuditLogs => Set<CbmsStatutoryQueueAuditLog>();
+
+    // MDM-4.1 Carrier, Service & Zone Masters
+    public DbSet<CarrierMaster> CarrierMasters => Set<CarrierMaster>();
+    public DbSet<CarrierService> CarrierServices => Set<CarrierService>();
+    public DbSet<ShippingZone> ShippingZones => Set<ShippingZone>();
+    public DbSet<ShippingZoneRule> ShippingZoneRules => Set<ShippingZoneRule>();
 
     // Phase 6 Analytics Projections & Read Models
     public DbSet<ProjectionCheckpoint> ProjectionCheckpoints => Set<ProjectionCheckpoint>();

@@ -151,6 +151,26 @@ public class CarrierRateAgreementConfiguration : IEntityTypeConfiguration<Carrie
             .HasForeignKey(t => t.CarrierRateAgreementId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        // MDM-4.1 Optional Master FKs
+        builder.Property(a => a.CarrierMasterId).HasColumnName("carrier_master_id");
+        builder.Property(a => a.CarrierServiceId).HasColumnName("carrier_service_id");
+        builder.Property(a => a.ShippingZoneId).HasColumnName("shipping_zone_id");
+
+        builder.HasOne(a => a.CarrierMaster)
+            .WithMany()
+            .HasForeignKey(a => a.CarrierMasterId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(a => a.CarrierService)
+            .WithMany()
+            .HasForeignKey(a => a.CarrierServiceId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(a => a.ShippingZone)
+            .WithMany()
+            .HasForeignKey(a => a.ShippingZoneId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         // Indexes
         builder.HasIndex(a => new { a.CarrierCode, a.IsActive, a.EffectiveFromUtc })
             .HasDatabaseName("ix_carrier_rate_agreements_carrier_active");

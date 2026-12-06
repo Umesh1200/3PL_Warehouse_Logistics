@@ -25,6 +25,7 @@ import { ShipmentConsolidationPage } from './pages/outbound/ShipmentConsolidatio
 import { DispatchAndCourierPage } from './pages/transportation/DispatchAndCourierPage';
 import { BillingWorkbenchPage } from './pages/billing/BillingWorkbenchPage';
 import { TaxMasterAdminPage } from './pages/admin/TaxMasterAdminPage';
+import { CarrierMasterAdminPage } from './pages/admin/CarrierMasterAdminPage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -64,6 +65,10 @@ const AppRoutes: React.FC = () => {
       content = <NormalizationQuarantinePage />;
       pageTitle = 'Country Normalization & Quarantine Diagnostics';
       breadcrumb = 'GLOBAL & PLATFORM / COUNTRY QUARANTINE';
+    } else if (path === '/app/admin/carriers') {
+      content = <CarrierMasterAdminPage />;
+      pageTitle = 'Carriers, Zones & Rate Masters';
+      breadcrumb = 'GLOBAL & PLATFORM / CARRIERS & ZONES';
     } else if (path === '/app/admin/tax-jurisdictions') {
       content = (
         <TaxMasterAdminPage

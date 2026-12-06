@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { outboundApi } from '../../services/outboundApi';
+import { carriersApi } from '../../services/carriersApi';
 import {
   CarrierRateQuoteDto,
   CarrierServiceLevel,
@@ -22,7 +23,7 @@ export interface CarrierLabelPanelProps {
   onFeedback: (fb: { type: 'success' | 'warning' | 'error'; message: string }) => void;
 }
 
-const CARRIERS = ['SIM-FEDEX', 'SIM-UPS', 'SIM-USPS', 'SIM-FREIGHT'];
+const DEFAULT_SIMULATED_CARRIERS = ['SIM-FEDEX', 'SIM-UPS', 'SIM-USPS', 'SIM-FREIGHT'];
 
 export const CarrierLabelPanel: React.FC<CarrierLabelPanelProps> = ({
   pkg,
@@ -30,6 +31,7 @@ export const CarrierLabelPanel: React.FC<CarrierLabelPanelProps> = ({
   onLabelUpdated,
   onFeedback,
 }) => {
+  const [availableCarriers, setAvailableCarriers] = useState<string[]>(DEFAULT_SIMULATED_CARRIERS);
   const [rates, setRates] = useState<CarrierRateQuoteDto[]>([]);
   const [loadingRates, setLoadingRates] = useState(false);
   const [rateError, setRateError] = useState<string | null>(null);
@@ -53,6 +55,24 @@ export const CarrierLabelPanel: React.FC<CarrierLabelPanelProps> = ({
   const generateIdempKeyRef = useRef<string | null>(null);
   const inFlightVoidRef = useRef(false);
   const voidIdempKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    carriersApi
+      .list({ isActive: true, facilityId: pkg?.facilityId ?? null })
+      .then((list) => {
+        if (cancelled || !Array.isArray(list) || list.length === 0) return;
+        const codes = Array.from(new Set(list.map((c) => c.carrierCode)));
+        setAvailableCarriers(codes);
+        setCarrierCode((prev) => (codes.includes(prev) ? prev : codes[0]));
+      })
+      .catch(() => {
+        // Keep fallback simulated carrier list if dynamic lookup is unavailable in offline/mock tests
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pkg?.facilityId]);
 
   useEffect(() => {
     setRates([]);
@@ -343,7 +363,7 @@ export const CarrierLabelPanel: React.FC<CarrierLabelPanelProps> = ({
                 }}
                 data-testid="label-carrier-select"
               >
-                {CARRIERS.map((c) => (
+                {availableCarriers.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>

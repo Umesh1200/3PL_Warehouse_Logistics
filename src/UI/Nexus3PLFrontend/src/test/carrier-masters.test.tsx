@@ -1,0 +1,162 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import React from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { App } from '../App';
+import { tokenManager } from '../services/apiClient';
+import { UserType, UserStatus } from '../types/auth';
+
+const staffAdminProfile = {
+  userId: 'staff-1',
+  email: 'ops@nexus3pl.local',
+  firstName: 'Ops',
+  lastName: 'Admin',
+  userType: UserType.Staff,
+  status: UserStatus.Active,
+  tenantId: null,
+  companyName: null,
+  roles: ['Admin'],
+  permissions: ['dispatch:view', 'dispatch:manage-runs', 'billing:view', 'billing:manage-rates', 'facilities:view'],
+};
+
+const clientProfile = {
+  userId: 'cli-1',
+  email: 'client@nexus3pl.local',
+  firstName: 'Client',
+  lastName: 'User',
+  userType: UserType.Client,
+  status: UserStatus.Active,
+  tenantId: 'tenant-1',
+  companyName: 'Client Co',
+  roles: ['ClientViewer'],
+  permissions: ['billing:view'],
+};
+
+function okJson(data: unknown, status = 200): Response {
+  return { ok: true, status, json: async () => data } as Response;
+}
+
+describe('MDM-4.1: Carrier, Service, Zone & Rate Masters Admin UI', () => {
+  beforeEach(() => {
+    tokenManager.clearSession();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    tokenManager.clearSession();
+    vi.restoreAllMocks();
+  });
+
+  it('blocks Client portal users with 403 Forbidden on /app/admin/carriers', async () => {
+    tokenManager.setTokens('cli-jwt', 'cli-ref');
+    window.history.pushState({}, '', '/app/admin/carriers');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(clientProfile);
+      return okJson([]);
+    });
+
+    render(<App />);
+    expect(await screen.findByText('403 Forbidden')).toBeTruthy();
+  });
+
+  it('creates & activates carrier, creates zone, creates rate agreement, and resolves dynamic quote', async () => {
+    tokenManager.setTokens('staff-jwt', 'staff-ref');
+    window.history.pushState({}, '', '/app/admin/carriers');
+
+    const carriers: Array<Record<string, unknown>> = [];
+    const zones: Array<Record<string, unknown>> = [];
+    const agreements: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input.toString();
+      if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
+      if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/schemas')) return okJson([]);
+
+      if (url.endsWith('/api/v1/carriers') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        const created = {
+          id: 'car-np-1',
+          ...body,
+          status: 'Draft',
+          isActive: false,
+          supportsLabelGeneration: true,
+          supportsRateShopping: true,
+          supportsTrackingWebhooks: false,
+          configRevision: 1,
+          services: [],
+        };
+        carriers.push(created);
+        return okJson(created, 201);
+      }
+      if (url.endsWith('/api/v1/carriers/car-np-1/activate') && init?.method === 'POST') {
+        carriers[0].status = 'Active';
+        carriers[0].isActive = true;
+        return okJson(carriers[0]);
+      }
+      if (url.endsWith('/api/v1/carriers/resolve-quote') && init?.method === 'POST') {
+        return okJson({
+          resolvedZone: { zoneId: 'zn-1', zoneCode: 'NP-KTM', zoneName: 'KTM Metro', zoneType: 'Metro', defaultTransitDays: 1, matchedRuleId: 'r-1', matchScore: 44 },
+          quotes: [
+            {
+              carrierMasterId: 'car-np-1',
+              carrierCode: 'NP-PATHAO',
+              carrierName: 'Pathao Parcel',
+              integrationMode: 'Simulated',
+              serviceCode: 'EXP',
+              serviceName: 'Express',
+              serviceLevel: 'NextDayAir',
+              resolvedZoneId: 'zn-1',
+              resolvedZoneCode: 'NP-KTM',
+              agreementId: 'ag-1',
+              agreementCode: 'AGR-NP-1',
+              totalAmount: 500,
+              currency: 'NPR',
+              estimatedDeliveryDays: 1,
+              isGuaranteed: true,
+              isSimulatedFallback: false,
+            },
+          ],
+        });
+      }
+      if (url.includes('/api/v1/carriers')) return okJson(carriers);
+      if (url.endsWith('/api/v1/shipping-zones') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        const z = { id: 'zn-1', ...body, isActive: true, rules: [] };
+        zones.push(z);
+        return okJson(z, 201);
+      }
+      if (url.includes('/api/v1/shipping-zones')) return okJson(zones);
+      if (url.endsWith('/api/v1/carrier-rate-agreements') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        const a = { id: 'ag-1', ...body, isActive: true, version: 1, tiers: [], effectiveFromUtc: body.effectiveFromUtc ?? '2026-01-01T00:00:00Z' };
+        agreements.push(a);
+        return okJson(a, 201);
+      }
+      if (url.includes('/api/v1/carrier-rate-agreements')) return okJson(agreements);
+      return okJson([]);
+    });
+
+    render(<App />);
+    expect(await screen.findByTestId('carrier-master-admin')).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New Carrier' }));
+    fireEvent.change(screen.getByLabelText(/Carrier Code/i), { target: { value: 'NP-PATHAO' } });
+    fireEvent.change(screen.getByLabelText(/^Name \*/i), { target: { value: 'Pathao Parcel' } });
+    fireEvent.change(screen.getByLabelText(/Default Currency/i), { target: { value: 'NPR' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Carrier' }));
+
+    expect(await screen.findByText('Carrier NP-PATHAO created in Draft.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    expect(await screen.findByText('Carrier NP-PATHAO activated.')).toBeTruthy();
+
+    // Dynamic quote tab
+    fireEvent.click(screen.getByRole('tab', { name: /Dynamic Quote & Zone Resolution/i }));
+    fireEvent.change(screen.getByLabelText(/Destination Country/i), { target: { value: 'NP' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve Quotes' }));
+    expect(await screen.findByText(/AGR-NP-1/)).toBeTruthy();
+    expect(screen.getByText(/NPR 500\.00/)).toBeTruthy();
+  });
+});

@@ -70,6 +70,8 @@ public static class DependencyInjection
         services.AddScoped<IReplenishmentService, Warehouse3PL.Infrastructure.Services.Inventory.ReplenishmentService>();
         services.AddScoped<ICartonizationService, CartonizationService>();
         services.AddScoped<IPackingExecutionService, PackingExecutionService>();
+        services.AddScoped<ICarrierMasterService, Warehouse3PL.Infrastructure.Services.Shipping.CarrierMasterService>();
+        services.AddScoped<ICarrierAdapterFactory, Warehouse3PL.Infrastructure.Services.Shipping.CarrierAdapterFactory>();
         services.AddScoped<IShippingCarrierService, SimulatedCarrierService>();
         services.AddScoped<IShippingLabelService, ShippingLabelService>();
         services.AddScoped<IShipmentConsolidationService, ShipmentConsolidationService>();

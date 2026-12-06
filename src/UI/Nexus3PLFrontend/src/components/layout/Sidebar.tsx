@@ -215,6 +215,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           icon: 'AlertTriangle',
         },
         {
+          label: 'Carriers & Zones',
+          path: '/app/admin/carriers',
+          permissions: ['dispatch:view', 'billing:view', 'billing:manage-rates'],
+          allowedUserTypes: [UserType.Staff],
+          icon: 'Truck',
+        },
+        {
           label: 'Tax Jurisdictions',
           path: '/app/admin/tax-jurisdictions',
           permissions: ['global:compliance:view', 'global:compliance:manage', 'billing:view', 'billing:manage-rates'],

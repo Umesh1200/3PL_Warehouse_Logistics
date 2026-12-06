@@ -14,18 +14,56 @@ namespace Warehouse3PL.Infrastructure.Services.Shipping;
 public class SimulatedCarrierService : IShippingCarrierService
 {
     private readonly ILogger<SimulatedCarrierService> _logger;
+    private readonly ICarrierAdapterFactory? _adapterFactory;
 
     public string CarrierIdentifier => "SIMULATED";
 
-    public SimulatedCarrierService(ILogger<SimulatedCarrierService> logger)
+    public SimulatedCarrierService(
+        ILogger<SimulatedCarrierService> logger,
+        ICarrierAdapterFactory? adapterFactory = null)
     {
         _logger = logger;
+        _adapterFactory = adapterFactory;
     }
 
-    public Task<IReadOnlyList<CarrierRateQuote>> GetRatesAsync(
+    public async Task<IReadOnlyList<CarrierRateQuote>> GetRatesAsync(
         CarrierRateRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (_adapterFactory != null)
+        {
+            var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
+                new Application.Common.Models.CarrierRateResolutionRequest(
+                    CarrierCode: request.PreferredCarrierCode,
+                    FacilityId: request.FacilityId == Guid.Empty ? null : request.FacilityId,
+                    ClientId: request.ClientId == Guid.Empty ? null : request.ClientId,
+                    DestinationCountryCode: string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode) ? "US" : request.DestinationAddress.CountryCode,
+                    DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
+                    DestinationPostalCode: request.DestinationAddress.PostalCode,
+                    DestinationCity: request.DestinationAddress.City,
+                    WeightKg: request.Parcel.WeightKg,
+                    LengthCm: request.Parcel.LengthCm,
+                    WidthCm: request.Parcel.WidthCm,
+                    HeightCm: request.Parcel.HeightCm,
+                    ServiceLevel: request.PreferredServiceLevel),
+                cancellationToken);
+
+            if (resolved.Quotes.Count > 0)
+            {
+                return resolved.Quotes.Select(q => new CarrierRateQuote
+                {
+                    CarrierCode = q.CarrierCode,
+                    CarrierName = q.CarrierName,
+                    ServiceLevel = q.ServiceLevel,
+                    ServiceDescription = $"{q.CarrierName} - {q.ServiceName}" + (q.ResolvedZoneCode != null ? $" [{q.ResolvedZoneCode}]" : string.Empty),
+                    TotalAmount = q.TotalAmount,
+                    Currency = q.Currency,
+                    EstimatedDeliveryDays = q.EstimatedDeliveryDays,
+                    IsGuaranteed = q.IsGuaranteed
+                }).ToList();
+            }
+        }
+
         var quotes = new List<CarrierRateQuote>();
         var weight = Math.Max(0.5m, request.Parcel.WeightKg);
 
@@ -86,7 +124,7 @@ public class SimulatedCarrierService : IShippingCarrierService
             "Simulated carrier quoted {Count} rates for package '{Package}' (Weight: {Weight}kg)",
             quotes.Count, request.Parcel.PackageNumber, weight);
 
-        return Task.FromResult<IReadOnlyList<CarrierRateQuote>>(quotes);
+        return quotes;
     }
 
     public Task<CarrierShipmentResponse> CreateShipmentAsync(

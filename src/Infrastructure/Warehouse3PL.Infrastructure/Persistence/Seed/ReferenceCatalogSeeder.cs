@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Entities.Reference;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Infrastructure.Persistence.Seed;
@@ -26,6 +27,7 @@ public static class ReferenceCatalogSeeder
         bool hasMdm13Schema = !db.Database.IsRelational();
         bool hasMdm14Schema = !db.Database.IsRelational();
         bool hasMdm16Schema = !db.Database.IsRelational();
+        bool hasMdm41Schema = !db.Database.IsRelational();
         if (db.Database.IsRelational())
         {
             var applied = await db.Database.GetAppliedMigrationsAsync(cancellationToken);
@@ -33,6 +35,7 @@ public static class ReferenceCatalogSeeder
             hasMdm13Schema = appliedList.Any(m => m.Contains("MDM1_3", StringComparison.OrdinalIgnoreCase));
             hasMdm14Schema = appliedList.Any(m => m.Contains("MDM1_4", StringComparison.OrdinalIgnoreCase));
             hasMdm16Schema = appliedList.Any(m => m.Contains("MDM1_6", StringComparison.OrdinalIgnoreCase));
+            hasMdm41Schema = appliedList.Any(m => m.Contains("MDM4_1", StringComparison.OrdinalIgnoreCase));
         }
 
         if (hasMdm13Schema)
@@ -51,6 +54,11 @@ public static class ReferenceCatalogSeeder
         if (hasMdm16Schema)
         {
             await SeedCountryNormalizationAliasesAsync(db, cancellationToken);
+        }
+
+        if (hasMdm41Schema)
+        {
+            await SeedDefaultCarrierMastersAsync(db, cancellationToken);
         }
     }
 
@@ -718,6 +726,75 @@ public static class ReferenceCatalogSeeder
                 upperTarget,
                 standard,
                 CreateDeterministicGuid($"ALIAS:{normKey}")));
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static async Task SeedDefaultCarrierMastersAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    {
+        var existingCodes = await db.CarrierMasters
+            .AsNoTracking()
+            .Where(c => c.CountryCode == null && c.FacilityId == null && c.ClientId == null)
+            .Select(c => c.CarrierCode)
+            .ToListAsync(cancellationToken);
+
+        var codeSet = existingCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var defaults = new[]
+        {
+            ("SIM-FEDEX", "FedEx Express (Simulated)", CarrierMode.Parcel, "USD", new[]
+            {
+                ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 4, false),
+                ("2DA", "2-Day Expedited Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
+                ("NDA", "Next Day Priority Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
+                ("OVN", "Overnight Early Morning", CarrierServiceLevel.PriorityOvernight, 1, 1, true),
+            }),
+            ("SIM-UPS", "UPS Ground (Simulated)", CarrierMode.Parcel, "USD", new[]
+            {
+                ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 5, false),
+                ("2DA", "2-Day Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
+                ("NDA", "Next Day Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
+            }),
+            ("SIM-USPS", "USPS Priority (Simulated)", CarrierMode.Parcel, "USD", new[]
+            {
+                ("PRI", "Priority Mail", CarrierServiceLevel.StandardGround, 2, 4, false),
+                ("EXP", "Priority Mail Express", CarrierServiceLevel.NextDayAir, 1, 2, true),
+            }),
+            ("SIM-FREIGHT", "Freight LTL (Simulated)", CarrierMode.FreightLtl, "USD", new[]
+            {
+                ("LTL", "Standard LTL Freight", CarrierServiceLevel.FreightLTL, 3, 7, false),
+                ("GND", "Consolidated Ground Freight", CarrierServiceLevel.StandardGround, 3, 6, false),
+            }),
+        };
+
+        foreach (var (code, name, mode, curr, services) in defaults)
+        {
+            if (codeSet.Contains(code)) continue;
+
+            var carrier = CarrierMaster.Create(
+                carrierCode: code,
+                name: name,
+                mode: mode,
+                integrationMode: CarrierIntegrationMode.Simulated,
+                defaultCurrencyCode: curr,
+                id: CreateDeterministicGuid($"CARRIER:{code}"));
+            carrier.Activate();
+
+            foreach (var (svcCode, svcName, level, minD, maxD, guaranteed) in services)
+            {
+                carrier.Services.Add(CarrierService.Create(
+                    carrier.Id,
+                    svcCode,
+                    svcName,
+                    level,
+                    minD,
+                    maxD,
+                    guaranteed,
+                    id: CreateDeterministicGuid($"CARRIER_SVC:{code}:{svcCode}")));
+            }
+
+            db.CarrierMasters.Add(carrier);
         }
 
         await db.SaveChangesAsync(cancellationToken);

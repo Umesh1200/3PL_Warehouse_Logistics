@@ -8,6 +8,7 @@ using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 
@@ -158,6 +159,12 @@ public interface IApplicationDbContext
     DbSet<InvoiceDispute> InvoiceDisputes { get; }
     DbSet<CbmsStatutoryQueueEntry> CbmsStatutoryQueueEntries { get; }
     DbSet<CbmsStatutoryQueueAuditLog> CbmsStatutoryQueueAuditLogs { get; }
+
+    // MDM-4.1 Carrier, Service & Zone Masters
+    DbSet<CarrierMaster> CarrierMasters { get; }
+    DbSet<CarrierService> CarrierServices { get; }
+    DbSet<ShippingZone> ShippingZones { get; }
+    DbSet<ShippingZoneRule> ShippingZoneRules { get; }
 
     // Phase 6 Analytics Projections & Read Models
     DbSet<ProjectionCheckpoint> ProjectionCheckpoints { get; }

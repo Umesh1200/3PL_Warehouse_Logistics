@@ -1,6 +1,7 @@
 using Warehouse3PL.Domain.Common;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -129,9 +130,17 @@ public class CarrierRateAgreement : AuditableEntity<Guid>, ISoftDeletable
     public DateTime? DeletedAt { get; set; }
     public Guid? DeletedBy { get; set; }
 
+    // MDM-4.1 Optional Relational Master References
+    public Guid? CarrierMasterId { get; set; }
+    public Guid? CarrierServiceId { get; set; }
+    public Guid? ShippingZoneId { get; set; }
+
     // Relational Foreign Key Navigations (Finding 5)
     public Client? Client { get; set; }
     public Facility? Facility { get; set; }
+    public CarrierMaster? CarrierMaster { get; set; }
+    public CarrierService? CarrierService { get; set; }
+    public ShippingZone? ShippingZone { get; set; }
 
     public ICollection<CarrierRateTier> Tiers { get; set; } = new List<CarrierRateTier>();
 
