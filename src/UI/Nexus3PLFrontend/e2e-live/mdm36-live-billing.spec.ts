@@ -53,7 +53,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       'X-Facility-Id': activeFacilityId!,
     };
 
-    // Ensure an active LegalEntity, CountryCompliancePolicy, TaxJurisdiction & TaxRateRule exist for the active facility's country
+    // Ensure an active LegalEntity, TaxJurisdiction & TaxRateRule exist for the active facility's country
     const facResp = await request.get(`/api/v1/facilities/${activeFacilityId}`, { headers });
     expect(facResp.ok()).toBe(true);
     const activeFac = await facResp.json();
@@ -87,43 +87,6 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
       const createdLe = await createLe.json();
       legalEntityId = createdLe.id;
       facCurrency = createdLe.defaultCurrencyCode || facCurrency;
-    }
-
-    // Ensure an active VerifiedApproved CountryCompliancePolicy exists for facCountry
-    const polListResp = await request.get(`/api/v1/compliance-policies?countryCode=${facCountry}&isActive=true`, { headers });
-    const polList = polListResp.ok() ? await polListResp.json() : [];
-    const hasVerifiedPolicy = Array.isArray(polList) && polList.some(
-      (p: { approvalStatus?: string | number; isActive?: boolean }) =>
-        p.isActive !== false && (p.approvalStatus === 'VerifiedApproved' || p.approvalStatus === 2)
-    );
-    if (!hasVerifiedPolicy) {
-      const createPol = await request.post('/api/v1/compliance-policies', {
-        headers,
-        data: {
-          countryCode: facCountry,
-          policyCode: `POL-E2E-${suffix}`,
-          title: `Live E2E Billing Compliance ${suffix}`,
-          statutorySourceRef: 'E2E-STAT-REF',
-          officialNoticeCitation: 'E2E-NOTICE',
-          applicabilityPredicateJson: '{"obligation":"BILLING"}',
-          enforcementMode: 1,
-          effectiveFromUtc: '2026-01-01T00:00:00Z',
-          effectiveToUtc: null,
-        },
-      });
-      expect(createPol.ok()).toBe(true);
-      const draftPol = await createPol.json();
-      const approvePol = await request.post(`/api/v1/compliance-policies/${draftPol.id}/approve`, {
-        headers,
-        data: {
-          evidenceVerified: true,
-          verificationEvidenceNotes: 'Verified for MDM-3.6 live E2E billing workflow',
-          statutorySourceRef: 'E2E-STAT-REF',
-          officialNoticeCitation: 'E2E-NOTICE',
-          supersedeOverlapping: false,
-        },
-      });
-      expect(approvePol.ok()).toBe(true);
     }
 
     // Create an isolated client for this commercial E2E run (prevents collisions with seeded schedules/invoices)
