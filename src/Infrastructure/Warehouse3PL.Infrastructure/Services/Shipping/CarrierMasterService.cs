@@ -616,16 +616,41 @@ public sealed class CarrierMasterService : ICarrierMasterService
                 .FirstOrDefaultAsync(z => z.Id == request.ShippingZoneId.Value, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ShippingZone), request.ShippingZoneId.Value);
 
-            if (request.CarrierMasterId.HasValue && zone.CarrierMasterId.HasValue && zone.CarrierMasterId.Value != request.CarrierMasterId.Value)
+            if (zone.CarrierMasterId.HasValue)
             {
-                throw new ValidationException(nameof(request.ShippingZoneId),
-                    $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster.");
-            }
+                var zoneParent = await _db.CarrierMasters.AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == zone.CarrierMasterId.Value, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(CarrierMaster), zone.CarrierMasterId.Value);
 
-            if (resolvedServiceCarrierId.HasValue && zone.CarrierMasterId.HasValue && zone.CarrierMasterId.Value != resolvedServiceCarrierId.Value)
-            {
-                throw new ValidationException(nameof(request.ShippingZoneId),
-                    $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster than CarrierService '{request.CarrierServiceId}'.");
+                if (request.CarrierMasterId.HasValue && zoneParent.Id != request.CarrierMasterId.Value)
+                {
+                    throw new ValidationException(nameof(request.ShippingZoneId),
+                        $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster.");
+                }
+
+                if (resolvedServiceCarrierId.HasValue && zoneParent.Id != resolvedServiceCarrierId.Value)
+                {
+                    throw new ValidationException(nameof(request.ShippingZoneId),
+                        $"ShippingZone '{zone.ZoneCode}' belongs to a different CarrierMaster than CarrierService '{request.CarrierServiceId}'.");
+                }
+
+                if (!string.Equals(zoneParent.CarrierCode, normCarrier, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ValidationException(nameof(request.ShippingZoneId),
+                        $"ShippingZone '{zone.ZoneCode}' belongs to carrier '{zoneParent.CarrierCode}', not '{normCarrier}'.");
+                }
+
+                if (zoneParent.FacilityId.HasValue && zoneParent.FacilityId.Value != request.FacilityId)
+                {
+                    throw new ValidationException(nameof(request.FacilityId),
+                        $"RateAgreement facility '{request.FacilityId}' is incompatible with ShippingZone parent CarrierMaster '{zoneParent.CarrierCode}' facility '{zoneParent.FacilityId}'.");
+                }
+
+                if (zoneParent.ClientId.HasValue && zoneParent.ClientId.Value != request.ClientId)
+                {
+                    throw new ValidationException(nameof(request.ClientId),
+                        $"RateAgreement client '{request.ClientId}' is incompatible with ShippingZone parent CarrierMaster '{zoneParent.CarrierCode}' client '{zoneParent.ClientId}'.");
+                }
             }
 
             if (zone.OriginFacilityId.HasValue && zone.OriginFacilityId.Value != request.FacilityId)

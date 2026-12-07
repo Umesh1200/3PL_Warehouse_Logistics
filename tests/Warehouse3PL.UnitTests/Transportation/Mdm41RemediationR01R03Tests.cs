@@ -693,4 +693,154 @@ public class Mdm41RemediationR01R03Tests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task F03_ZoneOnlyAgreement_RejectsIncompatibleParentCarrier_EvenWhenCallerAuthorizedForBothClients()
+    {
+        var dbName = $"mdm41-f03-zone-compat-{Guid.NewGuid():N}";
+        var facAId = Guid.NewGuid();
+        var clientAId = Guid.NewGuid();
+        var clientBId = Guid.NewGuid();
+        var staffAId = Guid.NewGuid();
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        builder.WebHost.UseDefaultServiceProvider(o => { o.ValidateScopes = false; o.ValidateOnBuild = false; });
+        builder.WebHost.UseTestServer();
+
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddMemoryCache();
+        builder.Services.AddScoped<ITenantProvider, TenantProvider>();
+        builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
+        builder.Services.AddSingleton<IDateTimeProvider, TestClock>();
+        builder.Services.AddSingleton<ICacheService, NoopCache>();
+        builder.Services.AddScoped<AuditableEntityInterceptor>();
+        builder.Services.AddDbContext<ApplicationDbContext>(o =>
+            o.UseInMemoryDatabase(dbName).ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+        builder.Services.AddApplicationServices();
+        builder.Services.AddScoped<CarrierMasterAuthorization>();
+        builder.Services.AddScoped<ICarrierMasterService, CarrierMasterService>();
+        builder.Services.AddScoped<ICarrierAdapterFactory, CarrierAdapterFactory>();
+        builder.Services.AddScoped<IShippingCarrierService, SimulatedCarrierService>();
+
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(opt =>
+            {
+                opt.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidIssuer = JwtIssuer,
+                    ValidateAudience = false,
+                    ValidateLifetime = true,
+                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(JwtSecret)),
+                    ClockSkew = TimeSpan.FromMinutes(1)
+                };
+            });
+
+        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
+        builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(CarriersController).Assembly);
+
+        var app = builder.Build();
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        try
+        {
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                await ReferenceCatalogSeeder.SeedAsync(db);
+                db.Facilities.Add(new Facility
+                {
+                    Id = facAId,
+                    FacilityCode = "FAC-A",
+                    Name = "Facility A",
+                    CountryCode = "US",
+                    Timezone = "America/Chicago",
+                    IsActive = true
+                });
+                db.Clients.AddRange(
+                    new Client { Id = clientAId, AccountCode = "CLI-A", CompanyName = "Client A", Currency = "USD", Status = ClientStatus.Active },
+                    new Client { Id = clientBId, AccountCode = "CLI-B", CompanyName = "Client B", Currency = "USD", Status = ClientStatus.Active });
+                db.ClientFacilityAccesses.AddRange(
+                    new ClientFacilityAccess { ClientId = clientAId, FacilityId = facAId, Status = FacilityAccessStatus.Active },
+                    new ClientFacilityAccess { ClientId = clientBId, FacilityId = facAId, Status = FacilityAccessStatus.Active });
+
+                var rStaff = new Role { RoleName = "FacilityDispatchBilling" };
+                db.Roles.Add(rStaff);
+                db.Users.Add(new User
+                {
+                    Id = staffAId,
+                    Email = "staffa@test.local",
+                    PasswordHash = "x",
+                    FirstName = "Staff",
+                    LastName = "A",
+                    UserType = UserType.Staff,
+                    AssignedFacilityId = facAId,
+                    Status = UserStatus.Active
+                });
+                await db.SaveChangesAsync();
+
+                foreach (var perm in new[] { Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns, Permissions.Billing.View, Permissions.Billing.ManageRates })
+                {
+                    db.RolePermissions.Add(new RolePermission { RoleId = rStaff.Id, PermissionKey = perm });
+                }
+                db.UserRoles.Add(new UserRole { UserId = staffAId, RoleId = rStaff.Id });
+                await db.SaveChangesAsync();
+            }
+
+            var client = app.GetTestClient();
+            var staffAToken = IssueJwt(staffAId, UserType.Staff, null, facAId, ["FacilityDispatchBilling"],
+                [Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns, Permissions.Billing.View, Permissions.Billing.ManageRates]);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", staffAToken);
+
+            // StaffA creates ClientA's carrier and carrier-specific zone at FacA
+            var carAResp = await client.PostAsJsonAsync("/api/v1/carriers", new CreateCarrierMasterRequest(
+                "CAR-A", "Carrier A", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", FacilityId: facAId, ClientId: clientAId));
+            Assert.Equal(HttpStatusCode.Created, carAResp.StatusCode);
+            var carA = await carAResp.Content.ReadFromJsonAsync<CarrierMasterDto>();
+
+            var znAResp = await client.PostAsJsonAsync("/api/v1/shipping-zones", new CreateShippingZoneRequest(
+                "ZN-CAR-A", "Zone A", "US", ShippingZoneType.Metro, CarrierMasterId: carA!.Id, OriginFacilityId: facAId));
+            Assert.Equal(HttpStatusCode.Created, znAResp.StatusCode);
+            var znA = await znAResp.Content.ReadFromJsonAsync<ShippingZoneDto>();
+
+            // Incompatible zone-only references (CarrierMasterId & CarrierServiceId omitted) must be rejected
+            // even though StaffA is authorized for both ClientA and ClientB at FacA:
+            // 1. Mismatched ClientId (clientBId)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "CAR-A", "AGR-BAD-CLI", "Bad Client", 10m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: znA!.Id, FacilityId: facAId, ClientId: clientBId))).StatusCode);
+
+            // 2. Mismatched CarrierCode ("OTHER-CAR")
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "OTHER-CAR", "AGR-BAD-CODE", "Bad Code", 10m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: znA.Id, FacilityId: facAId, ClientId: clientAId))).StatusCode);
+
+            // 3. Omitted ClientId when zone's parent carrier is scoped to ClientA
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "CAR-A", "AGR-NULL-CLI", "Null Client", 10m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: znA.Id, FacilityId: facAId, ClientId: null))).StatusCode);
+
+            // 4. Compatible zone-only reference succeeds
+            Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "CAR-A", "AGR-ZONE-OK", "Zone OK", 10m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: znA.Id, FacilityId: facAId, ClientId: clientAId))).StatusCode);
+
+            // 5. Legitimate legacy carrier-code-only agreement succeeds for ClientB at FacA
+            Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/v1/carrier-rate-agreements", new CreateCarrierRateAgreementRequest(
+                "LEGACY-ONLY", "AGR-LEG-B", "Legacy B", 12m,
+                CarrierMasterId: null, CarrierServiceId: null, ShippingZoneId: null, FacilityId: facAId, ClientId: clientBId))).StatusCode);
+        }
+        finally
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
+    }
 }
