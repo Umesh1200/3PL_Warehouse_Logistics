@@ -13,8 +13,15 @@ async function loginLiveUser(page: Page, email: string, password: string) {
   await page.waitForURL('**/app/**', { timeout: 15000 });
 }
 
+async function navigateSpa(page: Page, routePath: string) {
+  const link = page.locator(`aside a[href="${routePath}"]`).first();
+  await link.waitFor({ state: 'visible', timeout: 15000 });
+  await link.click();
+  await page.waitForURL(`**${routePath}`, { timeout: 15000 });
+}
+
 test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
-  test('executes fleet master admin (create/edit/activate), operational capacity/policy/VCTS/dispatch, public tracking share/revoke, and RBAC', async ({ page, browser, request }) => {
+  test('executes fleet master admin (create/edit/activate), operational fleet/VCTS/dispatch, public tracking share/revoke, and RBAC', async ({ page, browser, request }) => {
     test.setTimeout(180000);
     const suffix = Date.now().toString().slice(-6);
     const driverCode = `DRV${suffix}`;
@@ -30,7 +37,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 1. Admin UI: Create, Edit & Activate DriverProfile, Vehicles, DispatchPolicy
     // =========================================================================
-    await page.goto('/app/admin/fleet');
+    await navigateSpa(page, '/app/admin/fleet');
     await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
@@ -56,7 +63,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     expect((await updateDrvPromise).status()).toBe(200);
     await expect(page.getByText(`Driver ${driverCode} updated.`)).toBeVisible({ timeout: 15000 });
 
-    // 1b. Create & Activate Small Vehicle (1 kg capacity to test capacity enforcement) + Large Vehicle (5000 kg + Default Driver)
+    // 1b. Create & Activate Small Vehicle + Large Vehicle (with Default Driver) + Edit
     await page.getByRole('tab', { name: /Vehicle Fleet/i }).click();
     await page.getByRole('button', { name: 'New Vehicle' }).click();
     await page.locator('#veh-code').fill(smallVehCode);
@@ -91,7 +98,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     expect((await updateVehPromise).status()).toBe(200);
     await expect(page.getByText(`Vehicle ${largeVehCode} updated.`)).toBeVisible({ timeout: 15000 });
 
-    // 1c. Create, Edit & Activate DispatchPolicy (Require Driver, Vehicle, Capacity, Conditional VCTS)
+    // 1c. Create, Activate & Edit DispatchPolicy
     await page.getByRole('tab', { name: /Dispatch Policies & VCTS/i }).click();
     await page.getByRole('button', { name: 'New Dispatch Policy' }).click();
     await page.locator('#pol-code').fill(policyCode);
@@ -114,7 +121,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     await expect(page.getByText(`Dispatch policy ${policyCode} updated.`)).toBeVisible({ timeout: 15000 });
 
     // =========================================================================
-    // 2. Resolve Active Facility & Client for Shipment Creation
+    // 2. Resolve Active Client for Shipment Creation
     // =========================================================================
     const loginResp = await request.post('/api/v1/auth/login', {
       data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
@@ -122,11 +129,6 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     expect(loginResp.ok()).toBe(true);
     const token: string = (await loginResp.json()).accessToken;
     const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-
-    const facJson = await (await request.get('/api/v1/facilities', { headers: authHeaders })).json();
-    const facList: any[] = facJson.items ?? facJson;
-    const facOrd = facList.find((f: any) => f.facilityCode === 'FAC-ORD1') || facList[0];
-    expect(facOrd).toBeTruthy();
 
     const cliJson = await (await request.get('/api/v1/clients?pageSize=20', { headers: authHeaders })).json();
     const cliList: any[] = cliJson.items ?? cliJson;
@@ -136,7 +138,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 3. Browser Dispatch Board: Create Draft Shipment -> Fleet Assignment, Default Driver Auto-Select, VCTS & Public Tracking Share
     // =========================================================================
-    await page.goto('/app/outbound/shipping');
+    await navigateSpa(page, '/app/outbound/shipping');
     await page.getByTestId('toggle-create-shipment-btn').click();
     await page.getByTestId('create-shipment-client').selectOption(clientObj.id);
     await page.getByTestId('create-shipment-carrier').selectOption('SIM-UPS');
@@ -148,13 +150,13 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     const targetShipmentId: string = createdShpJson.shipmentId || createdShpJson.id;
     await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
 
-    await page.goto('/app/transportation');
+    await navigateSpa(page, '/app/transportation');
     await expect(page.getByTestId('tab-dispatch-board')).toBeVisible({ timeout: 15000 });
 
     const targetAssignBtn = page.getByTestId(`assign-fleet-btn-${targetShipmentId}`);
     await expect(targetAssignBtn).toBeVisible({ timeout: 15000 });
 
-    // 3a. Open Assign Fleet modal on our fresh Draft shipment -> select Large Vehicle -> Default Driver auto-selects!
+    // 3a. Open Assign Fleet modal -> select Large Vehicle -> Default Driver auto-selects!
     await targetAssignBtn.click();
     await expect(page.locator('#fleet-vehicle-select')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('#fleet-vehicle-select option', { hasText: largeVehCode })).toHaveCount(1, { timeout: 10000 });
@@ -182,11 +184,12 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
       expect(shareResp.status()).toBe(201);
       const shareJson = await shareResp.json();
       const publicToken: string = shareJson.publicToken;
+      const trackUrl = new URL(`/track/${publicToken}`, page.url()).toString();
 
       // Open /track/:token in anonymous context
       const anonCtx = await browser.newContext();
       const anonPage = await anonCtx.newPage();
-      await anonPage.goto(`/track/${publicToken}`);
+      await anonPage.goto(trackUrl);
       await expect(anonPage.getByTestId('public-tracking-page')).toBeVisible({ timeout: 15000 });
       await expect(anonPage.getByText(shareJson.trackingNumber)).toBeVisible({ timeout: 15000 });
       await expect(anonPage.getByText(shareJson.maskedRecipientName)).toBeVisible();
@@ -197,7 +200,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
       expect((await revokePromise).status()).toBe(200);
 
       // Confirm revoked link fails closed in anonymous context and clears prior data
-      await anonPage.goto(`/track/${publicToken}`);
+      await anonPage.goto(trackUrl);
       await expect(anonPage.getByRole('alert')).toBeVisible({ timeout: 15000 });
       await expect(anonPage.getByText(shareJson.trackingNumber)).toHaveCount(0);
       await anonCtx.close();
@@ -206,7 +209,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 4. Mobile Responsive Check & Client Portal RBAC Boundary
     // =========================================================================
-    await page.goto('/app/admin/fleet');
+    await navigateSpa(page, '/app/admin/fleet');
     await page.setViewportSize({ width: 375, height: 812 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
