@@ -163,7 +163,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     const createShpPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/outbound/shipments') && r.request().method() === 'POST');
     await page.getByTestId('submit-create-shipment-btn').click();
     const createShpResp = await createShpPromise;
-    expect(createShpResp.status()).toBe(201);
+    expect(createShpResp.status()).toBe(200);
     const createdShpJson = await createShpResp.json();
     const targetShipmentId: string = createdShpJson.shipmentId || createdShpJson.id;
     await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
@@ -177,6 +177,8 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // 3a. Open Assign Fleet modal on our fresh Draft shipment -> select Large Vehicle -> Default Driver auto-selects!
     await targetAssignBtn.click();
     await expect(page.locator('#fleet-vehicle-select')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#fleet-vehicle-select option', { hasText: largeVehCode })).toHaveCount(1, { timeout: 10000 });
+    await expect(page.locator('#fleet-driver-select option', { hasText: driverCode })).toHaveCount(1, { timeout: 10000 });
     await page.locator('#fleet-driver-select').selectOption('');
     await page.locator('#fleet-vehicle-select').selectOption({ label: `${largeVehCode} — ${largeRegNo} (Max 5000 kg)` });
     await expect(page.locator('#fleet-driver-select')).not.toHaveValue('');

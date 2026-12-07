@@ -210,6 +210,7 @@ public static class Mdm42PostgresCheck
 
             // R02 Lifecycle vs Assignment: Suspending driver causes ConfirmDispatchAsync revalidation to reject
             await fleetSvc.SuspendDriverAsync(drv.Id, "Safety audit hold");
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(cli.Id);
             var consolidator = scope.ServiceProvider.GetRequiredService<IShipmentConsolidationService>();
             try
             {
