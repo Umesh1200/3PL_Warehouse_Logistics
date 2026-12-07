@@ -45,16 +45,23 @@ public sealed class FleetController : BaseApiController
         await _auth.AuthorizeCarrierParentReferenceAsync(scope, carrierMasterId, isWrite: false, cancellationToken);
 
         var list = await _fleetService.GetDriversAsync(scope.ScopedFacilityId, scope.ScopedClientId, carrierMasterId, status, isActive, cancellationToken);
+        var authorizedCarriers = await _auth.FilterAuthorizedCarrierMasterIdsAsync(
+            scope, list.Where(d => d.CarrierMasterId.HasValue).Select(d => d.CarrierMasterId!.Value), cancellationToken);
+        var isClientCaller = scope.Caller.UserType == UserType.Client;
+
         var filtered = new List<DriverProfileDto>();
         foreach (var d in list)
         {
-            if (!_auth.CanReadScopedRecord(scope, d.FacilityId, d.ClientId)) continue;
-            if (d.CarrierMasterId.HasValue)
-            {
-                try { await _auth.AuthorizeCarrierParentReferenceAsync(scope, d.CarrierMasterId, isWrite: false, cancellationToken); }
-                catch { continue; }
-            }
-            filtered.Add(d);
+            if (!_auth.CanReadScopedRecord(
+                    scope,
+                    d.FacilityId,
+                    d.ClientId,
+                    allowGlobalForClient: false,
+                    requireExplicitClientMatchForClient: true))
+                continue;
+            if (d.CarrierMasterId.HasValue && !authorizedCarriers.Contains(d.CarrierMasterId.Value))
+                continue;
+            filtered.Add(isClientCaller ? RedactDriverForClient(d) : d);
         }
         return Ok(filtered);
     }
@@ -68,9 +75,17 @@ public sealed class FleetController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(null, null, allowDriver: false, cancellationToken);
         var driver = await _fleetService.GetDriverByIdAsync(id, cancellationToken);
         if (driver == null) return NotFound();
-        _auth.EnsureCanReadScopedRecord(scope, driver.FacilityId, driver.ClientId, "DriverProfile");
+        if (!_auth.CanReadScopedRecord(
+                scope,
+                driver.FacilityId,
+                driver.ClientId,
+                allowGlobalForClient: false,
+                requireExplicitClientMatchForClient: true))
+        {
+            return Forbid();
+        }
         await _auth.AuthorizeCarrierParentReferenceAsync(scope, driver.CarrierMasterId, isWrite: false, cancellationToken);
-        return Ok(driver);
+        return Ok(scope.Caller.UserType == UserType.Client ? RedactDriverForClient(driver) : driver);
     }
 
     [HttpPost("drivers")]
@@ -83,6 +98,7 @@ public sealed class FleetController : BaseApiController
         FleetDispatchAuthorization.RejectEmptyGuid(request.UserId, nameof(request.UserId));
         await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
         await _auth.AuthorizeCarrierParentReferenceAsync(null, request.CarrierMasterId, isWrite: true, cancellationToken);
+        await _auth.AuthorizeDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, cancellationToken);
 
         var created = await _fleetService.CreateDriverAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetDriverById), new { id = created.Id }, created);
@@ -96,11 +112,15 @@ public sealed class FleetController : BaseApiController
         [FromBody] UpdateDriverProfileRequest request,
         CancellationToken cancellationToken = default)
     {
+        FleetDispatchAuthorization.RejectEmptyGuid(request.UserId, nameof(request.UserId));
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDriverByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         await _auth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
         await _auth.AuthorizeCarrierParentReferenceAsync(null, request.CarrierMasterId, isWrite: true, cancellationToken);
+        await _auth.AuthorizeDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, cancellationToken);
         return Ok(await _fleetService.UpdateDriverAsync(id, request, cancellationToken));
     }
 
@@ -108,9 +128,11 @@ public sealed class FleetController : BaseApiController
     [HasAnyPermission(Permissions.Dispatch.ManageRuns, Permissions.Global.ComplianceManage)]
     public async Task<ActionResult<DriverProfileDto>> ActivateDriver(Guid id, CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDriverByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.ActivateDriverAsync(id, cancellationToken));
     }
 
@@ -121,9 +143,11 @@ public sealed class FleetController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDriverByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.SuspendDriverAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -134,9 +158,11 @@ public sealed class FleetController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDriverByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.RetireDriverAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -159,15 +185,16 @@ public sealed class FleetController : BaseApiController
         await _auth.AuthorizeCarrierParentReferenceAsync(scope, carrierMasterId, isWrite: false, cancellationToken);
 
         var list = await _fleetService.GetVehiclesAsync(scope.ScopedFacilityId, carrierMasterId, status, isActive, cancellationToken);
+        var authorizedCarriers = await _auth.FilterAuthorizedCarrierMasterIdsAsync(
+            scope, list.Where(v => v.CarrierMasterId.HasValue).Select(v => v.CarrierMasterId!.Value), cancellationToken);
+
         var filtered = new List<VehicleFleetDto>();
         foreach (var v in list)
         {
-            if (!_auth.CanReadScopedRecord(scope, v.FacilityId, null)) continue;
-            if (v.CarrierMasterId.HasValue)
-            {
-                try { await _auth.AuthorizeCarrierParentReferenceAsync(scope, v.CarrierMasterId, isWrite: false, cancellationToken); }
-                catch { continue; }
-            }
+            if (!_auth.CanReadScopedRecord(scope, v.FacilityId, null, allowGlobalForClient: false))
+                continue;
+            if (v.CarrierMasterId.HasValue && !authorizedCarriers.Contains(v.CarrierMasterId.Value))
+                continue;
             filtered.Add(v);
         }
         return Ok(filtered);
@@ -182,7 +209,8 @@ public sealed class FleetController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(null, null, allowDriver: false, cancellationToken);
         var vehicle = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (vehicle == null) return NotFound();
-        _auth.EnsureCanReadScopedRecord(scope, vehicle.FacilityId, null, "VehicleFleet");
+        if (!_auth.CanReadScopedRecord(scope, vehicle.FacilityId, null, allowGlobalForClient: false))
+            return Forbid();
         await _auth.AuthorizeCarrierParentReferenceAsync(scope, vehicle.CarrierMasterId, isWrite: false, cancellationToken);
         return Ok(vehicle);
     }
@@ -197,6 +225,7 @@ public sealed class FleetController : BaseApiController
         FleetDispatchAuthorization.RejectEmptyGuid(request.DefaultDriverProfileId, nameof(request.DefaultDriverProfileId));
         await _auth.AuthorizeWriteAsync(null, request.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
         await _auth.AuthorizeCarrierParentReferenceAsync(null, request.CarrierMasterId, isWrite: true, cancellationToken);
+        await _auth.AuthorizeDefaultDriverReferenceAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
 
         var created = await _fleetService.CreateVehicleAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetVehicleById), new { id = created.Id }, created);
@@ -210,11 +239,15 @@ public sealed class FleetController : BaseApiController
         [FromBody] UpdateVehicleFleetRequest request,
         CancellationToken cancellationToken = default)
     {
+        FleetDispatchAuthorization.RejectEmptyGuid(request.DefaultDriverProfileId, nameof(request.DefaultDriverProfileId));
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(null, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         await _auth.AuthorizeWriteAsync(null, request.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
         await _auth.AuthorizeCarrierParentReferenceAsync(null, request.CarrierMasterId, isWrite: true, cancellationToken);
+        await _auth.AuthorizeDefaultDriverReferenceAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
         return Ok(await _fleetService.UpdateVehicleAsync(id, request, cancellationToken));
     }
 
@@ -222,9 +255,11 @@ public sealed class FleetController : BaseApiController
     [HasAnyPermission(Permissions.Dispatch.ManageRuns, Permissions.Global.ComplianceManage)]
     public async Task<ActionResult<VehicleFleetDto>> ActivateVehicle(Guid id, CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(null, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.ActivateVehicleAsync(id, cancellationToken));
     }
 
@@ -235,9 +270,11 @@ public sealed class FleetController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(null, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.SetVehicleMaintenanceAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -248,9 +285,11 @@ public sealed class FleetController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(null, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.SuspendVehicleAsync(id, request?.Reason, cancellationToken));
     }
 
@@ -261,9 +300,22 @@ public sealed class FleetController : BaseApiController
         [FromBody] LifecycleReasonRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetVehicleByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(null, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await _auth.AuthorizeCarrierParentReferenceAsync(null, existing.CarrierMasterId, isWrite: true, cancellationToken);
         return Ok(await _fleetService.RetireVehicleAsync(id, request?.Reason, cancellationToken));
     }
+
+    private static DriverProfileDto RedactDriverForClient(DriverProfileDto d)
+        => d with
+        {
+            PhoneNumber = null,
+            Email = null,
+            LicenseNumber = string.IsNullOrEmpty(d.LicenseNumber) || d.LicenseNumber.Length <= 4
+                ? "***"
+                : new string('*', d.LicenseNumber.Length - 4) + d.LicenseNumber[^4..],
+            MaskedNationalId = null
+        };
 }

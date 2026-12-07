@@ -34,8 +34,8 @@ public class DispatchPolicyConfiguration : IEntityTypeConfiguration<DispatchPoli
 
         builder.Property(p => p.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(30).IsRequired();
         builder.Property(p => p.IsActive).HasColumnName("is_active").IsRequired();
-        builder.Property(p => p.Version).HasColumnName("version").IsRequired();
-        builder.Property(p => p.ConfigRevision).HasColumnName("config_revision").IsRequired();
+        builder.Property(p => p.Version).HasColumnName("version").IsRequired().IsConcurrencyToken();
+        builder.Property(p => p.ConfigRevision).HasColumnName("config_revision").IsRequired().IsConcurrencyToken();
         builder.Property(p => p.Notes).HasColumnName("notes").HasMaxLength(500);
 
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -53,6 +53,7 @@ public class DispatchPolicyConfiguration : IEntityTypeConfiguration<DispatchPoli
         builder.HasIndex(p => new { p.PolicyCode, p.CountryCode, p.FacilityId, p.ClientId, p.CarrierMasterId, p.Version })
             .HasDatabaseName("ix_dispatch_policies_scope_unique")
             .IsUnique()
+            .AreNullsDistinct(false)
             .HasFilter("is_deleted = false");
 
         builder.HasIndex(p => new { p.IsActive, p.Status, p.CountryCode, p.FacilityId })

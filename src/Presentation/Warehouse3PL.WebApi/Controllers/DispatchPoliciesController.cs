@@ -36,16 +36,14 @@ public sealed class DispatchPoliciesController : BaseApiController
     {
         var scope = await _auth.AuthorizeReadAsync(clientId, facilityId, allowDriver: false, cancellationToken);
         var list = await _fleetService.GetDispatchPoliciesAsync(countryCode, scope.ScopedFacilityId, scope.ScopedClientId, status, isActive, cancellationToken);
+        var authorizedCarriers = await _auth.FilterAuthorizedCarrierMasterIdsAsync(
+            scope, list.Where(p => p.CarrierMasterId.HasValue).Select(p => p.CarrierMasterId!.Value), cancellationToken);
 
         var filtered = new List<DispatchPolicyDto>();
         foreach (var p in list)
         {
             if (!_auth.CanReadScopedRecord(scope, p.FacilityId, p.ClientId)) continue;
-            if (p.CarrierMasterId.HasValue)
-            {
-                try { await _auth.AuthorizeCarrierParentReferenceAsync(scope, p.CarrierMasterId, isWrite: false, cancellationToken); }
-                catch { continue; }
-            }
+            if (p.CarrierMasterId.HasValue && !authorizedCarriers.Contains(p.CarrierMasterId.Value)) continue;
             filtered.Add(p);
         }
         return Ok(filtered);
@@ -87,6 +85,7 @@ public sealed class DispatchPoliciesController : BaseApiController
         [FromBody] UpdateDispatchPolicyRequest request,
         CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDispatchPolicyByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
@@ -98,6 +97,7 @@ public sealed class DispatchPoliciesController : BaseApiController
     [HasAnyPermission(Permissions.Dispatch.ManageRuns, Permissions.Global.ComplianceManage)]
     public async Task<ActionResult<DispatchPolicyDto>> ActivateDispatchPolicy(Guid id, CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDispatchPolicyByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
@@ -109,6 +109,7 @@ public sealed class DispatchPoliciesController : BaseApiController
     [HasAnyPermission(Permissions.Dispatch.ManageRuns, Permissions.Global.ComplianceManage)]
     public async Task<ActionResult<DispatchPolicyDto>> ArchiveDispatchPolicy(Guid id, CancellationToken cancellationToken = default)
     {
+        await _auth.VerifyStaffWriteCallerAsync(cancellationToken);
         var existing = await _fleetService.GetDispatchPolicyByIdAsync(id, cancellationToken);
         if (existing == null) return NotFound();
         await _auth.AuthorizeWriteAsync(existing.ClientId, existing.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);

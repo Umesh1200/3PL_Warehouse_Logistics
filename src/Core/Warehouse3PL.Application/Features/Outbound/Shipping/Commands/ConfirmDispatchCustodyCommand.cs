@@ -16,7 +16,8 @@ public record ConfirmDispatchCustodyCommand(
     string? SealNumber = null,
     string? Notes = null,
     string? IdempotencyKey = null,
-    Guid? AssignedDriverUserId = null) : IRequest<ConfirmDispatchCustodyResult>;
+    Guid? AssignedDriverUserId = null,
+    uint? ExpectedVersion = null) : IRequest<ConfirmDispatchCustodyResult>;
 
 public class ConfirmDispatchCustodyCommandHandler : IRequestHandler<ConfirmDispatchCustodyCommand, ConfirmDispatchCustodyResult>
 {
@@ -62,7 +63,8 @@ public class ConfirmDispatchCustodyCommandHandler : IRequestHandler<ConfirmDispa
             AuthorizedUserId = _currentUser.UserId ?? Guid.Empty,
             AssignedDriverUserId = command.AssignedDriverUserId,
             Notes = command.Notes,
-            IdempotencyKey = command.IdempotencyKey
+            IdempotencyKey = command.IdempotencyKey,
+            ExpectedVersion = command.ExpectedVersion
         }, cancellationToken);
     }
 }

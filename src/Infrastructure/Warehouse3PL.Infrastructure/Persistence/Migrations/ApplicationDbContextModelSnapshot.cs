@@ -21466,6 +21466,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("client_id");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .HasColumnType("bigint")
                         .HasColumnName("config_revision");
 
@@ -21571,6 +21572,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("vcts_consignment_threshold_amount");
 
                     b.Property<int>("Version")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("version");
 
@@ -21594,6 +21596,8 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_dispatch_policies_scope_unique")
                         .HasFilter("is_deleted = false");
 
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("PolicyCode", "CountryCode", "FacilityId", "ClientId", "CarrierMasterId", "Version"), false);
+
                     b.ToTable("dispatch_policies", (string)null);
                 });
 
@@ -21613,6 +21617,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("client_id");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .HasColumnType("bigint")
                         .HasColumnName("config_revision");
 
@@ -21727,6 +21732,8 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_driver_profiles_code_facility_unique")
                         .HasFilter("is_deleted = false");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("DriverCode", "FacilityId"), false);
 
                     b.HasIndex("FacilityId", "IsActive", "Status")
                         .HasDatabaseName("ix_driver_profiles_facility_active");
@@ -21925,6 +21932,7 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnName("carrier_master_id");
 
                     b.Property<long>("ConfigRevision")
+                        .IsConcurrencyToken()
                         .HasColumnType("bigint")
                         .HasColumnName("config_revision");
 
@@ -22042,6 +22050,8 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_vehicle_fleets_code_facility_unique")
                         .HasFilter("is_deleted = false");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("VehicleCode", "FacilityId"), false);
 
                     b.HasIndex("FacilityId", "IsActive", "Status")
                         .HasDatabaseName("ix_vehicle_fleets_facility_active");

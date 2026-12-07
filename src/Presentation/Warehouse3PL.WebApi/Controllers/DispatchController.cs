@@ -711,6 +711,8 @@ public class DispatchController : BaseApiController
         FleetDispatchAuthorization.RejectEmptyGuid(request.DriverProfileId, nameof(request.DriverProfileId));
         FleetDispatchAuthorization.RejectEmptyGuid(request.VehicleFleetId, nameof(request.VehicleFleetId));
 
+        await fleetAuth.VerifyStaffWriteCallerAsync(ct);
+
         var shipment = await db.Shipments.IgnoreQueryFilters().AsNoTracking()
             .Where(s => s.Id == shipmentId && !s.IsDeleted)
             .Select(s => new { s.ClientId, s.FacilityId })
@@ -721,26 +723,45 @@ public class DispatchController : BaseApiController
 
         if (request.DriverProfileId.HasValue)
         {
-            var drv = await fleetService.GetDriverByIdAsync(request.DriverProfileId.Value, ct);
-            if (drv != null)
-            {
-                await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, drv.CarrierMasterId, isWrite: true, ct);
-            }
+            var drv = await fleetService.GetDriverByIdAsync(request.DriverProfileId.Value, ct)
+                ?? throw new Warehouse3PL.Domain.Exceptions.ForbiddenException("Referenced DriverProfile is inaccessible or does not exist.");
+            await fleetAuth.AuthorizeWriteAsync(drv.ClientId, drv.FacilityId, requireFacilityForScopedStaff: true, ct);
+            await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, drv.CarrierMasterId, isWrite: true, ct);
         }
         if (request.VehicleFleetId.HasValue)
         {
-            var veh = await fleetService.GetVehicleByIdAsync(request.VehicleFleetId.Value, ct);
-            if (veh != null)
-            {
-                await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, veh.CarrierMasterId, isWrite: true, ct);
-            }
+            var veh = await fleetService.GetVehicleByIdAsync(request.VehicleFleetId.Value, ct)
+                ?? throw new Warehouse3PL.Domain.Exceptions.ForbiddenException("Referenced VehicleFleet is inaccessible or does not exist.");
+            await fleetAuth.AuthorizeWriteAsync(null, veh.FacilityId, requireFacilityForScopedStaff: true, ct);
+            await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, veh.CarrierMasterId, isWrite: true, ct);
         }
 
         return Ok(await fleetService.AssignFleetToShipmentAsync(shipmentId, request, ct));
     }
 
-    [HttpPost("shipments/{shipmentId:guid}/evaluate-vcts")]
+    [HttpGet("shipments/{shipmentId:guid}/vcts-readiness")]
     [HasAnyPermission(Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns)]
+    [ProducesResponseType(typeof(VctsReadinessEvaluationResult), StatusCodes.Status200OK)]
+    public async Task<ActionResult<VctsReadinessEvaluationResult>> GetShipmentVctsReadiness(
+        [FromRoute] Guid shipmentId,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        await fleetAuth.AuthorizeReadAsync(null, null, allowDriver: false, ct);
+        var shipment = await db.Shipments.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.Id == shipmentId && !s.IsDeleted)
+            .Select(s => new { s.ClientId, s.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (shipment == null) return NotFound();
+
+        await fleetAuth.AuthorizeReadAsync(shipment.ClientId, shipment.FacilityId, allowDriver: false, ct);
+        return Ok(await fleetService.EvaluateVctsReadinessAsync(shipmentId, persistSnapshot: false, ct));
+    }
+
+    [HttpPost("shipments/{shipmentId:guid}/evaluate-vcts")]
+    [HasPermission(Permissions.Dispatch.ManageRuns)]
     [ProducesResponseType(typeof(VctsReadinessEvaluationResult), StatusCodes.Status200OK)]
     public async Task<ActionResult<VctsReadinessEvaluationResult>> EvaluateShipmentVcts(
         [FromRoute] Guid shipmentId,
@@ -749,18 +770,19 @@ public class DispatchController : BaseApiController
         [FromServices] IFleetDispatchService fleetService,
         CancellationToken ct)
     {
+        await fleetAuth.VerifyStaffWriteCallerAsync(ct);
         var shipment = await db.Shipments.IgnoreQueryFilters().AsNoTracking()
             .Where(s => s.Id == shipmentId && !s.IsDeleted)
             .Select(s => new { s.ClientId, s.FacilityId })
             .FirstOrDefaultAsync(ct);
         if (shipment == null) return NotFound();
 
-        await fleetAuth.AuthorizeReadAsync(shipment.ClientId, shipment.FacilityId, allowDriver: false, ct);
+        await fleetAuth.AuthorizeWriteAsync(shipment.ClientId, shipment.FacilityId, requireFacilityForScopedStaff: true, ct);
         return Ok(await fleetService.EvaluateVctsReadinessAsync(shipmentId, persistSnapshot: true, ct));
     }
 
     [HttpGet("packages/{packageId:guid}/tracking-shares")]
-    [HasPermission(Permissions.Dispatch.View)]
+    [HasAnyPermission(Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns)]
     [ProducesResponseType(typeof(IReadOnlyList<PublicTrackingShareDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<PublicTrackingShareDto>>> GetPackageTrackingShares(
         [FromRoute] Guid packageId,
@@ -769,6 +791,7 @@ public class DispatchController : BaseApiController
         [FromServices] IFleetDispatchService fleetService,
         CancellationToken ct)
     {
+        var baseScope = await fleetAuth.AuthorizeReadAsync(null, null, allowDriver: false, ct);
         var pkg = await db.Packages.IgnoreQueryFilters().AsNoTracking()
             .Where(p => p.Id == packageId && !p.IsDeleted)
             .Select(p => new { p.ClientId, p.FacilityId })
@@ -776,7 +799,17 @@ public class DispatchController : BaseApiController
         if (pkg == null) return NotFound();
 
         await fleetAuth.AuthorizeReadAsync(pkg.ClientId, pkg.FacilityId, allowDriver: false, ct);
-        return Ok(await fleetService.GetPublicTrackingSharesForPackageAsync(packageId, ct));
+        var shares = await fleetService.GetPublicTrackingSharesForPackageAsync(packageId, ct);
+        bool canSeeFullToken = baseScope.Caller.UserType == Domain.Enums.UserType.Staff &&
+                               (baseScope.Caller.IsSuperAdmin || baseScope.Caller.Permissions.Contains(Permissions.Dispatch.ManageRuns));
+        if (!canSeeFullToken)
+        {
+            shares = shares.Select(s => s with
+            {
+                PublicToken = s.PublicToken.Length <= 8 ? "****" : $"{s.PublicToken[..4]}****{s.PublicToken[^4..]}"
+            }).ToList();
+        }
+        return Ok(shares);
     }
 
     [HttpPost("packages/{packageId:guid}/tracking-shares")]
@@ -790,6 +823,7 @@ public class DispatchController : BaseApiController
         [FromServices] IFleetDispatchService fleetService,
         CancellationToken ct)
     {
+        await fleetAuth.VerifyStaffWriteCallerAsync(ct);
         var pkg = await db.Packages.IgnoreQueryFilters().AsNoTracking()
             .Where(p => p.Id == packageId && !p.IsDeleted)
             .Select(p => new { p.ClientId, p.FacilityId })
@@ -811,6 +845,7 @@ public class DispatchController : BaseApiController
         [FromServices] IFleetDispatchService fleetService,
         CancellationToken ct)
     {
+        await fleetAuth.VerifyStaffWriteCallerAsync(ct);
         var share = await db.PublicTrackingShares.IgnoreQueryFilters().AsNoTracking()
             .Where(s => s.Id == shareId)
             .Select(s => new { s.ClientId, s.FacilityId })

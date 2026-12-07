@@ -12,13 +12,17 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
     let active = true;
     setLoading(true);
     setError(null);
+    setData(null);
     dispatchFleetOpsApi
       .resolvePublicTracking(token)
       .then((res) => {
         if (active) setData(res);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Tracking link is expired, revoked, or invalid.');
+        if (active) {
+          setData(null);
+          setError(err instanceof Error ? err.message : 'Tracking link is expired, revoked, or invalid.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);

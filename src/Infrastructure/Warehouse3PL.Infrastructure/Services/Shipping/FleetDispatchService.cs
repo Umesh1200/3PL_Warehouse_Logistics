@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
@@ -11,13 +13,20 @@ namespace Warehouse3PL.Infrastructure.Services.Shipping;
 
 public sealed class FleetDispatchService : IFleetDispatchService
 {
+    private static readonly Regex UrlSafeTokenRegex = new(@"^[A-Za-z0-9_-]{16,128}$", RegexOptions.Compiled);
+
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUserContext _currentUser;
+    private readonly IFinancialConfigurationResolver? _financialResolver;
 
-    public FleetDispatchService(IApplicationDbContext db, ICurrentUserContext currentUser)
+    public FleetDispatchService(
+        IApplicationDbContext db,
+        ICurrentUserContext currentUser,
+        IFinancialConfigurationResolver? financialResolver = null)
     {
         _db = db;
         _currentUser = currentUser;
+        _financialResolver = financialResolver;
     }
 
     // =========================================================================
@@ -58,7 +67,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
     public async Task<DriverProfileDto> CreateDriverAsync(CreateDriverProfileRequest request, CancellationToken cancellationToken = default)
     {
         await ValidateScopeReferencesAsync(request.LicenseCountryCode, request.FacilityId, request.ClientId, request.CarrierMasterId, cancellationToken);
-        await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, existingDriverId: null, cancellationToken);
+        await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, existingDriverId: null, cancellationToken);
 
         var normCode = request.DriverCode.Trim().ToUpperInvariant();
         var dup = await _db.DriverProfiles.AsNoTracking()
@@ -92,7 +101,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
             ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
 
         await ValidateScopeReferencesAsync(request.LicenseCountryCode, request.FacilityId, request.ClientId, request.CarrierMasterId, cancellationToken);
-        await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, existingDriverId: id, cancellationToken);
+        await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, existingDriverId: id, cancellationToken);
 
         entity.Update(
             request.FullName,
@@ -417,10 +426,14 @@ public sealed class FleetDispatchService : IFleetDispatchService
         {
             var normCode = carrierCode.Trim().ToUpperInvariant();
             carrierMasterId = await _db.CarrierMasters.AsNoTracking()
-                .Where(c => c.CarrierCode == normCode && c.IsActive &&
+                .Where(c => c.CarrierCode == normCode &&
+                            c.IsActive &&
+                            c.Status == CarrierMasterStatus.Active &&
+                            !c.IsDeleted &&
                             (c.FacilityId == null || c.FacilityId == facilityId) &&
-                            (c.ClientId == null || c.ClientId == clientId))
-                .OrderByDescending(c => (c.ClientId == clientId ? 4 : 0) + (c.FacilityId == facilityId ? 2 : 0))
+                            (c.ClientId == null || c.ClientId == clientId) &&
+                            (c.CountryCode == null || (facilityCountry != null && c.CountryCode == facilityCountry)))
+                .OrderByDescending(c => (c.ClientId == clientId ? 4 : 0) + (c.FacilityId == facilityId ? 2 : 0) + (c.CountryCode != null ? 1 : 0))
                 .Select(c => (Guid?)c.Id)
                 .FirstOrDefaultAsync(cancellationToken);
         }
@@ -429,10 +442,10 @@ public sealed class FleetDispatchService : IFleetDispatchService
             .Where(p => p.IsActive
                      && p.Status == DispatchPolicyStatus.Active
                      && p.EffectiveFromUtc <= now
-                     && (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= now)
+                     && (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value > now)
                      && (p.FacilityId == null || p.FacilityId == facilityId)
                      && (p.ClientId == null || p.ClientId == clientId)
-                     && (p.CountryCode == null || facilityCountry == null || p.CountryCode == facilityCountry)
+                     && (p.CountryCode == null || (facilityCountry != null && p.CountryCode == facilityCountry))
                      && (p.CarrierMasterId == null || (carrierMasterId.HasValue && p.CarrierMasterId == carrierMasterId.Value)))
             .ToListAsync(cancellationToken);
 
@@ -463,6 +476,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
         {
             var shipment = await _db.Shipments
                 .IgnoreQueryFilters()
+                .Include(s => s.Packages.Where(p => !p.IsDeleted))
                 .FirstOrDefaultAsync(s => s.Id == shipmentId && !s.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(Shipment), shipmentId);
 
@@ -473,7 +487,8 @@ public sealed class FleetDispatchService : IFleetDispatchService
             if (shipment.Status == ShipmentStatus.Cancelled)
                 throw new InvalidDomainStateException($"Cannot assign fleet to cancelled shipment '{shipment.ShipmentNumber}'.");
 
-            if (shipment.DeliveryStatus == TrackingMilestoneStatus.Delivered)
+            if (shipment.DeliveryStatus == TrackingMilestoneStatus.Delivered ||
+                shipment.Packages.Any(p => !p.IsDeleted && p.CurrentTrackingStatus == TrackingMilestoneStatus.Delivered))
                 throw new InvalidDomainStateException($"Cannot modify fleet assignment after delivery on shipment '{shipment.ShipmentNumber}'.");
 
             if (shipment.Status == ShipmentStatus.Dispatched &&
@@ -488,7 +503,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
             DriverProfile? driver = null;
             if (request.DriverProfileId.HasValue)
             {
-                driver = await _db.DriverProfiles.AsNoTracking()
+                driver = await _db.DriverProfiles
                     .FirstOrDefaultAsync(d => d.Id == request.DriverProfileId.Value && !d.IsDeleted, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(DriverProfile), request.DriverProfileId.Value);
 
@@ -500,12 +515,29 @@ public sealed class FleetDispatchService : IFleetDispatchService
 
                 if (driver.ClientId.HasValue && driver.ClientId.Value != shipment.ClientId)
                     throw new ValidationException(nameof(request.DriverProfileId), $"Driver '{driver.DriverCode}' is scoped to a different client.");
+
+                if (driver.CarrierMasterId.HasValue)
+                {
+                    var drvCarrier = await _db.CarrierMasters.AsNoTracking()
+                        .Where(c => c.Id == driver.CarrierMasterId.Value && !c.IsDeleted && c.IsActive)
+                        .Select(c => c.CarrierCode)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (!string.Equals(drvCarrier, shipment.CarrierCode, StringComparison.OrdinalIgnoreCase))
+                        throw new ValidationException(nameof(request.DriverProfileId),
+                            $"Driver '{driver.DriverCode}' carrier association does not match shipment carrier '{shipment.CarrierCode}'.");
+                }
+
+                if (driver.UserId.HasValue)
+                {
+                    await OutboundOperationalAuthorization.ValidateAssignableDriverAsync(
+                        _db, driver.UserId.Value, shipment.ClientId, shipment.FacilityId, cancellationToken);
+                }
             }
 
             VehicleFleet? vehicle = null;
             if (request.VehicleFleetId.HasValue)
             {
-                vehicle = await _db.VehicleFleets.AsNoTracking()
+                vehicle = await _db.VehicleFleets
                     .FirstOrDefaultAsync(v => v.Id == request.VehicleFleetId.Value && !v.IsDeleted, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(VehicleFleet), request.VehicleFleetId.Value);
 
@@ -515,6 +547,25 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 if (vehicle.FacilityId.HasValue && vehicle.FacilityId.Value != shipment.FacilityId)
                     throw new ValidationException(nameof(request.VehicleFleetId), $"Vehicle '{vehicle.VehicleCode}' is scoped to a different facility.");
 
+                if (vehicle.CarrierMasterId.HasValue)
+                {
+                    var vehCarrier = await _db.CarrierMasters.AsNoTracking()
+                        .Where(c => c.Id == vehicle.CarrierMasterId.Value && !c.IsDeleted && c.IsActive)
+                        .Select(c => c.CarrierCode)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (!string.Equals(vehCarrier, shipment.CarrierCode, StringComparison.OrdinalIgnoreCase))
+                        throw new ValidationException(nameof(request.VehicleFleetId),
+                            $"Vehicle '{vehicle.VehicleCode}' carrier association does not match shipment carrier '{shipment.CarrierCode}'.");
+                }
+
+                if (driver?.CarrierMasterId.HasValue == true &&
+                    vehicle.CarrierMasterId.HasValue &&
+                    driver.CarrierMasterId.Value != vehicle.CarrierMasterId.Value)
+                {
+                    throw new ValidationException(nameof(request.VehicleFleetId),
+                        "Selected DriverProfile and VehicleFleet belong to different carriers.");
+                }
+
                 var policy = await ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken);
                 if (policy == null || policy.EnforceVehicleCapacity)
                 {
@@ -522,13 +573,26 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 }
             }
 
+            var previousDriverUserId = shipment.AssignedDriverUserId;
             shipment.DriverProfileId = driver?.Id;
             shipment.VehicleFleetId = vehicle?.Id;
+
             if (driver?.UserId.HasValue == true)
             {
                 shipment.AssignedDriverUserId = driver.UserId.Value;
-                if (shipment.CustodyStatus == ShipmentCustodyStatus.Unassigned)
+                if (shipment.Status == ShipmentStatus.Dispatched &&
+                    (previousDriverUserId != driver.UserId.Value || shipment.CustodyStatus != ShipmentCustodyStatus.Confirmed))
+                {
                     shipment.CustodyStatus = ShipmentCustodyStatus.PendingHandover;
+                }
+            }
+            else
+            {
+                shipment.AssignedDriverUserId = null;
+                if (shipment.CustodyStatus == ShipmentCustodyStatus.Confirmed)
+                    shipment.CustodyStatus = ShipmentCustodyStatus.Revoked;
+                else if (shipment.CustodyStatus == ShipmentCustodyStatus.PendingHandover && shipment.Status != ShipmentStatus.Dispatched)
+                    shipment.CustodyStatus = ShipmentCustodyStatus.Unassigned;
             }
             shipment.Version++;
 
@@ -561,10 +625,25 @@ public sealed class FleetDispatchService : IFleetDispatchService
         });
     }
 
-    public async Task<VctsReadinessEvaluationResult> EvaluateVctsReadinessAsync(
+    public Task<VctsReadinessEvaluationResult> EvaluateVctsReadinessAsync(
         Guid shipmentId,
         bool persistSnapshot = true,
         CancellationToken cancellationToken = default)
+    {
+        if (persistSnapshot)
+        {
+            return _db.ExecuteWithShipmentLockAsync(
+                shipmentId,
+                () => EvaluateVctsReadinessCoreAsync(shipmentId, persistSnapshot: true, cancellationToken));
+        }
+
+        return EvaluateVctsReadinessCoreAsync(shipmentId, persistSnapshot: false, cancellationToken);
+    }
+
+    private async Task<VctsReadinessEvaluationResult> EvaluateVctsReadinessCoreAsync(
+        Guid shipmentId,
+        bool persistSnapshot,
+        CancellationToken cancellationToken)
     {
         var shipment = await _db.Shipments
             .IgnoreQueryFilters()
@@ -577,12 +656,24 @@ public sealed class FleetDispatchService : IFleetDispatchService
             .FirstOrDefaultAsync(s => s.Id == shipmentId && !s.IsDeleted, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(Shipment), shipmentId);
 
+        if (persistSnapshot && (shipment.Status == ShipmentStatus.Dispatched || shipment.Status == ShipmentStatus.Cancelled))
+        {
+            throw new InvalidDomainStateException(
+                $"Cannot overwrite historical VCTS readiness snapshot on {shipment.Status} shipment '{shipment.ShipmentNumber}'.");
+        }
+
+        var now = DateTime.UtcNow;
         var originCountry = (shipment.OriginFacilityCountryCode ?? shipment.Facility?.CountryCode ?? "US").Trim().ToUpperInvariant();
         var policy = await ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken);
 
         bool hasActiveNpVctsCompliance = string.Equals(originCountry, "NP", StringComparison.OrdinalIgnoreCase) &&
             await _db.CountryCompliancePolicies.AsNoTracking()
-                .AnyAsync(p => p.CountryCode == "NP" && p.PolicyCode == "NP-DRI-VCTS" && p.IsActive, cancellationToken);
+                .AnyAsync(p => p.CountryCode == "NP" &&
+                               p.PolicyCode == "NP-DRI-VCTS" &&
+                               p.IsActive &&
+                               p.ApprovalStatus == CompliancePolicyApprovalStatus.VerifiedApproved &&
+                               p.EffectiveFromUtc <= now &&
+                               (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value > now), cancellationToken);
 
         bool requiresVcts = string.Equals(originCountry, "NP", StringComparison.OrdinalIgnoreCase) &&
                             ((policy?.EnableConditionalVcts ?? false) || hasActiveNpVctsCompliance);
@@ -596,6 +687,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 shipment.VctsReadinessNotes = $"Conditional VCTS not required for origin country '{originCountry}'.";
                 shipment.DispatchPolicyId = policy?.Id;
                 shipment.DispatchPolicyCode = policy?.PolicyCode;
+                shipment.Version++;
                 await _db.SaveChangesAsync(cancellationToken);
             }
 
@@ -614,14 +706,54 @@ public sealed class FleetDispatchService : IFleetDispatchService
 
         var missing = new List<string>();
 
-        var legalEntityPan = await _db.LegalEntities.AsNoTracking()
-            .Where(l => !l.IsDeleted && l.IsActive && l.CountryCode == "NP")
-            .OrderByDescending(l => shipment.Facility != null && l.Id == shipment.Facility.DefaultLegalEntityId)
-            .ThenBy(l => l.LegalCode)
-            .Select(l => l.TaxRegistrationNumber)
-            .FirstOrDefaultAsync(cancellationToken);
+        // Resolve authoritative issuing LegalEntity from immutable shipment snapshot or facility's configured financial resolver.
+        // Never substitute an unrelated Nepal LegalEntity.
+        string? legalEntityPan = null;
+        Guid? authoritativeLegalEntityId = shipment.IssuingLegalEntityId ?? shipment.Facility?.DefaultLegalEntityId;
+
+        if (!authoritativeLegalEntityId.HasValue && _financialResolver != null)
+        {
+            try
+            {
+                var finCtx = await _financialResolver.ResolveAsync(
+                    new FinancialResolutionRequest(
+                        ClientId: shipment.ClientId,
+                        FacilityId: shipment.FacilityId,
+                        LegalEntityId: null,
+                        EffectiveAtUtc: now,
+                        TransactionCurrencyCode: shipment.Facility?.DefaultCurrencyCode,
+                        RequireTaxRule: false),
+                    cancellationToken);
+                if (finCtx.EffectiveValue != null &&
+                    string.Equals(finCtx.EffectiveValue.SellerCountryCode, "NP", StringComparison.OrdinalIgnoreCase))
+                {
+                    authoritativeLegalEntityId = finCtx.EffectiveValue.LegalEntityId;
+                }
+            }
+            catch (DomainException)
+            {
+                // Unresolved financial legal entity -> handled as missing PAN below
+            }
+        }
+
+        if (authoritativeLegalEntityId.HasValue)
+        {
+            legalEntityPan = await _db.LegalEntities.AsNoTracking()
+                .Where(l => l.Id == authoritativeLegalEntityId.Value &&
+                            !l.IsDeleted &&
+                            l.IsActive &&
+                            l.CountryCode == "NP")
+                .Select(l => l.TaxRegistrationNumber)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
         if (string.IsNullOrWhiteSpace(legalEntityPan))
-            missing.Add("Consignor Nepal PAN/VAT (LegalEntity.TaxRegistrationNumber)");
+            missing.Add("Consignor Nepal PAN/VAT from authoritative issuing LegalEntity");
+
+        if (policy?.VctsConsignmentThresholdAmount.HasValue == true)
+        {
+            missing.Add("Consignment monetary value for VCTS threshold evaluation (unresolved — no declared consignment value on shipment)");
+        }
 
         if (shipment.VehicleFleet == null || string.IsNullOrWhiteSpace(shipment.VehicleFleet.RegistrationNumber))
             missing.Add("Vehicle registration number (VehicleFleet)");
@@ -635,11 +767,15 @@ public sealed class FleetDispatchService : IFleetDispatchService
         if (shipment.TotalWeightKg <= 0m)
             missing.Add("Positive consignment weight (TotalWeightKg)");
 
-        var hasDestinationAddress = shipment.Packages.Any(p =>
+        var activePackages = shipment.Packages.Where(p => !p.IsDeleted).ToList();
+        var hasCompleteDestinations = activePackages.Count > 0 && activePackages.All(p =>
             p.OutboundOrder?.ShippingAddress != null &&
-            !string.IsNullOrWhiteSpace(p.OutboundOrder.ShippingAddress.City));
-        if (!hasDestinationAddress)
-            missing.Add("Consignee destination address");
+            !string.IsNullOrWhiteSpace(p.OutboundOrder.ShippingAddress.RecipientName) &&
+            !string.IsNullOrWhiteSpace(p.OutboundOrder.ShippingAddress.AddressLine1) &&
+            !string.IsNullOrWhiteSpace(p.OutboundOrder.ShippingAddress.City) &&
+            !string.IsNullOrWhiteSpace(p.OutboundOrder.ShippingAddress.CountryCode));
+        if (!hasCompleteDestinations)
+            missing.Add("Complete consignee destination address for all packages");
 
         var status = missing.Count == 0 ? VctsReadinessStatus.ReadyPendingConnector : VctsReadinessStatus.MissingRequiredData;
         var refCode = status == VctsReadinessStatus.ReadyPendingConnector ? $"VCTS-READY-{shipment.ShipmentNumber}" : null;
@@ -655,6 +791,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
             shipment.VctsReadinessNotes = message;
             shipment.DispatchPolicyId = policy?.Id;
             shipment.DispatchPolicyCode = policy?.PolicyCode;
+            shipment.Version++;
             await _db.SaveChangesAsync(cancellationToken);
         }
 
@@ -751,28 +888,64 @@ public sealed class FleetDispatchService : IFleetDispatchService
     public async Task<PublicTrackingViewDto?> ResolvePublicTrackingByTokenAsync(string token, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
+        var trimmed = token.Trim();
+        if (!UrlSafeTokenRegex.IsMatch(trimmed)) return null;
+
+        var now = DateTime.UtcNow;
+        if ((_db as DbContext)?.Database.IsRelational() == true)
+        {
+            var updated = await _db.PublicTrackingShares
+                .IgnoreQueryFilters()
+                .Where(s => s.PublicToken == trimmed &&
+                            !s.RevokedAtUtc.HasValue &&
+                            s.ExpiresAtUtc > now &&
+                            s.AccessCount < s.MaxAccessCount)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.AccessCount, x => x.AccessCount + 1), cancellationToken);
+
+            if (updated == 0) return null;
+        }
+        else
+        {
+            var trackedShare = await _db.PublicTrackingShares
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(s => s.PublicToken == trimmed, cancellationToken);
+            if (trackedShare == null ||
+                trackedShare.RevokedAtUtc.HasValue ||
+                trackedShare.ExpiresAtUtc <= now ||
+                trackedShare.AccessCount >= trackedShare.MaxAccessCount)
+            {
+                return null;
+            }
+            trackedShare.RecordAccess();
+            await _db.SaveChangesAsync(cancellationToken);
+        }
 
         var share = await _db.PublicTrackingShares
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(s => s.PublicToken == token.Trim(), cancellationToken);
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.PublicToken == trimmed, cancellationToken);
 
-        if (share == null) return null;
-
-        // Fail closed on expired, revoked, or exhausted tokens
-        share.RecordAccess();
-        await _db.SaveChangesAsync(cancellationToken);
+        if (share == null || share.RevokedAtUtc.HasValue || share.ExpiresAtUtc <= now)
+            return null;
 
         var pkg = await _db.Packages
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(p => p.Id == share.PackageId && !p.IsDeleted)
+            .Where(p => p.Id == share.PackageId &&
+                        !p.IsDeleted &&
+                        p.ClientId == share.ClientId &&
+                        p.FacilityId == share.FacilityId)
             .Select(p => new { p.CurrentTrackingStatus })
             .FirstOrDefaultAsync(cancellationToken);
+
+        if (pkg == null) return null;
 
         var events = await _db.ShipmentTrackingEvents
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(e => e.PackageId == share.PackageId)
+            .Where(e => e.PackageId == share.PackageId &&
+                        e.ClientId == share.ClientId &&
+                        e.FacilityId == share.FacilityId)
             .OrderByDescending(e => e.OccurredAtUtc)
             .Select(e => new PublicTrackingMilestoneDto(
                 e.OccurredAtUtc,
@@ -780,13 +953,13 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 e.EventCity != null && e.EventStateOrProvince != null
                     ? e.EventCity + ", " + e.EventStateOrProvince
                     : (e.EventCity ?? e.EventStateOrProvince),
-                e.CarrierDescription))
+                FormatPublicMilestoneDescription(e.MilestoneStatus)))
             .ToListAsync(cancellationToken);
 
         return new PublicTrackingViewDto(
             share.TrackingNumber,
             share.CarrierCode,
-            pkg?.CurrentTrackingStatus.ToString() ?? "Pending",
+            pkg.CurrentTrackingStatus.ToString(),
             share.MaskedRecipientName,
             share.DestinationCity,
             share.DestinationState,
@@ -849,6 +1022,7 @@ public sealed class FleetDispatchService : IFleetDispatchService
     private async Task ValidateDriverUserBindingAsync(
         Guid? userId,
         Guid? facilityId,
+        Guid? clientId,
         Guid? existingDriverId,
         CancellationToken cancellationToken)
     {
@@ -863,6 +1037,12 @@ public sealed class FleetDispatchService : IFleetDispatchService
 
         if (facilityId.HasValue && user.AssignedFacilityId.HasValue && user.AssignedFacilityId.Value != facilityId.Value)
             throw new ValidationException(nameof(userId), "Driver User's AssignedFacilityId is incompatible with DriverProfile facility.");
+
+        if (clientId.HasValue && user.ClientId.HasValue && user.ClientId.Value != clientId.Value)
+            throw new ValidationException(nameof(userId), "Driver User's ClientId is incompatible with DriverProfile client.");
+
+        if (!clientId.HasValue && user.ClientId.HasValue)
+            throw new ValidationException(nameof(userId), "A client-scoped Driver User cannot be bound to an unscoped DriverProfile.");
 
         var dupUser = await _db.DriverProfiles.AsNoTracking()
             .AnyAsync(d => d.UserId == userId.Value && d.Id != existingDriverId, cancellationToken);
@@ -882,11 +1062,27 @@ public sealed class FleetDispatchService : IFleetDispatchService
             .FirstOrDefaultAsync(d => d.Id == driverProfileId.Value && !d.IsDeleted, cancellationToken)
             ?? throw new EntityNotFoundException(nameof(DriverProfile), driverProfileId.Value);
 
+        if (driver.Status != DriverProfileStatus.Active || !driver.IsActive)
+            throw new ValidationException(nameof(driverProfileId), "Default driver must be Active.");
+        if (driver.ClientId.HasValue)
+            throw new ValidationException(nameof(driverProfileId), "A client-restricted driver cannot be assigned as a vehicle's default driver.");
         if (driver.FacilityId.HasValue && driver.FacilityId.Value != facilityId)
             throw new ValidationException(nameof(driverProfileId), "Default driver belongs to a different facility.");
         if (driver.CarrierMasterId.HasValue && carrierMasterId.HasValue && driver.CarrierMasterId.Value != carrierMasterId.Value)
             throw new ValidationException(nameof(driverProfileId), "Default driver belongs to a different carrier.");
     }
+
+    private static string FormatPublicMilestoneDescription(TrackingMilestoneStatus status) => status switch
+    {
+        TrackingMilestoneStatus.PendingHandover => "Awaiting carrier handover",
+        TrackingMilestoneStatus.Accepted => "Accepted at origin facility",
+        TrackingMilestoneStatus.InTransit => "In transit",
+        TrackingMilestoneStatus.OutForDelivery => "Out for delivery",
+        TrackingMilestoneStatus.Delivered => "Delivered",
+        TrackingMilestoneStatus.DeliveryException => "Delivery update pending carrier resolution",
+        TrackingMilestoneStatus.ReturnedToSender => "Returned to sender",
+        _ => "Shipment milestone recorded"
+    };
 
     private static string GenerateUrlSafeToken()
     {

@@ -27,6 +27,7 @@ public class AddPackageToShipmentRequest
     public Guid ShipmentId { get; set; }
     public Guid PackageId { get; set; }
     public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class AddPackageToShipmentResult
@@ -47,6 +48,7 @@ public class RemovePackageFromShipmentRequest
     public Guid PackageId { get; set; }
     public string Reason { get; set; } = string.Empty;
     public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class RemovePackageFromShipmentResult
@@ -129,6 +131,7 @@ public class ConfirmDispatchCustodyRequest
     public Guid? AssignedDriverUserId { get; set; }
     public string? Notes { get; set; }
     public string? IdempotencyKey { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class ConfirmDispatchCustodyResult
@@ -152,6 +155,7 @@ public class VoidBolRequest
     public Guid BolId { get; set; }
     public string Reason { get; set; } = string.Empty;
     public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class VoidBolResult

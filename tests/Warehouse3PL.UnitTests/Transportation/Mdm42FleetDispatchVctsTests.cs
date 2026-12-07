@@ -288,7 +288,39 @@ public class Mdm42FleetDispatchVctsTests
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", staffAToken);
             Assert.Equal(HttpStatusCode.OK, (await client.PostAsync($"/api/v1/outbound/dispatch/tracking-shares/{share.Id}/revoke", null)).StatusCode);
             client.DefaultRequestHeaders.Authorization = null;
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync($"/api/v1/public-tracking/{share.PublicToken}")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/public-tracking/{share.PublicToken}")).StatusCode);
+
+            // R01: Client cannot read another client's or unscoped drivers, and own-client driver PII is redacted
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientAToken);
+            var clientDrivers = await (await client.GetAsync("/api/v1/fleet/drivers")).Content.ReadFromJsonAsync<List<DriverProfileDto>>();
+            Assert.NotNull(clientDrivers);
+            Assert.All(clientDrivers!, d =>
+            {
+                Assert.Equal(clientAId, d.ClientId);
+                Assert.Null(d.PhoneNumber);
+                Assert.Null(d.Email);
+                Assert.Null(d.MaskedNationalId);
+            });
+
+            // R01/R03: Client cannot mutate shipment VCTS snapshot (POST /evaluate-vcts -> 403)
+            var shpVctsId = Guid.NewGuid();
+            using (var scope2 = app.Services.CreateScope())
+            {
+                var db2 = scope2.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                db2.Shipments.Add(new Shipment
+                {
+                    Id = shpVctsId,
+                    ClientId = clientAId,
+                    FacilityId = facAId,
+                    ShipmentNumber = "SHP-AUTH-VCTS",
+                    CarrierCode = "SIM-FEDEX",
+                    Status = ShipmentStatus.ReadyForDispatch,
+                    OriginFacilityCountryCode = "US"
+                });
+                await db2.SaveChangesAsync();
+            }
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/v1/outbound/dispatch/shipments/{shpVctsId}/vcts-readiness")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/v1/outbound/dispatch/shipments/{shpVctsId}/evaluate-vcts", null)).StatusCode);
         }
         finally
         {
@@ -433,10 +465,20 @@ public class Mdm42FleetDispatchVctsTests
         }));
         Assert.Equal("VCTS_READINESS_MISSING_DATA", blockEx.Code);
 
-        // 4. Add Nepal LegalEntity PAN/VAT -> VCTS becomes ReadyPendingConnector (no external submission) and Dispatch succeeds!
-        db.LegalEntities.Add(LegalEntity.Create(
+        // 4. An unrelated NP LegalEntity must NOT satisfy facNp; only linking facNp.DefaultLegalEntityId satisfies VCTS!
+        var unrelatedLe = LegalEntity.Create(
+            "LE-OTHER", "Unrelated NP Ltd", null, "NP", TaxIdentifierType.PAN, "609999999",
+            "Patan", null, "Lalitpur", "Bagmati", "44700", true, "IRO-OTHER", "NPR");
+        db.LegalEntities.Add(unrelatedLe);
+        await db.SaveChangesAsync();
+        var vctsStillMissing = await fleetSvc.EvaluateVctsReadinessAsync(shpId);
+        Assert.Equal(VctsReadinessStatus.MissingRequiredData, vctsStillMissing.Status);
+
+        var leNp = LegalEntity.Create(
             "LE-NP", "Nepal 3PL Pvt Ltd", null, "NP", TaxIdentifierType.PAN, "601234567",
-            "Durbar Marg", null, "Kathmandu", "Bagmati", "44600", true, "IRO-VCTS-1", "NPR"));
+            "Durbar Marg", null, "Kathmandu", "Bagmati", "44600", true, "IRO-VCTS-1", "NPR");
+        db.LegalEntities.Add(leNp);
+        facNp.DefaultLegalEntityId = leNp.Id;
         await db.SaveChangesAsync();
 
         var vctsReady = await fleetSvc.EvaluateVctsReadinessAsync(shpId);
@@ -452,5 +494,8 @@ public class Mdm42FleetDispatchVctsTests
             DriverSignature = "SIG-SITA"
         });
         Assert.Equal(ShipmentStatus.Dispatched, dispatched.Status);
+
+        // R03: Historical Dispatched VCTS snapshot must not be silently overwritten
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() => fleetSvc.EvaluateVctsReadinessAsync(shpId, persistSnapshot: true));
     }
 }

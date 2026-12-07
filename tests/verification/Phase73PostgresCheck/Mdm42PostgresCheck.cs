@@ -80,11 +80,13 @@ public static class Mdm42PostgresCheck
             var orderId = Guid.NewGuid();
             var pkgId = Guid.NewGuid();
             var shpId = Guid.NewGuid();
+            var le = LegalEntity.Create(
+                "LE-PG42", "PG42 Nepal 3PL", null, "NP", TaxIdentifierType.PAN, "609998887",
+                "Ring Road", null, "Kathmandu", "Bagmati", "44600", true, "IRO-VCTS-PG42", "NPR");
+            fac.DefaultLegalEntityId = le.Id;
             db.Facilities.Add(fac);
             db.Clients.Add(cli);
-            db.LegalEntities.Add(LegalEntity.Create(
-                "LE-PG42", "PG42 Nepal 3PL", null, "NP", TaxIdentifierType.PAN, "609998887",
-                "Ring Road", null, "Kathmandu", "Bagmati", "44600", true, "IRO-VCTS-PG42", "NPR"));
+            db.LegalEntities.Add(le);
             db.OutboundOrders.Add(new OutboundOrder
             {
                 Id = orderId,
@@ -172,17 +174,69 @@ public static class Mdm42PostgresCheck
                 throw new InvalidOperationException("PG-129 failed: public tracking share masking or resolution failed.");
 
             await fleetSvc.RevokePublicTrackingShareAsync(share.Id);
+            var afterRevoke = await fleetSvc.ResolvePublicTrackingByTokenAsync(share.PublicToken);
+            if (afterRevoke != null)
+                throw new InvalidOperationException("PG-129 failed: revoked public tracking token must fail closed (null / 404).");
+
+            // R04 Concurrency Race Test: MaxAccessCount = 1 with 2 concurrent PostgreSQL requests -> exactly 1 succeeds, 1 returns null
+            var raceShare = await fleetSvc.CreatePublicTrackingShareAsync(pkgId, new CreatePublicTrackingShareRequest(24, 1));
+            var t1 = Task.Run(async () =>
+            {
+                using var s1 = app.Services.CreateScope();
+                return await s1.ServiceProvider.GetRequiredService<IFleetDispatchService>()
+                    .ResolvePublicTrackingByTokenAsync(raceShare.PublicToken);
+            });
+            var t2 = Task.Run(async () =>
+            {
+                using var s2 = app.Services.CreateScope();
+                return await s2.ServiceProvider.GetRequiredService<IFleetDispatchService>()
+                    .ResolvePublicTrackingByTokenAsync(raceShare.PublicToken);
+            });
+            var raceResults = await Task.WhenAll(t1, t2);
+            var successCount = raceResults.Count(r => r != null);
+            if (successCount != 1)
+                throw new InvalidOperationException($"PG-129 race test failed: expected exactly 1 access for MaxAccessCount=1, got {successCount}.");
+
+            // R02 Concurrency Test: Stale ExpectedVersion on AssignFleetToShipmentAsync -> ConcurrencyException
             try
             {
-                await fleetSvc.ResolvePublicTrackingByTokenAsync(share.PublicToken);
-                throw new InvalidOperationException("PG-129 failed: revoked public tracking token should have failed.");
+                await fleetSvc.AssignFleetToShipmentAsync(shpId, new AssignShipmentFleetRequest(drv.Id, veh.Id, ExpectedVersion: 999));
+                throw new InvalidOperationException("PG-129 failed: stale ExpectedVersion should throw ConcurrencyException.");
             }
-            catch (DomainException)
+            catch (ConcurrencyException)
             {
                 // Expected
             }
 
-            Console.WriteLine("  [PASS] PG-129: DriverProfile, VehicleFleet, DispatchPolicy, Conditional VCTS & PublicTrackingShare verified on PostgreSQL.");
+            // R02 Lifecycle vs Assignment: Suspending driver causes ConfirmDispatchAsync revalidation to reject
+            await fleetSvc.SuspendDriverAsync(drv.Id, "Safety audit hold");
+            var consolidator = scope.ServiceProvider.GetRequiredService<IShipmentConsolidationService>();
+            try
+            {
+                await consolidator.ConfirmDispatchAsync(new ConfirmDispatchCustodyRequest
+                {
+                    ShipmentId = shpId,
+                    AuthorizedUserId = Guid.NewGuid(),
+                    DriverName = "Hari Bahadur",
+                    DriverSignature = "SIG-HARI"
+                });
+                throw new InvalidOperationException("PG-129 failed: suspended driver should block dispatch confirmation.");
+            }
+            catch (InvalidDomainStateException)
+            {
+                // Expected
+            }
+
+            // R04 Deleted Package fails closed
+            var pkgEntity = await db.Packages.IgnoreQueryFilters().FirstAsync(p => p.Id == pkgId);
+            pkgEntity.IsDeleted = true;
+            await db.SaveChangesAsync();
+            var delShare = await fleetSvc.CreatePublicTrackingShareAsync(pkgId, new CreatePublicTrackingShareRequest(24, 5))
+                .ContinueWith<PublicTrackingShareDto?>(t => t.IsCompletedSuccessfully ? t.Result : null);
+            if (delShare != null)
+                throw new InvalidOperationException("PG-129 failed: creating share on deleted package should be rejected.");
+
+            Console.WriteLine("  [PASS] PG-129: DriverProfile, VehicleFleet, DispatchPolicy, Conditional VCTS, PublicTrackingShare & PG Concurrency Races verified on PostgreSQL.");
         }
         finally
         {

@@ -28,7 +28,7 @@ public class DriverProfileConfiguration : IEntityTypeConfiguration<DriverProfile
 
         builder.Property(d => d.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(30).IsRequired();
         builder.Property(d => d.IsActive).HasColumnName("is_active").IsRequired();
-        builder.Property(d => d.ConfigRevision).HasColumnName("config_revision").IsRequired();
+        builder.Property(d => d.ConfigRevision).HasColumnName("config_revision").IsRequired().IsConcurrencyToken();
         builder.Property(d => d.Notes).HasColumnName("notes").HasMaxLength(500);
 
         builder.Property(d => d.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -47,6 +47,7 @@ public class DriverProfileConfiguration : IEntityTypeConfiguration<DriverProfile
         builder.HasIndex(d => new { d.DriverCode, d.FacilityId })
             .HasDatabaseName("ix_driver_profiles_code_facility_unique")
             .IsUnique()
+            .AreNullsDistinct(false)
             .HasFilter("is_deleted = false");
 
         builder.HasIndex(d => d.UserId)

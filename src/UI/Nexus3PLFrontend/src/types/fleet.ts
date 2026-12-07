@@ -40,6 +40,21 @@ export interface CreateDriverProfileRequest {
   notes?: string | null;
 }
 
+export interface UpdateDriverProfileRequest {
+  fullName: string;
+  licenseNumber: string;
+  licenseExpiryUtc: string;
+  licenseCountryCode?: string | null;
+  phoneNumber?: string | null;
+  email?: string | null;
+  nationalIdNumber?: string | null;
+  userId?: string | null;
+  facilityId?: string | null;
+  clientId?: string | null;
+  carrierMasterId?: string | null;
+  notes?: string | null;
+}
+
 export interface VehicleFleetDto {
   id: string;
   vehicleCode: string;
@@ -62,6 +77,21 @@ export interface VehicleFleetDto {
 
 export interface CreateVehicleFleetRequest {
   vehicleCode: string;
+  registrationNumber: string;
+  vehicleType: number;
+  maxWeightCapacityKg: number;
+  maxVolumeCapacityCm3: number;
+  maxPackageCount?: number | null;
+  makeModel?: string | null;
+  facilityId?: string | null;
+  carrierMasterId?: string | null;
+  defaultDriverProfileId?: string | null;
+  registrationExpiryUtc?: string | null;
+  insuranceExpiryUtc?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateVehicleFleetRequest {
   registrationNumber: string;
   vehicleType: number;
   maxWeightCapacityKg: number;
@@ -117,6 +147,21 @@ export interface CreateDispatchPolicyRequest {
   blockDispatchOnMissingVctsData: boolean;
   vctsConsignmentThresholdAmount?: number | null;
   effectiveFromUtc?: string | null;
+  effectiveToUtc?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateDispatchPolicyRequest {
+  name: string;
+  requireDriverProfile: boolean;
+  requireVehicleAssignment: boolean;
+  enforceVehicleCapacity: boolean;
+  requireBillOfLadingBeforeDispatch: boolean;
+  requireCustodyAcknowledgment: boolean;
+  enableConditionalVcts: boolean;
+  blockDispatchOnMissingVctsData: boolean;
+  vctsConsignmentThresholdAmount?: number | null;
+  effectiveFromUtc: string;
   effectiveToUtc?: string | null;
   notes?: string | null;
 }

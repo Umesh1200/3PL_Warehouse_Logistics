@@ -75,6 +75,9 @@ describe('MDM-4.2: Fleet, Driver, Dispatch Policy & Public Tracking UI', () => {
       const url = input.toString();
       if (url.endsWith('/api/v1/auth/me')) return okJson(staffAdminProfile);
       if (url.includes('/api/v1/facilities')) return okJson([]);
+      if (url.includes('/api/v1/clients')) return okJson({ items: [] });
+      if (url.includes('/api/v1/users')) return okJson({ items: [] });
+      if (url.includes('/api/v1/carriers')) return okJson([]);
       if (url.includes('/api/v1/schemas')) return okJson([]);
 
       if (url.endsWith('/api/v1/fleet/drivers') && init?.method === 'POST') {
@@ -82,6 +85,11 @@ describe('MDM-4.2: Fleet, Driver, Dispatch Policy & Public Tracking UI', () => {
         const d = { id: 'drv-1', ...body, status: 'Draft', isActive: false, configRevision: 1 };
         drivers.push(d);
         return okJson(d, 201);
+      }
+      if (url.endsWith('/api/v1/fleet/drivers/drv-1') && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        drivers[0] = { ...drivers[0], ...body, configRevision: 2 };
+        return okJson(drivers[0]);
       }
       if (url.includes('/api/v1/fleet/drivers/drv-1/activate')) {
         drivers[0] = { ...drivers[0], status: 'Active', isActive: true };
@@ -129,6 +137,11 @@ describe('MDM-4.2: Fleet, Driver, Dispatch Policy & Public Tracking UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
     expect(await screen.findByText('Driver DRV-NP-1 activated.')).toBeTruthy();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Ram Thapa Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Driver' }));
+    expect(await screen.findByText('Driver DRV-NP-1 updated.')).toBeTruthy();
+
     fireEvent.click(screen.getByRole('tab', { name: /Vehicle Fleet/i }));
     fireEvent.click(screen.getByRole('button', { name: 'New Vehicle' }));
     fireEvent.change(screen.getByLabelText(/Vehicle Code/i), { target: { value: 'VEH-NP-1' } });
@@ -137,7 +150,7 @@ describe('MDM-4.2: Fleet, Driver, Dispatch Policy & Public Tracking UI', () => {
     expect(await screen.findByText('Vehicle VEH-NP-1 created in Draft.')).toBeTruthy();
   });
 
-  it('renders privacy-masked PublicTrackingPage for unauthenticated /track/:token', async () => {
+  it('renders privacy-masked PublicTrackingPage and clears prior data when token becomes invalid', async () => {
     window.history.pushState({}, '', '/track/tok-123');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = input.toString();
@@ -151,15 +164,22 @@ describe('MDM-4.2: Fleet, Driver, Dispatch Policy & Public Tracking UI', () => {
           destinationState: 'Bagmati',
           maskedPostalCode: '***00',
           expiresAtUtc: '2026-12-31T00:00:00Z',
-          milestones: [{ occurredAtUtc: '2026-12-07T01:00:00Z', status: 'InTransit', location: 'KTM', description: 'Departed hub' }],
+          milestones: [{ occurredAtUtc: '2026-12-07T01:00:00Z', status: 'InTransit', location: 'KTM', description: 'In transit' }],
         });
       }
       return okJson({}, 404);
     });
 
-    render(<App />);
+    const { rerender } = render(<App />);
     expect(await screen.findByTestId('public-tracking-page')).toBeTruthy();
     expect(await screen.findByText('SIM-999')).toBeTruthy();
     expect(screen.getByText('A*** S***')).toBeTruthy();
+
+    // Navigate to a revoked/invalid token -> prior tracking data must be cleared!
+    window.history.pushState({}, '', '/track/tok-revoked');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    rerender(<App />);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('SIM-999')).toBeNull();
   });
 });

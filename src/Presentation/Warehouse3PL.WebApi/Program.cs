@@ -1,4 +1,6 @@
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 using Warehouse3PL.Application;
@@ -95,6 +97,21 @@ builder.Services.AddControllers()
         options.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     });
 
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("PublicTrackingPolicy", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
+
 // 4. Swagger / OpenAPI Documentation
 builder.Services.AddSwaggerDocumentation();
 
@@ -139,7 +156,16 @@ using (var scope = app.Services.CreateScope())
 // 8. HTTP Pipeline & Middleware Ordering
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
-app.UseSerilogRequestLogging();
+app.UseSerilogRequestLogging(options =>
+{
+    options.EnrichDiagnosticContext = (diagnosticContext, httpContext) =>
+    {
+        if (httpContext.Request.Path.StartsWithSegments("/api/v1/public-tracking", StringComparison.OrdinalIgnoreCase))
+        {
+            diagnosticContext.Set("RequestPath", "/api/v1/public-tracking/[REDACTED]");
+        }
+    };
+});
 
 app.UseCors("AllowFrontend");
 
@@ -152,6 +178,7 @@ app.UseSwaggerUI(options =>
 });
 
 app.UseRouting();
+app.UseRateLimiter();
 
 app.UseAuthenticatedTenantResolution();
 app.UseAuthorization();

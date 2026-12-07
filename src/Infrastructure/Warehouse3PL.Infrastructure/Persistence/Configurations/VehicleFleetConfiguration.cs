@@ -30,7 +30,7 @@ public class VehicleFleetConfiguration : IEntityTypeConfiguration<VehicleFleet>
 
         builder.Property(v => v.Status).HasColumnName("status").HasConversion<string>().HasMaxLength(30).IsRequired();
         builder.Property(v => v.IsActive).HasColumnName("is_active").IsRequired();
-        builder.Property(v => v.ConfigRevision).HasColumnName("config_revision").IsRequired();
+        builder.Property(v => v.ConfigRevision).HasColumnName("config_revision").IsRequired().IsConcurrencyToken();
         builder.Property(v => v.Notes).HasColumnName("notes").HasMaxLength(500);
 
         builder.Property(v => v.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -48,6 +48,7 @@ public class VehicleFleetConfiguration : IEntityTypeConfiguration<VehicleFleet>
         builder.HasIndex(v => new { v.VehicleCode, v.FacilityId })
             .HasDatabaseName("ix_vehicle_fleets_code_facility_unique")
             .IsUnique()
+            .AreNullsDistinct(false)
             .HasFilter("is_deleted = false");
 
         builder.HasIndex(v => v.RegistrationNumber)

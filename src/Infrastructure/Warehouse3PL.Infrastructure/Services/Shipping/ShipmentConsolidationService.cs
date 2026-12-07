@@ -8,6 +8,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -152,12 +153,19 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
         return await _context.ExecuteWithPackageLockAsync(request.PackageId, request.ShipmentId, async () =>
         {
             var shipment = await _context.Shipments
+                .Include(s => s.Facility)
                 .Include(s => s.Packages)
                 .FirstOrDefaultAsync(s => s.Id == request.ShipmentId && !s.IsDeleted, cancellationToken);
 
             if (shipment == null)
             {
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
+            }
+
+            if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
+            {
+                throw new ConcurrencyException(
+                    $"Shipment '{shipment.ShipmentNumber}' was modified concurrently (expected version {request.ExpectedVersion.Value}, current {shipment.Version}).");
             }
 
             if (await HasActiveBolAsync(shipment.Id, cancellationToken))
@@ -214,6 +222,23 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
 
             // 6. Domain Consolidation (Zero inventory reservation or stock movement)
             shipment.AddPackage(package);
+            shipment.Version++;
+
+            if (shipment.VehicleFleetId.HasValue)
+            {
+                var assignedVehicle = await _context.VehicleFleets.AsNoTracking()
+                    .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, cancellationToken);
+                if (assignedVehicle != null)
+                {
+                    var policy = _fleetDispatchService != null
+                        ? await _fleetDispatchService.ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken)
+                        : null;
+                    if (policy == null || policy.EnforceVehicleCapacity)
+                    {
+                        assignedVehicle.ValidateCapacity(shipment.TotalWeightKg, shipment.TotalVolumeCm3, shipment.TotalPackagesCount);
+                    }
+                }
+            }
 
             _context.ShipmentAuditLogs.Add(new ShipmentAuditLog
             {
@@ -259,12 +284,19 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
         return await _context.ExecuteWithPackageLockAsync(request.PackageId, request.ShipmentId, async () =>
         {
             var shipment = await _context.Shipments
+                .Include(s => s.Facility)
                 .Include(s => s.Packages)
                 .FirstOrDefaultAsync(s => s.Id == request.ShipmentId && !s.IsDeleted, cancellationToken);
 
             if (shipment == null)
             {
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
+            }
+
+            if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
+            {
+                throw new ConcurrencyException(
+                    $"Shipment '{shipment.ShipmentNumber}' was modified concurrently (expected version {request.ExpectedVersion.Value}, current {shipment.Version}).");
             }
 
             if (await HasActiveBolAsync(shipment.Id, cancellationToken))
@@ -280,6 +312,7 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             }
 
             shipment.RemovePackage(package.Id);
+            shipment.Version++;
 
             _context.ShipmentAuditLogs.Add(new ShipmentAuditLog
             {
@@ -815,6 +848,7 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             shipment.BillOfLadingNumber = bol.BolNumber;
             if (!string.IsNullOrWhiteSpace(effectiveTrailer)) shipment.TrailerNumber = effectiveTrailer;
             if (!string.IsNullOrWhiteSpace(effectiveSeal)) shipment.SealNumber = effectiveSeal;
+            shipment.Version++;
 
             _context.ShipmentAuditLogs.Add(new ShipmentAuditLog
             {
@@ -889,6 +923,7 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             {
                 bol.Shipment.BillOfLadingNumber = null;
             }
+            bol.Shipment.Version++;
 
             _context.ShipmentAuditLogs.Add(new ShipmentAuditLog
             {
@@ -932,12 +967,19 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
         return await _context.ExecuteWithShipmentLockAsync(request.ShipmentId, async () =>
         {
             var shipment = await _context.Shipments
+                .Include(s => s.Facility)
                 .Include(s => s.Packages)
                 .FirstOrDefaultAsync(s => s.Id == request.ShipmentId && !s.IsDeleted, cancellationToken);
 
             if (shipment == null)
             {
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
+            }
+
+            if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
+            {
+                throw new ConcurrencyException(
+                    $"Shipment '{shipment.ShipmentNumber}' was modified concurrently (expected version {request.ExpectedVersion.Value}, current {shipment.Version}).");
             }
 
             await using var idempotencyLock = normalizedIdempKey != null
@@ -1092,20 +1134,27 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     throw new InvalidDomainStateException($"Dispatch policy '{effectivePolicy.PolicyCode}' requires driver user custody acknowledgment.");
             }
 
+            DriverProfile? boundDriverProfile = null;
             if (shipment.DriverProfileId.HasValue)
             {
-                var driverProfile = await _context.DriverProfiles.AsNoTracking()
+                boundDriverProfile = await _context.DriverProfiles
                     .FirstOrDefaultAsync(d => d.Id == shipment.DriverProfileId.Value && !d.IsDeleted, cancellationToken)
                     ?? throw new InvalidDomainStateException("Assigned DriverProfile no longer exists.");
-                if (!driverProfile.IsEligibleForDispatch(nowUtc))
-                    throw new InvalidDomainStateException($"Assigned DriverProfile '{driverProfile.DriverCode}' is not active or has an expired license.");
+                if (!boundDriverProfile.IsEligibleForDispatch(nowUtc))
+                    throw new InvalidDomainStateException($"Assigned DriverProfile '{boundDriverProfile.DriverCode}' is not active or has an expired license.");
+                if (boundDriverProfile.FacilityId.HasValue && boundDriverProfile.FacilityId.Value != shipment.FacilityId)
+                    throw new InvalidDomainStateException($"Assigned DriverProfile '{boundDriverProfile.DriverCode}' is no longer scoped to facility '{shipment.FacilityId}'.");
+                if (boundDriverProfile.ClientId.HasValue && boundDriverProfile.ClientId.Value != shipment.ClientId)
+                    throw new InvalidDomainStateException($"Assigned DriverProfile '{boundDriverProfile.DriverCode}' is no longer scoped to client '{shipment.ClientId}'.");
             }
 
             if (shipment.VehicleFleetId.HasValue)
             {
-                var vehicle = await _context.VehicleFleets.AsNoTracking()
+                var vehicle = await _context.VehicleFleets
                     .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, cancellationToken)
                     ?? throw new InvalidDomainStateException("Assigned VehicleFleet no longer exists.");
+                if (vehicle.FacilityId.HasValue && vehicle.FacilityId.Value != shipment.FacilityId)
+                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{vehicle.VehicleCode}' is no longer scoped to facility '{shipment.FacilityId}'.");
                 if (!vehicle.IsEligibleForDispatch(nowUtc))
                     throw new InvalidDomainStateException($"Assigned VehicleFleet '{vehicle.VehicleCode}' is not active or has expired registration/insurance.");
                 if (effectivePolicy == null || effectivePolicy.EnforceVehicleCapacity)
@@ -1126,7 +1175,14 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             shipment.DispatchPolicyCode = effectivePolicy?.PolicyCode;
 
             // Authoritative Driver Identity Binding
-            Guid? effectiveAssignedDriverUserId = request.AssignedDriverUserId ?? shipment.AssignedDriverUserId;
+            Guid? effectiveAssignedDriverUserId = request.AssignedDriverUserId ?? shipment.AssignedDriverUserId ?? boundDriverProfile?.UserId;
+            if (boundDriverProfile?.UserId.HasValue == true &&
+                effectiveAssignedDriverUserId.HasValue &&
+                boundDriverProfile.UserId.Value != effectiveAssignedDriverUserId.Value)
+            {
+                throw new InvalidDomainStateException(
+                    $"Assigned DriverProfile '{boundDriverProfile.DriverCode}' is bound to user '{boundDriverProfile.UserId.Value}', which conflicts with dispatch driver user '{effectiveAssignedDriverUserId.Value}'.");
+            }
             if (request.AssignedDriverUserId.HasValue)
             {
                 if (shipment.AssignedDriverUserId.HasValue &&

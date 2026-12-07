@@ -13,6 +13,7 @@ import {
   ShipmentStatus,
   TrackingMilestoneStatus,
 } from '../../types/outbound';
+import { carriersApi } from '../../services/carriersApi';
 import { dispatchApi } from '../../services/dispatchApi';
 import { dispatchFleetOpsApi, fleetApi } from '../../services/fleetApi';
 import { outboundApi } from '../../services/outboundApi';
@@ -519,12 +520,24 @@ export const DispatchAndCourierPage: React.FC = () => {
                           setSelectedDriverProfileId(s.driverProfileId || '');
                           setSelectedVehicleFleetId(s.vehicleFleetId || '');
                           try {
-                            const [drvs, vehs] = await Promise.all([
-                              fleetApi.listDrivers({ facilityId: s.facilityId, isActive: true }),
+                            const [drvs, vehs, carrierList] = await Promise.all([
+                              fleetApi.listDrivers({ facilityId: s.facilityId, clientId: s.clientId, isActive: true }),
                               fleetApi.listVehicles({ facilityId: s.facilityId, isActive: true }),
+                              carriersApi.list({ facilityId: s.facilityId, isActive: true }).catch(() => []),
                             ]);
-                            setFleetDrivers(drvs);
-                            setFleetVehicles(vehs);
+                            const matchingCarrierIds = new Set(
+                              (carrierList || [])
+                                .filter((c) => c.carrierCode.toUpperCase() === (s.carrierCode || '').toUpperCase())
+                                .map((c) => c.id),
+                            );
+                            const compatDrvs = drvs.filter(
+                              (d) => !d.carrierMasterId || matchingCarrierIds.has(d.carrierMasterId),
+                            );
+                            const compatVehs = vehs.filter(
+                              (v) => !v.carrierMasterId || matchingCarrierIds.has(v.carrierMasterId),
+                            );
+                            setFleetDrivers(compatDrvs);
+                            setFleetVehicles(compatVehs);
                           } catch {
                             setFleetDrivers([]);
                             setFleetVehicles([]);
@@ -1200,7 +1213,16 @@ export const DispatchAndCourierPage: React.FC = () => {
               id="fleet-vehicle-select"
               className="form-select"
               value={selectedVehicleFleetId}
-              onChange={(e) => setSelectedVehicleFleetId(e.target.value)}
+              onChange={(e) => {
+                const nextVehId = e.target.value;
+                setSelectedVehicleFleetId(nextVehId);
+                if (nextVehId && !selectedDriverProfileId) {
+                  const matchedVeh = fleetVehicles.find((v) => v.id === nextVehId);
+                  if (matchedVeh?.defaultDriverProfileId && fleetDrivers.some((d) => d.id === matchedVeh.defaultDriverProfileId)) {
+                    setSelectedDriverProfileId(matchedVeh.defaultDriverProfileId);
+                  }
+                }
+              }}
             >
               <option value="">None</option>
               {fleetVehicles.map((v) => (

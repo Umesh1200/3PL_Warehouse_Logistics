@@ -258,6 +258,17 @@ public sealed class FleetDispatchAuthorization
             new HashSet<Guid>());
     }
 
+    public async Task<VerifiedCaller> VerifyStaffWriteCallerAsync(CancellationToken cancellationToken = default)
+    {
+        var caller = await VerifyAuthenticatedCallerAsync(cancellationToken);
+        if (caller.UserType == UserType.Client || caller.UserType == UserType.Driver || _currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Only authorized Staff accounts may mutate fleet, driver, or dispatch policy masters.");
+        }
+        EnsureHasAnyPermission(caller, WritePermissions);
+        return caller;
+    }
+
     public async Task<AuthorizedFleetScope> AuthorizeWriteAsync(
         Guid? targetClientId,
         Guid? targetFacilityId,
@@ -346,20 +357,144 @@ public sealed class FleetDispatchAuthorization
         var carrier = await _db.CarrierMasters
             .AsNoTracking()
             .Where(c => c.Id == carrierMasterId.Value && !c.IsDeleted)
-            .Select(c => new { c.FacilityId, c.ClientId })
+            .Select(c => new { c.FacilityId, c.ClientId, c.IsActive, c.Status })
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new ForbiddenException("Referenced CarrierMaster is inaccessible or does not exist.");
 
         if (isWrite)
+        {
+            // Facility-scoped staff may associate their facility-scoped fleet/driver/policy with an active global CarrierMaster,
+            // but foreign-facility or foreign-client carriers are strictly rejected.
+            if (carrier.FacilityId == null && carrier.ClientId == null)
+            {
+                await VerifyAuthenticatedCallerAsync(cancellationToken);
+                return;
+            }
             await AuthorizeWriteAsync(carrier.ClientId, carrier.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        }
         else
+        {
             EnsureCanReadScopedRecord(readScope!, carrier.FacilityId, carrier.ClientId, "CarrierMaster");
+        }
     }
 
-    public bool CanReadScopedRecord(AuthorizedFleetScope scope, Guid? recordFacilityId, Guid? recordClientId)
+    public async Task<HashSet<Guid>> FilterAuthorizedCarrierMasterIdsAsync(
+        AuthorizedFleetScope scope,
+        IEnumerable<Guid> carrierMasterIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = carrierMasterIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (ids.Count == 0) return [];
+
+        var carriers = await _db.CarrierMasters
+            .AsNoTracking()
+            .Where(c => ids.Contains(c.Id) && !c.IsDeleted)
+            .Select(c => new { c.Id, c.FacilityId, c.ClientId })
+            .ToListAsync(cancellationToken);
+
+        return carriers
+            .Where(c => CanReadScopedRecord(scope, c.FacilityId, c.ClientId))
+            .Select(c => c.Id)
+            .ToHashSet();
+    }
+
+    public async Task AuthorizeDriverUserBindingAsync(
+        Guid? userId,
+        Guid? targetFacilityId,
+        Guid? targetClientId,
+        CancellationToken cancellationToken)
+    {
+        if (!userId.HasValue) return;
+        RejectEmptyGuid(userId, nameof(userId));
+
+        var user = await _db.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.Id == userId.Value && !u.IsDeleted)
+            .Select(u => new
+            {
+                u.Id,
+                u.Status,
+                u.UserType,
+                u.ClientId,
+                u.AssignedFacilityId,
+                HasDriverRole = u.UserRoles.Any(ur => ur.Role != null && ur.Role.RoleName == SystemRoles.Driver)
+            })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new ForbiddenException("Referenced driver user account is inaccessible or does not exist.");
+
+        if (user.Status != UserStatus.Active || user.UserType != UserType.Driver || !user.HasDriverRole)
+        {
+            throw new ValidationException(nameof(userId), "DriverProfile UserId must reference an active Driver account with the Driver role.");
+        }
+
+        await AuthorizeWriteAsync(user.ClientId, user.AssignedFacilityId, requireFacilityForScopedStaff: false, cancellationToken);
+
+        if (targetFacilityId.HasValue && user.AssignedFacilityId.HasValue && user.AssignedFacilityId.Value != targetFacilityId.Value)
+        {
+            throw new ForbiddenException("Bound driver user is assigned to a different facility than the DriverProfile.");
+        }
+
+        if (targetClientId.HasValue && user.ClientId.HasValue && user.ClientId.Value != targetClientId.Value)
+        {
+            throw new ForbiddenException("Bound driver user belongs to a different client than the DriverProfile.");
+        }
+
+        if (!targetClientId.HasValue && user.ClientId.HasValue)
+        {
+            throw new ForbiddenException("A client-scoped driver user cannot be bound to an unscoped/shared DriverProfile.");
+        }
+    }
+
+    public async Task AuthorizeDefaultDriverReferenceAsync(
+        Guid? defaultDriverProfileId,
+        Guid? vehicleFacilityId,
+        Guid? vehicleCarrierMasterId,
+        CancellationToken cancellationToken)
+    {
+        if (!defaultDriverProfileId.HasValue) return;
+        RejectEmptyGuid(defaultDriverProfileId, nameof(defaultDriverProfileId));
+
+        var driver = await _db.DriverProfiles
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(d => d.Id == defaultDriverProfileId.Value && !d.IsDeleted)
+            .Select(d => new { d.Id, d.FacilityId, d.ClientId, d.CarrierMasterId, d.Status, d.IsActive })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new ForbiddenException("Referenced DefaultDriverProfileId is inaccessible or does not exist.");
+
+        await AuthorizeWriteAsync(driver.ClientId, driver.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+        await AuthorizeCarrierParentReferenceAsync(null, driver.CarrierMasterId, isWrite: true, cancellationToken);
+
+        if (driver.ClientId.HasValue)
+        {
+            throw new ValidationException(nameof(defaultDriverProfileId), "A client-restricted DriverProfile cannot be assigned as the default driver of a facility/carrier vehicle.");
+        }
+
+        if (vehicleFacilityId.HasValue && driver.FacilityId.HasValue && driver.FacilityId.Value != vehicleFacilityId.Value)
+        {
+            throw new ValidationException(nameof(defaultDriverProfileId), "DefaultDriverProfile facility scope is incompatible with the vehicle facility.");
+        }
+
+        if (vehicleCarrierMasterId.HasValue && driver.CarrierMasterId.HasValue && driver.CarrierMasterId.Value != vehicleCarrierMasterId.Value)
+        {
+            throw new ValidationException(nameof(defaultDriverProfileId), "DefaultDriverProfile carrier association is incompatible with the vehicle carrier.");
+        }
+    }
+
+    public bool CanReadScopedRecord(
+        AuthorizedFleetScope scope,
+        Guid? recordFacilityId,
+        Guid? recordClientId,
+        bool allowGlobalForClient = true,
+        bool requireExplicitClientMatchForClient = false)
     {
         if (scope.Caller.UserType == UserType.Client)
         {
+            if (!allowGlobalForClient && !recordFacilityId.HasValue && !recordClientId.HasValue)
+                return false;
+            if (requireExplicitClientMatchForClient && (!recordClientId.HasValue || recordClientId.Value != scope.ScopedClientId))
+                return false;
             if (recordClientId.HasValue && recordClientId.Value != scope.ScopedClientId)
                 return false;
             if (recordFacilityId.HasValue && !scope.AllowedFacilityIdsForClient.Contains(recordFacilityId.Value))

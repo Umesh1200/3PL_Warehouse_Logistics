@@ -9,6 +9,9 @@ import {
   DriverProfileDto,
   PublicTrackingShareDto,
   PublicTrackingViewDto,
+  UpdateDispatchPolicyRequest,
+  UpdateDriverProfileRequest,
+  UpdateVehicleFleetRequest,
   VehicleFleetDto,
   VctsReadinessEvaluationResult,
 } from '../types/fleet';
@@ -33,11 +36,20 @@ function post<T>(url: string, body?: unknown): Promise<T> {
   });
 }
 
+function put<T>(url: string, body?: unknown): Promise<T> {
+  return apiClient<T>(url, {
+    method: 'PUT',
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
 export const fleetApi = {
-  listDrivers: (params?: { facilityId?: string | null; clientId?: string | null; isActive?: boolean }) =>
+  listDrivers: (params?: { facilityId?: string | null; clientId?: string | null; carrierMasterId?: string | null; status?: string | number; isActive?: boolean }) =>
     get<DriverProfileDto[]>(`/api/v1/fleet/drivers${buildQuery(params || {})}`),
   createDriver: (req: CreateDriverProfileRequest) =>
     post<DriverProfileDto>('/api/v1/fleet/drivers', req),
+  updateDriver: (id: string, req: UpdateDriverProfileRequest) =>
+    put<DriverProfileDto>(`/api/v1/fleet/drivers/${id}`, req),
   activateDriver: (id: string) =>
     post<DriverProfileDto>(`/api/v1/fleet/drivers/${id}/activate`, {}),
   suspendDriver: (id: string, reason?: string) =>
@@ -45,10 +57,12 @@ export const fleetApi = {
   retireDriver: (id: string, reason?: string) =>
     post<DriverProfileDto>(`/api/v1/fleet/drivers/${id}/retire`, { reason }),
 
-  listVehicles: (params?: { facilityId?: string | null; isActive?: boolean }) =>
+  listVehicles: (params?: { facilityId?: string | null; carrierMasterId?: string | null; status?: string | number; isActive?: boolean }) =>
     get<VehicleFleetDto[]>(`/api/v1/fleet/vehicles${buildQuery(params || {})}`),
   createVehicle: (req: CreateVehicleFleetRequest) =>
     post<VehicleFleetDto>('/api/v1/fleet/vehicles', req),
+  updateVehicle: (id: string, req: UpdateVehicleFleetRequest) =>
+    put<VehicleFleetDto>(`/api/v1/fleet/vehicles/${id}`, req),
   activateVehicle: (id: string) =>
     post<VehicleFleetDto>(`/api/v1/fleet/vehicles/${id}/activate`, {}),
   setVehicleMaintenance: (id: string, reason?: string) =>
@@ -64,6 +78,8 @@ export const dispatchPoliciesApi = {
     get<DispatchPolicyDto[]>(`/api/v1/dispatch-policies${buildQuery(params || {})}`),
   create: (req: CreateDispatchPolicyRequest) =>
     post<DispatchPolicyDto>('/api/v1/dispatch-policies', req),
+  update: (id: string, req: UpdateDispatchPolicyRequest) =>
+    put<DispatchPolicyDto>(`/api/v1/dispatch-policies/${id}`, req),
   activate: (id: string) =>
     post<DispatchPolicyDto>(`/api/v1/dispatch-policies/${id}/activate`, {}),
   archive: (id: string) =>
@@ -73,6 +89,8 @@ export const dispatchPoliciesApi = {
 export const dispatchFleetOpsApi = {
   assignFleet: (shipmentId: string, req: AssignShipmentFleetRequest) =>
     post<AssignShipmentFleetResult>(`/api/v1/outbound/dispatch/shipments/${shipmentId}/assign-fleet`, req),
+  getVctsReadiness: (shipmentId: string) =>
+    get<VctsReadinessEvaluationResult>(`/api/v1/outbound/dispatch/shipments/${shipmentId}/vcts-readiness`),
   evaluateVcts: (shipmentId: string) =>
     post<VctsReadinessEvaluationResult>(`/api/v1/outbound/dispatch/shipments/${shipmentId}/evaluate-vcts`, {}),
   listPackageShares: (packageId: string) =>
