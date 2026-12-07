@@ -1,118 +1,98 @@
-# MDM-4.2 — Fleet, Driver, Dispatch Policy & Conditional VCTS Implementation Report
+# MDM-4.2 — Fleet, Driver, Dispatch Policy, Conditional VCTS & Consolidated R01–R05 Remediation Report
 
 - **Branch:** `feature/phase-7-enterprise-frontend`
-- **Implementation Commit SHA:** `f392ffd9ec80a011145efb60f51f1f76b715934b` (following `702fc132a56736624b0f478c58baa8309f2a5291`)
-- **CI Verification Run:** [Run `47787196564`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47787196564) — **Success**
+- **Remediation Baseline:** `65c6b8543ea0b30bbb3bdd965e5e5d9cfba430e8`
+- **Verified Implementation Commit SHA:** `98051c8eff6b9cb6663014fc78794fc4a3184359`
+- **CI Verification Run:** [Run `47847363040`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47847363040) — **Success** (`6x octicon-check-circle-fill`, 0 failures)
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 
 ---
 
-## 1. Architecture Overview
+## 1. Consolidated Remediation Summary (R01–R05)
 
-MDM-4.2 introduces authoritative fleet, driver, dispatch policy, conditional Nepal VCTS readiness (pre-connector, without external DRI submission), and controlled public tracking share capabilities on top of the existing `Shipment`, `Package`, `PublicTrackingShare`, `LegalEntity`, and `CountryCompliancePolicy` entities.
+### R01 — Authorization & Related-Resource Isolation (`FleetDispatchAuthorization`, Controllers)
+- Reconciled `User.AssignedFacilityId` as the sole authoritative database facility assignment in this codebase (no `UserFacilityAssignments` table exists in `src/`).
+- Added `VerifyStaffWriteCallerAsync`, `AuthorizeDriverUserBindingAsync`, `AuthorizeDefaultDriverReferenceAsync`, and `FilterAuthorizedCarrierMasterIdsAsync` in `FleetDispatchAuthorization`.
+- Eliminated lookup-before-auth `404` existence oracles across `FleetController`, `DispatchPoliciesController`, and `DispatchController` by validating caller identity and permissions prior to entity lookup.
+- Enforced authorization on both existing and proposed `(ClientId, FacilityId, CarrierMasterId)` scopes during `UpdateDriver`, `UpdateVehicle`, `UpdateDispatchPolicy`, and all lifecycle transitions (`Activate`, `Suspend`, `Retire`, `Maintenance`, `Archive`).
+- Validated `DefaultDriverProfileId` ownership, facility/carrier compatibility, `Active` status, and non-client-restricted scope on `CreateVehicle` / `UpdateVehicle`.
+- Validated bound `UserId` (`UserType.Driver`, `Status == Active`, `Driver` role, matching `ClientId` and `AssignedFacilityId`) on `CreateDriver` / `UpdateDriver`.
+- Separated read-only VCTS evaluation (`GET /api/v1/outbound/dispatch/shipments/{shipmentId}/vcts-readiness`, `persistSnapshot: false`) from persisted snapshot mutation (`POST /api/v1/outbound/dispatch/shipments/{shipmentId}/evaluate-vcts`, requiring `Permissions.Dispatch.ManageRuns` + `AuthorizeWriteAsync`).
+- Restricted `UserType.Client` reads on `DriverProfile` and `VehicleFleet` (no global/cross-client driver exposure) and redacted driver PII (`PhoneNumber`, `Email`, `MaskedNationalId`, masked `LicenseNumber`) on client-facing responses.
 
-```mermaid
-flowchart LR
-    UI["Frontend UI\n/app/admin/fleet\n/app/outbound/dispatch\n/track/:token"] --> API["WebApi Controllers\nFleetController\nDispatchPoliciesController\nDispatchController\nPublicTrackingController"]
-    API --> Auth["FleetDispatchAuthorization\n(DB-Authoritative Scope)"]
-    API --> Svc["FleetDispatchService\nShipmentConsolidationService"]
-    Svc --> DB["PostgreSQL / EF Core\nDriverProfiles\nVehicleFleets\nDispatchPolicies\nShipments + PublicTrackingShares"]
-    Svc --> Ref["Reference & Compliance\nLegalEntities (NP PAN)\nCountryCompliancePolicies (NP-DRI-VCTS)"]
-```
+### R02 — Fleet Assignment, Custody Integrity & Concurrency
+- Updated `FleetDispatchService.AssignFleetToShipmentAsync` inside `ExecuteWithShipmentLockAsync` (`FOR UPDATE`) to:
+  - Reject modifications when any active `Package` has `CurrentTrackingStatus == TrackingMilestoneStatus.Delivered`.
+  - Validate `driver.CarrierMasterId` and `vehicle.CarrierMasterId` against `shipment.CarrierCode` and against each other.
+  - Validate `driver.UserId` via `OutboundOperationalAuthorization.ValidateAssignableDriverAsync`.
+  - Maintain a consistent invariant across `DriverProfileId`, `AssignedDriverUserId`, and `CustodyStatus` (clearing `AssignedDriverUserId` when driver is cleared/external; resetting `CustodyStatus` to `PendingHandover` on dispatched reassignment or `Revoked` when clearing driver on a confirmed dispatched shipment).
+- Added `.IsConcurrencyToken()` on `ConfigRevision` (`DriverProfileConfiguration`, `VehicleFleetConfiguration`, `DispatchPolicyConfiguration`) and `DispatchPolicy.Version`, plus `AreNullsDistinct(false)` (`NULLS NOT DISTINCT`) on composite unique indexes via additive migration `20261207124706_MDM4_2_FleetIndexAndConcurrencyHardening`.
+- Added `ExpectedVersion` optimistic concurrency support on `ConfirmDispatchCustodyRequest` / `ConfirmDispatchCustodyCommand`, `AddPackageToShipmentRequest`, and `RemovePackageFromShipmentRequest`, and incremented `shipment.Version++` across shipment mutations.
+- Revalidated `DriverProfile`, `VehicleFleet` capacity/eligibility, and `DriverProfile.UserId` consistency at `ConfirmDispatchAsync` (and revalidated `VehicleFleet` capacity on `AddPackageToShipmentAsync`), while preserving multi-shipment vehicle loads.
 
----
+### R03 — Dispatch Policy & Conditional VCTS Correctness
+- Updated `ResolveEffectivePolicyAsync` to enforce active `CarrierMaster` status/country compatibility, strict `EffectiveToUtc > now` expiry, and strict `CountryCode` matching.
+- Updated `EvaluateVctsReadinessAsync` to:
+  - Acquire `ExecuteWithShipmentLockAsync` and increment `shipment.Version++` when `persistSnapshot: true`, and reject overwriting historical `Dispatched`/`Cancelled` VCTS snapshots.
+  - Enforce `CountryCompliancePolicy` governance (`ApprovalStatus == VerifiedApproved`, `EffectiveFromUtc <= now`, `EffectiveToUtc > now`).
+  - Resolve consignor Nepal PAN strictly from `Shipment.IssuingLegalEntityId`, `Facility.DefaultLegalEntityId`, or `IFinancialConfigurationResolver.ResolveAsync` (never substituting an unrelated Nepal `LegalEntity`).
+  - Mark `VctsConsignmentThresholdAmount` unresolved (`MissingRequiredData`) when configured without an authoritative shipment monetary value.
+  - Validate complete consignee destination address (`RecipientName`, `AddressLine1`, `City`, `CountryCode`) across all active packages.
+  - Remain strictly pre-connector (`ExternalSubmissionPerformed == false`, no external DRI calls).
 
-## 2. Domain & Entity Relationships
+### R04 — Public Tracking Security
+- Enforced URL-safe token format validation (`^[A-Za-z0-9_-]{16,128}$`) and uniform `404 NotFound` fail-closed responses for expired, revoked, exhausted, or invalid tokens (no `422` existence/state oracle).
+- Implemented atomic `AccessCount` increment (`ExecuteUpdateAsync` with `!RevokedAtUtc.HasValue && ExpiresAtUtc > now && AccessCount < MaxAccessCount` on relational PostgreSQL; entity fallback for InMemory unit tests).
+- Enforced non-deleted, ownership-consistent `Package` verification (`ClientId` & `FacilityId` match) and scoped milestone queries returning normalized public milestone descriptions only.
+- Added `Cache-Control: no-store, no-cache, must-revalidate`, `Pragma: no-cache`, `X-Robots-Tag: noindex, nofollow`, and `Referrer-Policy: no-referrer` headers on `PublicTrackingController`, IP rate limiting (`PublicTrackingPolicy`, 60 req/min) in `Program.cs`, Serilog path token redaction, and `PublicToken` masking on list responses for non-`ManageRuns` callers.
+- Cleared prior tracking state in `PublicTrackingPage.tsx` on token change and error.
 
-```mermaid
-erDiagram
-    DriverProfile ||--o{ Shipment : "assigned to"
-    VehicleFleet ||--o{ Shipment : "assigned to"
-    DispatchPolicy ||--o{ Shipment : "governs"
-    Shipment ||--o{ Package : "consolidates"
-    Package ||--o{ PublicTrackingShare : "exposes masked view"
-    Facility ||--o{ DriverProfile : "scopes"
-    Facility ||--o{ VehicleFleet : "scopes"
-    Facility ||--o{ DispatchPolicy : "scopes"
-    Client ||--o{ DriverProfile : "optional tenant scope"
-    Client ||--o{ DispatchPolicy : "optional tenant scope"
-```
-
-### New & Extended Domain Artifacts
-- **Enums:** `src/Core/Warehouse3PL.Domain/Enums/FleetAndDispatchEnums.cs`
-  - `DriverProfileStatus` (`Draft`, `Active`, `Suspended`, `Retired`)
-  - `VehicleFleetStatus` (`Draft`, `Active`, `Maintenance`, `Suspended`, `Retired`)
-  - `VehicleType` (`Van`, `BoxTruck`, `Flatbed`, `Reefer`, `ContainerTruck`, `Motorcycle`, `Other`)
-  - `DispatchPolicyStatus` (`Draft`, `Active`, `Archived`)
-  - `VctsReadinessStatus` (`NotRequired`, `MissingRequiredData`, `ReadyPendingConnector`)
-- **Entities:**
-  - `src/Core/Warehouse3PL.Domain/Entities/Transportation/DriverProfile.cs`
-  - `src/Core/Warehouse3PL.Domain/Entities/Transportation/VehicleFleet.cs`
-  - `src/Core/Warehouse3PL.Domain/Entities/Transportation/DispatchPolicy.cs`
-  - `src/Core/Warehouse3PL.Domain/Entities/Outbound/Shipment.cs` (additive `DriverProfileId`, `VehicleFleetId`, `DispatchPolicyId`, `DispatchPolicyCode`, `VctsReadinessStatus`, `VctsReferenceCode`, `VctsReadinessNotes`)
-- **Migration:** `20261207083135_MDM4_2_FleetDriverDispatchPolicyAndVcts`
-
----
-
-## 3. Operational Dispatch & Conditional VCTS Flow
-
-```mermaid
-sequenceDiagram
-    participant Ops as Staff / Dispatcher
-    participant Disp as DispatchController
-    participant Cons as ShipmentConsolidationService
-    participant Fleet as FleetDispatchService
-    participant DB as PostgreSQL
-
-    Ops->>Disp: POST /shipments/{id}/assign-fleet (DriverProfileId, VehicleFleetId)
-    Disp->>Fleet: AssignFleetToShipmentAsync
-    Fleet->>DB: Validate active Driver/Vehicle, facility/client scope & weight/volume/package capacity
-    Fleet-->>Disp: AssignShipmentFleetResult
-
-    Ops->>Disp: POST /shipments/{id}/evaluate-vcts
-    Disp->>Fleet: EvaluateVctsReadinessAsync
-    Fleet->>DB: Resolve origin country, DispatchPolicy, NP-DRI-VCTS & NP LegalEntity PAN
-    Note over Fleet: Pre-connector only — no external DRI submission performed
-    Fleet-->>Disp: VctsReadinessEvaluationResult
-
-    Ops->>Disp: POST /confirm-dispatch
-    Disp->>Cons: ConfirmDispatchAsync
-    Cons->>Fleet: Enforce DispatchPolicy + Conditional VCTS readiness gate
-    alt Missing required fleet or VCTS data
-        Cons-->>Ops: 422 DomainException (e.g. VCTS_READINESS_MISSING_DATA)
-    else Ready
-        Cons->>DB: Transition Shipment -> Dispatched
-        Cons-->>Ops: ConfirmDispatchCustodyResult
-    end
-```
+### R05 — Working Frontend & Operational Acceptance
+- Added full Edit modals (`PUT` support), authorized Facility/Client/Carrier scope selectors, Driver–User binding (`userId`), Default Driver assignment (`defaultDriverProfileId`), and remaining lifecycle actions (`Retire`, `Suspend`) to `FleetAndDispatchPolicyAdminPage.tsx`.
+- Filtered operational dropdowns in `DispatchAndCourierPage.tsx` by shipment `facilityId`, `clientId`, and `carrierCode`-compatible carriers, added auto-selection of vehicle `defaultDriverProfileId`, and added the Dispatched reassignment audit reason input and in-modal error banner.
+- Extended `e2e-live/mdm42-live-fleet.spec.ts` into 3 serial tests executing browser-driven Fleet/Vehicle/Policy Create + Edit + Activate, Dispatch Board fleet assignment + Default Driver auto-selection + VCTS evaluation, Public Tracking Share + anonymous `/track/:token` + Revoke + denied verification, responsive mobile layout (`375x812`), and Client `403 Forbidden` RBAC verification.
 
 ---
 
-## 4. API & Authorization Inventory
+## 2. File & Migration Inventory (R01–R05 Delta: `65c6b85..98051c8`)
 
-| Controller | Endpoints | Authorization / Scope |
-|---|---|---|
-| `FleetController` (`/api/v1/fleet`) | `GET/POST /drivers`, `POST /drivers/{id}/activate\|suspend\|retire`, `GET/POST /vehicles`, `POST /vehicles/{id}/activate\|maintenance\|suspend\|retire` | Staff-only management; `FleetDispatchAuthorization` enforces DB-authoritative `UserFacilityAssignments` & `ClientFacilityAccess`; global/unscoped mutations restricted to `SuperAdmin`. |
-| `DispatchPoliciesController` (`/api/v1/dispatch-policies`) | `GET/POST /`, `POST /{id}/activate\|archive` | Staff-only; facility/client/country-scoped authorization. |
-| `DispatchController` (`/api/v1/outbound/dispatch`) | `POST /shipments/{id}/assign-fleet`, `POST /shipments/{id}/evaluate-vcts`, `GET/POST /packages/{id}/tracking-shares`, `POST /tracking-shares/{shareId}/revoke` | Staff with dispatch/outbound access and facility/client scope checks. |
-| `PublicTrackingController` (`/api/v1/public-tracking`) | `GET /{token}` (`[AllowAnonymous]`) | Token-bound read-only view returning masked recipient name/postal code and milestone timeline; fails closed on expired/revoked/exhausted tokens. |
+- **Migrations:**
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/20261207124706_MDM4_2_FleetIndexAndConcurrencyHardening.cs` (+ `.Designer.cs`, `ApplicationDbContextModelSnapshot.cs`)
+- **Backend Application & Security:**
+  - `src/Core/Warehouse3PL.Application/Common/Interfaces/IShipmentConsolidationService.cs`
+  - `src/Core/Warehouse3PL.Application/Common/Security/FleetDispatchAuthorization.cs`
+  - `src/Core/Warehouse3PL.Application/Features/Outbound/Shipping/Commands/ConfirmDispatchCustodyCommand.cs`
+- **Backend Infrastructure & WebApi:**
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Configurations/DriverProfileConfiguration.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Configurations/VehicleFleetConfiguration.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Configurations/DispatchPolicyConfiguration.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Shipping/FleetDispatchService.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Shipping/ShipmentConsolidationService.cs`
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/FleetController.cs`
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/DispatchPoliciesController.cs`
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/DispatchController.cs`
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/PublicTrackingController.cs`
+  - `src/Presentation/Warehouse3PL.WebApi/Program.cs`
+- **Frontend & Tests:**
+  - `src/UI/Nexus3PLFrontend/src/types/fleet.ts`
+  - `src/UI/Nexus3PLFrontend/src/services/fleetApi.ts`
+  - `src/UI/Nexus3PLFrontend/src/pages/admin/FleetAndDispatchPolicyAdminPage.tsx`
+  - `src/UI/Nexus3PLFrontend/src/pages/transportation/DispatchAndCourierPage.tsx`
+  - `src/UI/Nexus3PLFrontend/src/pages/transportation/PublicTrackingPage.tsx`
+  - `src/UI/Nexus3PLFrontend/src/test/fleet-dispatch-policies.test.tsx`
+  - `src/UI/Nexus3PLFrontend/e2e-live/mdm42-live-fleet.spec.ts`
+  - `src/UI/Nexus3PLFrontend/playwright.live.config.ts`
+  - `tests/Warehouse3PL.UnitTests/Transportation/Mdm42FleetDispatchVctsTests.cs`
+  - `tests/verification/Phase73PostgresCheck/Mdm42PostgresCheck.cs`
 
 ---
 
-## 5. Frontend Implementation
-
-- **Admin Master Management:** `src/UI/Nexus3PLFrontend/src/pages/admin/FleetAndDispatchPolicyAdminPage.tsx` at `/app/admin/fleet` (Staff-guarded in `App.tsx` and `Sidebar.tsx`).
-- **Dispatch & Courier Integration:** `src/UI/Nexus3PLFrontend/src/pages/transportation/DispatchAndCourierPage.tsx` (fleet assignment, VCTS readiness badge/evaluation, and per-package public tracking share creation/revocation).
-- **Public Tracking View:** `src/UI/Nexus3PLFrontend/src/pages/transportation/PublicTrackingPage.tsx` at `/track/:token` (unauthenticated masked shipment tracking view).
-
----
-
-## 6. Verification Evidence
+## 3. Verification & Concurrency Evidence
 
 | Check | Scope | Result |
 |---|---|---|
-| `.NET Unit & Security Regression Tests` (`tests/Warehouse3PL.UnitTests`) | Full suite including `Mdm42FleetDispatchVctsTests` | **1,575 / 1,575 passed** (0 failed, 0 skipped) |
-| `Phase73PostgresCheck` (`PG-1`–`PG-129` in CI `rollback-retry`) | PostgreSQL 16 migrations + `Mdm42PostgresCheck` (`PG-129`) | **Passed** in CI Run `47787196564` |
+| `.NET Unit & Security Regression Tests` (`tests/Warehouse3PL.UnitTests`) | 1,575 tests including `Mdm42FleetDispatchVctsTests` (R01–R04 positive/negative auth, PII redaction, read-only VCTS, unrelated NP PAN rejection, historical snapshot immutability, uniform 404 fail-closed tracking) | **1,575 / 1,575 passed** (CI Run `47847363040`) |
+| `Phase73PostgresCheck` (`PG-1`–`PG-129` in CI `rollback-retry`) | PostgreSQL 16 migrations + `Mdm42PostgresCheck` (`PG-129`: `MaxAccessCount=1` concurrent PostgreSQL race -> 1 success / 1 fail-closed; stale `ExpectedVersion` -> `ConcurrencyException`; driver suspension vs `ConfirmDispatchAsync`; deleted package fail-closed) | **Passed** (CI Run `47847363040`) |
 | Frontend Production Build (`tsc --noEmit && vite build`) | Full TypeScript + Vite bundle | **Passed** |
-| Frontend Vitest (`npx vitest run --maxWorkers=1`) | 17 test files including `fleet-dispatch-policies.test.tsx` | **137 / 137 passed** |
-| Live Backend Playwright E2E (`MDM-2.6` + `mdm42-live-fleet.spec.ts`) | Live PostgreSQL 16 + Redis 7 + WebApi + Vite UI | **Passed** in CI Run `47787196564` |
+| Frontend Vitest (`npx vitest run --maxWorkers=1`) | 17 test files including `fleet-dispatch-policies.test.tsx` (create/edit/activate, Client 403, `PublicTrackingPage` state clearing on invalid token) | **137 / 137 passed** |
+| Live Backend Playwright E2E (`MDM-2.6` + `mdm42-live-fleet.spec.ts`) | Live PostgreSQL 16 + Redis 7 + WebApi + Vite preview across all 6 E2E specs including `mdm42-live-fleet.spec.ts` Tests 1–3 | **Passed** (CI Run `47847363040`) |
