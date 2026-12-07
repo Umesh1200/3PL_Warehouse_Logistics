@@ -22,10 +22,21 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
   const largeRegNo = `REG-${suffix}`;
   const policyCode = `POL${suffix}`;
 
-  test('1. Admin UI: creates, edits, activates DriverProfile, VehicleFleet (with Default Driver) and DispatchPolicy', async ({ page }) => {
+  test('1. Admin UI: creates, edits, activates DriverProfile, VehicleFleet (with Default Driver) and DispatchPolicy', async ({ page, request }) => {
     test.setTimeout(120000);
     await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     await page.setViewportSize({ width: 1440, height: 900 });
+
+    const loginResp = await request.post('/api/v1/auth/login', {
+      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    expect(loginResp.ok()).toBe(true);
+    const token: string = (await loginResp.json()).accessToken;
+    const facJson = await (await request.get('/api/v1/facilities', { headers: { Authorization: `Bearer ${token}` } })).json();
+    const facList: any[] = facJson.items ?? facJson;
+    const facOrd = facList.find((f: any) => f.facilityCode === 'FAC-ORD1') || facList[0];
+    expect(facOrd).toBeTruthy();
+    await page.evaluate((id) => localStorage.setItem('nexus_active_facility_id', id), facOrd.id);
 
     await page.goto('/app/admin/fleet');
     await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
@@ -145,6 +156,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     const createdShpJson = await createShpResp.json();
     const targetShipmentId: string = createdShpJson.shipmentId || createdShpJson.id;
 
+    await page.evaluate((id) => localStorage.setItem('nexus_active_facility_id', id), facOrd.id);
     await page.goto('/app/transportation');
     await expect(page.getByTestId('tab-dispatch-board')).toBeVisible({ timeout: 15000 });
 
