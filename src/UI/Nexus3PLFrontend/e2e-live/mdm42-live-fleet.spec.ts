@@ -13,23 +13,20 @@ async function loginLiveUser(page: Page, email: string, password: string) {
   await page.waitForURL('**/app/**', { timeout: 15000 });
 }
 
-test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
-  test('executes fleet master admin (create/edit/activate), operational fleet/VCTS/dispatch, public tracking share/revoke, and RBAC', async ({ page, browser, request }) => {
-    test.setTimeout(180000);
-    const suffix = Date.now().toString().slice(-6);
-    const driverCode = `DRV${suffix}`;
-    const smallVehCode = `VSM${suffix}`;
-    const smallRegNo = `SM-${suffix}`;
-    const largeVehCode = `VEH${suffix}`;
-    const largeRegNo = `REG-${suffix}`;
-    const policyCode = `POL${suffix}`;
+test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
+  const suffix = Date.now().toString().slice(-6);
+  const driverCode = `DRV${suffix}`;
+  const smallVehCode = `VSM${suffix}`;
+  const smallRegNo = `SM-${suffix}`;
+  const largeVehCode = `VEH${suffix}`;
+  const largeRegNo = `REG-${suffix}`;
+  const policyCode = `POL${suffix}`;
 
+  test('1. Admin UI: creates, edits, activates DriverProfile, VehicleFleet (with Default Driver) and DispatchPolicy', async ({ page }) => {
+    test.setTimeout(120000);
     await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // =========================================================================
-    // 1. Admin UI: Create, Edit & Activate DriverProfile, Vehicles, DispatchPolicy
-    // =========================================================================
     await page.goto('/app/admin/fleet');
     await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
@@ -112,10 +109,13 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     await page.getByRole('button', { name: 'Save Policy' }).click();
     expect((await updatePolPromise).status()).toBe(200);
     await expect(page.getByText(`Dispatch policy ${policyCode} updated.`)).toBeVisible({ timeout: 15000 });
+  });
 
-    // =========================================================================
-    // 2. Resolve Active Client for Shipment Creation
-    // =========================================================================
+  test('2. Dispatch Board: assigns fleet (default driver auto-select), evaluates VCTS, and creates/revokes PublicTrackingShare', async ({ page, browser, request }) => {
+    test.setTimeout(120000);
+    await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     const loginResp = await request.post('/api/v1/auth/login', {
       data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     });
@@ -128,9 +128,6 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     const clientObj = cliList.find((c: any) => c.accountCode === 'APEX-001') || cliList[0];
     expect(clientObj).toBeTruthy();
 
-    // =========================================================================
-    // 3. Browser Dispatch Board: Create Draft Shipment -> Fleet Assignment, Default Driver Auto-Select, VCTS & Public Tracking Share
-    // =========================================================================
     await page.goto('/app/outbound/shipping');
     await expect(page.getByTestId('toggle-create-shipment-btn')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('toggle-create-shipment-btn').click();
@@ -149,8 +146,6 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
 
     const targetAssignBtn = page.getByTestId(`assign-fleet-btn-${targetShipmentId}`);
     await expect(targetAssignBtn).toBeVisible({ timeout: 15000 });
-
-    // 3a. Open Assign Fleet modal -> select Large Vehicle -> Default Driver auto-selects!
     await targetAssignBtn.click();
     await expect(page.locator('#fleet-vehicle-select')).toBeVisible({ timeout: 10000 });
     await expect(page.locator('#fleet-vehicle-select option', { hasText: largeVehCode })).toHaveCount(1, { timeout: 10000 });
@@ -163,12 +158,10 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     expect((await assignPromise).status()).toBe(200);
     await expect(page.getByText(/Fleet and driver assignment persisted/i)).toBeVisible({ timeout: 15000 });
 
-    // 3b. Evaluate VCTS in browser
     const evalVctsPromise = page.waitForResponse((r) => r.url().includes('/evaluate-vcts') && r.request().method() === 'POST');
     await page.getByTestId(`evaluate-vcts-btn-${targetShipmentId}`).click();
     expect((await evalVctsPromise).status()).toBe(200);
 
-    // 3c. Create Public Tracking Share -> Open Anonymous /track/:token -> Revoke -> Confirm Denied!
     const shareBtns = page.locator('[data-testid^="public-share-btn-"]');
     if ((await shareBtns.count()) > 0) {
       await shareBtns.first().click();
@@ -180,7 +173,6 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
       const publicToken: string = shareJson.publicToken;
       const trackUrl = new URL(`/track/${publicToken}`, page.url()).toString();
 
-      // Open /track/:token in anonymous context
       const anonCtx = await browser.newContext();
       const anonPage = await anonCtx.newPage();
       await anonPage.goto(trackUrl);
@@ -188,22 +180,22 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
       await expect(anonPage.getByText(shareJson.trackingNumber)).toBeVisible({ timeout: 15000 });
       await expect(anonPage.getByText(shareJson.maskedRecipientName)).toBeVisible();
 
-      // Revoke in Staff browser
       const revokePromise = page.waitForResponse((r) => r.url().includes('/revoke') && r.request().method() === 'POST');
       await page.getByRole('button', { name: 'Revoke' }).first().click();
       expect((await revokePromise).status()).toBe(200);
 
-      // Confirm revoked link fails closed in anonymous context and clears prior data
       await anonPage.goto(trackUrl);
       await expect(anonPage.getByRole('alert')).toBeVisible({ timeout: 15000 });
       await expect(anonPage.getByText(shareJson.trackingNumber)).toHaveCount(0);
       await anonCtx.close();
     }
+  });
 
-    // =========================================================================
-    // 4. Mobile Responsive Check & Client Portal RBAC Boundary
-    // =========================================================================
+  test('3. Responsive layout and Client RBAC boundary on /app/admin/fleet', async ({ page, browser }) => {
+    test.setTimeout(60000);
+    await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     await page.goto('/app/admin/fleet');
+    await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
     await page.setViewportSize({ width: 375, height: 812 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
