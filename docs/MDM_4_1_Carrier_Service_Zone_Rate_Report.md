@@ -2,10 +2,10 @@
 
 **Stage:** MDM-4.1 — Carrier, Service, Zone & Rate Masters (including R01–R03, C01, and Final Remediation F01–F03)  
 **Branch:** `feature/phase-7-enterprise-frontend`  
-**Verified Implementation SHA:** `45bf65f6e447bde47330475afd8ee89ff5262d50`  
+**Verified Implementation SHA:** `61b56b2abc0ecc94d27ef19f7f2369e25d337180`  
 **Previous MDM-3 Accepted Baseline:** `eaa50ff232dfb2aa3f10665b510bdeb20173f429`  
 **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
-**CI Run:** [GitHub Actions Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) — **All 3 jobs passed (`success`)**
+**CI Run:** [GitHub Actions Run #379 (47774337126)](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47774337126) — **All 3 jobs passed (`success`)**
 
 ---
 
@@ -59,6 +59,7 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
   - Enforced parent `CarrierMaster` client/facility ownership in `FilterAuthorizedZonesAsync`, `EnsureCanReadZoneAsync`, and `EnsureCanResolveZoneAsync` regardless of whether `carrierMasterId` is supplied as a query filter, failing closed on missing or inaccessible parent references while preserving shared global zones.
 - **F03 — Indirect Agreement Reference Isolation (`CarrierRateAgreementsController.cs`, `CarrierMasterAuthorization.cs`, `CarrierMasterService.cs`):**
   - Resolved and authorized `CarrierMasterId`, `CarrierServiceId` (and its parent `CarrierMaster`), and `ShippingZoneId` (and its parent `CarrierMaster`) in `AuthorizeRateAgreementWriteReferencesAsync`, `EnsureCanAccessRateAgreementAsync`, and `FilterAuthorizedAgreementsAsync` across agreement creation, list/detail reads, and activate/deactivate lifecycle transitions.
+  - In `CarrierMasterService.CreateRateAgreementAsync`, resolved `ShippingZone.CarrierMasterId` even when `CarrierMasterId` and `CarrierServiceId` are both omitted, validating the effective parent carrier against `CarrierCode`, `ClientId`, `FacilityId`, and any explicitly supplied `CarrierMasterId` / `CarrierServiceId`.
   - Rejected contradictory `CarrierMasterId` / `CarrierServiceId` / `ShippingZoneId` combinations (`400 BadRequest`) and prevented omitted `CarrierMasterId` from bypassing parent authorization, while preserving legitimate legacy carrier-code-only agreements (`201 Created`).
 
 ---
@@ -67,11 +68,11 @@ MDM-4.1 replaces hardcoded carrier rate/adapter assumptions with dynamic Carrier
 
 | Check | Scope | Result | Reference |
 | :--- | :--- | :--- | :--- |
-| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests` covering R01–R03 and F01–F03 negative & positive HTTP tests) | **1,572 / 1,572 passed** (0 failed, 0 skipped) | Local on `45bf65f` + [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
-| `Phase73PostgresCheck` Build & PostgreSQL Verification | `rollback-retry` (`PG-1`–`PG-128`, including F01–F03 live PostgreSQL checks) | **Passed (`success`)** | [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
-| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local on `45bf65f` |
-| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 134 / 134 tests passed** | Local on `45bf65f` |
-| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (5/5 live scenarios) | **Passed (`success`)** | [CI Run 47665965439](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47665965439) |
+| `.NET` Unit & Security Regression Tests | `Warehouse3PL.UnitTests.csproj` (includes `Mdm41CarrierMasterTests` & `Mdm41RemediationR01R03Tests` covering R01–R03, F01–F03, and same-facility multi-client zone compatibility) | **1,573 / 1,573 passed** (0 failed, 0 skipped) | Local on `61b56b2` + [CI Run #379](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47774337126) |
+| `Phase73PostgresCheck` Build & PostgreSQL Verification | `rollback-retry` (`PG-1`–`PG-128`, including F01–F03 live PostgreSQL checks) | **Passed (`success`)** | [CI Run #379](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47774337126) |
+| Frontend Production Build | `tsc --noEmit && vite build` | **Passed (0 errors)** | Local on `61b56b2` |
+| Frontend Vitest Suite | `npx vitest run --maxWorkers=1` | **16 / 16 files, 134 / 134 tests passed** | Local on `61b56b2` |
+| Live Backend Playwright E2E | `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (5/5 live scenarios) | **Passed (`success`)** | [CI Run #379](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47774337126) |
 
 ---
 
