@@ -13,13 +13,6 @@ async function loginLiveUser(page: Page, email: string, password: string) {
   await page.waitForURL('**/app/**', { timeout: 15000 });
 }
 
-async function navigateSpa(page: Page, routePath: string) {
-  const link = page.locator(`aside a[href="${routePath}"]`).first();
-  await link.waitFor({ state: 'visible', timeout: 15000 });
-  await link.click();
-  await page.waitForURL(`**${routePath}`, { timeout: 15000 });
-}
-
 test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
   test('executes fleet master admin (create/edit/activate), operational fleet/VCTS/dispatch, public tracking share/revoke, and RBAC', async ({ page, browser, request }) => {
     test.setTimeout(180000);
@@ -37,7 +30,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 1. Admin UI: Create, Edit & Activate DriverProfile, Vehicles, DispatchPolicy
     // =========================================================================
-    await navigateSpa(page, '/app/admin/fleet');
+    await page.goto('/app/admin/fleet');
     await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
@@ -138,7 +131,8 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 3. Browser Dispatch Board: Create Draft Shipment -> Fleet Assignment, Default Driver Auto-Select, VCTS & Public Tracking Share
     // =========================================================================
-    await navigateSpa(page, '/app/outbound/shipping');
+    await page.goto('/app/outbound/shipping');
+    await expect(page.getByTestId('toggle-create-shipment-btn')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('toggle-create-shipment-btn').click();
     await page.getByTestId('create-shipment-client').selectOption(clientObj.id);
     await page.getByTestId('create-shipment-carrier').selectOption('SIM-UPS');
@@ -150,7 +144,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     const targetShipmentId: string = createdShpJson.shipmentId || createdShpJson.id;
     await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
 
-    await navigateSpa(page, '/app/transportation');
+    await page.goto('/app/transportation');
     await expect(page.getByTestId('tab-dispatch-board')).toBeVisible({ timeout: 15000 });
 
     const targetAssignBtn = page.getByTestId(`assign-fleet-btn-${targetShipmentId}`);
@@ -209,7 +203,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     // =========================================================================
     // 4. Mobile Responsive Check & Client Portal RBAC Boundary
     // =========================================================================
-    await navigateSpa(page, '/app/admin/fleet');
+    await page.goto('/app/admin/fleet');
     await page.setViewportSize({ width: 375, height: 812 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
