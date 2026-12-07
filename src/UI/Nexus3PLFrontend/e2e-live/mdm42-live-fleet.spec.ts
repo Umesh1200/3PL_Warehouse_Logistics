@@ -154,90 +154,71 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     }
 
     // =========================================================================
-    // 3. Browser Dispatch Board: Ensure Shipment Exists, Fleet Assignment, Capacity Check, VCTS & Public Tracking Share
+    // 3. Browser Dispatch Board: Create Draft Shipment -> Fleet Assignment, Default Driver Auto-Select, VCTS & Public Tracking Share
     // =========================================================================
+    await page.goto('/app/outbound/shipping');
+    await page.getByTestId('toggle-create-shipment-btn').click();
+    await page.getByTestId('create-shipment-client').selectOption(clientObj.id);
+    await page.getByTestId('create-shipment-carrier').selectOption('SIM-UPS');
+    const createShpPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/outbound/shipments') && r.request().method() === 'POST');
+    await page.getByTestId('submit-create-shipment-btn').click();
+    const createShpResp = await createShpPromise;
+    expect(createShpResp.status()).toBe(201);
+    const createdShpJson = await createShpResp.json();
+    const targetShipmentId: string = createdShpJson.shipmentId || createdShpJson.id;
+    await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
+
     await page.goto('/app/transportation');
     await expect(page.getByTestId('tab-dispatch-board')).toBeVisible({ timeout: 15000 });
 
-    let assignBtnCount = await page.locator('[data-testid^="assign-fleet-btn-"]').count();
-    if (assignBtnCount === 0) {
-      await page.goto('/app/outbound/shipping');
-      await page.getByTestId('toggle-create-shipment-btn').click();
-      await page.getByTestId('create-shipment-client').selectOption(clientObj.id);
-      await page.getByTestId('create-shipment-carrier').selectOption('SIM-FEDEX');
-      await page.getByTestId('submit-create-shipment-btn').click();
-      await expect(page.getByTestId('shipment-detail-panel')).toBeVisible({ timeout: 15000 });
-      await page.goto('/app/transportation');
-      await expect(page.getByTestId('tab-dispatch-board')).toBeVisible({ timeout: 15000 });
-      assignBtnCount = await page.locator('[data-testid^="assign-fleet-btn-"]').count();
-    }
-    expect(assignBtnCount).toBeGreaterThan(0);
+    const targetAssignBtn = page.getByTestId(`assign-fleet-btn-${targetShipmentId}`);
+    await expect(targetAssignBtn).toBeVisible({ timeout: 15000 });
 
-    {
-      const firstAssignBtn = page.locator('[data-testid^="assign-fleet-btn-"]').first();
-      const testId = await firstAssignBtn.getAttribute('data-testid');
-      const shpId = testId!.replace('assign-fleet-btn-', '');
+    // 3a. Open Assign Fleet modal on our fresh Draft shipment -> select Large Vehicle -> Default Driver auto-selects!
+    await targetAssignBtn.click();
+    await expect(page.locator('#fleet-vehicle-select')).toBeVisible({ timeout: 10000 });
+    await page.locator('#fleet-driver-select').selectOption('');
+    await page.locator('#fleet-vehicle-select').selectOption({ label: `${largeVehCode} — ${largeRegNo} (Max 5000 kg)` });
+    await expect(page.locator('#fleet-driver-select')).not.toHaveValue('');
+    const assignPromise = page.waitForResponse((r) => r.url().includes('/assign-fleet') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save Fleet Assignment' }).click();
+    expect((await assignPromise).status()).toBe(200);
+    await expect(page.getByText(/Fleet and driver assignment persisted/i)).toBeVisible({ timeout: 15000 });
 
-      // 3a. Open Assign Fleet modal -> try Small Vehicle (1 kg) if shipment has weight > 1 kg, then assign Large Vehicle (auto-selects Default Driver!)
-      await firstAssignBtn.click();
-      await expect(page.locator('#fleet-vehicle-select')).toBeVisible({ timeout: 10000 });
+    // 3b. Evaluate VCTS in browser
+    const evalVctsPromise = page.waitForResponse((r) => r.url().includes('/evaluate-vcts') && r.request().method() === 'POST');
+    await page.getByTestId(`evaluate-vcts-btn-${targetShipmentId}`).click();
+    expect((await evalVctsPromise).status()).toBe(200);
 
-      const smOption = page.locator('#fleet-vehicle-select option', { hasText: smallVehCode });
-      if ((await smOption.count()) > 0) {
-        await page.locator('#fleet-vehicle-select').selectOption({ label: `${smallVehCode} — ${smallRegNo} (Max 1 kg)` });
-        // Attempt save; if shipment weight > 1kg backend rejects with capacity error
-        await page.getByRole('button', { name: 'Save Fleet Assignment' }).click();
-        await page.waitForTimeout(600);
-        // Re-open if closed (0kg shipment) or update with Large Vehicle
-        if ((await page.locator('#fleet-vehicle-select').count()) === 0) {
-          await page.getByTestId(`assign-fleet-btn-${shpId}`).click();
-        }
-      }
+    // 3c. Create Public Tracking Share -> Open Anonymous /track/:token -> Revoke -> Confirm Denied!
+    const shareBtns = page.locator('[data-testid^="public-share-btn-"]');
+    if ((await shareBtns.count()) > 0) {
+      await shareBtns.first().click();
+      const createSharePromise = page.waitForResponse((r) => r.url().includes('/tracking-shares') && r.request().method() === 'POST');
+      await page.getByRole('button', { name: 'Generate 72h Share Link' }).click();
+      const shareResp = await createSharePromise;
+      expect(shareResp.status()).toBe(201);
+      const shareJson = await shareResp.json();
+      const publicToken: string = shareJson.publicToken;
 
-      // Select Large Vehicle -> Default Driver auto-selects!
-      await page.locator('#fleet-driver-select').selectOption('');
-      await page.locator('#fleet-vehicle-select').selectOption({ label: `${largeVehCode} — ${largeRegNo} (Max 5000 kg)` });
-      await expect(page.locator('#fleet-driver-select')).not.toHaveValue('');
-      const assignPromise = page.waitForResponse((r) => r.url().includes('/assign-fleet') && r.request().method() === 'POST');
-      await page.getByRole('button', { name: 'Save Fleet Assignment' }).click();
-      expect((await assignPromise).status()).toBe(200);
-      await expect(page.getByText(/Fleet and driver assignment persisted/i)).toBeVisible({ timeout: 15000 });
+      // Open /track/:token in anonymous context
+      const anonCtx = await browser.newContext();
+      const anonPage = await anonCtx.newPage();
+      await anonPage.goto(`/track/${publicToken}`);
+      await expect(anonPage.getByTestId('public-tracking-page')).toBeVisible({ timeout: 15000 });
+      await expect(anonPage.getByText(shareJson.trackingNumber)).toBeVisible({ timeout: 15000 });
+      await expect(anonPage.getByText(shareJson.maskedRecipientName)).toBeVisible();
 
-      // 3b. Evaluate VCTS in browser
-      const evalVctsPromise = page.waitForResponse((r) => r.url().includes('/evaluate-vcts') && r.request().method() === 'POST');
-      await page.getByTestId(`evaluate-vcts-btn-${shpId}`).click();
-      expect((await evalVctsPromise).status()).toBe(200);
+      // Revoke in Staff browser
+      const revokePromise = page.waitForResponse((r) => r.url().includes('/revoke') && r.request().method() === 'POST');
+      await page.getByRole('button', { name: 'Revoke' }).first().click();
+      expect((await revokePromise).status()).toBe(200);
 
-      // 3c. Create Public Tracking Share -> Open Anonymous /track/:token -> Revoke -> Confirm Denied!
-      const shareBtns = page.locator('[data-testid^="public-share-btn-"]');
-      if ((await shareBtns.count()) > 0) {
-        await shareBtns.first().click();
-        const createSharePromise = page.waitForResponse((r) => r.url().includes('/tracking-shares') && r.request().method() === 'POST');
-        await page.getByRole('button', { name: 'Generate 72h Share Link' }).click();
-        const shareResp = await createSharePromise;
-        expect(shareResp.status()).toBe(201);
-        const shareJson = await shareResp.json();
-        const publicToken: string = shareJson.publicToken;
-
-        // Open /track/:token in anonymous context
-        const anonCtx = await browser.newContext();
-        const anonPage = await anonCtx.newPage();
-        await anonPage.goto(`/track/${publicToken}`);
-        await expect(anonPage.getByTestId('public-tracking-page')).toBeVisible({ timeout: 15000 });
-        await expect(anonPage.getByText(shareJson.trackingNumber)).toBeVisible({ timeout: 15000 });
-        await expect(anonPage.getByText(shareJson.maskedRecipientName)).toBeVisible();
-
-        // Revoke in Staff browser
-        const revokePromise = page.waitForResponse((r) => r.url().includes('/revoke') && r.request().method() === 'POST');
-        await page.getByRole('button', { name: 'Revoke' }).first().click();
-        expect((await revokePromise).status()).toBe(200);
-
-        // Confirm revoked link fails closed in anonymous context and clears prior data
-        await anonPage.goto(`/track/${publicToken}`);
-        await expect(anonPage.getByRole('alert')).toBeVisible({ timeout: 15000 });
-        await expect(anonPage.getByText(shareJson.trackingNumber)).toHaveCount(0);
-        await anonCtx.close();
-      }
+      // Confirm revoked link fails closed in anonymous context and clears prior data
+      await anonPage.goto(`/track/${publicToken}`);
+      await expect(anonPage.getByRole('alert')).toBeVisible({ timeout: 15000 });
+      await expect(anonPage.getByText(shareJson.trackingNumber)).toHaveCount(0);
+      await anonCtx.close();
     }
 
     // =========================================================================

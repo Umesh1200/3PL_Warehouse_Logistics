@@ -105,6 +105,8 @@ export const DispatchAndCourierPage: React.FC = () => {
   const [fleetVehicles, setFleetVehicles] = useState<VehicleFleetDto[]>([]);
   const [selectedDriverProfileId, setSelectedDriverProfileId] = useState('');
   const [selectedVehicleFleetId, setSelectedVehicleFleetId] = useState('');
+  const [fleetAssignReason, setFleetAssignReason] = useState('');
+  const [fleetAssignError, setFleetAssignError] = useState<string | null>(null);
   const [fleetAssignBusy, setFleetAssignBusy] = useState(false);
   const [vctsBusyId, setVctsBusyId] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<{ packageId: string; packageNumber: string } | null>(null);
@@ -519,6 +521,8 @@ export const DispatchAndCourierPage: React.FC = () => {
                           setFleetModalShipment(s);
                           setSelectedDriverProfileId(s.driverProfileId || '');
                           setSelectedVehicleFleetId(s.vehicleFleetId || '');
+                          setFleetAssignReason('');
+                          setFleetAssignError(null);
                           try {
                             const [drvs, vehs, carrierList] = await Promise.all([
                               fleetApi.listDrivers({ facilityId: s.facilityId, clientId: s.clientId, isActive: true }),
@@ -1181,18 +1185,26 @@ export const DispatchAndCourierPage: React.FC = () => {
                 driverProfileId: selectedDriverProfileId || null,
                 vehicleFleetId: selectedVehicleFleetId || null,
                 expectedVersion: fleetModalShipment.version,
+                reason: fleetAssignReason.trim() || null,
               });
               setFeedback({ type: 'success', message: res.message });
               setFleetModalShipment(null);
               await loadTabData();
             } catch (err) {
-              setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Fleet assignment failed.' });
+              const msg = err instanceof Error ? err.message : 'Fleet assignment failed.';
+              setFleetAssignError(msg);
+              setFeedback({ type: 'error', message: msg });
             } finally {
               setFleetAssignBusy(false);
             }
           }}
           className="outbound-form-stack"
         >
+          {fleetAssignError && (
+            <div className="outbound-alert outbound-alert-error" role="alert">
+              {fleetAssignError}
+            </div>
+          )}
           <div className="form-field-group">
             <label className="field-label" htmlFor="fleet-driver-select">Driver Profile</label>
             <select
@@ -1230,6 +1242,19 @@ export const DispatchAndCourierPage: React.FC = () => {
               ))}
             </select>
           </div>
+          {fleetModalShipment?.status === ShipmentStatus.Dispatched && (
+            <div className="form-field-group">
+              <label className="field-label" htmlFor="fleet-reason-input">Reassignment Audit Reason *</label>
+              <input
+                id="fleet-reason-input"
+                className="form-input"
+                value={fleetAssignReason}
+                onChange={(e) => setFleetAssignReason(e.target.value)}
+                placeholder="Required for dispatched shipment changes"
+                required
+              />
+            </div>
+          )}
           <div className="modal-footer" style={{ padding: 0, borderTop: 'none' }}>
             <button type="button" className="btn btn-secondary" onClick={() => setFleetModalShipment(null)}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={fleetAssignBusy}>Save Fleet Assignment</button>
