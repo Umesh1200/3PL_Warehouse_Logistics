@@ -114,27 +114,19 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     await expect(page.getByText(`Dispatch policy ${policyCode} updated.`)).toBeVisible({ timeout: 15000 });
   });
 
-  test('2. Dispatch Board: assigns fleet (default driver auto-select), evaluates VCTS, and creates/revokes PublicTrackingShare', async ({ page, browser, request }) => {
+  test('2. Dispatch Board: assigns fleet (default driver auto-select), evaluates VCTS, and creates/revokes PublicTrackingShare', async ({ page, browser }) => {
     test.setTimeout(120000);
     await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    const loginResp = await request.post('/api/v1/auth/login', {
-      data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    expect(loginResp.ok()).toBe(true);
-    const token: string = (await loginResp.json()).accessToken;
-    const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-
-    const cliJson = await (await request.get('/api/v1/clients?pageSize=20', { headers: authHeaders })).json();
-    const cliList: any[] = cliJson.items ?? cliJson;
-    const clientObj = cliList.find((c: any) => c.accountCode === 'APEX-001') || cliList[0];
-    expect(clientObj).toBeTruthy();
-
     await page.goto('/app/outbound/shipping');
     await expect(page.getByTestId('toggle-create-shipment-btn')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('toggle-create-shipment-btn').click();
-    await page.getByTestId('create-shipment-client').selectOption(clientObj.id);
+    const firstClientOpt = page.locator('#create-shipment-client option:not([value=""])').first();
+    await expect(firstClientOpt).toBeAttached({ timeout: 15000 });
+    const firstClientVal = await firstClientOpt.getAttribute('value');
+    expect(firstClientVal).toBeTruthy();
+    await page.getByTestId('create-shipment-client').selectOption(firstClientVal!);
     await page.getByTestId('create-shipment-carrier').selectOption('SIM-UPS');
     const createShpPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/outbound/shipments') && r.request().method() === 'POST');
     await page.getByTestId('submit-create-shipment-btn').click();
