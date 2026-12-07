@@ -118,6 +118,14 @@ public static class Mdm42PostgresCheck
                 OriginFacilityCountryCode = "NP",
                 BillOfLadingNumber = "BOL-PG42"
             });
+            var huId = Guid.NewGuid();
+            db.HandlingUnits.Add(new HandlingUnit
+            {
+                Id = huId,
+                ClientId = cli.Id,
+                FacilityId = fac.Id,
+                LpnCode = "LPN-PG42-1"
+            });
             db.Packages.Add(new Package
             {
                 Id = pkgId,
@@ -125,6 +133,7 @@ public static class Mdm42PostgresCheck
                 FacilityId = fac.Id,
                 OutboundOrderId = orderId,
                 ShipmentId = shpId,
+                HandlingUnitId = huId,
                 PackageNumber = "PKG-PG42",
                 TrackingNumber = "SIM-PG42-TRK",
                 CarrierCode = "SIM-FEDEX",
