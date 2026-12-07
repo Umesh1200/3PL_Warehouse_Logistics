@@ -114,7 +114,7 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     await expect(page.getByText(`Dispatch policy ${policyCode} updated.`)).toBeVisible({ timeout: 15000 });
 
     // =========================================================================
-    // 2. Prerequisite Setup: ReadyForDispatch Shipment with 10kg Tracked Package & BOL
+    // 2. Resolve Active Facility & Client for Shipment Creation
     // =========================================================================
     const loginResp = await request.post('/api/v1/auth/login', {
       data: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
@@ -123,35 +123,15 @@ test.describe('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional 
     const token: string = (await loginResp.json()).accessToken;
     const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
-    const facList = await (await request.get('/api/v1/facilities', { headers: authHeaders })).json();
+    const facJson = await (await request.get('/api/v1/facilities', { headers: authHeaders })).json();
+    const facList: any[] = facJson.items ?? facJson;
     const facOrd = facList.find((f: any) => f.facilityCode === 'FAC-ORD1') || facList[0];
-    const facHeaders = { ...authHeaders, 'X-Facility-Id': facOrd.id };
-    const clientsPaged = await (await request.get('/api/v1/clients?pageSize=20', { headers: authHeaders })).json();
-    const clientObj = (clientsPaged.items || []).find((c: any) => c.accountCode === 'APEX-001') || clientsPaged.items[0];
-    const locList = await (await request.get(`/api/v1/locations?facilityId=${facOrd.id}&pageSize=50`, { headers: authHeaders })).json();
-    const locItems = locList.items || locList;
-    const dockLoc = locItems.find((l: any) => String(l.locationType).toLowerCase().includes('staging') || String(l.locationType).toLowerCase().includes('dock')) || locItems[0];
+    expect(facOrd).toBeTruthy();
 
-    // Check if an undispatched shipment with packages exists on dispatch board, else inspect board after ensuring one exists
-    const boardResp = await request.get(`/api/v1/outbound/dispatch/board?facilityId=${facOrd.id}`, { headers: facHeaders });
-    const boardData = await boardResp.json();
-    let targetShipment = (boardData.shipments || []).find((s: any) => s.status === 'ReadyForDispatch' && s.packages?.length > 0 && !s.driverProfileId);
-
-    if (!targetShipment) {
-      // Create a quick item -> receive -> allocate -> pick -> pack -> shipment -> BOL so Dispatch & Public Tracking have a live 10kg package
-      const sku = `SKU-M42-${suffix}`;
-      const itemResp = await request.post('/api/v1/items', {
-        headers: authHeaders,
-        data: { clientId: clientObj.id, sku, name: `MDM42 Item ${suffix}`, unitOfMeasure: 'EA', weightKg: 10, lengthCm: 30, widthCm: 20, heightCm: 15 },
-      });
-      if (itemResp.ok()) {
-        const item = await itemResp.json();
-        await request.post('/api/v1/inventory/adjust', {
-          headers: facHeaders,
-          data: { clientId: clientObj.id, facilityId: facOrd.id, itemId: item.id, locationId: dockLoc.id, quantityDelta: 5, reason: 'MDM42 E2E seed' },
-        }).catch(() => null);
-      }
-    }
+    const cliJson = await (await request.get('/api/v1/clients?pageSize=20', { headers: authHeaders })).json();
+    const cliList: any[] = cliJson.items ?? cliJson;
+    const clientObj = cliList.find((c: any) => c.accountCode === 'APEX-001') || cliList[0];
+    expect(clientObj).toBeTruthy();
 
     // =========================================================================
     // 3. Browser Dispatch Board: Create Draft Shipment -> Fleet Assignment, Default Driver Auto-Select, VCTS & Public Tracking Share
