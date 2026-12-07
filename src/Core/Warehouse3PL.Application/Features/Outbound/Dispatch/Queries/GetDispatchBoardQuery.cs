@@ -154,6 +154,16 @@ public sealed class GetDispatchBoardQueryHandler : IRequestHandler<GetDispatchBo
                 s.TotalPackagesCount,
                 s.TotalWeightKg,
                 s.Version,
+                s.DriverProfileId,
+                DriverProfileCode = s.DriverProfile != null ? s.DriverProfile.DriverCode : null,
+                s.VehicleFleetId,
+                VehicleCode = s.VehicleFleet != null ? s.VehicleFleet.VehicleCode : null,
+                VehicleRegistrationNumber = s.VehicleFleet != null ? s.VehicleFleet.RegistrationNumber : null,
+                s.DispatchPolicyId,
+                s.DispatchPolicyCode,
+                s.VctsReadinessStatus,
+                s.VctsReferenceCode,
+                s.VctsReadinessNotes,
                 OpenExceptionsCount = s.DeliveryExceptions.Count(e =>
                     e.Status != DeliveryExceptionStatus.Resolved &&
                     e.Status != DeliveryExceptionStatus.Voided &&
@@ -229,6 +239,16 @@ public sealed class GetDispatchBoardQueryHandler : IRequestHandler<GetDispatchBo
             TotalWeightKg = s.TotalWeightKg,
             Version = s.Version,
             LatestCustodyTransferredAtUtc = latestTransfers.GetValueOrDefault(s.Id),
+            DriverProfileId = s.DriverProfileId,
+            DriverProfileCode = s.DriverProfileCode,
+            VehicleFleetId = s.VehicleFleetId,
+            VehicleCode = s.VehicleCode,
+            VehicleRegistrationNumber = s.VehicleRegistrationNumber,
+            DispatchPolicyId = s.DispatchPolicyId,
+            DispatchPolicyCode = s.DispatchPolicyCode,
+            VctsReadinessStatus = s.VctsReadinessStatus,
+            VctsReferenceCode = s.VctsReferenceCode,
+            VctsReadinessNotes = s.VctsReadinessNotes,
             Packages = s.Packages.Select(p => new DispatchBoardPackageDto
             {
                 PackageId = p.Id,

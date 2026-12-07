@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Application.Features.Outbound.Dispatch.Commands;
 using Warehouse3PL.Application.Features.Outbound.Dispatch.DTOs;
 using Warehouse3PL.Application.Features.Outbound.Dispatch.Queries;
@@ -690,6 +692,134 @@ public class DispatchController : BaseApiController
 
     private static string? NullIfEmpty(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    // =========================================================================
+    // 6. MDM-4.2 Fleet Assignment, Conditional VCTS Readiness & Public Tracking Shares
+    // =========================================================================
+
+    [HttpPost("shipments/{shipmentId:guid}/assign-fleet")]
+    [HasPermission(Permissions.Dispatch.ManageRuns)]
+    [ProducesResponseType(typeof(AssignShipmentFleetResult), StatusCodes.Status200OK)]
+    public async Task<ActionResult<AssignShipmentFleetResult>> AssignShipmentFleet(
+        [FromRoute] Guid shipmentId,
+        [FromBody] AssignShipmentFleetRequest request,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        FleetDispatchAuthorization.RejectEmptyGuid(request.DriverProfileId, nameof(request.DriverProfileId));
+        FleetDispatchAuthorization.RejectEmptyGuid(request.VehicleFleetId, nameof(request.VehicleFleetId));
+
+        var shipment = await db.Shipments.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.Id == shipmentId && !s.IsDeleted)
+            .Select(s => new { s.ClientId, s.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (shipment == null) return NotFound();
+
+        await fleetAuth.AuthorizeWriteAsync(shipment.ClientId, shipment.FacilityId, requireFacilityForScopedStaff: true, ct);
+
+        if (request.DriverProfileId.HasValue)
+        {
+            var drv = await fleetService.GetDriverByIdAsync(request.DriverProfileId.Value, ct);
+            if (drv != null)
+            {
+                await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, drv.CarrierMasterId, isWrite: true, ct);
+            }
+        }
+        if (request.VehicleFleetId.HasValue)
+        {
+            var veh = await fleetService.GetVehicleByIdAsync(request.VehicleFleetId.Value, ct);
+            if (veh != null)
+            {
+                await fleetAuth.AuthorizeCarrierParentReferenceAsync(null, veh.CarrierMasterId, isWrite: true, ct);
+            }
+        }
+
+        return Ok(await fleetService.AssignFleetToShipmentAsync(shipmentId, request, ct));
+    }
+
+    [HttpPost("shipments/{shipmentId:guid}/evaluate-vcts")]
+    [HasAnyPermission(Permissions.Dispatch.View, Permissions.Dispatch.ManageRuns)]
+    [ProducesResponseType(typeof(VctsReadinessEvaluationResult), StatusCodes.Status200OK)]
+    public async Task<ActionResult<VctsReadinessEvaluationResult>> EvaluateShipmentVcts(
+        [FromRoute] Guid shipmentId,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        var shipment = await db.Shipments.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.Id == shipmentId && !s.IsDeleted)
+            .Select(s => new { s.ClientId, s.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (shipment == null) return NotFound();
+
+        await fleetAuth.AuthorizeReadAsync(shipment.ClientId, shipment.FacilityId, allowDriver: false, ct);
+        return Ok(await fleetService.EvaluateVctsReadinessAsync(shipmentId, persistSnapshot: true, ct));
+    }
+
+    [HttpGet("packages/{packageId:guid}/tracking-shares")]
+    [HasPermission(Permissions.Dispatch.View)]
+    [ProducesResponseType(typeof(IReadOnlyList<PublicTrackingShareDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<PublicTrackingShareDto>>> GetPackageTrackingShares(
+        [FromRoute] Guid packageId,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        var pkg = await db.Packages.IgnoreQueryFilters().AsNoTracking()
+            .Where(p => p.Id == packageId && !p.IsDeleted)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (pkg == null) return NotFound();
+
+        await fleetAuth.AuthorizeReadAsync(pkg.ClientId, pkg.FacilityId, allowDriver: false, ct);
+        return Ok(await fleetService.GetPublicTrackingSharesForPackageAsync(packageId, ct));
+    }
+
+    [HttpPost("packages/{packageId:guid}/tracking-shares")]
+    [HasPermission(Permissions.Dispatch.ManageRuns)]
+    [ProducesResponseType(typeof(PublicTrackingShareDto), StatusCodes.Status201Created)]
+    public async Task<ActionResult<PublicTrackingShareDto>> CreatePackageTrackingShare(
+        [FromRoute] Guid packageId,
+        [FromBody] CreatePublicTrackingShareRequest request,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        var pkg = await db.Packages.IgnoreQueryFilters().AsNoTracking()
+            .Where(p => p.Id == packageId && !p.IsDeleted)
+            .Select(p => new { p.ClientId, p.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (pkg == null) return NotFound();
+
+        await fleetAuth.AuthorizeWriteAsync(pkg.ClientId, pkg.FacilityId, requireFacilityForScopedStaff: true, ct);
+        var created = await fleetService.CreatePublicTrackingShareAsync(packageId, request, ct);
+        return StatusCode(StatusCodes.Status201Created, created);
+    }
+
+    [HttpPost("tracking-shares/{shareId:guid}/revoke")]
+    [HasPermission(Permissions.Dispatch.ManageRuns)]
+    [ProducesResponseType(typeof(PublicTrackingShareDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PublicTrackingShareDto>> RevokeTrackingShare(
+        [FromRoute] Guid shareId,
+        [FromServices] IApplicationDbContext db,
+        [FromServices] FleetDispatchAuthorization fleetAuth,
+        [FromServices] IFleetDispatchService fleetService,
+        CancellationToken ct)
+    {
+        var share = await db.PublicTrackingShares.IgnoreQueryFilters().AsNoTracking()
+            .Where(s => s.Id == shareId)
+            .Select(s => new { s.ClientId, s.FacilityId })
+            .FirstOrDefaultAsync(ct);
+        if (share == null) return NotFound();
+
+        await fleetAuth.AuthorizeWriteAsync(share.ClientId, share.FacilityId, requireFacilityForScopedStaff: true, ct);
+        return Ok(await fleetService.RevokePublicTrackingShareAsync(shareId, ct));
+    }
 
     private sealed class EvidenceStreamScope : IAsyncDisposable
     {

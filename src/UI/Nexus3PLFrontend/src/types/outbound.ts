@@ -1688,6 +1688,16 @@ export interface DispatchBoardShipmentDto {
   totalWeightKg: number;
   version: number;
   latestCustodyTransferredAtUtc?: string | null;
+  driverProfileId?: string | null;
+  driverProfileCode?: string | null;
+  vehicleFleetId?: string | null;
+  vehicleCode?: string | null;
+  vehicleRegistrationNumber?: string | null;
+  dispatchPolicyId?: string | null;
+  dispatchPolicyCode?: string | null;
+  vctsReadinessStatus?: string | number | null;
+  vctsReferenceCode?: string | null;
+  vctsReadinessNotes?: string | null;
   packages: DispatchBoardPackageDto[];
 }
 

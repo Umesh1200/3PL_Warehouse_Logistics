@@ -1273,6 +1273,11 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<ShippingZone> ShippingZones => Set<ShippingZone>();
     public DbSet<ShippingZoneRule> ShippingZoneRules => Set<ShippingZoneRule>();
 
+    // MDM-4.2 Fleet, Driver & Dispatch Policy Masters
+    public DbSet<DriverProfile> DriverProfiles => Set<DriverProfile>();
+    public DbSet<VehicleFleet> VehicleFleets => Set<VehicleFleet>();
+    public DbSet<DispatchPolicy> DispatchPolicies => Set<DispatchPolicy>();
+
     // Phase 6 Analytics Projections & Read Models
     public DbSet<ProjectionCheckpoint> ProjectionCheckpoints => Set<ProjectionCheckpoint>();
     public DbSet<AnalyticsEventDeduplicationRecord> AnalyticsEventDeduplicationRecords => Set<AnalyticsEventDeduplicationRecord>();

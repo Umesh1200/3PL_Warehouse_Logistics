@@ -26,6 +26,8 @@ import { DispatchAndCourierPage } from './pages/transportation/DispatchAndCourie
 import { BillingWorkbenchPage } from './pages/billing/BillingWorkbenchPage';
 import { TaxMasterAdminPage } from './pages/admin/TaxMasterAdminPage';
 import { CarrierMasterAdminPage } from './pages/admin/CarrierMasterAdminPage';
+import { FleetAndDispatchPolicyAdminPage } from './pages/admin/FleetAndDispatchPolicyAdminPage';
+import { PublicTrackingPage } from './pages/transportation/PublicTrackingPage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -38,6 +40,10 @@ const AppRoutes: React.FC = () => {
 
   if (path === '/login') {
     return <LoginPage />;
+  }
+
+  if (path.startsWith('/track/')) {
+    return <PublicTrackingPage token={decodeURIComponent(path.slice('/track/'.length))} />;
   }
 
   if (path.startsWith('/app')) {
@@ -69,6 +75,10 @@ const AppRoutes: React.FC = () => {
       content = <CarrierMasterAdminPage />;
       pageTitle = 'Carriers, Zones & Rate Masters';
       breadcrumb = 'GLOBAL & PLATFORM / CARRIERS & ZONES';
+    } else if (path === '/app/admin/fleet') {
+      content = <FleetAndDispatchPolicyAdminPage />;
+      pageTitle = 'Fleet, Driver & Dispatch Policies';
+      breadcrumb = 'GLOBAL & PLATFORM / FLEET & DISPATCH POLICIES';
     } else if (path === '/app/admin/tax-jurisdictions') {
       content = (
         <TaxMasterAdminPage

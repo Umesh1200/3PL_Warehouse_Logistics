@@ -71,6 +71,16 @@ public sealed record DispatchBoardShipmentDto
     public decimal TotalWeightKg { get; init; }
     public uint Version { get; init; }
     public DateTime? LatestCustodyTransferredAtUtc { get; init; }
+    public Guid? DriverProfileId { get; init; }
+    public string? DriverProfileCode { get; init; }
+    public Guid? VehicleFleetId { get; init; }
+    public string? VehicleCode { get; init; }
+    public string? VehicleRegistrationNumber { get; init; }
+    public Guid? DispatchPolicyId { get; init; }
+    public string? DispatchPolicyCode { get; init; }
+    public VctsReadinessStatus? VctsReadinessStatus { get; init; }
+    public string? VctsReferenceCode { get; init; }
+    public string? VctsReadinessNotes { get; init; }
     public IReadOnlyList<DispatchBoardPackageDto> Packages { get; init; } = [];
 }
 

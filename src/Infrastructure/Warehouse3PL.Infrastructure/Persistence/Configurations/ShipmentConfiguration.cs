@@ -116,6 +116,14 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.Property(s => s.CompliancePolicyVersion).HasColumnName("compliance_policy_version");
         builder.Property(s => s.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
 
+        builder.Property(s => s.DriverProfileId).HasColumnName("driver_profile_id");
+        builder.Property(s => s.VehicleFleetId).HasColumnName("vehicle_fleet_id");
+        builder.Property(s => s.DispatchPolicyId).HasColumnName("dispatch_policy_id");
+        builder.Property(s => s.DispatchPolicyCode).HasColumnName("dispatch_policy_code").HasMaxLength(50);
+        builder.Property(s => s.VctsReadinessStatus).HasColumnName("vcts_readiness_status").HasConversion<string>().HasMaxLength(30);
+        builder.Property(s => s.VctsReferenceCode).HasColumnName("vcts_reference_code").HasMaxLength(80);
+        builder.Property(s => s.VctsReadinessNotes).HasColumnName("vcts_readiness_notes").HasMaxLength(500);
+
         builder.Property(s => s.Version)
             .HasColumnName("version")
             .IsConcurrencyToken()
@@ -159,6 +167,21 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.HasOne(s => s.AssignedDriverUser)
             .WithMany()
             .HasForeignKey(s => s.AssignedDriverUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.DriverProfile)
+            .WithMany()
+            .HasForeignKey(s => s.DriverProfileId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.VehicleFleet)
+            .WithMany()
+            .HasForeignKey(s => s.VehicleFleetId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.DispatchPolicy)
+            .WithMany()
+            .HasForeignKey(s => s.DispatchPolicyId)
             .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasMany(s => s.Packages)

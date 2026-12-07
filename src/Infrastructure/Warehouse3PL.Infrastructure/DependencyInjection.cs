@@ -72,6 +72,8 @@ public static class DependencyInjection
         services.AddScoped<IPackingExecutionService, PackingExecutionService>();
         services.AddScoped<Warehouse3PL.Application.Common.Security.CarrierMasterAuthorization>();
         services.AddScoped<ICarrierMasterService, Warehouse3PL.Infrastructure.Services.Shipping.CarrierMasterService>();
+        services.AddScoped<Warehouse3PL.Application.Common.Security.FleetDispatchAuthorization>();
+        services.AddScoped<IFleetDispatchService, Warehouse3PL.Infrastructure.Services.Shipping.FleetDispatchService>();
         services.AddScoped<ICarrierAdapterFactory, Warehouse3PL.Infrastructure.Services.Shipping.CarrierAdapterFactory>();
         services.AddScoped<IShippingCarrierService, SimulatedCarrierService>();
         services.AddScoped<IShippingLabelService, ShippingLabelService>();

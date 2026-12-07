@@ -14,7 +14,10 @@ import {
   TrackingMilestoneStatus,
 } from '../../types/outbound';
 import { dispatchApi } from '../../services/dispatchApi';
+import { dispatchFleetOpsApi, fleetApi } from '../../services/fleetApi';
 import { outboundApi } from '../../services/outboundApi';
+import { DriverProfileDto, PublicTrackingShareDto, VehicleFleetDto } from '../../types/fleet';
+import { Modal } from '../../components/common/Modal';
 import {
   DeliveryExceptionSeverityBadge,
   DeliveryExceptionStatusBadge,
@@ -96,6 +99,16 @@ export const DispatchAndCourierPage: React.FC = () => {
 
   // Modals
   const [assignModalShipment, setAssignModalShipment] = useState<DispatchBoardShipmentDto | null>(null);
+  const [fleetModalShipment, setFleetModalShipment] = useState<DispatchBoardShipmentDto | null>(null);
+  const [fleetDrivers, setFleetDrivers] = useState<DriverProfileDto[]>([]);
+  const [fleetVehicles, setFleetVehicles] = useState<VehicleFleetDto[]>([]);
+  const [selectedDriverProfileId, setSelectedDriverProfileId] = useState('');
+  const [selectedVehicleFleetId, setSelectedVehicleFleetId] = useState('');
+  const [fleetAssignBusy, setFleetAssignBusy] = useState(false);
+  const [vctsBusyId, setVctsBusyId] = useState<string | null>(null);
+  const [shareTarget, setShareTarget] = useState<{ packageId: string; packageNumber: string } | null>(null);
+  const [packageShares, setPackageShares] = useState<PublicTrackingShareDto[]>([]);
+  const [shareBusy, setShareBusy] = useState(false);
   const [timelineTarget, setTimelineTarget] = useState<{
     packageId: string;
     orderId: string | null;
@@ -470,6 +483,19 @@ export const DispatchAndCourierPage: React.FC = () => {
                       <ShipmentStatusBadge status={s.status} />
                       <ShipmentCustodyBadge status={s.custodyStatus} />
                       <TrackingMilestoneBadge status={s.deliveryStatus} />
+                      {s.vehicleCode && (
+                        <span className="badge badge-info">
+                          Vehicle: {s.vehicleCode} ({s.vehicleRegistrationNumber})
+                        </span>
+                      )}
+                      {s.driverProfileCode && (
+                        <span className="badge badge-info">Driver Profile: {s.driverProfileCode}</span>
+                      )}
+                      {s.vctsReadinessStatus && String(s.vctsReadinessStatus) !== 'NotRequired' && (
+                        <span className={`badge ${String(s.vctsReadinessStatus) === 'ReadyPendingConnector' ? 'badge-success' : 'badge-warning'}`}>
+                          VCTS: {s.vctsReferenceCode || String(s.vctsReadinessStatus)}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -483,6 +509,50 @@ export const DispatchAndCourierPage: React.FC = () => {
                         data-testid={`assign-driver-btn-${s.shipmentId}`}
                       >
                         {s.assignedDriverUserId ? 'Reassign / Revoke Driver' : 'Assign Driver'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={s.deliveryStatus === TrackingMilestoneStatus.Delivered}
+                        onClick={async () => {
+                          setFleetModalShipment(s);
+                          setSelectedDriverProfileId(s.driverProfileId || '');
+                          setSelectedVehicleFleetId(s.vehicleFleetId || '');
+                          try {
+                            const [drvs, vehs] = await Promise.all([
+                              fleetApi.listDrivers({ facilityId: s.facilityId, isActive: true }),
+                              fleetApi.listVehicles({ facilityId: s.facilityId, isActive: true }),
+                            ]);
+                            setFleetDrivers(drvs);
+                            setFleetVehicles(vehs);
+                          } catch {
+                            setFleetDrivers([]);
+                            setFleetVehicles([]);
+                          }
+                        }}
+                        data-testid={`assign-fleet-btn-${s.shipmentId}`}
+                      >
+                        Assign Fleet / Vehicle
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        disabled={vctsBusyId === s.shipmentId}
+                        onClick={async () => {
+                          setVctsBusyId(s.shipmentId);
+                          try {
+                            const res = await dispatchFleetOpsApi.evaluateVcts(s.shipmentId);
+                            setFeedback({ type: res.blocksDispatch ? 'warning' : 'success', message: res.message });
+                            await loadTabData();
+                          } catch (err) {
+                            setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'VCTS evaluation failed.' });
+                          } finally {
+                            setVctsBusyId(null);
+                          }
+                        }}
+                        data-testid={`evaluate-vcts-btn-${s.shipmentId}`}
+                      >
+                        {vctsBusyId === s.shipmentId ? 'Evaluating...' : 'Evaluate VCTS'}
                       </button>
                       <button
                         type="button"
@@ -552,7 +622,24 @@ export const DispatchAndCourierPage: React.FC = () => {
                               ? 'Capture POD'
                               : 'POD Status'}
                           </button>
-                        </div>
+                            {canManageRuns && pkg.trackingNumber && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                onClick={async () => {
+                                  setShareTarget({ packageId: pkg.packageId, packageNumber: pkg.packageNumber });
+                                  try {
+                                    setPackageShares(await dispatchFleetOpsApi.listPackageShares(pkg.packageId));
+                                  } catch {
+                                    setPackageShares([]);
+                                  }
+                                }}
+                                data-testid={`public-share-btn-${pkg.packageId}`}
+                              >
+                                Public Share
+                              </button>
+                            )}
+                          </div>
                       </div>
                     ))}
                   </div>
@@ -934,6 +1021,23 @@ export const DispatchAndCourierPage: React.FC = () => {
                               >
                                 Report Exception
                               </button>
+                              {canManageRuns && pkg.trackingNumber && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary courier-touch-btn"
+                                  onClick={async () => {
+                                    setShareTarget({ packageId: pkg.packageId, packageNumber: pkg.packageNumber });
+                                    try {
+                                      setPackageShares(await dispatchFleetOpsApi.listPackageShares(pkg.packageId));
+                                    } catch {
+                                      setPackageShares([]);
+                                    }
+                                  }}
+                                  data-testid={`public-share-btn-${pkg.packageId}`}
+                                >
+                                  Public Share
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -1048,6 +1152,144 @@ export const DispatchAndCourierPage: React.FC = () => {
         onCompleted={loadTabData}
         onFeedback={setFeedback}
       />
+
+      <Modal
+        isOpen={Boolean(fleetModalShipment)}
+        onClose={() => setFleetModalShipment(null)}
+        title={`Assign Fleet & Driver — ${fleetModalShipment?.shipmentNumber || ''}`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!fleetModalShipment) return;
+            setFleetAssignBusy(true);
+            try {
+              const res = await dispatchFleetOpsApi.assignFleet(fleetModalShipment.shipmentId, {
+                driverProfileId: selectedDriverProfileId || null,
+                vehicleFleetId: selectedVehicleFleetId || null,
+                expectedVersion: fleetModalShipment.version,
+              });
+              setFeedback({ type: 'success', message: res.message });
+              setFleetModalShipment(null);
+              await loadTabData();
+            } catch (err) {
+              setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Fleet assignment failed.' });
+            } finally {
+              setFleetAssignBusy(false);
+            }
+          }}
+          className="outbound-form-stack"
+        >
+          <div className="form-field-group">
+            <label className="field-label" htmlFor="fleet-driver-select">Driver Profile</label>
+            <select
+              id="fleet-driver-select"
+              className="form-select"
+              value={selectedDriverProfileId}
+              onChange={(e) => setSelectedDriverProfileId(e.target.value)}
+            >
+              <option value="">None</option>
+              {fleetDrivers.map((d) => (
+                <option key={d.id} value={d.id}>{d.driverCode} — {d.fullName} ({d.licenseNumber})</option>
+              ))}
+            </select>
+          </div>
+          <div className="form-field-group">
+            <label className="field-label" htmlFor="fleet-vehicle-select">Vehicle Fleet</label>
+            <select
+              id="fleet-vehicle-select"
+              className="form-select"
+              value={selectedVehicleFleetId}
+              onChange={(e) => setSelectedVehicleFleetId(e.target.value)}
+            >
+              <option value="">None</option>
+              {fleetVehicles.map((v) => (
+                <option key={v.id} value={v.id}>{v.vehicleCode} — {v.registrationNumber} (Max {v.maxWeightCapacityKg} kg)</option>
+              ))}
+            </select>
+          </div>
+          <div className="modal-footer" style={{ padding: 0, borderTop: 'none' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => setFleetModalShipment(null)}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={fleetAssignBusy}>Save Fleet Assignment</button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(shareTarget)}
+        onClose={() => setShareTarget(null)}
+        title={`Public Tracking Shares — ${shareTarget?.packageNumber || ''}`}
+      >
+        <div className="outbound-form-stack">
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={shareBusy || !shareTarget}
+              onClick={async () => {
+                if (!shareTarget) return;
+                setShareBusy(true);
+                try {
+                  await dispatchFleetOpsApi.createPackageShare(shareTarget.packageId, { expiryHours: 72, maxAccessCount: 500 });
+                  setPackageShares(await dispatchFleetOpsApi.listPackageShares(shareTarget.packageId));
+                } catch (err) {
+                  setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to create share link.' });
+                } finally {
+                  setShareBusy(false);
+                }
+              }}
+            >
+              Generate 72h Share Link
+            </button>
+          </div>
+          {packageShares.length === 0 ? (
+            <div className="billing-empty">No public tracking shares generated for this package.</div>
+          ) : (
+            <div className="billing-table-wrap">
+              <table className="billing-table">
+                <thead>
+                  <tr>
+                    <th>Share Path</th>
+                    <th>Masked Recipient</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {packageShares.map((sh) => (
+                    <tr key={sh.id}>
+                      <td><code>/track/{sh.publicToken}</code></td>
+                      <td>{sh.maskedRecipientName} ({sh.maskedPostalCode})</td>
+                      <td>{sh.isActive ? 'Active' : sh.revokedAtUtc ? 'Revoked' : 'Expired'}</td>
+                      <td>
+                        {sh.isActive && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={shareBusy}
+                            onClick={async () => {
+                              if (!shareTarget) return;
+                              setShareBusy(true);
+                              try {
+                                await dispatchFleetOpsApi.revokeShare(sh.id);
+                                setPackageShares(await dispatchFleetOpsApi.listPackageShares(shareTarget.packageId));
+                              } finally {
+                                setShareBusy(false);
+                              }
+                            }}
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 };

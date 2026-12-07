@@ -222,6 +222,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           icon: 'Truck',
         },
         {
+          label: 'Fleet & Dispatch Policies',
+          path: '/app/admin/fleet',
+          permissions: ['dispatch:view', 'dispatch:manage-runs', 'billing:view'],
+          allowedUserTypes: [UserType.Staff],
+          icon: 'ShieldCheck',
+        },
+        {
           label: 'Tax Jurisdictions',
           path: '/app/admin/tax-jurisdictions',
           permissions: ['global:compliance:view', 'global:compliance:manage', 'billing:view', 'billing:manage-rates'],

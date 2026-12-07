@@ -55,6 +55,15 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public int? CompliancePolicyVersion { get; set; }
     public DateTime? SnapshotCapturedAtUtc { get; set; }
 
+    // Fleet, Driver, Dispatch Policy & Conditional VCTS (MDM-4.2)
+    public Guid? DriverProfileId { get; set; }
+    public Guid? VehicleFleetId { get; set; }
+    public Guid? DispatchPolicyId { get; set; }
+    public string? DispatchPolicyCode { get; set; }
+    public VctsReadinessStatus? VctsReadinessStatus { get; set; }
+    public string? VctsReferenceCode { get; set; }
+    public string? VctsReadinessNotes { get; set; }
+
     // Soft delete
     public bool IsDeleted { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -65,6 +74,9 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public Facility Facility { get; set; } = null!;
     public Location? StagingLocation { get; set; }
     public User? AssignedDriverUser { get; set; }
+    public Domain.Entities.Transportation.DriverProfile? DriverProfile { get; set; }
+    public Domain.Entities.Transportation.VehicleFleet? VehicleFleet { get; set; }
+    public Domain.Entities.Transportation.DispatchPolicy? DispatchPolicy { get; set; }
 
     public ICollection<Package> Packages { get; set; } = [];
     public ICollection<ShipmentTrackingEvent> TrackingEvents { get; set; } = [];

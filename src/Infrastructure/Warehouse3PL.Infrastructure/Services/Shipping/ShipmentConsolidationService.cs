@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
@@ -23,15 +24,18 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
     private readonly IApplicationDbContext _context;
     private readonly ILogger<ShipmentConsolidationService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
+    private readonly IFleetDispatchService? _fleetDispatchService;
 
     public ShipmentConsolidationService(
         IApplicationDbContext context,
         ILogger<ShipmentConsolidationService> logger,
-        IFinancialConfigurationResolver? financialResolver = null)
+        IFinancialConfigurationResolver? financialResolver = null,
+        IFleetDispatchService? fleetDispatchService = null)
     {
         _context = context;
         _logger = logger;
         _financialResolver = financialResolver;
+        _fleetDispatchService = fleetDispatchService;
     }
 
     public async Task<CreateShipmentResult> CreateShipmentAsync(
@@ -1065,12 +1069,61 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     $"Trailer number '{request.TrailerNumber.Trim()}' conflicts with issued Bill of Lading '{activeBol.BolNumber}' trailer '{activeBol.TrailerNumber ?? "(none)"}'. Void and reissue the BOL to change trailer details.");
             }
 
-            if (!string.IsNullOrWhiteSpace(request.SealNumber) &&
+            if (string.IsNullOrWhiteSpace(request.SealNumber) == false &&
                 !string.Equals(request.SealNumber.Trim(), activeBol.SealNumber?.Trim(), StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDomainStateException(
                     $"Seal number '{request.SealNumber.Trim()}' conflicts with issued Bill of Lading '{activeBol.BolNumber}' seal '{activeBol.SealNumber ?? "(none)"}'. Void and reissue the BOL to change seal details.");
             }
+
+            // MDM-4.2: DispatchPolicy, DriverProfile, VehicleFleet Capacity & Conditional VCTS Readiness
+            var nowUtc = DateTime.UtcNow;
+            DispatchPolicyDto? effectivePolicy = _fleetDispatchService != null
+                ? await _fleetDispatchService.ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken)
+                : null;
+
+            if (effectivePolicy != null)
+            {
+                if (effectivePolicy.RequireDriverProfile && !shipment.DriverProfileId.HasValue)
+                    throw new InvalidDomainStateException($"Dispatch policy '{effectivePolicy.PolicyCode}' requires an active DriverProfile assigned before dispatch.");
+                if (effectivePolicy.RequireVehicleAssignment && !shipment.VehicleFleetId.HasValue)
+                    throw new InvalidDomainStateException($"Dispatch policy '{effectivePolicy.PolicyCode}' requires an active VehicleFleet assigned before dispatch.");
+                if (effectivePolicy.RequireCustodyAcknowledgment && !request.AssignedDriverUserId.HasValue && !shipment.AssignedDriverUserId.HasValue)
+                    throw new InvalidDomainStateException($"Dispatch policy '{effectivePolicy.PolicyCode}' requires driver user custody acknowledgment.");
+            }
+
+            if (shipment.DriverProfileId.HasValue)
+            {
+                var driverProfile = await _context.DriverProfiles.AsNoTracking()
+                    .FirstOrDefaultAsync(d => d.Id == shipment.DriverProfileId.Value && !d.IsDeleted, cancellationToken)
+                    ?? throw new InvalidDomainStateException("Assigned DriverProfile no longer exists.");
+                if (!driverProfile.IsEligibleForDispatch(nowUtc))
+                    throw new InvalidDomainStateException($"Assigned DriverProfile '{driverProfile.DriverCode}' is not active or has an expired license.");
+            }
+
+            if (shipment.VehicleFleetId.HasValue)
+            {
+                var vehicle = await _context.VehicleFleets.AsNoTracking()
+                    .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, cancellationToken)
+                    ?? throw new InvalidDomainStateException("Assigned VehicleFleet no longer exists.");
+                if (!vehicle.IsEligibleForDispatch(nowUtc))
+                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{vehicle.VehicleCode}' is not active or has expired registration/insurance.");
+                if (effectivePolicy == null || effectivePolicy.EnforceVehicleCapacity)
+                    vehicle.ValidateCapacity(shipment.TotalWeightKg, shipment.TotalVolumeCm3, shipment.TotalPackagesCount);
+            }
+
+            if (_fleetDispatchService != null)
+            {
+                shipment.BillOfLadingNumber ??= activeBol.BolNumber;
+                var vctsEval = await _fleetDispatchService.EvaluateVctsReadinessAsync(shipment.Id, persistSnapshot: false, cancellationToken);
+                if (vctsEval.BlocksDispatch)
+                    throw new DomainException(vctsEval.Message, "VCTS_READINESS_MISSING_DATA");
+                shipment.VctsReadinessStatus = vctsEval.Status;
+                shipment.VctsReferenceCode = vctsEval.VctsReferenceCode;
+                shipment.VctsReadinessNotes = vctsEval.Message;
+            }
+            shipment.DispatchPolicyId = effectivePolicy?.Id;
+            shipment.DispatchPolicyCode = effectivePolicy?.PolicyCode;
 
             // Authoritative Driver Identity Binding
             Guid? effectiveAssignedDriverUserId = request.AssignedDriverUserId ?? shipment.AssignedDriverUserId;

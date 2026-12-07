@@ -166,6 +166,11 @@ public interface IApplicationDbContext
     DbSet<ShippingZone> ShippingZones { get; }
     DbSet<ShippingZoneRule> ShippingZoneRules { get; }
 
+    // MDM-4.2 Fleet, Driver & Dispatch Policy Masters
+    DbSet<DriverProfile> DriverProfiles { get; }
+    DbSet<VehicleFleet> VehicleFleets { get; }
+    DbSet<DispatchPolicy> DispatchPolicies { get; }
+
     // Phase 6 Analytics Projections & Read Models
     DbSet<ProjectionCheckpoint> ProjectionCheckpoints { get; }
     DbSet<AnalyticsEventDeduplicationRecord> AnalyticsEventDeduplicationRecords { get; }

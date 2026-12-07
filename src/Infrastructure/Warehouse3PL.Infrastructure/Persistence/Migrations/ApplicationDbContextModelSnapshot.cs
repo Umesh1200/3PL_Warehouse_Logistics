@@ -18148,9 +18148,22 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("delivery_status_updated_at_utc");
 
+                    b.Property<string>("DispatchPolicyCode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("dispatch_policy_code");
+
+                    b.Property<Guid?>("DispatchPolicyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("dispatch_policy_id");
+
                     b.Property<DateTime?>("DispatchedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("dispatched_at_utc");
+
+                    b.Property<Guid?>("DriverProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("driver_profile_id");
 
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")
@@ -18246,6 +18259,25 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("updated_by");
 
+                    b.Property<string>("VctsReadinessNotes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("vcts_readiness_notes");
+
+                    b.Property<string>("VctsReadinessStatus")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("vcts_readiness_status");
+
+                    b.Property<string>("VctsReferenceCode")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("vcts_reference_code");
+
+                    b.Property<Guid?>("VehicleFleetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vehicle_fleet_id");
+
                     b.Property<long>("Version")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
@@ -18265,11 +18297,20 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("ClientId")
                         .HasDatabaseName("ix_shipments_client_id");
 
+                    b.HasIndex("DispatchPolicyId")
+                        .HasDatabaseName("ix_shipments_dispatch_policy_id");
+
+                    b.HasIndex("DriverProfileId")
+                        .HasDatabaseName("ix_shipments_driver_profile_id");
+
                     b.HasIndex("StagingLocationId")
                         .HasDatabaseName("ix_shipments_staging_location_id");
 
                     b.HasIndex("Status")
                         .HasDatabaseName("ix_shipments_status");
+
+                    b.HasIndex("VehicleFleetId")
+                        .HasDatabaseName("ix_shipments_vehicle_fleet_id");
 
                     b.HasIndex("FacilityId", "ShipmentNumber")
                         .IsUnique()
@@ -21405,6 +21446,294 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("carrier_services", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.DispatchPolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("BlockDispatchOnMissingVctsData")
+                        .HasColumnType("boolean")
+                        .HasColumnName("block_dispatch_on_missing_vcts_data");
+
+                    b.Property<Guid?>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("config_revision");
+
+                    b.Property<string>("CountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("country_code");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<DateTime>("EffectiveFromUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_from_utc");
+
+                    b.Property<DateTime?>("EffectiveToUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to_utc");
+
+                    b.Property<bool>("EnableConditionalVcts")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enable_conditional_vcts");
+
+                    b.Property<bool>("EnforceVehicleCapacity")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enforce_vehicle_capacity");
+
+                    b.Property<Guid?>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("PolicyCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("policy_code");
+
+                    b.Property<bool>("RequireBillOfLadingBeforeDispatch")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_bill_of_lading_before_dispatch");
+
+                    b.Property<bool>("RequireCustodyAcknowledgment")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_custody_acknowledgment");
+
+                    b.Property<bool>("RequireDriverProfile")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_driver_profile");
+
+                    b.Property<bool>("RequireVehicleAssignment")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_vehicle_assignment");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<decimal?>("VctsConsignmentThresholdAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("numeric(14,2)")
+                        .HasColumnName("vcts_consignment_threshold_amount");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_dispatch_policies");
+
+                    b.HasIndex("CarrierMasterId")
+                        .HasDatabaseName("ix_dispatch_policies_carrier_master_id");
+
+                    b.HasIndex("ClientId")
+                        .HasDatabaseName("ix_dispatch_policies_client_id");
+
+                    b.HasIndex("FacilityId")
+                        .HasDatabaseName("ix_dispatch_policies_facility_id");
+
+                    b.HasIndex("IsActive", "Status", "CountryCode", "FacilityId")
+                        .HasDatabaseName("ix_dispatch_policies_active_scope");
+
+                    b.HasIndex("PolicyCode", "CountryCode", "FacilityId", "ClientId", "CarrierMasterId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("ix_dispatch_policies_scope_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("dispatch_policies", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.DriverProfile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("config_revision");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<string>("DriverCode")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("driver_code");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("email");
+
+                    b.Property<Guid?>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<string>("FullName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("full_name");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("LicenseCountryCode")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("license_country_code");
+
+                    b.Property<DateTime>("LicenseExpiryUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("license_expiry_utc");
+
+                    b.Property<string>("LicenseNumber")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("license_number");
+
+                    b.Property<string>("NationalIdNumber")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("national_id_number");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("phone_number");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_driver_profiles");
+
+                    b.HasIndex("CarrierMasterId")
+                        .HasDatabaseName("ix_driver_profiles_carrier_master_id");
+
+                    b.HasIndex("ClientId")
+                        .HasDatabaseName("ix_driver_profiles_client_id");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_driver_profiles_user_unique")
+                        .HasFilter("user_id IS NOT NULL AND is_deleted = false");
+
+                    b.HasIndex("DriverCode", "FacilityId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_driver_profiles_code_facility_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("FacilityId", "IsActive", "Status")
+                        .HasDatabaseName("ix_driver_profiles_facility_active");
+
+                    b.ToTable("driver_profiles", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", b =>
                 {
                     b.Property<Guid>("Id")
@@ -21582,6 +21911,142 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_shipping_zone_rules_lookup");
 
                     b.ToTable("shipping_zone_rules", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.VehicleFleet", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("CarrierMasterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("carrier_master_id");
+
+                    b.Property<long>("ConfigRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("config_revision");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<Guid?>("DefaultDriverProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("default_driver_profile_id");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<Guid?>("DeletedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by");
+
+                    b.Property<Guid?>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<DateTime?>("InsuranceExpiryUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("insurance_expiry_utc");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("MakeModel")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("make_model");
+
+                    b.Property<int?>("MaxPackageCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_package_count");
+
+                    b.Property<decimal>("MaxVolumeCapacityCm3")
+                        .HasPrecision(14, 3)
+                        .HasColumnType("numeric(14,3)")
+                        .HasColumnName("max_volume_capacity_cm3");
+
+                    b.Property<decimal>("MaxWeightCapacityKg")
+                        .HasPrecision(12, 3)
+                        .HasColumnType("numeric(12,3)")
+                        .HasColumnName("max_weight_capacity_kg");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("notes");
+
+                    b.Property<DateTime?>("RegistrationExpiryUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("registration_expiry_utc");
+
+                    b.Property<string>("RegistrationNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("registration_number");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<string>("VehicleCode")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("vehicle_code");
+
+                    b.Property<string>("VehicleType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("vehicle_type");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vehicle_fleets");
+
+                    b.HasIndex("CarrierMasterId")
+                        .HasDatabaseName("ix_vehicle_fleets_carrier_master_id");
+
+                    b.HasIndex("DefaultDriverProfileId")
+                        .HasDatabaseName("ix_vehicle_fleets_default_driver_profile_id");
+
+                    b.HasIndex("RegistrationNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_vehicle_fleets_registration_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("VehicleCode", "FacilityId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_vehicle_fleets_code_facility_unique")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("FacilityId", "IsActive", "Status")
+                        .HasDatabaseName("ix_vehicle_fleets_facility_active");
+
+                    b.ToTable("vehicle_fleets", (string)null);
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringAlert", b =>
@@ -25299,6 +25764,18 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_shipments_clients_client_id");
 
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.DispatchPolicy", "DispatchPolicy")
+                        .WithMany()
+                        .HasForeignKey("DispatchPolicyId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_shipments_dispatch_policies_dispatch_policy_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.DriverProfile", "DriverProfile")
+                        .WithMany()
+                        .HasForeignKey("DriverProfileId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_shipments_driver_profiles_driver_profile_id");
+
                     b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
                         .WithMany()
                         .HasForeignKey("FacilityId")
@@ -25312,13 +25789,25 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.SetNull)
                         .HasConstraintName("fk_shipments_locations_staging_location_id");
 
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.VehicleFleet", "VehicleFleet")
+                        .WithMany()
+                        .HasForeignKey("VehicleFleetId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_shipments_vehicle_fleets_vehicle_fleet_id");
+
                     b.Navigation("AssignedDriverUser");
 
                     b.Navigation("Client");
 
+                    b.Navigation("DispatchPolicy");
+
+                    b.Navigation("DriverProfile");
+
                     b.Navigation("Facility");
 
                     b.Navigation("StagingLocation");
+
+                    b.Navigation("VehicleFleet");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Outbound.ShipmentAuditLog", b =>
@@ -25843,6 +26332,68 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Navigation("CarrierMaster");
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.DispatchPolicy", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany()
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_dispatch_policies_carrier_masters_carrier_master_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_dispatch_policies_clients_client_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
+                        .WithMany()
+                        .HasForeignKey("FacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_dispatch_policies_facilities_facility_id");
+
+                    b.Navigation("CarrierMaster");
+
+                    b.Navigation("Client");
+
+                    b.Navigation("Facility");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.DriverProfile", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany()
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_driver_profiles_carrier_masters_carrier_master_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.Client", "Client")
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_driver_profiles_clients_client_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
+                        .WithMany()
+                        .HasForeignKey("FacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_driver_profiles_facilities_facility_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Security.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_driver_profiles_users_user_id");
+
+                    b.Navigation("CarrierMaster");
+
+                    b.Navigation("Client");
+
+                    b.Navigation("Facility");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.ShippingZone", b =>
                 {
                     b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
@@ -25872,6 +26423,33 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_shipping_zone_rules_shipping_zones_shipping_zone_id");
 
                     b.Navigation("ShippingZone");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Transportation.VehicleFleet", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.CarrierMaster", "CarrierMaster")
+                        .WithMany()
+                        .HasForeignKey("CarrierMasterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_vehicle_fleets_carrier_masters_carrier_master_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Transportation.DriverProfile", "DefaultDriverProfile")
+                        .WithMany()
+                        .HasForeignKey("DefaultDriverProfileId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_vehicle_fleets_driver_profiles_default_driver_profile_id");
+
+                    b.HasOne("Warehouse3PL.Domain.Entities.Facilities.Facility", "Facility")
+                        .WithMany()
+                        .HasForeignKey("FacilityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_vehicle_fleets_facilities_facility_id");
+
+                    b.Navigation("CarrierMaster");
+
+                    b.Navigation("DefaultDriverProfile");
+
+                    b.Navigation("Facility");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.ProductAffinityCluster", b =>
