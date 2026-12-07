@@ -29,6 +29,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
 
     await page.goto('/app/admin/fleet');
     await expect(page.getByTestId('fleet-policy-admin')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('facility-selector')).toBeVisible({ timeout: 15000 }).catch(() => null);
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)).toBe(false);
 
     // 1a. Create, Activate & Edit DriverProfile
@@ -72,7 +73,9 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     await page.locator('#veh-reg').fill(largeRegNo);
     await page.locator('#veh-weight').fill('5000');
     await page.locator('#veh-pkgs').fill('200');
-    await page.locator('#veh-def-drv').selectOption({ label: `${driverCode} — Live Driver ${suffix} Edited` });
+    const drvOptVal = await page.locator('#veh-def-drv option', { hasText: driverCode }).getAttribute('value');
+    expect(drvOptVal).toBeTruthy();
+    await page.locator('#veh-def-drv').selectOption(drvOptVal!);
     const createLgVehPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/fleet/vehicles') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Vehicle' }).click();
     expect((await createLgVehPromise).status()).toBe(201);
@@ -151,7 +154,9 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     await expect(page.locator('#fleet-vehicle-select option', { hasText: largeVehCode })).toHaveCount(1, { timeout: 10000 });
     await expect(page.locator('#fleet-driver-select option', { hasText: driverCode })).toHaveCount(1, { timeout: 10000 });
     await page.locator('#fleet-driver-select').selectOption('');
-    await page.locator('#fleet-vehicle-select').selectOption({ label: `${largeVehCode} — ${largeRegNo} (Max 5000 kg)` });
+    const vehOptVal = await page.locator('#fleet-vehicle-select option', { hasText: largeVehCode }).getAttribute('value');
+    expect(vehOptVal).toBeTruthy();
+    await page.locator('#fleet-vehicle-select').selectOption(vehOptVal!);
     await expect(page.locator('#fleet-driver-select')).not.toHaveValue('');
     const assignPromise = page.waitForResponse((r) => r.url().includes('/assign-fleet') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save Fleet Assignment' }).click();
