@@ -448,4 +448,117 @@ public sealed class OutboundOperationalAuthorization
             }
         }
     }
+
+    /// <summary>
+    /// Validates that driver/vehicle CarrierMaster references are active, scoped to the shipment's
+    /// facility/client/country, and compatible with the authoritative CarrierMaster for the shipment.
+    /// </summary>
+    public static async Task ValidateFleetCarrierCompatibilityAsync(
+        IApplicationDbContext db,
+        Guid facilityId,
+        Guid clientId,
+        string carrierCode,
+        Guid? driverCarrierMasterId,
+        Guid? vehicleCarrierMasterId,
+        CancellationToken ct = default)
+    {
+        if (!driverCarrierMasterId.HasValue && !vehicleCarrierMasterId.HasValue)
+        {
+            return;
+        }
+
+        if (driverCarrierMasterId.HasValue &&
+            vehicleCarrierMasterId.HasValue &&
+            driverCarrierMasterId.Value != vehicleCarrierMasterId.Value)
+        {
+            throw new ValidationException("VehicleFleetId",
+                "Selected DriverProfile and VehicleFleet belong to different carriers.");
+        }
+
+        var normCode = (carrierCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(normCode))
+        {
+            throw new ValidationException("CarrierCode", "Shipment has no carrier code for fleet compatibility validation.");
+        }
+
+        var facilityCountry = await db.Facilities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId && !f.IsDeleted)
+            .Select(f => f.CountryCode)
+            .FirstOrDefaultAsync(ct);
+
+        var authoritativeCarrier = await db.CarrierMasters
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => c.CarrierCode == normCode &&
+                        c.IsActive &&
+                        c.Status == CarrierMasterStatus.Active &&
+                        !c.IsDeleted &&
+                        (c.FacilityId == null || c.FacilityId == facilityId) &&
+                        (c.ClientId == null || c.ClientId == clientId) &&
+                        (c.CountryCode == null || (facilityCountry != null && c.CountryCode == facilityCountry)))
+            .OrderByDescending(c => (c.ClientId == clientId ? 4 : 0) + (c.FacilityId == facilityId ? 2 : 0) + (c.CountryCode != null ? 1 : 0))
+            .Select(c => new { c.Id, c.ClientId, c.FacilityId })
+            .FirstOrDefaultAsync(ct);
+
+        async Task ValidateSingleAsync(Guid carrierMasterId, string fieldName, string resourceLabel)
+        {
+            var cm = await db.CarrierMasters
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(c => c.Id == carrierMasterId && !c.IsDeleted)
+                .Select(c => new { c.Id, c.CarrierCode, c.IsActive, c.Status, c.FacilityId, c.ClientId, c.CountryCode })
+                .FirstOrDefaultAsync(ct);
+
+            if (cm == null || !cm.IsActive || cm.Status != CarrierMasterStatus.Active)
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier master is inactive or deleted.");
+            }
+
+            if (!string.Equals(cm.CarrierCode, normCode, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier association does not match shipment carrier '{normCode}'.");
+            }
+
+            if (cm.FacilityId.HasValue && cm.FacilityId.Value != facilityId)
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier master is scoped to a different facility than shipment.");
+            }
+
+            if (cm.ClientId.HasValue && cm.ClientId.Value != clientId)
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier master is scoped to a different client than shipment.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(cm.CountryCode) &&
+                !string.Equals(cm.CountryCode, facilityCountry, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier master country '{cm.CountryCode}' does not match shipment facility country '{facilityCountry}'.");
+            }
+
+            if (authoritativeCarrier != null &&
+                ((authoritativeCarrier.ClientId.HasValue && cm.ClientId != authoritativeCarrier.ClientId) ||
+                 (authoritativeCarrier.FacilityId.HasValue && cm.FacilityId != authoritativeCarrier.FacilityId)))
+            {
+                throw new ValidationException(fieldName,
+                    $"{resourceLabel} carrier master '{cm.Id}' does not match the authoritative scoped carrier '{authoritativeCarrier.Id}' for this shipment.");
+            }
+        }
+
+        if (driverCarrierMasterId.HasValue)
+        {
+            await ValidateSingleAsync(driverCarrierMasterId.Value, "DriverProfileId", "DriverProfile");
+        }
+
+        if (vehicleCarrierMasterId.HasValue)
+        {
+            await ValidateSingleAsync(vehicleCarrierMasterId.Value, "VehicleFleetId", "VehicleFleet");
+        }
+    }
 }

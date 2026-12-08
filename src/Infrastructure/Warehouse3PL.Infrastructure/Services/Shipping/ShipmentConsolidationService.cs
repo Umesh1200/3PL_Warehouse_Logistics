@@ -26,17 +26,23 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
     private readonly ILogger<ShipmentConsolidationService> _logger;
     private readonly IFinancialConfigurationResolver? _financialResolver;
     private readonly IFleetDispatchService? _fleetDispatchService;
+    private readonly OutboundOperationalAuthorization? _outboundAuth;
+    private readonly ICurrentUserContext? _currentUser;
 
     public ShipmentConsolidationService(
         IApplicationDbContext context,
         ILogger<ShipmentConsolidationService> logger,
         IFinancialConfigurationResolver? financialResolver = null,
-        IFleetDispatchService? fleetDispatchService = null)
+        IFleetDispatchService? fleetDispatchService = null,
+        OutboundOperationalAuthorization? outboundAuth = null,
+        ICurrentUserContext? currentUser = null)
     {
         _context = context;
         _logger = logger;
         _financialResolver = financialResolver;
         _fleetDispatchService = fleetDispatchService;
+        _outboundAuth = outboundAuth;
+        _currentUser = currentUser;
     }
 
     public async Task<CreateShipmentResult> CreateShipmentAsync(
@@ -162,6 +168,11 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
             }
 
+            if (_outboundAuth != null && _currentUser?.IsAuthenticated == true)
+            {
+                _outboundAuth.ValidateStaffMutationFacilityAccess(shipment.FacilityId, nameof(ConfirmDispatchAsync));
+            }
+
             if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
             {
                 throw new ConcurrencyException(
@@ -226,6 +237,11 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
 
             if (shipment.VehicleFleetId.HasValue)
             {
+                await using var fleetLocks = await _context.AcquireFleetUsageLocksAsync(
+                    null,
+                    shipment.VehicleFleetId,
+                    cancellationToken);
+
                 var assignedVehicle = await _context.VehicleFleets.AsNoTracking()
                     .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, cancellationToken);
                 if (assignedVehicle != null)
@@ -291,6 +307,11 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
             if (shipment == null)
             {
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
+            }
+
+            if (_outboundAuth != null && _currentUser?.IsAuthenticated == true)
+            {
+                _outboundAuth.ValidateStaffMutationFacilityAccess(shipment.FacilityId, nameof(ConfirmDispatchAsync));
             }
 
             if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
@@ -976,6 +997,11 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                 throw new EntityNotFoundException(nameof(Shipment), request.ShipmentId);
             }
 
+            if (_outboundAuth != null && _currentUser?.IsAuthenticated == true)
+            {
+                _outboundAuth.ValidateStaffMutationFacilityAccess(shipment.FacilityId, nameof(ConfirmDispatchAsync));
+            }
+
             if (request.ExpectedVersion.HasValue && request.ExpectedVersion.Value != shipment.Version)
             {
                 throw new ConcurrencyException(
@@ -1118,7 +1144,29 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     $"Seal number '{request.SealNumber.Trim()}' conflicts with issued Bill of Lading '{activeBol.BolNumber}' seal '{activeBol.SealNumber ?? "(none)"}'. Void and reissue the BOL to change seal details.");
             }
 
-            // MDM-4.2: DispatchPolicy, DriverProfile, VehicleFleet Capacity & Conditional VCTS Readiness
+            // MDM-4.2: Repeat current facility, client, carrier, driver-user & fleet eligibility validation under shared fleet locks
+            var activeFacility = await _context.Facilities
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(f => f.Id == shipment.FacilityId && !f.IsDeleted && f.IsActive, cancellationToken);
+            if (!activeFacility)
+                throw new InvalidDomainStateException($"Shipment facility '{shipment.FacilityId}' is inactive or deleted.");
+
+            var activeClient = await _context.Clients
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == shipment.ClientId &&
+                               !c.IsDeleted &&
+                               c.Status != ClientStatus.Suspended &&
+                               c.Status != ClientStatus.Terminated, cancellationToken);
+            if (!activeClient)
+                throw new InvalidDomainStateException($"Shipment client '{shipment.ClientId}' is inactive or deleted.");
+
+            await using var dispatchFleetLocks = await _context.AcquireFleetUsageLocksAsync(
+                shipment.DriverProfileId,
+                shipment.VehicleFleetId,
+                cancellationToken);
+
             var nowUtc = DateTime.UtcNow;
             DispatchPolicyDto? effectivePolicy = _fleetDispatchService != null
                 ? await _fleetDispatchService.ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken)
@@ -1148,18 +1196,28 @@ public class ShipmentConsolidationService : IShipmentConsolidationService
                     throw new InvalidDomainStateException($"Assigned DriverProfile '{boundDriverProfile.DriverCode}' is no longer scoped to client '{shipment.ClientId}'.");
             }
 
+            VehicleFleet? boundVehicleFleet = null;
             if (shipment.VehicleFleetId.HasValue)
             {
-                var vehicle = await _context.VehicleFleets
+                boundVehicleFleet = await _context.VehicleFleets
                     .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, cancellationToken)
                     ?? throw new InvalidDomainStateException("Assigned VehicleFleet no longer exists.");
-                if (vehicle.FacilityId.HasValue && vehicle.FacilityId.Value != shipment.FacilityId)
-                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{vehicle.VehicleCode}' is no longer scoped to facility '{shipment.FacilityId}'.");
-                if (!vehicle.IsEligibleForDispatch(nowUtc))
-                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{vehicle.VehicleCode}' is not active or has expired registration/insurance.");
+                if (boundVehicleFleet.FacilityId.HasValue && boundVehicleFleet.FacilityId.Value != shipment.FacilityId)
+                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{boundVehicleFleet.VehicleCode}' is no longer scoped to facility '{shipment.FacilityId}'.");
+                if (!boundVehicleFleet.IsEligibleForDispatch(nowUtc))
+                    throw new InvalidDomainStateException($"Assigned VehicleFleet '{boundVehicleFleet.VehicleCode}' is not active or has expired registration/insurance.");
                 if (effectivePolicy == null || effectivePolicy.EnforceVehicleCapacity)
-                    vehicle.ValidateCapacity(shipment.TotalWeightKg, shipment.TotalVolumeCm3, shipment.TotalPackagesCount);
+                    boundVehicleFleet.ValidateCapacity(shipment.TotalWeightKg, shipment.TotalVolumeCm3, shipment.TotalPackagesCount);
             }
+
+            await OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync(
+                _context,
+                shipment.FacilityId,
+                shipment.ClientId,
+                shipment.CarrierCode,
+                boundDriverProfile?.CarrierMasterId,
+                boundVehicleFleet?.CarrierMasterId,
+                cancellationToken);
 
             if (_fleetDispatchService != null)
             {

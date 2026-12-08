@@ -246,6 +246,16 @@ public interface IApplicationDbContext
     Task<TResult> ExecuteInTransactionAsync<TResult>(Func<Task<TResult>> action, CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithShipmentLockAsync<TResult>(Guid? shipmentId, Func<Task<TResult>> action, CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithPackageLockAsync<TResult>(Guid? packageId, Guid? shipmentId, Func<Task<TResult>> action, CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithFleetLifecycleLockAsync<TResult>(
+        Guid? driverProfileId,
+        Guid? vehicleFleetId,
+        bool exclusive,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
+    Task<IAsyncDisposable> AcquireFleetUsageLocksAsync(
+        Guid? driverProfileId,
+        Guid? vehicleFleetId,
+        CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
         Guid clientId,
         int fiscalYear,

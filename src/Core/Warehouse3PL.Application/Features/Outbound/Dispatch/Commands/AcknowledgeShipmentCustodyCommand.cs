@@ -93,6 +93,63 @@ public sealed class AcknowledgeShipmentCustodyCommandHandler : IRequestHandler<A
                 shipment.FacilityId,
                 cancellationToken);
 
+            var now = DateTime.UtcNow;
+            if (shipment.DriverProfileId.HasValue)
+            {
+                await using var fleetLocks = await _context.AcquireFleetUsageLocksAsync(
+                    shipment.DriverProfileId,
+                    shipment.VehicleFleetId,
+                    cancellationToken);
+
+                var driverProfile = await _context.DriverProfiles
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(d => d.Id == shipment.DriverProfileId.Value && !d.IsDeleted, cancellationToken)
+                    ?? throw new InvalidDomainStateException($"Assigned DriverProfile '{shipment.DriverProfileId.Value}' no longer exists.");
+
+                if (!driverProfile.IsEligibleForDispatch(now))
+                {
+                    throw new InvalidDomainStateException(
+                        $"Assigned DriverProfile '{driverProfile.DriverCode}' is not active or has an expired license.");
+                }
+
+                if (driverProfile.FacilityId.HasValue && driverProfile.FacilityId.Value != shipment.FacilityId)
+                {
+                    throw new ForbiddenException(
+                        $"Assigned DriverProfile '{driverProfile.DriverCode}' is no longer scoped to shipment facility '{shipment.FacilityId}'.");
+                }
+
+                if (driverProfile.ClientId.HasValue && driverProfile.ClientId.Value != shipment.ClientId)
+                {
+                    throw new ForbiddenException(
+                        $"Assigned DriverProfile '{driverProfile.DriverCode}' is no longer scoped to shipment client '{shipment.ClientId}'.");
+                }
+
+                if (driverProfile.UserId.HasValue && driverProfile.UserId.Value != driverUserId)
+                {
+                    throw new ForbiddenException(
+                        $"Assigned DriverProfile '{driverProfile.DriverCode}' is bound to a different user than '{driverUserId}'.");
+                }
+
+                Guid? vehicleCarrierId = null;
+                if (shipment.VehicleFleetId.HasValue)
+                {
+                    vehicleCarrierId = await _context.VehicleFleets
+                        .AsNoTracking()
+                        .Where(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted)
+                        .Select(v => v.CarrierMasterId)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
+
+                await OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync(
+                    _context,
+                    shipment.FacilityId,
+                    shipment.ClientId,
+                    shipment.CarrierCode,
+                    driverProfile.CarrierMasterId,
+                    vehicleCarrierId,
+                    cancellationToken);
+            }
+
             if (command.ExpectedVersion.HasValue && command.ExpectedVersion.Value != shipment.Version)
             {
                 throw new ConcurrencyException(
@@ -112,7 +169,6 @@ public sealed class AcknowledgeShipmentCustodyCommandHandler : IRequestHandler<A
                     $"Shipment '{shipment.ShipmentNumber}' is not awaiting driver handover acknowledgment (custody status: '{shipment.CustodyStatus}').");
             }
 
-            var now = DateTime.UtcNow;
             var driverFullName = $"{driverUser.FirstName} {driverUser.LastName}".Trim();
 
             var transfer = new ShipmentCustodyTransfer

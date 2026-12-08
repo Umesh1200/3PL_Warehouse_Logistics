@@ -18,15 +18,18 @@ public sealed class FleetDispatchService : IFleetDispatchService
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUserContext _currentUser;
     private readonly IFinancialConfigurationResolver? _financialResolver;
+    private readonly FleetDispatchAuthorization? _fleetAuth;
 
     public FleetDispatchService(
         IApplicationDbContext db,
         ICurrentUserContext currentUser,
-        IFinancialConfigurationResolver? financialResolver = null)
+        IFinancialConfigurationResolver? financialResolver = null,
+        FleetDispatchAuthorization? fleetAuth = null)
     {
         _db = db;
         _currentUser = currentUser;
         _financialResolver = financialResolver;
+        _fleetAuth = fleetAuth;
     }
 
     // =========================================================================
@@ -95,60 +98,78 @@ public sealed class FleetDispatchService : IFleetDispatchService
         return ToDto(entity);
     }
 
-    public async Task<DriverProfileDto> UpdateDriverAsync(Guid id, UpdateDriverProfileRequest request, CancellationToken cancellationToken = default)
+    public Task<DriverProfileDto> UpdateDriverAsync(Guid id, UpdateDriverProfileRequest request, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: id, vehicleFleetId: null, exclusive: true, async () =>
+        {
+            var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
 
-        await ValidateScopeReferencesAsync(request.LicenseCountryCode, request.FacilityId, request.ClientId, request.CarrierMasterId, cancellationToken);
-        await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, existingDriverId: id, cancellationToken);
+            if (_fleetAuth != null && _currentUser.IsAuthenticated)
+            {
+                await _fleetAuth.AuthorizeWriteAsync(entity.ClientId, entity.FacilityId, requireFacilityForScopedStaff: false, cancellationToken);
+                await _fleetAuth.AuthorizeWriteAsync(request.ClientId, request.FacilityId, requireFacilityForScopedStaff: false, cancellationToken);
+            }
 
-        entity.Update(
-            request.FullName,
-            request.LicenseNumber,
-            request.LicenseExpiryUtc,
-            request.LicenseCountryCode,
-            request.PhoneNumber,
-            request.Email,
-            request.NationalIdNumber,
-            request.UserId,
-            request.FacilityId,
-            request.ClientId,
-            request.CarrierMasterId,
-            request.Notes);
+            await ValidateScopeReferencesAsync(request.LicenseCountryCode, request.FacilityId, request.ClientId, request.CarrierMasterId, cancellationToken);
+            await ValidateDriverUserBindingAsync(request.UserId, request.FacilityId, request.ClientId, existingDriverId: id, cancellationToken);
 
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Update(
+                request.FullName,
+                request.LicenseNumber,
+                request.LicenseExpiryUtc,
+                request.LicenseCountryCode,
+                request.PhoneNumber,
+                request.Email,
+                request.NationalIdNumber,
+                request.UserId,
+                request.FacilityId,
+                request.ClientId,
+                request.CarrierMasterId,
+                request.Notes);
+
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<DriverProfileDto> ActivateDriverAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<DriverProfileDto> ActivateDriverAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: id, vehicleFleetId: null, exclusive: true, async () =>
+        {
+            var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
 
-        entity.Activate(DateTime.UtcNow);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Activate(DateTime.UtcNow);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<DriverProfileDto> SuspendDriverAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
+    public Task<DriverProfileDto> SuspendDriverAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: id, vehicleFleetId: null, exclusive: true, async () =>
+        {
+            var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
 
-        entity.Suspend(reason);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Suspend(reason);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<DriverProfileDto> RetireDriverAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
+    public Task<DriverProfileDto> RetireDriverAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: id, vehicleFleetId: null, exclusive: true, async () =>
+        {
+            var entity = await _db.DriverProfiles.FirstOrDefaultAsync(d => d.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(DriverProfile), id);
 
-        entity.Retire(reason);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Retire(reason);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
     // =========================================================================
@@ -183,107 +204,131 @@ public sealed class FleetDispatchService : IFleetDispatchService
         return entity == null ? null : ToDto(entity);
     }
 
-    public async Task<VehicleFleetDto> CreateVehicleAsync(CreateVehicleFleetRequest request, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> CreateVehicleAsync(CreateVehicleFleetRequest request, CancellationToken cancellationToken = default)
     {
-        await ValidateScopeReferencesAsync(null, request.FacilityId, null, request.CarrierMasterId, cancellationToken);
-        await ValidateDefaultDriverForVehicleAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: request.DefaultDriverProfileId, vehicleFleetId: null, exclusive: false, async () =>
+        {
+            await ValidateScopeReferencesAsync(null, request.FacilityId, null, request.CarrierMasterId, cancellationToken);
+            await ValidateDefaultDriverForVehicleAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
 
-        var normCode = request.VehicleCode.Trim().ToUpperInvariant();
-        var normReg = request.RegistrationNumber.Trim().ToUpperInvariant();
+            var normCode = request.VehicleCode.Trim().ToUpperInvariant();
+            var normReg = request.RegistrationNumber.Trim().ToUpperInvariant();
 
-        if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.VehicleCode == normCode && v.FacilityId == request.FacilityId, cancellationToken))
-            throw new ConcurrencyException($"VehicleCode '{normCode}' already exists in the specified facility scope.");
-        if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.RegistrationNumber == normReg, cancellationToken))
-            throw new ConcurrencyException($"RegistrationNumber '{normReg}' is already registered on another vehicle.");
+            if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.VehicleCode == normCode && v.FacilityId == request.FacilityId, cancellationToken))
+                throw new ConcurrencyException($"VehicleCode '{normCode}' already exists in the specified facility scope.");
+            if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.RegistrationNumber == normReg, cancellationToken))
+                throw new ConcurrencyException($"RegistrationNumber '{normReg}' is already registered on another vehicle.");
 
-        var entity = VehicleFleet.Create(
-            request.VehicleCode,
-            request.RegistrationNumber,
-            request.VehicleType,
-            request.MaxWeightCapacityKg,
-            request.MaxVolumeCapacityCm3,
-            request.MaxPackageCount,
-            request.MakeModel,
-            request.FacilityId,
-            request.CarrierMasterId,
-            request.DefaultDriverProfileId,
-            request.RegistrationExpiryUtc,
-            request.InsuranceExpiryUtc,
-            request.Notes);
+            var entity = VehicleFleet.Create(
+                request.VehicleCode,
+                request.RegistrationNumber,
+                request.VehicleType,
+                request.MaxWeightCapacityKg,
+                request.MaxVolumeCapacityCm3,
+                request.MaxPackageCount,
+                request.MakeModel,
+                request.FacilityId,
+                request.CarrierMasterId,
+                request.DefaultDriverProfileId,
+                request.RegistrationExpiryUtc,
+                request.InsuranceExpiryUtc,
+                request.Notes);
 
-        _db.VehicleFleets.Add(entity);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            _db.VehicleFleets.Add(entity);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<VehicleFleetDto> UpdateVehicleAsync(Guid id, UpdateVehicleFleetRequest request, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> UpdateVehicleAsync(Guid id, UpdateVehicleFleetRequest request, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: request.DefaultDriverProfileId, vehicleFleetId: id, exclusive: true, async () =>
+        {
+            var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
 
-        await ValidateScopeReferencesAsync(null, request.FacilityId, null, request.CarrierMasterId, cancellationToken);
-        await ValidateDefaultDriverForVehicleAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
+            if (_fleetAuth != null && _currentUser.IsAuthenticated)
+            {
+                await _fleetAuth.AuthorizeWriteAsync(null, entity.FacilityId, requireFacilityForScopedStaff: false, cancellationToken);
+                await _fleetAuth.AuthorizeWriteAsync(null, request.FacilityId, requireFacilityForScopedStaff: false, cancellationToken);
+            }
 
-        var normReg = request.RegistrationNumber.Trim().ToUpperInvariant();
-        if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.Id != id && v.RegistrationNumber == normReg, cancellationToken))
-            throw new ConcurrencyException($"RegistrationNumber '{normReg}' is already registered on another vehicle.");
+            await ValidateScopeReferencesAsync(null, request.FacilityId, null, request.CarrierMasterId, cancellationToken);
+            await ValidateDefaultDriverForVehicleAsync(request.DefaultDriverProfileId, request.FacilityId, request.CarrierMasterId, cancellationToken);
 
-        entity.Update(
-            request.RegistrationNumber,
-            request.VehicleType,
-            request.MaxWeightCapacityKg,
-            request.MaxVolumeCapacityCm3,
-            request.MaxPackageCount,
-            request.MakeModel,
-            request.FacilityId,
-            request.CarrierMasterId,
-            request.DefaultDriverProfileId,
-            request.RegistrationExpiryUtc,
-            request.InsuranceExpiryUtc,
-            request.Notes);
+            var normReg = request.RegistrationNumber.Trim().ToUpperInvariant();
+            if (await _db.VehicleFleets.AsNoTracking().AnyAsync(v => v.Id != id && v.RegistrationNumber == normReg, cancellationToken))
+                throw new ConcurrencyException($"RegistrationNumber '{normReg}' is already registered on another vehicle.");
 
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Update(
+                request.RegistrationNumber,
+                request.VehicleType,
+                request.MaxWeightCapacityKg,
+                request.MaxVolumeCapacityCm3,
+                request.MaxPackageCount,
+                request.MakeModel,
+                request.FacilityId,
+                request.CarrierMasterId,
+                request.DefaultDriverProfileId,
+                request.RegistrationExpiryUtc,
+                request.InsuranceExpiryUtc,
+                request.Notes);
+
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<VehicleFleetDto> ActivateVehicleAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> ActivateVehicleAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: null, vehicleFleetId: id, exclusive: true, async () =>
+        {
+            var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
 
-        entity.Activate(DateTime.UtcNow);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Activate(DateTime.UtcNow);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<VehicleFleetDto> SetVehicleMaintenanceAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> SetVehicleMaintenanceAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: null, vehicleFleetId: id, exclusive: true, async () =>
+        {
+            var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
 
-        entity.SetMaintenance(reason);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.SetMaintenance(reason);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<VehicleFleetDto> SuspendVehicleAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> SuspendVehicleAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: null, vehicleFleetId: id, exclusive: true, async () =>
+        {
+            var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
 
-        entity.Suspend(reason);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Suspend(reason);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
-    public async Task<VehicleFleetDto> RetireVehicleAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
+    public Task<VehicleFleetDto> RetireVehicleAsync(Guid id, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
+        return _db.ExecuteWithFleetLifecycleLockAsync(driverProfileId: null, vehicleFleetId: id, exclusive: true, async () =>
+        {
+            var entity = await _db.VehicleFleets.FirstOrDefaultAsync(v => v.Id == id, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(VehicleFleet), id);
 
-        entity.Retire(reason);
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(entity);
+            entity.Retire(reason);
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(entity);
+        }, cancellationToken);
     }
 
     // =========================================================================
@@ -499,6 +544,11 @@ public sealed class FleetDispatchService : IFleetDispatchService
                     $"An explicit audit reason is required to change fleet or driver assignment on dispatched shipment '{shipment.ShipmentNumber}'.");
             }
 
+            await using var fleetLocks = await _db.AcquireFleetUsageLocksAsync(
+                request.DriverProfileId,
+                request.VehicleFleetId,
+                cancellationToken);
+
             var now = DateTime.UtcNow;
             DriverProfile? driver = null;
             if (request.DriverProfileId.HasValue)
@@ -506,6 +556,12 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 driver = await _db.DriverProfiles
                     .FirstOrDefaultAsync(d => d.Id == request.DriverProfileId.Value && !d.IsDeleted, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(DriverProfile), request.DriverProfileId.Value);
+
+                if (_fleetAuth != null && _currentUser.IsAuthenticated)
+                {
+                    await _fleetAuth.AuthorizeWriteAsync(driver.ClientId, driver.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+                    await _fleetAuth.AuthorizeCarrierParentReferenceAsync(null, driver.CarrierMasterId, isWrite: true, cancellationToken);
+                }
 
                 if (!driver.IsEligibleForDispatch(now))
                     throw new InvalidDomainStateException($"Driver '{driver.DriverCode}' is not active or has an expired license.");
@@ -515,17 +571,6 @@ public sealed class FleetDispatchService : IFleetDispatchService
 
                 if (driver.ClientId.HasValue && driver.ClientId.Value != shipment.ClientId)
                     throw new ValidationException(nameof(request.DriverProfileId), $"Driver '{driver.DriverCode}' is scoped to a different client.");
-
-                if (driver.CarrierMasterId.HasValue)
-                {
-                    var drvCarrier = await _db.CarrierMasters.AsNoTracking()
-                        .Where(c => c.Id == driver.CarrierMasterId.Value && !c.IsDeleted && c.IsActive)
-                        .Select(c => c.CarrierCode)
-                        .FirstOrDefaultAsync(cancellationToken);
-                    if (!string.Equals(drvCarrier, shipment.CarrierCode, StringComparison.OrdinalIgnoreCase))
-                        throw new ValidationException(nameof(request.DriverProfileId),
-                            $"Driver '{driver.DriverCode}' carrier association does not match shipment carrier '{shipment.CarrierCode}'.");
-                }
 
                 if (driver.UserId.HasValue)
                 {
@@ -541,30 +586,17 @@ public sealed class FleetDispatchService : IFleetDispatchService
                     .FirstOrDefaultAsync(v => v.Id == request.VehicleFleetId.Value && !v.IsDeleted, cancellationToken)
                     ?? throw new EntityNotFoundException(nameof(VehicleFleet), request.VehicleFleetId.Value);
 
+                if (_fleetAuth != null && _currentUser.IsAuthenticated)
+                {
+                    await _fleetAuth.AuthorizeWriteAsync(null, vehicle.FacilityId, requireFacilityForScopedStaff: true, cancellationToken);
+                    await _fleetAuth.AuthorizeCarrierParentReferenceAsync(null, vehicle.CarrierMasterId, isWrite: true, cancellationToken);
+                }
+
                 if (!vehicle.IsEligibleForDispatch(now))
                     throw new InvalidDomainStateException($"Vehicle '{vehicle.VehicleCode}' is not active or has expired registration/insurance.");
 
                 if (vehicle.FacilityId.HasValue && vehicle.FacilityId.Value != shipment.FacilityId)
                     throw new ValidationException(nameof(request.VehicleFleetId), $"Vehicle '{vehicle.VehicleCode}' is scoped to a different facility.");
-
-                if (vehicle.CarrierMasterId.HasValue)
-                {
-                    var vehCarrier = await _db.CarrierMasters.AsNoTracking()
-                        .Where(c => c.Id == vehicle.CarrierMasterId.Value && !c.IsDeleted && c.IsActive)
-                        .Select(c => c.CarrierCode)
-                        .FirstOrDefaultAsync(cancellationToken);
-                    if (!string.Equals(vehCarrier, shipment.CarrierCode, StringComparison.OrdinalIgnoreCase))
-                        throw new ValidationException(nameof(request.VehicleFleetId),
-                            $"Vehicle '{vehicle.VehicleCode}' carrier association does not match shipment carrier '{shipment.CarrierCode}'.");
-                }
-
-                if (driver?.CarrierMasterId.HasValue == true &&
-                    vehicle.CarrierMasterId.HasValue &&
-                    driver.CarrierMasterId.Value != vehicle.CarrierMasterId.Value)
-                {
-                    throw new ValidationException(nameof(request.VehicleFleetId),
-                        "Selected DriverProfile and VehicleFleet belong to different carriers.");
-                }
 
                 var policy = await ResolveEffectivePolicyAsync(shipment.FacilityId, shipment.ClientId, shipment.CarrierCode, cancellationToken);
                 if (policy == null || policy.EnforceVehicleCapacity)
@@ -573,6 +605,15 @@ public sealed class FleetDispatchService : IFleetDispatchService
                 }
             }
 
+            await OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync(
+                _db,
+                shipment.FacilityId,
+                shipment.ClientId,
+                shipment.CarrierCode,
+                driver?.CarrierMasterId,
+                vehicle?.CarrierMasterId,
+                cancellationToken);
+
             var previousDriverUserId = shipment.AssignedDriverUserId;
             shipment.DriverProfileId = driver?.Id;
             shipment.VehicleFleetId = vehicle?.Id;
@@ -580,19 +621,24 @@ public sealed class FleetDispatchService : IFleetDispatchService
             if (driver?.UserId.HasValue == true)
             {
                 shipment.AssignedDriverUserId = driver.UserId.Value;
-                if (shipment.Status == ShipmentStatus.Dispatched &&
-                    (previousDriverUserId != driver.UserId.Value || shipment.CustodyStatus != ShipmentCustodyStatus.Confirmed))
+                if (shipment.Status == ShipmentStatus.Dispatched)
                 {
-                    shipment.CustodyStatus = ShipmentCustodyStatus.PendingHandover;
+                    if (previousDriverUserId != driver.UserId.Value || shipment.CustodyStatus != ShipmentCustodyStatus.Confirmed)
+                    {
+                        shipment.CustodyStatus = ShipmentCustodyStatus.PendingHandover;
+                    }
+                }
+                else
+                {
+                    shipment.CustodyStatus = ShipmentCustodyStatus.Unassigned;
                 }
             }
             else
             {
                 shipment.AssignedDriverUserId = null;
-                if (shipment.CustodyStatus == ShipmentCustodyStatus.Confirmed)
-                    shipment.CustodyStatus = ShipmentCustodyStatus.Revoked;
-                else if (shipment.CustodyStatus == ShipmentCustodyStatus.PendingHandover && shipment.Status != ShipmentStatus.Dispatched)
-                    shipment.CustodyStatus = ShipmentCustodyStatus.Unassigned;
+                shipment.CustodyStatus = shipment.Status == ShipmentStatus.Dispatched
+                    ? ShipmentCustodyStatus.Revoked
+                    : ShipmentCustodyStatus.Unassigned;
             }
             shipment.Version++;
 

@@ -80,8 +80,10 @@ public sealed class AssignShipmentDriverCommandHandler : IRequestHandler<AssignS
                     $"An explicit audit reason is required to reassign or revoke driver custody on dispatched shipment '{shipment.ShipmentNumber}'.");
             }
 
+            var now = DateTime.UtcNow;
             string? driverName = null;
             string? driverEmail = null;
+            var previousDriverProfileId = shipment.DriverProfileId;
 
             if (command.DriverUserId.HasValue)
             {
@@ -94,10 +96,100 @@ public sealed class AssignShipmentDriverCommandHandler : IRequestHandler<AssignS
 
                 driverName = $"{driverUser.FirstName} {driverUser.LastName}".Trim();
                 driverEmail = driverUser.Email;
+
+                if (shipment.DriverProfileId.HasValue)
+                {
+                    await using var fleetLocks = await _context.AcquireFleetUsageLocksAsync(
+                        shipment.DriverProfileId,
+                        shipment.VehicleFleetId,
+                        cancellationToken);
+
+                    var currentProfile = await _context.DriverProfiles
+                        .FirstOrDefaultAsync(d => d.Id == shipment.DriverProfileId.Value && !d.IsDeleted, cancellationToken);
+
+                    Guid? vehicleCarrierId = null;
+                    if (shipment.VehicleFleetId.HasValue)
+                    {
+                        vehicleCarrierId = await _context.VehicleFleets
+                            .AsNoTracking()
+                            .Where(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted)
+                            .Select(v => v.CarrierMasterId)
+                            .FirstOrDefaultAsync(cancellationToken);
+                    }
+
+                    if (currentProfile != null &&
+                        currentProfile.UserId.HasValue &&
+                        currentProfile.UserId.Value == command.DriverUserId.Value)
+                    {
+                        if (!currentProfile.IsEligibleForDispatch(now))
+                        {
+                            throw new InvalidDomainStateException(
+                                $"Assigned DriverProfile '{currentProfile.DriverCode}' is not active or has an expired license.");
+                        }
+
+                        if (currentProfile.FacilityId.HasValue && currentProfile.FacilityId.Value != shipment.FacilityId)
+                        {
+                            throw new ValidationException(nameof(command.DriverUserId),
+                                $"Assigned DriverProfile '{currentProfile.DriverCode}' is scoped to a different facility.");
+                        }
+
+                        if (currentProfile.ClientId.HasValue && currentProfile.ClientId.Value != shipment.ClientId)
+                        {
+                            throw new ValidationException(nameof(command.DriverUserId),
+                                $"Assigned DriverProfile '{currentProfile.DriverCode}' is scoped to a different client.");
+                        }
+
+                        await OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync(
+                            _context,
+                            shipment.FacilityId,
+                            shipment.ClientId,
+                            shipment.CarrierCode,
+                            currentProfile.CarrierMasterId,
+                            vehicleCarrierId,
+                            cancellationToken);
+                    }
+                    else
+                    {
+                        // Reconcile DriverProfileId with the newly assigned DriverUserId so they never contradict.
+                        var replacementProfile = await _context.DriverProfiles
+                            .AsNoTracking()
+                            .Where(d => !d.IsDeleted &&
+                                        d.UserId == command.DriverUserId.Value &&
+                                        d.IsActive &&
+                                        d.Status == DriverProfileStatus.Active &&
+                                        d.LicenseExpiryUtc > now &&
+                                        (d.FacilityId == null || d.FacilityId == shipment.FacilityId) &&
+                                        (d.ClientId == null || d.ClientId == shipment.ClientId))
+                            .OrderByDescending(d => (d.ClientId == shipment.ClientId ? 2 : 0) + (d.FacilityId == shipment.FacilityId ? 1 : 0))
+                            .FirstOrDefaultAsync(cancellationToken);
+
+                        if (replacementProfile != null)
+                        {
+                            await OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync(
+                                _context,
+                                shipment.FacilityId,
+                                shipment.ClientId,
+                                shipment.CarrierCode,
+                                replacementProfile.CarrierMasterId,
+                                vehicleCarrierId,
+                                cancellationToken);
+                            shipment.DriverProfileId = replacementProfile.Id;
+                        }
+                        else
+                        {
+                            throw new InvalidDomainStateException(
+                                $"Shipment '{shipment.ShipmentNumber}' has DriverProfile '{currentProfile?.DriverCode ?? shipment.DriverProfileId.ToString()}' bound to a different user, and driver user '{command.DriverUserId.Value}' has no compatible active DriverProfile. Reassign via fleet assignment.");
+                        }
+                    }
+                }
+            }
+            else
+            {
+                shipment.DriverProfileId = null;
             }
 
             var previousDriverId = shipment.AssignedDriverUserId;
-            var changed = previousDriverId != command.DriverUserId;
+            var changed = previousDriverId != command.DriverUserId || previousDriverProfileId != shipment.DriverProfileId;
 
             if (!changed)
             {
@@ -116,7 +208,6 @@ public sealed class AssignShipmentDriverCommandHandler : IRequestHandler<AssignS
                 };
             }
 
-            var now = DateTime.UtcNow;
             var actorUserId = _currentUser.UserId ?? Guid.Empty;
 
             shipment.AssignedDriverUserId = command.DriverUserId;

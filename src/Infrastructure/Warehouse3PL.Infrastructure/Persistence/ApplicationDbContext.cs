@@ -43,6 +43,8 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryZoneLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryLocationLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryClientLifecycleLocks = new();
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryDriverProfileLocks = new();
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryVehicleFleetLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryItemLifecycleLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryTenantIdentifierLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryClientFacilityAccessLocks = new(StringComparer.Ordinal);
@@ -1868,6 +1870,197 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
                 throw;
             }
         });
+    }
+
+    public async Task<TResult> ExecuteWithFleetLifecycleLockAsync<TResult>(
+        Guid? driverProfileId,
+        Guid? vehicleFleetId,
+        bool exclusive,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var acquired = new List<SemaphoreSlim>(2);
+            try
+            {
+                if (driverProfileId.HasValue && driverProfileId.Value != Guid.Empty)
+                {
+                    var drvGate = InMemoryDriverProfileLocks.GetOrAdd(driverProfileId.Value, _ => new SemaphoreSlim(1, 1));
+                    await drvGate.WaitAsync(cancellationToken);
+                    acquired.Add(drvGate);
+                }
+
+                if (vehicleFleetId.HasValue && vehicleFleetId.Value != Guid.Empty)
+                {
+                    var vehGate = InMemoryVehicleFleetLocks.GetOrAdd(vehicleFleetId.Value, _ => new SemaphoreSlim(1, 1));
+                    await vehGate.WaitAsync(cancellationToken);
+                    acquired.Add(vehGate);
+                }
+
+                return await action();
+            }
+            finally
+            {
+                for (int i = acquired.Count - 1; i >= 0; i--)
+                {
+                    acquired[i].Release();
+                }
+            }
+        }
+
+        async Task AcquireRelationalFleetLocksAsync()
+        {
+            var isNpgsql = Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
+
+            if (driverProfileId.HasValue && driverProfileId.Value != Guid.Empty)
+            {
+                if (isNpgsql)
+                {
+                    var drvLockKey = $"DRIVER_LIFECYCLE:{driverProfileId.Value:N}";
+                    if (exclusive)
+                    {
+                        await Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock(hashtextextended({drvLockKey}, 0::bigint))",
+                            cancellationToken);
+                    }
+                    else
+                    {
+                        await Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock_shared(hashtextextended({drvLockKey}, 0::bigint))",
+                            cancellationToken);
+                    }
+                }
+
+                if (exclusive)
+                {
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT 1 FROM driver_profiles WHERE id = {driverProfileId.Value} FOR UPDATE",
+                        cancellationToken);
+                }
+            }
+
+            if (vehicleFleetId.HasValue && vehicleFleetId.Value != Guid.Empty)
+            {
+                if (isNpgsql)
+                {
+                    var vehLockKey = $"VEHICLE_LIFECYCLE:{vehicleFleetId.Value:N}";
+                    if (exclusive)
+                    {
+                        await Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock(hashtextextended({vehLockKey}, 0::bigint))",
+                            cancellationToken);
+                    }
+                    else
+                    {
+                        await Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock_shared(hashtextextended({vehLockKey}, 0::bigint))",
+                            cancellationToken);
+                    }
+                }
+
+                if (exclusive)
+                {
+                    await Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT 1 FROM vehicle_fleets WHERE id = {vehicleFleetId.Value} FOR UPDATE",
+                        cancellationToken);
+                }
+            }
+        }
+
+        if (Database.CurrentTransaction != null || _currentTransaction != null)
+        {
+            await AcquireRelationalFleetLocksAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt)
+            {
+                ClearChangeTracker();
+            }
+            firstAttempt = false;
+
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireRelationalFleetLocksAsync();
+                var result = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return result;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<IAsyncDisposable> AcquireFleetUsageLocksAsync(
+        Guid? driverProfileId,
+        Guid? vehicleFleetId,
+        CancellationToken cancellationToken = default)
+    {
+        if ((!driverProfileId.HasValue || driverProfileId.Value == Guid.Empty) &&
+            (!vehicleFleetId.HasValue || vehicleFleetId.Value == Guid.Empty))
+        {
+            return NoOpAsyncDisposable.Instance;
+        }
+
+        if (!Database.IsRelational())
+        {
+            var acquired = new List<SemaphoreSlim>(2);
+            try
+            {
+                if (driverProfileId.HasValue && driverProfileId.Value != Guid.Empty)
+                {
+                    var drvGate = InMemoryDriverProfileLocks.GetOrAdd(driverProfileId.Value, _ => new SemaphoreSlim(1, 1));
+                    await drvGate.WaitAsync(cancellationToken);
+                    acquired.Add(drvGate);
+                }
+
+                if (vehicleFleetId.HasValue && vehicleFleetId.Value != Guid.Empty)
+                {
+                    var vehGate = InMemoryVehicleFleetLocks.GetOrAdd(vehicleFleetId.Value, _ => new SemaphoreSlim(1, 1));
+                    await vehGate.WaitAsync(cancellationToken);
+                    acquired.Add(vehGate);
+                }
+
+                return new MultiSemaphoreReleaser(acquired);
+            }
+            catch
+            {
+                for (int i = acquired.Count - 1; i >= 0; i--)
+                {
+                    acquired[i].Release();
+                }
+                throw;
+            }
+        }
+
+        if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            if (driverProfileId.HasValue && driverProfileId.Value != Guid.Empty)
+            {
+                var drvLockKey = $"DRIVER_LIFECYCLE:{driverProfileId.Value:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock_shared(hashtextextended({drvLockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+
+            if (vehicleFleetId.HasValue && vehicleFleetId.Value != Guid.Empty)
+            {
+                var vehLockKey = $"VEHICLE_LIFECYCLE:{vehicleFleetId.Value:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock_shared(hashtextextended({vehLockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+        }
+
+        return NoOpAsyncDisposable.Instance;
     }
 
     public Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(

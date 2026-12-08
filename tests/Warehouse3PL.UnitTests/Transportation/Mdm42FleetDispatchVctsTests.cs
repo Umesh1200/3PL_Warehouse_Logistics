@@ -22,8 +22,10 @@ using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Application.Features.Outbound.Dispatch.Commands;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Entities.Transportation;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authentication;
@@ -497,5 +499,179 @@ public class Mdm42FleetDispatchVctsTests
 
         // R03: Historical Dispatched VCTS snapshot must not be silently overwritten
         await Assert.ThrowsAsync<InvalidDomainStateException>(() => fleetSvc.EvaluateVctsReadinessAsync(shpId, persistSnapshot: true));
+    }
+
+    [Fact]
+    public async Task F02_UnifiedDriverIdentity_And_AuthoritativeCarrierCompatibility_EnforcedAcrossLegacyAndFleetEntryPoints()
+    {
+        var dbName = $"Mdm42_F02_{Guid.NewGuid():N}";
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var staffUserId = Guid.NewGuid();
+        var currentUser = new TestCurrentUserContext
+        {
+            UserId = staffUserId,
+            UserType = UserType.Staff,
+            RolesList = [SystemRoles.SuperAdmin]
+        };
+
+        await using var db = TestDbContextFactory.Create(tenant, currentUser, dbName);
+        await ReferenceCatalogSeeder.SeedAsync(db);
+
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F02", Name = "F02 Hub", CountryCode = "US", Timezone = "America/Chicago", IsActive = true };
+        var facB = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F02-B", Name = "F02 Other Hub", CountryCode = "US", Timezone = "America/Chicago", IsActive = true };
+        db.Facilities.AddRange(fac, facB);
+        var clientA = new Client { Id = Guid.NewGuid(), AccountCode = "F02A", CompanyName = "F02 Client A", Currency = "USD", Status = ClientStatus.Active };
+        var clientB = new Client { Id = Guid.NewGuid(), AccountCode = "F02B", CompanyName = "F02 Client B", Currency = "USD", Status = ClientStatus.Active };
+        db.Clients.AddRange(clientA, clientB);
+
+        var driverRole = new Role { RoleName = SystemRoles.Driver, Description = "Driver Role" };
+        db.Roles.Add(driverRole);
+
+        var drvUser1 = new User { Email = "drv1@f02.test", PasswordHash = "hash", FirstName = "D1", LastName = "Driver", UserType = UserType.Driver, Status = UserStatus.Active, AssignedFacilityId = fac.Id };
+        var drvUser2 = new User { Email = "drv2@f02.test", PasswordHash = "hash", FirstName = "D2", LastName = "Driver", UserType = UserType.Driver, Status = UserStatus.Active, AssignedFacilityId = fac.Id };
+        db.Users.AddRange(drvUser1, drvUser2);
+        db.UserRoles.AddRange(
+            new UserRole { User = drvUser1, Role = driverRole },
+            new UserRole { User = drvUser2, Role = driverRole });
+
+        // Two CarrierMasters with the SAME CarrierCode ("UPS-F02"): scoped carrierA vs global carrierGlobal
+        var carrierA = CarrierMaster.Create("UPS-F02", "UPS Fac A", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", "US", fac.Id, null);
+        carrierA.Activate();
+        var carrierGlobal = CarrierMaster.Create("UPS-F02", "UPS Global", CarrierMode.Parcel, CarrierIntegrationMode.Simulated, "USD", "US", null, null);
+        carrierGlobal.Activate();
+        db.CarrierMasters.AddRange(carrierA, carrierGlobal);
+
+        var ordId = Guid.NewGuid();
+        var ord = new OutboundOrder
+        {
+            Id = ordId,
+            ClientId = clientA.Id,
+            FacilityId = fac.Id,
+            OrderNumber = "ORD-F02-1",
+            Status = OutboundOrderStatus.InProgress,
+            ShippingAddress = new ShippingAddress
+            {
+                OutboundOrderId = ordId,
+                RecipientName = "Jane Doe",
+                AddressLine1 = "100 Elm St",
+                City = "Chicago",
+                StateOrProvince = "IL",
+                PostalCode = "60601",
+                CountryCode = "US"
+            }
+        };
+        db.OutboundOrders.Add(ord);
+
+        var shp = new Shipment
+        {
+            ClientId = clientA.Id, FacilityId = fac.Id, ShipmentNumber = "SHP-F02-1",
+            CarrierCode = "UPS-F02", Status = ShipmentStatus.ReadyForDispatch,
+            TotalPackagesCount = 1, TotalWeightKg = 10m, TotalVolumeCm3 = 1000m,
+            TrailerNumber = "TRL-F02", SealNumber = "SEAL-F02", BillOfLadingNumber = "BOL-F02"
+        };
+        db.Shipments.Add(shp);
+        var hu = new HandlingUnit { Id = Guid.NewGuid(), ClientId = clientA.Id, FacilityId = fac.Id, LpnCode = "LPN-F02-1" };
+        db.HandlingUnits.Add(hu);
+        var pkg = new Package
+        {
+            ClientId = clientA.Id, FacilityId = fac.Id, OutboundOrderId = ord.Id, HandlingUnitId = hu.Id,
+            ShipmentId = shp.Id, PackageNumber = "PKG-F02-1", TrackingNumber = "TRK-F02-1",
+            CarrierCode = "UPS-F02", GrossWeightKg = 10m, LengthCm = 10m, WidthCm = 10m, HeightCm = 10m,
+            Status = PackageStatus.Loaded
+        };
+        db.Packages.Add(pkg);
+        db.BillsOfLading.Add(new BillOfLading
+        {
+            ClientId = clientA.Id, FacilityId = fac.Id, ShipmentId = shp.Id, BolNumber = "BOL-F02",
+            CarrierCode = "UPS-F02", TrailerNumber = "TRL-F02", SealNumber = "SEAL-F02",
+            IssuedAtUtc = DateTime.UtcNow, PreparedByUserId = staffUserId, AuthorizedByUserId = staffUserId,
+            TotalPackageCount = 1, TotalGrossWeightKg = 10m
+        });
+        await db.SaveChangesAsync();
+
+        var fleetSvc = new FleetDispatchService(db, currentUser);
+        var outboundAuth = new OutboundOperationalAuthorization(db, currentUser, tenant);
+        var assignCmdHandler = new AssignShipmentDriverCommandHandler(db, currentUser, outboundAuth);
+        var consolidator = new ShipmentConsolidationService(db, NullLogger<ShipmentConsolidationService>.Instance, null, fleetSvc, outboundAuth, currentUser);
+
+        // 1. Legacy AssignShipmentDriverCommand works when no DriverProfile is bound
+        var legacyRes = await assignCmdHandler.Handle(new AssignShipmentDriverCommand(shp.Id, drvUser1.Id), CancellationToken.None);
+        Assert.True(legacyRes.IsSuccess);
+        Assert.Equal(drvUser1.Id, legacyRes.AssignedDriverUserId);
+        Assert.Null(shp.DriverProfileId);
+
+        // 2. Cross-scope carrier-code spoofing rejected (carrierGlobal has same code "UPS-F02" but is not authoritative scoped carrierA)
+        var spoofVeh = await fleetSvc.CreateVehicleAsync(new CreateVehicleFleetRequest(
+            "VEH-SPOOF", "IL-SPOOF-1", VehicleType.Van, 1000m, 5_000_000m, 50, FacilityId: null, CarrierMasterId: carrierGlobal.Id));
+        await fleetSvc.ActivateVehicleAsync(spoofVeh.Id);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            fleetSvc.AssignFleetToShipmentAsync(shp.Id, new AssignShipmentFleetRequest(null, spoofVeh.Id)));
+
+        // 3. Assign fleet with valid DriverProfile1 (bound to drvUser1) & Vehicle1 (carrierA)
+        var drvProf1 = await fleetSvc.CreateDriverAsync(new CreateDriverProfileRequest(
+            "DRV-F02-1", "D1 Driver", "DL-F02-1", DateTime.UtcNow.AddYears(2), "US",
+            UserId: drvUser1.Id, FacilityId: fac.Id, ClientId: clientA.Id, CarrierMasterId: carrierA.Id));
+        await fleetSvc.ActivateDriverAsync(drvProf1.Id);
+        var veh1 = await fleetSvc.CreateVehicleAsync(new CreateVehicleFleetRequest(
+            "VEH-F02-1", "IL-F02-1", VehicleType.Van, 1000m, 5_000_000m, 50, FacilityId: fac.Id, CarrierMasterId: carrierA.Id));
+        await fleetSvc.ActivateVehicleAsync(veh1.Id);
+
+        await fleetSvc.AssignFleetToShipmentAsync(shp.Id, new AssignShipmentFleetRequest(drvProf1.Id, veh1.Id));
+        Assert.Equal(drvProf1.Id, shp.DriverProfileId);
+        Assert.Equal(drvUser1.Id, shp.AssignedDriverUserId);
+
+        // 4. Legacy AssignShipmentDriverCommand to drvUser2 without compatible DriverProfile MUST reject (no contradiction)
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
+            assignCmdHandler.Handle(new AssignShipmentDriverCommand(shp.Id, drvUser2.Id), CancellationToken.None));
+        Assert.Equal(drvProf1.Id, shp.DriverProfileId);
+        Assert.Equal(drvUser1.Id, shp.AssignedDriverUserId);
+
+        // 5. Once drvUser2 has a compatible active DriverProfile, AssignShipmentDriverCommand updates BOTH DriverProfileId and AssignedDriverUserId
+        var drvProf2 = await fleetSvc.CreateDriverAsync(new CreateDriverProfileRequest(
+            "DRV-F02-2", "D2 Driver", "DL-F02-2", DateTime.UtcNow.AddYears(2), "US",
+            UserId: drvUser2.Id, FacilityId: fac.Id, ClientId: clientA.Id, CarrierMasterId: carrierA.Id));
+        await fleetSvc.ActivateDriverAsync(drvProf2.Id);
+
+        var switched = await assignCmdHandler.Handle(new AssignShipmentDriverCommand(shp.Id, drvUser2.Id), CancellationToken.None);
+        Assert.Equal(drvUser2.Id, switched.AssignedDriverUserId);
+        Assert.Equal(drvProf2.Id, shp.DriverProfileId);
+
+        // 6. Dispatch shipment, then test driver reassignment + AcknowledgeShipmentCustodyCommand + immutable handover records
+        var dispatched = await consolidator.ConfirmDispatchAsync(new ConfirmDispatchCustodyRequest
+        {
+            ShipmentId = shp.Id, AuthorizedUserId = staffUserId, DriverName = "D2 Driver", DriverSignature = "SIG-D2"
+        });
+        Assert.Equal(ShipmentStatus.Dispatched, dispatched.Status);
+        Assert.Equal(ShipmentCustodyStatus.Confirmed, shp.CustodyStatus);
+
+        var reassigned = await assignCmdHandler.Handle(
+            new AssignShipmentDriverCommand(shp.Id, drvUser1.Id, Reason: "Mid-route handover"), CancellationToken.None);
+        Assert.Equal(ShipmentCustodyStatus.PendingHandover, reassigned.CustodyStatus);
+        Assert.Equal(drvProf1.Id, shp.DriverProfileId);
+
+        // Suspend drvProf1 -> AcknowledgeShipmentCustodyCommand MUST reject!
+        await fleetSvc.SuspendDriverAsync(drvProf1.Id, "Safety hold");
+        var driver1Ctx = new TestCurrentUserContext
+        {
+            UserId = drvUser1.Id,
+            UserType = UserType.Driver,
+            PermissionsList = [Permissions.Dispatch.ExecuteDelivery]
+        };
+        var ackHandler = new AcknowledgeShipmentCustodyCommandHandler(db, driver1Ctx);
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
+            ackHandler.Handle(new AcknowledgeShipmentCustodyCommand(shp.Id, "SIG-D1-ACK"), CancellationToken.None));
+
+        // Reactivate drvProf1 -> AcknowledgeShipmentCustodyCommand succeeds and preserves prior custody transfer rows!
+        await fleetSvc.ActivateDriverAsync(drvProf1.Id);
+        var ackRes = await ackHandler.Handle(new AcknowledgeShipmentCustodyCommand(shp.Id, "SIG-D1-ACK"), CancellationToken.None);
+        Assert.Equal(ShipmentCustodyStatus.Confirmed, ackRes.CustodyStatus);
+        Assert.Equal(2, await db.ShipmentCustodyTransfers.CountAsync(c => c.ShipmentId == shp.Id));
+
+        // Revoking via AssignShipmentDriverCommand(null) clears BOTH AssignedDriverUserId and DriverProfileId and sets CustodyStatus = Revoked
+        var revoked = await assignCmdHandler.Handle(new AssignShipmentDriverCommand(shp.Id, null, Reason: "End of shift"), CancellationToken.None);
+        Assert.Null(revoked.AssignedDriverUserId);
+        Assert.Null(shp.DriverProfileId);
+        Assert.Equal(ShipmentCustodyStatus.Revoked, revoked.CustodyStatus);
+        Assert.Equal(2, await db.ShipmentCustodyTransfers.CountAsync(c => c.ShipmentId == shp.Id));
     }
 }
