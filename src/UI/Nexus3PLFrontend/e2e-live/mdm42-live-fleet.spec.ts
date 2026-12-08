@@ -22,7 +22,11 @@ async function apiPostJson(
   const resp = await request.post(url, { headers, data });
   const text = await resp.text();
   expect(resp.ok(), `POST ${url} failed (${resp.status()}): ${text}`).toBe(true);
-  return text ? JSON.parse(text) : null;
+  const result = text ? JSON.parse(text) : null;
+  if (typeof result?.isSuccess === 'boolean') {
+    expect(result.isSuccess, `POST ${url} returned an unsuccessful operation: ${text}`).toBe(true);
+  }
+  return result;
 }
 
 test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
@@ -188,7 +192,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
 
     // Deterministic prerequisite fixture: ReadyForDispatch 5kg Shipment with Loaded Package, TrackingNumber, and Issued BOL
     const zone = await apiPostJson(request, '/api/v1/warehouse-zones', npHeaders, {
-      facilityId: facNpId, zoneCode: `ZN-F42-${suffix}`, name: `F42 Zone ${suffix}`, zoneType: 2, temperatureClass: 1,
+      facilityId: facNpId, zoneCode: `ZN-F42-${suffix}`, name: `F42 Zone ${suffix}`, zoneType: 2,
     });
     const makeLoc = async (code: string, locType: number, isStorable: boolean, isPickable: boolean, isReceiving: boolean) =>
       (await apiPostJson(request, '/api/v1/locations', npHeaders, {
@@ -230,7 +234,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
       facilityId: facNpId, doorNumber: `DD-F42-${suffix}`, doorType: 3,
     });
     const yv = await apiPostJson(request, '/api/v1/yard/check-in', npHeaders, {
-      facilityId: facNpId, clientId: apexClientId, asnId: asn.id, carrierName: 'NexusExpress', trailerNumber: `TRL-${suffix}`,
+      facilityId: facNpId, asnId: asn.id, carrierName: 'NexusExpress', trailerNumber: `TRL-${suffix}`,
     });
     const dockAssign = await apiPostJson(request, '/api/v1/yard/assign-dock', npHeaders, {
       yardVisitId: yv.id, dockDoorId: door.id,
@@ -264,12 +268,17 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
         recipientName: 'Sita Lama', addressLine1: '10 Durbar Marg', city: 'Kathmandu',
         stateOrProvince: 'Bagmati', postalCode: '44600', countryCode: 'NP',
       },
-      lines: [{ lineNumber: 1, itemId: item.id, orderedQuantity: 1 }],
+      lines: [{ itemId: item.id, quantityOrdered: 1 }],
     });
     await apiPostJson(request, `/api/v1/outbound/orders/${order.id}/allocate`, tenantNpHeaders, {});
 
     const wave = await apiPostJson(request, '/api/v1/outbound/pick-waves', npHeaders, {
-      facilityId: facNpId, orderIds: [order.id], pickingMethod: 1,
+      request: {
+        clientId: apexClientId,
+        facilityId: facNpId,
+        orderIds: [order.id],
+        waveType: 1,
+      },
     });
     await apiPostJson(request, `/api/v1/outbound/pick-waves/${wave.id}/release`, npHeaders, {});
 
@@ -492,7 +501,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
       firstName: 'Live',
       lastName: `Driver${suffix}`,
       userType: 3, // UserType.Driver
-      assignedFacilityId: facNpId || null,
+      assignedFacilityId: null,
       roles: ['Driver'],
     });
 

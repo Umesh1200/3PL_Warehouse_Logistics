@@ -490,7 +490,7 @@ public static class Mdm42PostgresCheck
                 throw new InvalidOperationException("PG-130E failed: share remained accessible after concurrent revoke.");
 
             var expShare = await fleetSvc.CreatePublicTrackingShareAsync(pkg130.Id, new CreatePublicTrackingShareRequest(24, 5));
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public_tracking_shares SET expires_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE id = {expShare.Id}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE public_tracking_shares SET expires_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE share_id = {expShare.Id}");
             if (await fleetSvc.ResolvePublicTrackingByTokenAsync(expShare.PublicToken) != null)
                 throw new InvalidOperationException("PG-130E failed: expired public tracking share must fail closed.");
 
