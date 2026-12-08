@@ -75,7 +75,19 @@ public sealed record VaultHealthStatusDto(
     string EnvironmentName,
     bool IsProductionCompliant,
     bool IsExternalKmsConfigured,
-    string StatusMessage);
+    string StatusMessage,
+    bool IsOperationallyAvailable = false,
+    IReadOnlyList<string>? SupportedProductionProviders = null);
+
+public sealed record CredentialHealthCheckResultDto(
+    Guid CredentialId,
+    string CredentialName,
+    CredentialSecretSlot Slot,
+    int SecretVersion,
+    VaultedCredentialStatus Status,
+    bool IsBackendSecretAvailable,
+    bool IsExpired,
+    string DiagnosticCode);
 
 public sealed record VaultedCredentialDto(
     Guid Id,
@@ -239,11 +251,33 @@ public sealed record IntegrationDispatchResult(
     bool IsSuccess,
     bool IsTransientFailure,
     string? ErrorCode = null,
-    string? RedactedMessage = null);
+    string? RedactedMessage = null,
+    bool IsSimulated = false,
+    string OutcomeMode = "Live");
 
 public sealed record IntegrationOutboxSweepResult(
     int ClaimedCount,
     int SucceededCount,
     int RetryScheduledCount,
     int DeadLetteredCount,
-    int LeasesRecoveredCount);
+    int LeasesRecoveredCount,
+    int StaleLeaseRejectedCount = 0);
+
+/// <summary>
+/// MDM-5.1 R02: Explicit execution scope required for server-side credential resolution and outbox processing.
+/// Prevents unverified ambient execution from crossing tenant/facility boundaries.
+/// </summary>
+public sealed record IntegrationExecutionScope(
+    bool IsTrustedSystemWorker,
+    IReadOnlyCollection<Guid>? AllowedConnectionIds = null,
+    Guid? ExpectedClientId = null,
+    Guid? ExpectedFacilityId = null)
+{
+    public static IntegrationExecutionScope TrustedSystemWorker() => new(IsTrustedSystemWorker: true);
+
+    public static IntegrationExecutionScope ForAuthorizedConnections(
+        IReadOnlyCollection<Guid> allowedConnectionIds,
+        Guid? expectedClientId = null,
+        Guid? expectedFacilityId = null) =>
+        new(IsTrustedSystemWorker: false, AllowedConnectionIds: allowedConnectionIds, ExpectedClientId: expectedClientId, ExpectedFacilityId: expectedFacilityId);
+}

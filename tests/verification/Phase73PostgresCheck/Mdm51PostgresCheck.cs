@@ -10,6 +10,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure;
 using Warehouse3PL.Infrastructure.Configuration;
 using Warehouse3PL.Infrastructure.Persistence;
@@ -68,6 +69,7 @@ public static class Mdm51PostgresCheck
             var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLI-PG51", CompanyName = "PG51 Client", Currency = "USD", Status = ClientStatus.Active };
             db.Facilities.Add(fac);
             db.Clients.Add(cli);
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
             await db.SaveChangesAsync();
 
             var hub = scope.ServiceProvider.GetRequiredService<IIntegrationHubService>();
@@ -197,7 +199,113 @@ public static class Mdm51PostgresCheck
                     throw new InvalidOperationException($"PG-131 failed: tampered payload must dead-letter with PAYLOAD_INTEGRITY_MISMATCH (got {tamperAfter?.LastErrorCode}).");
             }
 
-            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers, Lease Recovery, Idempotent DLQ Replay & Payload Integrity verified on PostgreSQL.");
+            // 8. R05: Concurrent identical enqueue requests return the exact same event ID; conflicting payload throws IDEMPOTENCY_KEY_CONFLICT
+            var enqBarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var e1 = Task.Run(async () =>
+            {
+                await enqBarrier.Task;
+                using var s = app.Services.CreateScope();
+                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>()
+                    .EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "ConcIdemp", "idemp-r05-conc-1", "{\"v\":42}"));
+            });
+            var e2 = Task.Run(async () =>
+            {
+                await enqBarrier.Task;
+                using var s = app.Services.CreateScope();
+                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>()
+                    .EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "ConcIdemp", "idemp-r05-conc-1", "{\"v\":42}"));
+            });
+            enqBarrier.SetResult();
+            var enqRes = await Task.WhenAll(e1, e2);
+            if (enqRes[0].Id != enqRes[1].Id)
+                throw new InvalidOperationException("PG-131 failed: concurrent identical enqueues must return the exact same outbox event ID.");
+
+            var conflictThrown = false;
+            try
+            {
+                await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "ConcIdemp", "idemp-r05-conc-1", "{\"v\":999}"));
+            }
+            catch (DomainException dex) when (dex.Code == "IDEMPOTENCY_KEY_CONFLICT")
+            {
+                conflictThrown = true;
+            }
+            if (!conflictThrown)
+                throw new InvalidOperationException("PG-131 failed: conflicting payload with same idempotency key must throw IDEMPOTENCY_KEY_CONFLICT.");
+
+            // Drain idemp-r05-conc-1 so queue is clean
+            using (var sDrain = app.Services.CreateScope())
+                await sDrain.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-drain-worker", batchSize: 10);
+
+            // 9. R05: Durable historical replay key reuse rejection across DLQ cycles
+            var evHist = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
+                conn.Id, "HistReplayTest", "idemp-r05-hist-1", "{\"simulateOutcome\":\"permanent_failure\"}", MaxAttempts: 1));
+            using (var sH1 = app.Services.CreateScope())
+                await sH1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-1", batchSize: 10);
+            await hub.ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Cycle 1 replay"));
+            using (var sH2 = app.Services.CreateScope())
+                await sH2.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-2", batchSize: 10);
+
+            var histReusedRejected = false;
+            try
+            {
+                await hub.ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Reusing old key"));
+            }
+            catch (DomainException dex) when (dex.Code == "HISTORICAL_REPLAY_KEY_REUSED")
+            {
+                histReusedRejected = true;
+            }
+            if (!histReusedRejected)
+                throw new InvalidOperationException("PG-131 failed: historical replay key reuse must throw HISTORICAL_REPLAY_KEY_REUSED.");
+
+            // 10. R04: Abandoned lease at MaxAttempts dead-letters cleanly without exceeding retry budget
+            var evBudget = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
+                conn.Id, "BudgetTest", "idemp-r04-budget-1", "{\"ok\":true}", MaxAttempts: 1));
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE integration_outbox_events SET status = 'Processing', attempt_count = 1, lease_owner = 'crashed-budget', lease_expires_at_utc = {DateTime.UtcNow.AddMinutes(-5)}, lease_fencing_token = {Guid.NewGuid()} WHERE id = {evBudget.Id}");
+            db.ChangeTracker.Clear();
+            using (var sBudget = app.Services.CreateScope())
+            {
+                var bHub = sBudget.ServiceProvider.GetRequiredService<IIntegrationHubService>();
+                var bSweep = await bHub.ProcessPendingBatchAsync("pg51-budget-worker", batchSize: 10);
+                var bAfter = await bHub.GetOutboxEventByIdAsync(evBudget.Id);
+                if (bSweep.DeadLetteredCount != 1 || bAfter?.LastErrorCode != "LEASE_ABANDONED_MAX_ATTEMPTS_EXCEEDED" || bAfter.AttemptCount != 1)
+                    throw new InvalidOperationException($"PG-131 failed: abandoned lease at MaxAttempts must dead-letter without exceeding budget (got status={bAfter?.Status}, code={bAfter?.LastErrorCode}, attempts={bAfter?.AttemptCount}).");
+            }
+
+            // 11. R02/R05: Connection scope reassignment blocked when dependent records exist
+            var scopeLocked = false;
+            try
+            {
+                await hub.UpdateConnectionAsync(conn.Id, new UpdateIntegrationConnectionRequest(
+                    "PG51 ERP Sandbox", "SAP", IntegrationAuthType.ApiKey, "US", null, null));
+            }
+            catch (DomainException dex) when (dex.Code == "CONNECTION_SCOPE_LOCKED_BY_HISTORY")
+            {
+                scopeLocked = true;
+            }
+            if (!scopeLocked)
+                throw new InvalidOperationException("PG-131 failed: reassigning scope on connection with history must throw CONNECTION_SCOPE_LOCKED_BY_HISTORY.");
+
+            // 12. R03: Append-only SecretAccessAuditLog immutability enforced on PostgreSQL
+            var immutBlocked = false;
+            using (var sImmut = app.Services.CreateScope())
+            {
+                var immutDb = sImmut.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var anyAudit = await immutDb.SecretAccessAuditLogs.FirstAsync();
+                immutDb.SecretAccessAuditLogs.Remove(anyAudit);
+                try
+                {
+                    await immutDb.SaveChangesAsync();
+                }
+                catch (InvalidOperationException)
+                {
+                    immutBlocked = true;
+                }
+            }
+            if (!immutBlocked)
+                throw new InvalidOperationException("PG-131 failed: SecretAccessAuditLog deletion must be blocked by append-only immutability guard.");
+
+            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers, Lease Recovery/Budget, Concurrent Idempotency, Historical Replay Ledger, Scope Lock & Audit Immutability verified on PostgreSQL.");
         }
         finally
         {

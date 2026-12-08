@@ -46,7 +46,7 @@ public class IntegrationConnectionConfiguration : IEntityTypeConfiguration<Integ
         builder.HasOne(c => c.Facility).WithMany().HasForeignKey(c => c.FacilityId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(c => c.Client).WithMany().HasForeignKey(c => c.ClientId).OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasIndex(c => new { c.ConnectionCode, c.Environment, c.FacilityId, c.ClientId })
+        builder.HasIndex(c => new { c.ConnectionCode, c.Environment, c.CountryCode, c.FacilityId, c.ClientId })
             .IsUnique()
             .AreNullsDistinct(false)
             .HasFilter("is_deleted = false")

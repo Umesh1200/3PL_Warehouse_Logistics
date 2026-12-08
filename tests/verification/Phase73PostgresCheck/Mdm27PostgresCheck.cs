@@ -98,6 +98,10 @@ internal static class Mdm27PostgresCheck
             ["Jwt:Issuer"] = JwtIssuer,
             ["Jwt:Audience"] = JwtAudience,
             ["Jwt:UseKeycloak"] = "false",
+            ["CredentialVault:Provider"] = "HashiCorpVault",
+            ["CredentialVault:ExternalVaultEndpoint"] = "https://vault.test.internal:8200",
+            ["CredentialVault:KmsKeyIdentifier"] = "kms-prod-test-key-01",
+            ["CredentialVault:VaultAuthMode"] = "TokenEnvVar",
         };
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });

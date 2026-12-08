@@ -12317,15 +12317,15 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("FacilityId")
                         .HasDatabaseName("ix_integration_connections_facility_id");
 
-                    b.HasIndex("ConnectionCode", "Environment", "FacilityId", "ClientId")
+                    b.HasIndex("Category", "Environment", "Status", "FacilityId", "ClientId")
+                        .HasDatabaseName("ix_integration_connections_lookup");
+
+                    b.HasIndex("ConnectionCode", "Environment", "CountryCode", "FacilityId", "ClientId")
                         .IsUnique()
                         .HasDatabaseName("uq_integration_connections_code_env_scope")
                         .HasFilter("is_deleted = false");
 
-                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ConnectionCode", "Environment", "FacilityId", "ClientId"), false);
-
-                    b.HasIndex("Category", "Environment", "Status", "FacilityId", "ClientId")
-                        .HasDatabaseName("ix_integration_connections_lookup");
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ConnectionCode", "Environment", "CountryCode", "FacilityId", "ClientId"), false);
 
                     b.ToTable("integration_connections", (string)null);
                 });
@@ -12464,6 +12464,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lease_expires_at_utc");
 
+                    b.Property<Guid?>("LeaseFencingToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("lease_fencing_token");
+
                     b.Property<string>("LeaseOwner")
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)")
@@ -12517,6 +12521,19 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_integration_outbox_events");
 
+                    b.HasIndex("EventKey")
+                        .IsUnique()
+                        .HasDatabaseName("uq_integration_outbox_event_key");
+
+                    b.HasIndex("ClientId", "Status")
+                        .HasDatabaseName("ix_integration_outbox_client_status");
+
+                    b.HasIndex("FacilityId", "Status")
+                        .HasDatabaseName("ix_integration_outbox_facility_status");
+
+                    b.HasIndex("IntegrationConnectionId", "CreatedAt")
+                        .HasDatabaseName("ix_integration_outbox_conn_created");
+
                     b.HasIndex("IntegrationConnectionId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("uq_integration_outbox_conn_idempotency");
@@ -12528,6 +12545,54 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_integration_outbox_status_next_attempt");
 
                     b.ToTable("integration_outbox_events", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.IntegrationOutboxReplayLedger", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("IntegrationConnectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("integration_connection_id");
+
+                    b.Property<Guid>("OutboxEventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("outbox_event_id");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("reason");
+
+                    b.Property<DateTime>("RecordedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at_utc");
+
+                    b.Property<string>("ReplayIdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("replay_idempotency_key");
+
+                    b.Property<int>("ReplaySequenceNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("replay_sequence_number");
+
+                    b.HasKey("Id")
+                        .HasName("pk_integration_outbox_replay_ledgers");
+
+                    b.HasIndex("OutboxEventId", "ReplayIdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("uq_integration_outbox_replay_ledger_event_key");
+
+                    b.ToTable("integration_outbox_replay_ledgers", (string)null);
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.SecretAccessAuditLog", b =>
@@ -12718,6 +12783,16 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("IntegrationConnectionId", "CredentialName", "Slot", "Status")
                         .HasDatabaseName("ix_vaulted_credentials_active_slot");
+
+                    b.HasIndex(new[] { "IntegrationConnectionId", "CredentialName" }, "uq_vaulted_credentials_single_active_primary")
+                        .IsUnique()
+                        .HasDatabaseName("ix_vaulted_credentials_integration_connection_id_credential_na")
+                        .HasFilter("is_deleted = false AND slot = 'Primary' AND status = 'Active'");
+
+                    b.HasIndex(new[] { "IntegrationConnectionId", "CredentialName" }, "uq_vaulted_credentials_single_active_secondary")
+                        .IsUnique()
+                        .HasDatabaseName("ix_vaulted_credentials_integration_connection_id_credential_na1")
+                        .HasFilter("is_deleted = false AND slot = 'Secondary' AND status = 'RotatingOverlap'");
 
                     b.ToTable("vaulted_credentials", (string)null);
                 });
@@ -24532,6 +24607,18 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasConstraintName("fk_integration_outbox_events_integration_connections_integrati");
 
                     b.Navigation("IntegrationConnection");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.IntegrationOutboxReplayLedger", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Integrations.IntegrationOutboxEvent", "OutboxEvent")
+                        .WithMany()
+                        .HasForeignKey("OutboxEventId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_integration_outbox_replay_ledgers_integration_outbox_events");
+
+                    b.Navigation("OutboxEvent");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.VaultedCredential", b =>

@@ -70,7 +70,8 @@ public enum SecretAccessAction
     Revoked = 5,
     VerificationSucceeded = 6,
     VerificationFailed = 7,
-    AccessDenied = 8
+    AccessDenied = 8,
+    HealthCheck = 9
 }
 
 public enum ExternalMappingNamespace
@@ -119,5 +120,6 @@ public enum IntegrationOutboxAuditAction
     LeaseRecovered = 6,
     Replayed = 7,
     Cancelled = 8,
-    IntegrityMismatch = 9
+    IntegrityMismatch = 9,
+    StaleLeaseRejected = 10
 }

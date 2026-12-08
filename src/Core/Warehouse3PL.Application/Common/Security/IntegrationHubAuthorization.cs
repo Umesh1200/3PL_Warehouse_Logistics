@@ -8,13 +8,14 @@ using Warehouse3PL.Domain.Exceptions;
 namespace Warehouse3PL.Application.Common.Security;
 
 /// <summary>
-/// MDM-5.1: DB-authoritative authorization helper for Integration Hub, Credential Vault (D4),
+/// MDM-5.1 (R02 hardened): DB-authoritative authorization helper for Integration Hub, Credential Vault (D4),
 /// External Code Mappings, and Outbox / DLQ endpoints.
 /// Enforces:
 /// - Strict Driver exclusion (403 Forbidden).
-/// - Strict Client confinement: Client integration admins may access ONLY their own ClientId
-///   external channels (never Carrier, StatutoryCbms, StatutoryVcts, StatutoryFx, Storage, or global keys).
-/// - Facility-scoped Staff confinement with active ClientFacilityAccess validation and header consistency.
+/// - Consistent X-Tenant-Id, X-Client-Id, and X-Facility-Id header validation against caller identity and target resource.
+/// - Strict Client confinement: Client integration admins may access ONLY their own ClientId non-platform channels.
+/// - Facility-scoped Staff confinement with active ClientFacilityAccess validation.
+/// - Post-lock DB-authoritative revalidation inside transactional mutation locks.
 /// </summary>
 public sealed class IntegrationHubAuthorization
 {
@@ -35,7 +36,9 @@ public sealed class IntegrationHubAuthorization
         bool IsSuperAdmin,
         HashSet<string> Permissions,
         HashSet<Guid> AllowedClientIdsForStaffFacility,
-        HashSet<Guid> AllowedFacilityIdsForClient);
+        HashSet<Guid> AllowedFacilityIdsForClient,
+        Guid? HeaderClientId,
+        Guid? HeaderFacilityId);
 
     public async Task<VerifiedCaller> VerifyCallerAsync(
         string[] requiredAnyPermissions,
@@ -47,6 +50,16 @@ public sealed class IntegrationHubAuthorization
         {
             throw new UnauthorizedException("Authentication is required for integration hub operations.");
         }
+
+        // Cross-check X-Tenant-Id and X-Client-Id headers for consistency
+        var reqTenant = _currentUser.RequestedTenantId;
+        var reqClient = _currentUser.RequestedClientId;
+        if (reqTenant.HasValue && reqClient.HasValue && reqTenant.Value != reqClient.Value)
+        {
+            throw new ForbiddenException("Conflicting X-Tenant-Id and X-Client-Id headers are not permitted.");
+        }
+        var effectiveHeaderClientId = reqClient ?? reqTenant;
+        var effectiveHeaderFacilityId = _currentUser.RequestedFacilityId;
 
         var userId = _currentUser.UserId.Value;
 
@@ -105,8 +118,8 @@ public sealed class IntegrationHubAuthorization
 
         if (!isDbSuperAdmin && dbUser.UserType == UserType.Staff)
         {
-            if (_currentUser.RequestedFacilityId.HasValue &&
-                (!dbUser.AssignedFacilityId.HasValue || _currentUser.RequestedFacilityId.Value != dbUser.AssignedFacilityId.Value))
+            if (effectiveHeaderFacilityId.HasValue &&
+                (!dbUser.AssignedFacilityId.HasValue || effectiveHeaderFacilityId.Value != dbUser.AssignedFacilityId.Value))
             {
                 throw new ForbiddenException("Requested X-Facility-Id header does not match caller's authoritative facility assignment.");
             }
@@ -129,10 +142,10 @@ public sealed class IntegrationHubAuthorization
                 foreach (var cid in clientIds) allowedClientsForStaff.Add(cid);
             }
 
-            if (_currentUser.RequestedTenantId.HasValue &&
-                !allowedClientsForStaff.Contains(_currentUser.RequestedTenantId.Value))
+            if (effectiveHeaderClientId.HasValue &&
+                !allowedClientsForStaff.Contains(effectiveHeaderClientId.Value))
             {
-                throw new ForbiddenException("Requested X-Tenant-Id header is not authorized for caller's assigned facility.");
+                throw new ForbiddenException("Requested X-Tenant-Id/X-Client-Id header is not authorized for caller's assigned facility.");
             }
         }
         else if (dbUser.UserType == UserType.Client)
@@ -142,9 +155,9 @@ public sealed class IntegrationHubAuthorization
                 throw new ForbiddenException("Client account has no authoritative ClientId assignment.");
             }
 
-            if (_currentUser.RequestedTenantId.HasValue && _currentUser.RequestedTenantId.Value != dbUser.ClientId.Value)
+            if (effectiveHeaderClientId.HasValue && effectiveHeaderClientId.Value != dbUser.ClientId.Value)
             {
-                throw new ForbiddenException("Client cannot specify a foreign X-Tenant-Id header.");
+                throw new ForbiddenException("Client cannot specify a foreign X-Tenant-Id or X-Client-Id header.");
             }
 
             var facIds = await _db.ClientFacilityAccesses
@@ -162,8 +175,8 @@ public sealed class IntegrationHubAuthorization
                 .ToListAsync(cancellationToken);
             foreach (var fid in facIds) allowedFacilitiesForClient.Add(fid);
 
-            if (_currentUser.RequestedFacilityId.HasValue &&
-                !allowedFacilitiesForClient.Contains(_currentUser.RequestedFacilityId.Value))
+            if (effectiveHeaderFacilityId.HasValue &&
+                !allowedFacilitiesForClient.Contains(effectiveHeaderFacilityId.Value))
             {
                 throw new ForbiddenException("Requested X-Facility-Id header is not authorized for this client.");
             }
@@ -177,7 +190,50 @@ public sealed class IntegrationHubAuthorization
             isDbSuperAdmin,
             dbPermissions,
             allowedClientsForStaff,
-            allowedFacilitiesForClient);
+            allowedFacilitiesForClient,
+            effectiveHeaderClientId,
+            effectiveHeaderFacilityId);
+    }
+
+    /// <summary>
+    /// Rejects foreign query parameters (?facilityId=, ?clientId=) with 403 Forbidden instead of silently overriding.
+    /// </summary>
+    public (Guid? EffectiveFacilityId, Guid? EffectiveClientId) ValidateAndResolveScopeFilters(
+        VerifiedCaller caller,
+        Guid? requestedFacilityId,
+        Guid? requestedClientId)
+    {
+        if (caller.IsSuperAdmin)
+        {
+            return (requestedFacilityId ?? caller.HeaderFacilityId, requestedClientId ?? caller.HeaderClientId);
+        }
+
+        if (caller.UserType == UserType.Client)
+        {
+            if (requestedClientId.HasValue && requestedClientId.Value != caller.AssignedClientId)
+                throw new ForbiddenException("Client cannot query or filter by a foreign clientId.");
+
+            if (requestedFacilityId.HasValue && !caller.AllowedFacilityIdsForClient.Contains(requestedFacilityId.Value))
+                throw new ForbiddenException("Client is not authorized to query the requested facilityId.");
+
+            return (requestedFacilityId ?? caller.HeaderFacilityId, caller.AssignedClientId);
+        }
+
+        if (caller.UserType == UserType.Staff)
+        {
+            if (!caller.AssignedFacilityId.HasValue)
+                throw new ForbiddenException("Staff account has no authoritative facility assignment.");
+
+            if (requestedFacilityId.HasValue && requestedFacilityId.Value != caller.AssignedFacilityId.Value)
+                throw new ForbiddenException("Staff cannot query a foreign facilityId.");
+
+            if (requestedClientId.HasValue && !caller.AllowedClientIdsForStaffFacility.Contains(requestedClientId.Value))
+                throw new ForbiddenException("Staff is not authorized to query the requested clientId.");
+
+            return (caller.AssignedFacilityId, requestedClientId ?? caller.HeaderClientId);
+        }
+
+        throw new ForbiddenException("Caller is not authorized for Integration Hub scope filtering.");
     }
 
     public bool CanAccessConnection(
@@ -185,13 +241,13 @@ public sealed class IntegrationHubAuthorization
         IntegrationCategory category,
         Guid? facilityId,
         Guid? clientId,
-        bool isWrite)
+        bool isWrite,
+        bool allowGlobalOperationalRead = false)
     {
         if (caller.IsSuperAdmin) return true;
 
         if (caller.UserType == UserType.Client)
         {
-            // Non-overridable D4/§2.2 rule: Client users can NEVER access platform/carrier/statutory/storage connections or keys.
             if (IntegrationConnection.IsPlatformRestrictedCategory(category)) return false;
             if (!clientId.HasValue || clientId.Value != caller.AssignedClientId) return false;
             if (facilityId.HasValue && !caller.AllowedFacilityIdsForClient.Contains(facilityId.Value)) return false;
@@ -204,14 +260,20 @@ public sealed class IntegrationHubAuthorization
 
             if (isWrite)
             {
-                // Non-SuperAdmin facility Staff cannot mutate global/country-wide connections (must be scoped to their facility).
                 if (!facilityId.HasValue || facilityId.Value != caller.AssignedFacilityId.Value) return false;
                 if (clientId.HasValue && !caller.AllowedClientIdsForStaffFacility.Contains(clientId.Value)) return false;
                 return true;
             }
 
-            // Read: allow own facility (or global facility-agnostic non-foreign-client connections)
+            // Read: global (FacilityId == null && ClientId == null) connections are only readable for
+            // operational connection resolution, never for secrets, audit logs, or outbox operations.
+            if (!facilityId.HasValue && !clientId.HasValue)
+            {
+                return allowGlobalOperationalRead;
+            }
+
             if (facilityId.HasValue && facilityId.Value != caller.AssignedFacilityId.Value) return false;
+            if (!facilityId.HasValue && clientId.HasValue && !caller.AllowedClientIdsForStaffFacility.Contains(clientId.Value)) return false;
             if (clientId.HasValue && !caller.AllowedClientIdsForStaffFacility.Contains(clientId.Value)) return false;
             return true;
         }
@@ -225,11 +287,76 @@ public sealed class IntegrationHubAuthorization
         Guid? facilityId,
         Guid? clientId,
         bool isWrite,
-        string resourceDescription = "integration resource")
+        string resourceDescription = "integration resource",
+        bool allowGlobalOperationalRead = false)
     {
-        if (!CanAccessConnection(caller, category, facilityId, clientId, isWrite))
+        if (!CanAccessConnection(caller, category, facilityId, clientId, isWrite, allowGlobalOperationalRead))
         {
             throw new ForbiddenException($"Caller is not authorized to {(isWrite ? "modify" : "access")} this {resourceDescription}.");
         }
+
+        // R02: Validate explicit scope headers against target resource
+        if (caller.HeaderClientId.HasValue && clientId.HasValue && caller.HeaderClientId.Value != clientId.Value)
+        {
+            throw new ForbiddenException($"Target {resourceDescription} client scope does not match X-Tenant-Id/X-Client-Id header.");
+        }
+
+        if (caller.HeaderFacilityId.HasValue && facilityId.HasValue && caller.HeaderFacilityId.Value != facilityId.Value)
+        {
+            throw new ForbiddenException($"Target {resourceDescription} facility scope does not match X-Facility-Id header.");
+        }
+    }
+
+    /// <summary>
+    /// Returns the exact set of IntegrationConnection IDs the caller is authorized to access,
+    /// enabling SQL-level filtering before pagination/limits and accurate metrics isolation.
+    /// </summary>
+    public async Task<HashSet<Guid>> GetAuthorizedConnectionIdsAsync(
+        VerifiedCaller caller,
+        bool allowGlobalOperationalRead = false,
+        CancellationToken cancellationToken = default)
+    {
+        var allConns = await _db.IntegrationConnections
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .Select(c => new { c.Id, c.Category, c.FacilityId, c.ClientId })
+            .ToListAsync(cancellationToken);
+
+        return allConns
+            .Where(c => CanAccessConnection(caller, c.Category, c.FacilityId, c.ClientId, isWrite: false, allowGlobalOperationalRead))
+            .Select(c => c.Id)
+            .ToHashSet();
+    }
+
+    /// <summary>
+    /// R02: Re-verifies caller permissions, active ClientFacilityAccess, header consistency, and fresh DB
+    /// connection ownership INSIDE a transactional lock so stale pre-lock authorization cannot survive
+    /// concurrent revocation or ownership changes.
+    /// </summary>
+    public async Task<VerifiedCaller> RevalidateConnectionAccessInLockAsync(
+        Guid connectionId,
+        string[] requiredAnyPermissions,
+        bool isWrite,
+        string resourceDescription = "integration connection",
+        CancellationToken cancellationToken = default)
+    {
+        if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+        {
+            // Direct unit/system calls without an HTTP user context are validated by explicit execution scope instead
+            throw new UnauthorizedException("Authenticated caller context is required for post-lock revalidation.");
+        }
+
+        var freshCaller = await VerifyCallerAsync(requiredAnyPermissions, cancellationToken);
+        var freshConn = await _db.IntegrationConnections
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => c.Id == connectionId && !c.IsDeleted)
+            .Select(c => new { c.Id, c.Category, c.FacilityId, c.ClientId })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException("IntegrationConnection", connectionId);
+
+        EnsureConnectionAccess(freshCaller, freshConn.Category, freshConn.FacilityId, freshConn.ClientId, isWrite, resourceDescription);
+        return freshCaller;
     }
 }

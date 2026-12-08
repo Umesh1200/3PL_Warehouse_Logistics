@@ -72,7 +72,11 @@ public static class Mdm35PostgresCheck
             ["Jwt:Audience"] = JwtAudience,
             ["Jwt:UseKeycloak"] = "false",
             ["ObjectStorage:SigningSecretKey"] = "PgCheckObjectStorageSigningSecretKey_12345678901234567890!",
-            ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm35-obj-storage")
+            ["ObjectStorage:LocalRootPath"] = Path.Combine(Path.GetTempPath(), "mdm35-obj-storage"),
+            ["CredentialVault:Provider"] = "HashiCorpVault",
+            ["CredentialVault:ExternalVaultEndpoint"] = "https://vault.test.internal:8200",
+            ["CredentialVault:KmsKeyIdentifier"] = "kms-prod-test-key-01",
+            ["CredentialVault:VaultAuthMode"] = "TokenEnvVar"
         });
 
         builder.Services.AddApplicationServices();

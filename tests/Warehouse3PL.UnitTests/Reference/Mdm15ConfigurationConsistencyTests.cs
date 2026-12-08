@@ -521,7 +521,11 @@ public sealed class Mdm15ConfigurationConsistencyTests
             ["Redis:ConnectionString"] = $"127.0.0.1:{closedPort},abortConnect=false,connectTimeout=200",
             ["Redis:InstanceName"] = $"Mdm15HostUnit:{Guid.NewGuid():N}:",
             ["ConfigurationConsistency:EnableDispatcher"] = "false",
-            ["ObjectStorage:SigningSecretKey"] = "ProductionGradeTestSigningSecretKeyForMdm15Verification2026!"
+            ["ObjectStorage:SigningSecretKey"] = "ProductionGradeTestSigningSecretKeyForMdm15Verification2026!",
+            ["CredentialVault:Provider"] = "HashiCorpVault",
+            ["CredentialVault:ExternalVaultEndpoint"] = "https://vault.test.internal:8200",
+            ["CredentialVault:KmsKeyIdentifier"] = "kms-prod-test-key-01",
+            ["CredentialVault:VaultAuthMode"] = "TokenEnvVar"
         });
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);

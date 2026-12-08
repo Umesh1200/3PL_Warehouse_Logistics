@@ -113,6 +113,19 @@ export interface VaultHealthStatusDto {
   isProductionCompliant: boolean;
   isExternalKmsConfigured: boolean;
   statusMessage: string;
+  isOperationallyAvailable?: boolean;
+  supportedProductionProviders?: string[];
+}
+
+export interface CredentialHealthCheckResultDto {
+  credentialId: string;
+  credentialName: string;
+  slot: CredentialSecretSlot | number;
+  secretVersion: number;
+  status: VaultedCredentialStatus | number;
+  isBackendSecretAvailable: boolean;
+  isExpired: boolean;
+  diagnosticCode: string;
 }
 
 export interface VaultedCredentialDto {
@@ -222,4 +235,5 @@ export interface IntegrationOutboxSweepResult {
   retryScheduledCount: number;
   deadLetteredCount: number;
   leasesRecoveredCount: number;
+  staleLeaseRejectedCount?: number;
 }

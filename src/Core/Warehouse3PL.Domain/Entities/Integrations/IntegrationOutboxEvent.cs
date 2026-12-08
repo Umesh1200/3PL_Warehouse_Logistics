@@ -30,6 +30,7 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
     public DateTime NextAttemptAtUtc { get; private set; }
     public string? LeaseOwner { get; private set; }
     public DateTime? LeaseExpiresAtUtc { get; private set; }
+    public Guid? LeaseFencingToken { get; private set; }
 
     public string? LastErrorCode { get; private set; }
     public string? LastErrorMessage { get; private set; }
@@ -101,16 +102,27 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
     public bool VerifyPayloadIntegrity()
         => string.Equals(ComputePayloadSha256(PayloadJson), PayloadHashSha256, StringComparison.OrdinalIgnoreCase);
 
-    public void Claim(string workerId, DateTime nowUtc, TimeSpan leaseDuration)
+    public void Claim(string workerId, DateTime nowUtc, TimeSpan leaseDuration, Guid? fencingToken = null)
     {
         if (string.IsNullOrWhiteSpace(workerId))
             throw new ValidationException(nameof(workerId), "WorkerId is required.");
+        if (AttemptCount >= MaxAttempts)
+            throw new InvalidDomainStateException($"Outbox event '{EventKey}' has exhausted its retry budget ({AttemptCount}/{MaxAttempts}).");
         Status = IntegrationOutboxStatus.Processing;
         LeaseOwner = workerId.Trim();
         LeaseExpiresAtUtc = DateTime.SpecifyKind(nowUtc.Add(leaseDuration), DateTimeKind.Utc);
+        LeaseFencingToken = fencingToken ?? Guid.NewGuid();
         AttemptCount++;
         ConfigRevision++;
     }
+
+    public bool HasValidLease(string workerId, Guid fencingToken, DateTime nowUtc)
+        => Status == IntegrationOutboxStatus.Processing
+           && string.Equals(LeaseOwner, workerId?.Trim(), StringComparison.Ordinal)
+           && LeaseFencingToken.HasValue
+           && LeaseFencingToken.Value == fencingToken
+           && LeaseExpiresAtUtc.HasValue
+           && LeaseExpiresAtUtc.Value > nowUtc;
 
     public void MarkSucceeded(DateTime nowUtc)
     {
@@ -118,6 +130,7 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
         ProcessedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         LeaseOwner = null;
         LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
         LastErrorCode = null;
         LastErrorMessage = null;
         ConfigRevision++;
@@ -127,6 +140,7 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
     {
         LeaseOwner = null;
         LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
         LastErrorCode = Truncate(errorCode, 80);
         LastErrorMessage = Truncate(redactedMessage, 1000);
 
@@ -152,6 +166,7 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
         DeadLetteredAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         LeaseOwner = null;
         LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
         LastErrorCode = Truncate(errorCode, 80);
         LastErrorMessage = Truncate(redactedMessage, 1000);
         ConfigRevision++;
@@ -163,15 +178,18 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
             throw new InvalidDomainStateException($"Only DeadLettered or FailedRetryable events may be replayed (current status: '{Status}').");
         if (string.IsNullOrWhiteSpace(replayIdempotencyKey))
             throw new ValidationException(nameof(replayIdempotencyKey), "ReplayIdempotencyKey is required.");
+        if (AttemptCount >= 20)
+            throw new InvalidDomainStateException("Outbox event has reached the maximum lifetime attempt ceiling (20) and cannot be replayed further.");
 
         Status = IntegrationOutboxStatus.Pending;
         NextAttemptAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         LeaseOwner = null;
         LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
         DeadLetteredAtUtc = null;
         ReplayCount++;
         LastReplayIdempotencyKey = replayIdempotencyKey.Trim();
-        MaxAttempts = Math.Max(MaxAttempts, AttemptCount + Math.Clamp(additionalAttempts, 1, 10));
+        MaxAttempts = Math.Min(20, Math.Max(MaxAttempts, AttemptCount + Math.Clamp(additionalAttempts, 1, 10)));
         ConfigRevision++;
     }
 
@@ -182,6 +200,7 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
         Status = IntegrationOutboxStatus.Cancelled;
         LeaseOwner = null;
         LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
         LastErrorCode = "CANCELLED";
         LastErrorMessage = Truncate(reason, 1000);
         ConfigRevision++;

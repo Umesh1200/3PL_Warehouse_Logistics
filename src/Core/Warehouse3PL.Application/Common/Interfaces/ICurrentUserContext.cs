@@ -8,6 +8,7 @@ public interface ICurrentUserContext
     string? Email { get; }
     Guid? TenantId { get; }
     Guid? RequestedTenantId => null;
+    Guid? RequestedClientId => null;
     Guid? FacilityId { get; }
     Guid? RequestedFacilityId { get; }
     UserType? UserType { get; }

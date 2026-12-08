@@ -13,9 +13,9 @@ namespace Warehouse3PL.WebApi.Controllers;
 [Route("api/v1/integrations")]
 public sealed class IntegrationCredentialsController : ControllerBase
 {
-    private static readonly string[] CredViewPerms = [Permissions.Integrations.CredentialsView, Permissions.Integrations.CredentialsManage, Permissions.Integrations.CredentialsRotate, Permissions.Integrations.View];
+    private static readonly string[] CredViewPerms = [Permissions.Integrations.CredentialsView, Permissions.Integrations.CredentialsManage, Permissions.Integrations.CredentialsRotate, Permissions.Integrations.View, Permissions.Integrations.Manage];
     private static readonly string[] CredManagePerms = [Permissions.Integrations.CredentialsManage, Permissions.Integrations.Manage];
-    private static readonly string[] CredRotatePerms = [Permissions.Integrations.CredentialsRotate, Permissions.Integrations.CredentialsManage];
+    private static readonly string[] CredRotatePerms = [Permissions.Integrations.CredentialsRotate, Permissions.Integrations.CredentialsManage, Permissions.Integrations.Manage];
 
     private readonly ICredentialVaultService _vault;
     private readonly IIntegrationHubService _hub;
@@ -32,11 +32,30 @@ public sealed class IntegrationCredentialsController : ControllerBase
     }
 
     [HttpGet("vault/status")]
-    [HasAnyPermission(Permissions.Integrations.View, Permissions.Integrations.CredentialsView, Permissions.Integrations.Manage)]
+    [HasAnyPermission(Permissions.Integrations.View, Permissions.Integrations.CredentialsView, Permissions.Integrations.CredentialsManage, Permissions.Integrations.CredentialsRotate, Permissions.Integrations.Manage)]
     public async Task<ActionResult<VaultHealthStatusDto>> GetVaultStatus(CancellationToken ct)
     {
-        await _auth.VerifyCallerAsync(CredViewPerms, ct);
-        return Ok(_vault.GetVaultHealthStatus());
+        var caller = await _auth.VerifyCallerAsync(CredViewPerms, ct);
+        if (caller.UserType != Warehouse3PL.Domain.Enums.UserType.Staff ||
+            (!caller.IsSuperAdmin && !caller.AssignedFacilityId.HasValue))
+        {
+            throw new Warehouse3PL.Domain.Exceptions.ForbiddenException("Only authorized Staff accounts may inspect platform credential vault status.");
+        }
+        return Ok(await _vault.GetVaultHealthStatusAsync(ct));
+    }
+
+    [HttpPost("connections/{connectionId:guid}/credentials/health")]
+    [HasAnyPermission(Permissions.Integrations.CredentialsView, Permissions.Integrations.CredentialsManage, Permissions.Integrations.CredentialsRotate, Permissions.Integrations.Manage)]
+    public async Task<ActionResult<IReadOnlyList<CredentialHealthCheckResultDto>>> CheckCredentialsHealth(
+        [FromRoute] Guid connectionId,
+        CancellationToken ct)
+    {
+        var caller = await _auth.VerifyCallerAsync(CredViewPerms, ct);
+        var conn = await _hub.GetConnectionByIdAsync(connectionId, ct);
+        if (conn == null) return NotFound();
+
+        _auth.EnsureConnectionAccess(caller, conn.Category, conn.FacilityId, conn.ClientId, isWrite: false, "vaulted credentials health");
+        return Ok(await _vault.CheckConnectionCredentialsHealthAsync(connectionId, ct));
     }
 
     [HttpGet("connections/{connectionId:guid}/credentials")]

@@ -51,6 +51,15 @@ public class CurrentUserContext : ICurrentUserContext
         }
     }
 
+    public Guid? RequestedClientId
+    {
+        get
+        {
+            var header = _httpContextAccessor.HttpContext?.Request.Headers["X-Client-Id"].FirstOrDefault();
+            return Guid.TryParse(header, out var headerClientId) ? headerClientId : null;
+        }
+    }
+
     public Guid? FacilityId
     {
         get

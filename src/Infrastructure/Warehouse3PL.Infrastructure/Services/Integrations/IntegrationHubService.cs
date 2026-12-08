@@ -1,6 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Integrations;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -12,15 +15,21 @@ public sealed class IntegrationHubService : IIntegrationHubService
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUserContext _currentUser;
     private readonly IIntegrationEventDispatcher _dispatcher;
+    private readonly IntegrationHubAuthorization? _auth;
+
+    private static readonly string[] ManagePerms = [Permissions.Integrations.Manage];
+    private static readonly string[] OutboxReplayPerms = [Permissions.Integrations.OutboxReplay, Permissions.Integrations.Manage];
 
     public IntegrationHubService(
         IApplicationDbContext db,
         ICurrentUserContext currentUser,
-        IIntegrationEventDispatcher dispatcher)
+        IIntegrationEventDispatcher dispatcher,
+        IntegrationHubAuthorization? auth = null)
     {
         _db = db;
         _currentUser = currentUser;
         _dispatcher = dispatcher;
+        _auth = auth;
     }
 
     // =========================================================================
@@ -61,13 +70,18 @@ public sealed class IntegrationHubService : IIntegrationHubService
         CreateIntegrationConnectionRequest request,
         CancellationToken cancellationToken = default)
     {
+        IntegrationSecretRedactor.ValidateSafeEndpointUrl(request.BaseEndpointUrl, request.Environment);
+        IntegrationSecretRedactor.ValidateNonSecretJsonDocument(request.CapabilitiesJson, nameof(request.CapabilitiesJson));
+        IntegrationSecretRedactor.ValidateNonSecretJsonDocument(request.ConfigurationJson, nameof(request.ConfigurationJson));
         await ValidateScopeReferencesAsync(request.CountryCode, request.FacilityId, request.ClientId, cancellationToken);
 
         var normCode = request.ConnectionCode.Trim().ToUpperInvariant();
+        var normCountry = string.IsNullOrWhiteSpace(request.CountryCode) ? null : request.CountryCode.Trim().ToUpperInvariant();
         var duplicate = await _db.IntegrationConnections.AsNoTracking()
             .AnyAsync(c => !c.IsDeleted &&
                            c.ConnectionCode == normCode &&
                            c.Environment == request.Environment &&
+                           c.CountryCode == normCountry &&
                            c.FacilityId == request.FacilityId &&
                            c.ClientId == request.ClientId, cancellationToken);
         if (duplicate)
@@ -80,7 +94,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
             request.ProviderCode,
             request.Environment,
             request.AuthType,
-            request.CountryCode,
+            normCountry,
             request.FacilityId,
             request.ClientId,
             request.BaseEndpointUrl,
@@ -89,7 +103,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
             request.TimeoutSeconds,
             request.MaxRetryAttempts,
             request.BaseBackoffSeconds,
-            request.Notes);
+            IntegrationSecretRedactor.Redact(request.Notes, maxLength: 1000));
 
         _db.IntegrationConnections.Add(entity);
         await _db.SaveChangesAsync(cancellationToken);
@@ -103,6 +117,8 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(id, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(id, ManagePerms, isWrite: true, "integration connection", cancellationToken);
+
             var entity = await _db.IntegrationConnections
                 .FirstOrDefaultAsync(c => c.Id == id && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationConnection), id);
@@ -110,13 +126,53 @@ public sealed class IntegrationHubService : IIntegrationHubService
             if (request.ExpectedConfigRevision.HasValue && request.ExpectedConfigRevision.Value != entity.ConfigRevision)
                 throw new ConcurrencyException($"IntegrationConnection '{entity.ConnectionCode}' was modified concurrently (expected rev {request.ExpectedConfigRevision.Value}, current {entity.ConfigRevision}).");
 
+            IntegrationSecretRedactor.ValidateSafeEndpointUrl(request.BaseEndpointUrl, entity.Environment);
+            IntegrationSecretRedactor.ValidateNonSecretJsonDocument(request.CapabilitiesJson, nameof(request.CapabilitiesJson));
+            IntegrationSecretRedactor.ValidateNonSecretJsonDocument(request.ConfigurationJson, nameof(request.ConfigurationJson));
             await ValidateScopeReferencesAsync(request.CountryCode, request.FacilityId, request.ClientId, cancellationToken);
+
+            var normCountry = string.IsNullOrWhiteSpace(request.CountryCode) ? null : request.CountryCode.Trim().ToUpperInvariant();
+            var normProvider = request.ProviderCode.Trim().ToUpperInvariant();
+
+            // R02 & R05: Prevent tenant/scope/provider reassignment when dependent credentials, mappings, audit history, or outbox events exist
+            var scopeOrProviderChanged =
+                entity.ClientId != request.ClientId ||
+                entity.FacilityId != request.FacilityId ||
+                !string.Equals(entity.CountryCode, normCountry, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(entity.ProviderCode, normProvider, StringComparison.OrdinalIgnoreCase);
+
+            if (scopeOrProviderChanged)
+            {
+                var hasDependents =
+                    await _db.VaultedCredentials.IgnoreQueryFilters().AsNoTracking().AnyAsync(v => v.IntegrationConnectionId == id, cancellationToken) ||
+                    await _db.ExternalCodeMappings.IgnoreQueryFilters().AsNoTracking().AnyAsync(m => m.IntegrationConnectionId == id, cancellationToken) ||
+                    await _db.SecretAccessAuditLogs.AsNoTracking().AnyAsync(a => a.IntegrationConnectionId == id, cancellationToken) ||
+                    await _db.IntegrationOutboxEvents.AsNoTracking().AnyAsync(e => e.IntegrationConnectionId == id, cancellationToken);
+
+                if (hasDependents)
+                {
+                    throw new DomainException(
+                        $"Cannot change tenant/facility/country scope or provider on connection '{entity.ConnectionCode}' because dependent credentials, mappings, audit logs, or outbox events already exist.",
+                        "CONNECTION_SCOPE_LOCKED_BY_HISTORY");
+                }
+            }
+
+            var duplicate = await _db.IntegrationConnections.AsNoTracking()
+                .AnyAsync(c => c.Id != id &&
+                               !c.IsDeleted &&
+                               c.ConnectionCode == entity.ConnectionCode &&
+                               c.Environment == entity.Environment &&
+                               c.CountryCode == normCountry &&
+                               c.FacilityId == request.FacilityId &&
+                               c.ClientId == request.ClientId, cancellationToken);
+            if (duplicate)
+                throw new ConcurrencyException($"Another active IntegrationConnection '{entity.ConnectionCode}' already exists for the target scope.");
 
             entity.Update(
                 request.Name,
                 request.ProviderCode,
                 request.AuthType,
-                request.CountryCode,
+                normCountry,
                 request.FacilityId,
                 request.ClientId,
                 request.BaseEndpointUrl,
@@ -125,7 +181,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 request.TimeoutSeconds,
                 request.MaxRetryAttempts,
                 request.BaseBackoffSeconds,
-                request.Notes);
+                IntegrationSecretRedactor.Redact(request.Notes, maxLength: 1000));
 
             await _db.SaveChangesAsync(cancellationToken);
             return ToDto(entity);
@@ -136,6 +192,8 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(id, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(id, ManagePerms, isWrite: true, "integration connection", cancellationToken);
+
             var entity = await _db.IntegrationConnections
                 .FirstOrDefaultAsync(c => c.Id == id && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationConnection), id);
@@ -149,10 +207,12 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(id, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(id, ManagePerms, isWrite: true, "integration connection", cancellationToken);
+
             var entity = await _db.IntegrationConnections
                 .FirstOrDefaultAsync(c => c.Id == id && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationConnection), id);
-            entity.Suspend(reason);
+            entity.Suspend(IntegrationSecretRedactor.Redact(reason, maxLength: 500));
             await _db.SaveChangesAsync(cancellationToken);
             return ToDto(entity);
         }, cancellationToken);
@@ -162,10 +222,12 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(id, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(id, ManagePerms, isWrite: true, "integration connection", cancellationToken);
+
             var entity = await _db.IntegrationConnections
                 .FirstOrDefaultAsync(c => c.Id == id && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationConnection), id);
-            entity.Retire(reason);
+            entity.Retire(IntegrationSecretRedactor.Redact(reason, maxLength: 500));
             await _db.SaveChangesAsync(cancellationToken);
             return ToDto(entity);
         }, cancellationToken);
@@ -260,6 +322,8 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(connectionId, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(connectionId, ManagePerms, isWrite: true, "external code mapping", cancellationToken);
+
             var conn = await _db.IntegrationConnections.AsNoTracking()
                 .FirstOrDefaultAsync(c => c.Id == connectionId && !c.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationConnection), connectionId);
@@ -276,7 +340,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 request.Direction,
                 request.EffectiveFromUtc,
                 request.EffectiveToUtc,
-                request.Notes);
+                IntegrationSecretRedactor.Redact(request.Notes, maxLength: 500));
 
             await EnsureNoAmbiguousActiveMappingAsync(
                 connectionId, entity.Namespace, entity.InternalCode, entity.ExternalCode,
@@ -296,6 +360,8 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(connectionId, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(connectionId, ManagePerms, isWrite: true, "external code mapping", cancellationToken);
+
             var entity = await _db.ExternalCodeMappings
                 .FirstOrDefaultAsync(m => m.Id == mappingId && m.IntegrationConnectionId == connectionId && !m.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ExternalCodeMapping), mappingId);
@@ -309,7 +375,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 request.Direction,
                 request.EffectiveFromUtc,
                 request.EffectiveToUtc,
-                request.Notes);
+                IntegrationSecretRedactor.Redact(request.Notes, maxLength: 500));
 
             if (entity.IsActive && entity.Status == ExternalMappingStatus.Active)
             {
@@ -332,10 +398,13 @@ public sealed class IntegrationHubService : IIntegrationHubService
     {
         return _db.ExecuteWithIntegrationConnectionLockAsync(connectionId, async () =>
         {
+            await RevalidateCallerInLockIfApplicableAsync(connectionId, ManagePerms, isWrite: true, "external code mapping", cancellationToken);
+
             var entity = await _db.ExternalCodeMappings
                 .FirstOrDefaultAsync(m => m.Id == mappingId && m.IntegrationConnectionId == connectionId && !m.IsDeleted, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(ExternalCodeMapping), mappingId);
 
+            var safeNotes = IntegrationSecretRedactor.Redact(notes, maxLength: 500);
             switch (status)
             {
                 case ExternalMappingStatus.Active:
@@ -345,10 +414,10 @@ public sealed class IntegrationHubService : IIntegrationHubService
                     entity.Activate();
                     break;
                 case ExternalMappingStatus.Inactive:
-                    entity.Deactivate(notes);
+                    entity.Deactivate(safeNotes);
                     break;
                 case ExternalMappingStatus.Deprecated:
-                    entity.Deprecate(notes);
+                    entity.Deprecate(safeNotes);
                     break;
             }
 
@@ -412,53 +481,95 @@ public sealed class IntegrationHubService : IIntegrationHubService
     }
 
     // =========================================================================
-    // 3. Integration Outbox, Retry & DLQ (MDM-5.1D)
+    // 3. Integration Outbox, Retry & DLQ (MDM-5.1D / R04 & R05)
     // =========================================================================
 
-    public async Task<IntegrationOutboxEventDto> EnqueueOutboxEventAsync(
+    public Task<IntegrationOutboxEventDto> EnqueueOutboxEventAsync(
         EnqueueIntegrationOutboxRequest request,
         CancellationToken cancellationToken = default)
     {
-        var conn = await _db.IntegrationConnections.AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
+        if (string.IsNullOrWhiteSpace(request.IdempotencyKey))
+            throw new ValidationException(nameof(request.IdempotencyKey), "IdempotencyKey is required.");
+        if (string.IsNullOrWhiteSpace(request.EventType))
+            throw new ValidationException(nameof(request.EventType), "EventType is required.");
+        if (string.IsNullOrWhiteSpace(request.PayloadJson))
+            throw new ValidationException(nameof(request.PayloadJson), "PayloadJson is required.");
 
-        if (conn.Status == IntegrationConnectionStatus.Retired)
-            throw new InvalidDomainStateException($"Cannot enqueue outbox events for retired connection '{conn.ConnectionCode}'.");
-
-        var normIdemp = request.IdempotencyKey.Trim();
-        var existing = await _db.IntegrationOutboxEvents.AsNoTracking()
-            .FirstOrDefaultAsync(e => e.IntegrationConnectionId == conn.Id && e.IdempotencyKey == normIdemp, cancellationToken);
-        if (existing != null)
+        // R05: Validate PayloadJson is syntactically valid JSON at enqueue time
+        try
         {
-            return ToDto(existing, conn.ConnectionCode);
+            using var _ = JsonDocument.Parse(request.PayloadJson);
+        }
+        catch (JsonException)
+        {
+            throw new ValidationException(nameof(request.PayloadJson), "PayloadJson must be valid JSON.");
         }
 
-        var now = DateTime.UtcNow;
-        var ev = IntegrationOutboxEvent.Create(
-            conn.Id,
-            conn.ClientId,
-            conn.FacilityId,
-            request.EventType,
-            normIdemp,
-            request.PayloadJson,
-            request.PayloadVersion,
-            request.MaxAttempts ?? conn.MaxRetryAttempts,
-            request.EventKey,
-            now);
+        var normIdemp = request.IdempotencyKey.Trim();
+        var normEventType = request.EventType.Trim();
+        var trimmedPayload = request.PayloadJson.Trim();
+        var incomingHash = IntegrationOutboxEvent.ComputePayloadSha256(trimmedPayload);
 
-        _db.IntegrationOutboxEvents.Add(ev);
-        _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
-            ev.Id,
-            conn.Id,
-            IntegrationOutboxAuditAction.Enqueued,
-            0,
-            actorUserId: _currentUser.UserId,
-            details: $"Enqueued '{ev.EventType}' v{ev.PayloadVersion} (idempotency={ev.IdempotencyKey}).",
-            occurredAtUtc: now));
+        // R05: Serialize concurrent identical enqueue requests under connection lock
+        return _db.ExecuteWithIntegrationConnectionLockAsync(request.IntegrationConnectionId, async () =>
+        {
+            await RevalidateCallerInLockIfApplicableAsync(
+                request.IntegrationConnectionId, ManagePerms, isWrite: true, "integration outbox enqueue", cancellationToken);
 
-        await _db.SaveChangesAsync(cancellationToken);
-        return ToDto(ev, conn.ConnectionCode);
+            var conn = await _db.IntegrationConnections.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
+
+            // R02/R05: Only Active connections may accept new outbox events
+            if (conn.Status != IntegrationConnectionStatus.Active || !conn.IsActive)
+                throw new InvalidDomainStateException($"Cannot enqueue outbox events for non-active connection '{conn.ConnectionCode}' (status: '{conn.Status}').");
+
+            var existing = await _db.IntegrationOutboxEvents.AsNoTracking()
+                .FirstOrDefaultAsync(e => e.IntegrationConnectionId == conn.Id && e.IdempotencyKey == normIdemp, cancellationToken);
+            if (existing != null)
+            {
+                // R05: Bind idempotency key to connection + event type + payload version + payload SHA-256 fingerprint
+                var sameFingerprint =
+                    string.Equals(existing.EventType, normEventType, StringComparison.Ordinal) &&
+                    existing.PayloadVersion == request.PayloadVersion &&
+                    string.Equals(existing.PayloadHashSha256, incomingHash, StringComparison.OrdinalIgnoreCase);
+
+                if (!sameFingerprint)
+                {
+                    throw new DomainException(
+                        $"IdempotencyKey '{normIdemp}' on connection '{conn.ConnectionCode}' was already used with a conflicting event type, payload version, or payload content.",
+                        "IDEMPOTENCY_KEY_CONFLICT");
+                }
+
+                return ToDto(existing, conn.ConnectionCode);
+            }
+
+            var now = DateTime.UtcNow;
+            var ev = IntegrationOutboxEvent.Create(
+                conn.Id,
+                conn.ClientId,
+                conn.FacilityId,
+                normEventType,
+                normIdemp,
+                trimmedPayload,
+                request.PayloadVersion,
+                request.MaxAttempts ?? conn.MaxRetryAttempts,
+                request.EventKey,
+                now);
+
+            _db.IntegrationOutboxEvents.Add(ev);
+            _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                ev.Id,
+                conn.Id,
+                IntegrationOutboxAuditAction.Enqueued,
+                0,
+                actorUserId: _currentUser.UserId,
+                details: $"Enqueued '{ev.EventType}' v{ev.PayloadVersion} (idempotency={ev.IdempotencyKey}).",
+                occurredAtUtc: now));
+
+            await _db.SaveChangesAsync(cancellationToken);
+            return ToDto(ev, conn.ConnectionCode);
+        }, cancellationToken);
     }
 
     public async Task<IReadOnlyList<IntegrationOutboxEventDto>> GetOutboxEventsAsync(
@@ -467,12 +578,18 @@ public sealed class IntegrationHubService : IIntegrationHubService
         Guid? facilityId = null,
         Guid? clientId = null,
         int limit = 100,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedConnectionIds = null)
     {
+        if (allowedConnectionIds != null && allowedConnectionIds.Count == 0)
+            return [];
+
         var query = _db.IntegrationOutboxEvents.AsNoTracking()
             .Include(e => e.IntegrationConnection)
             .AsQueryable();
 
+        if (allowedConnectionIds != null)
+            query = query.Where(e => allowedConnectionIds.Contains(e.IntegrationConnectionId));
         if (connectionId.HasValue) query = query.Where(e => e.IntegrationConnectionId == connectionId.Value);
         if (status.HasValue) query = query.Where(e => e.Status == status.Value);
         if (facilityId.HasValue) query = query.Where(e => e.FacilityId == facilityId.Value);
@@ -523,17 +640,54 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 .FirstOrDefaultAsync(e => e.Id == outboxEventId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationOutboxEvent), outboxEventId);
 
-            var normReplayKey = request.ReplayIdempotencyKey.Trim();
-            if (string.Equals(ev.LastReplayIdempotencyKey, normReplayKey, StringComparison.Ordinal))
+            await RevalidateCallerInLockIfApplicableAsync(
+                ev.IntegrationConnectionId, OutboxReplayPerms, isWrite: true, "integration outbox replay", cancellationToken);
+
+            // R02/R05: Reject replay if parent connection is retired, suspended, or deleted
+            if (ev.IntegrationConnection == null ||
+                ev.IntegrationConnection.IsDeleted ||
+                ev.IntegrationConnection.Status != IntegrationConnectionStatus.Active ||
+                !ev.IntegrationConnection.IsActive)
             {
-                return ToDto(ev, ev.IntegrationConnection?.ConnectionCode);
+                throw new InvalidDomainStateException("Cannot replay outbox event: parent integration connection is not Active.");
+            }
+
+            var normReplayKey = request.ReplayIdempotencyKey.Trim();
+
+            // R05: Check durable historical replay ledger
+            var ledgerExists = await _db.IntegrationOutboxReplayLedgers.AsNoTracking()
+                .AnyAsync(r => r.OutboxEventId == ev.Id && r.ReplayIdempotencyKey == normReplayKey, cancellationToken);
+
+            if (ledgerExists)
+            {
+                // Idempotent duplicate of the CURRENT pending replay request is safe to return;
+                // reuse of a HISTORICAL replay key on a subsequent DLQ/retry cycle is strictly rejected!
+                if (string.Equals(ev.LastReplayIdempotencyKey, normReplayKey, StringComparison.Ordinal) &&
+                    ev.Status == IntegrationOutboxStatus.Pending)
+                {
+                    return ToDto(ev, ev.IntegrationConnection.ConnectionCode);
+                }
+
+                throw new DomainException(
+                    $"ReplayIdempotencyKey '{normReplayKey}' was already used in a historical replay of event '{ev.EventKey}' and cannot be reused.",
+                    "HISTORICAL_REPLAY_KEY_REUSED");
             }
 
             if (!ev.VerifyPayloadIntegrity())
                 throw new DomainException("Cannot replay outbox event: SHA-256 payload integrity verification failed.", "PAYLOAD_INTEGRITY_MISMATCH");
 
             var now = DateTime.UtcNow;
+            var safeReason = IntegrationSecretRedactor.Redact(request.Reason, maxLength: 300);
             ev.PrepareManualReplay(now, normReplayKey, request.AdditionalAttempts);
+
+            _db.IntegrationOutboxReplayLedgers.Add(IntegrationOutboxReplayLedger.Create(
+                ev.Id,
+                ev.IntegrationConnectionId,
+                normReplayKey,
+                ev.ReplayCount,
+                _currentUser.UserId,
+                safeReason,
+                now));
 
             _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
                 ev.Id,
@@ -542,11 +696,11 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 ev.AttemptCount,
                 actorUserId: _currentUser.UserId,
                 details: $"Manual replay queued (replayKey={normReplayKey}, additionalAttempts={request.AdditionalAttempts})" +
-                         (string.IsNullOrWhiteSpace(request.Reason) ? "." : $"; reason={request.Reason.Trim()}."),
+                         (string.IsNullOrWhiteSpace(safeReason) ? "." : $"; reason={safeReason}."),
                 occurredAtUtc: now));
 
             await _db.SaveChangesAsync(cancellationToken);
-            return ToDto(ev, ev.IntegrationConnection?.ConnectionCode);
+            return ToDto(ev, ev.IntegrationConnection.ConnectionCode);
         }, cancellationToken);
     }
 
@@ -562,8 +716,11 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 .FirstOrDefaultAsync(e => e.Id == outboxEventId, cancellationToken)
                 ?? throw new EntityNotFoundException(nameof(IntegrationOutboxEvent), outboxEventId);
 
+            await RevalidateCallerInLockIfApplicableAsync(
+                ev.IntegrationConnectionId, OutboxReplayPerms, isWrite: true, "integration outbox cancellation", cancellationToken);
+
             var now = DateTime.UtcNow;
-            var cleanReason = string.IsNullOrWhiteSpace(reason) ? "Cancelled by operator" : reason.Trim();
+            var cleanReason = IntegrationSecretRedactor.Redact(string.IsNullOrWhiteSpace(reason) ? "Cancelled by operator" : reason, maxLength: 500);
             ev.Cancel(cleanReason);
 
             _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
@@ -584,9 +741,17 @@ public sealed class IntegrationHubService : IIntegrationHubService
         Guid? connectionId = null,
         Guid? facilityId = null,
         Guid? clientId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedConnectionIds = null)
     {
+        if (allowedConnectionIds != null && allowedConnectionIds.Count == 0)
+        {
+            return new IntegrationOutboxMetricsDto(0, 0, 0, 0, 0, 0, 0, 0);
+        }
+
         var query = _db.IntegrationOutboxEvents.AsNoTracking().AsQueryable();
+        if (allowedConnectionIds != null)
+            query = query.Where(e => allowedConnectionIds.Contains(e.IntegrationConnectionId));
         if (connectionId.HasValue) query = query.Where(e => e.IntegrationConnectionId == connectionId.Value);
         if (facilityId.HasValue) query = query.Where(e => e.FacilityId == facilityId.Value);
         if (clientId.HasValue) query = query.Where(e => e.ClientId == clientId.Value);
@@ -616,43 +781,107 @@ public sealed class IntegrationHubService : IIntegrationHubService
         string workerId,
         int batchSize = 20,
         TimeSpan? leaseDuration = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IntegrationExecutionScope? executionScope = null)
     {
         var lease = leaseDuration ?? TimeSpan.FromMinutes(2);
         var limit = Math.Clamp(batchSize, 1, 100);
         var now = DateTime.UtcNow;
 
+        // R02: Enforce scoped connection filter when caller is not TrustedSystemWorker
+        Guid[]? scopedConnectionIds = null;
+        if (executionScope != null && !executionScope.IsTrustedSystemWorker)
+        {
+            if (executionScope.AllowedConnectionIds == null || executionScope.AllowedConnectionIds.Count == 0)
+            {
+                return new IntegrationOutboxSweepResult(0, 0, 0, 0, 0, 0);
+            }
+            scopedConnectionIds = executionScope.AllowedConnectionIds.Distinct().ToArray();
+        }
+
+        int abandonedExhaustedDeadLettered = 0;
+
         // Phase 1: Atomically claim eligible events (and recover expired Processing leases) under FOR UPDATE SKIP LOCKED
+        // Short DB transaction — NO external I/O occurs inside this lock!
         var claimed = await _db.ExecuteInTransactionAsync(async () =>
         {
+            abandonedExhaustedDeadLettered = 0;
             List<IntegrationOutboxEvent> rows;
             if (_db is DbContext efDb && efDb.Database.IsRelational())
             {
-                rows = await _db.IntegrationOutboxEvents
-                    .FromSqlInterpolated($@"
-                        SELECT * FROM integration_outbox_events
-                        WHERE (status IN ('Pending', 'FailedRetryable') AND next_attempt_at_utc <= {now})
-                           OR (status = 'Processing' AND lease_expires_at_utc IS NOT NULL AND lease_expires_at_utc <= {now})
-                        ORDER BY next_attempt_at_utc ASC
-                        FOR UPDATE SKIP LOCKED
-                        LIMIT {limit}")
-                    .ToListAsync(cancellationToken);
+                if (scopedConnectionIds != null)
+                {
+                    rows = await _db.IntegrationOutboxEvents
+                        .FromSqlInterpolated($@"
+                            SELECT * FROM integration_outbox_events
+                            WHERE integration_connection_id = ANY({scopedConnectionIds})
+                              AND (
+                                  (status IN ('Pending', 'FailedRetryable') AND next_attempt_at_utc <= {now})
+                               OR (status = 'Processing' AND lease_expires_at_utc IS NOT NULL AND lease_expires_at_utc <= {now})
+                              )
+                            ORDER BY next_attempt_at_utc ASC
+                            FOR UPDATE SKIP LOCKED
+                            LIMIT {limit}")
+                        .ToListAsync(cancellationToken);
+                }
+                else
+                {
+                    rows = await _db.IntegrationOutboxEvents
+                        .FromSqlInterpolated($@"
+                            SELECT * FROM integration_outbox_events
+                            WHERE (status IN ('Pending', 'FailedRetryable') AND next_attempt_at_utc <= {now})
+                               OR (status = 'Processing' AND lease_expires_at_utc IS NOT NULL AND lease_expires_at_utc <= {now})
+                            ORDER BY next_attempt_at_utc ASC
+                            FOR UPDATE SKIP LOCKED
+                            LIMIT {limit}")
+                        .ToListAsync(cancellationToken);
+                }
             }
             else
             {
-                rows = await _db.IntegrationOutboxEvents
+                var q = _db.IntegrationOutboxEvents
                     .Where(e => ((e.Status == IntegrationOutboxStatus.Pending || e.Status == IntegrationOutboxStatus.FailedRetryable) && e.NextAttemptAtUtc <= now)
-                             || (e.Status == IntegrationOutboxStatus.Processing && e.LeaseExpiresAtUtc.HasValue && e.LeaseExpiresAtUtc.Value <= now))
+                             || (e.Status == IntegrationOutboxStatus.Processing && e.LeaseExpiresAtUtc.HasValue && e.LeaseExpiresAtUtc.Value <= now));
+                if (scopedConnectionIds != null)
+                    q = q.Where(e => scopedConnectionIds.Contains(e.IntegrationConnectionId));
+
+                rows = await q
                     .OrderBy(e => e.NextAttemptAtUtc)
                     .Take(limit)
                     .ToListAsync(cancellationToken);
             }
 
-            var claimedList = new List<(Guid EventId, bool RecoveredLease)>(rows.Count);
+            var claimedList = new List<(Guid EventId, Guid FencingToken, bool RecoveredLease)>(rows.Count);
             foreach (var row in rows)
             {
                 var wasLeaseExpired = row.Status == IntegrationOutboxStatus.Processing;
-                row.Claim(workerId, now, lease);
+
+                // R04: Respect bounded retry budget during abandoned-lease recovery (prevent infinite poison-pill loops)
+                if (row.AttemptCount >= row.MaxAttempts)
+                {
+                    row.MarkDeadLettered(
+                        now,
+                        "LEASE_ABANDONED_MAX_ATTEMPTS_EXCEEDED",
+                        $"Abandoned lease exhausted bounded retry budget ({row.AttemptCount}/{row.MaxAttempts}).");
+                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                        row.Id,
+                        row.IntegrationConnectionId,
+                        IntegrationOutboxAuditAction.DeadLettered,
+                        row.AttemptCount,
+                        workerId: workerId,
+                        errorCode: "LEASE_ABANDONED_MAX_ATTEMPTS_EXCEEDED",
+                        details: $"Abandoned lease dead-lettered after exhausting {row.MaxAttempts} attempts.",
+                        occurredAtUtc: now));
+                    abandonedExhaustedDeadLettered++;
+                    if (wasLeaseExpired)
+                    {
+                        claimedList.Add((row.Id, Guid.Empty, true));
+                    }
+                    continue;
+                }
+
+                var fencingToken = Guid.NewGuid();
+                row.Claim(workerId, now, lease, fencingToken);
                 _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
                     row.Id,
                     row.IntegrationConnectionId,
@@ -660,10 +889,10 @@ public sealed class IntegrationHubService : IIntegrationHubService
                     row.AttemptCount,
                     workerId: workerId,
                     details: wasLeaseExpired
-                        ? $"Recovered abandoned lease on attempt {row.AttemptCount}."
-                        : $"Claimed by worker '{workerId}' for attempt {row.AttemptCount}.",
+                        ? $"Recovered abandoned lease on attempt {row.AttemptCount} (fence={fencingToken:N})."
+                        : $"Claimed by worker '{workerId}' for attempt {row.AttemptCount} (fence={fencingToken:N}).",
                     occurredAtUtc: now));
-                claimedList.Add((row.Id, wasLeaseExpired));
+                claimedList.Add((row.Id, fencingToken, wasLeaseExpired));
             }
 
             if (rows.Count > 0)
@@ -674,53 +903,68 @@ public sealed class IntegrationHubService : IIntegrationHubService
             return claimedList;
         }, cancellationToken);
 
-        int succeeded = 0, retryScheduled = 0, deadLettered = 0;
+        int succeeded = 0, retryScheduled = 0, deadLettered = abandonedExhaustedDeadLettered, staleLeaseRejected = 0;
         int leasesRecovered = claimed.Count(x => x.RecoveredLease);
+        var dispatchable = claimed.Where(x => x.FencingToken != Guid.Empty).ToList();
 
-        // Phase 2: Process each claimed event with payload integrity check & tenant-isolated connection lookup
-        foreach (var (eventId, _) in claimed)
+        // Phase 2 (External dispatch OUTSIDE DB lock) + Phase 3 (Fenced completion inside short DB lock)
+        foreach (var (eventId, fencingToken, _) in dispatchable)
         {
-            var outcome = await _db.ExecuteWithOutboxEventLockAsync(eventId, async () =>
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Fresh read before dispatch (outside DB transaction/lock)
+            var snapshot = await _db.IntegrationOutboxEvents
+                .AsNoTracking()
+                .Include(e => e.IntegrationConnection)
+                .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
+
+            var preDispatchNow = DateTime.UtcNow;
+            if (snapshot == null || !snapshot.HasValidLease(workerId, fencingToken, preDispatchNow))
             {
-                var ev = await _db.IntegrationOutboxEvents
-                    .Include(e => e.IntegrationConnection)
-                    .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-                if (ev == null || ev.Status != IntegrationOutboxStatus.Processing || ev.LeaseOwner != workerId)
-                    return IntegrationOutboxStatus.Processing;
+                staleLeaseRejected++;
+                continue;
+            }
 
-                var stepNow = DateTime.UtcNow;
+            IntegrationDispatchResult? dispatchResult = null;
+            string? preCheckErrorCode = null;
+            string? preCheckErrorMessage = null;
+            bool preCheckIntegrityMismatch = false;
 
-                // Integrity verification before dispatch
-                if (!ev.VerifyPayloadIntegrity())
-                {
-                    ev.MarkDeadLettered(stepNow, "PAYLOAD_INTEGRITY_MISMATCH", "Stored payload JSON failed SHA-256 integrity verification.");
-                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
-                        ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.IntegrityMismatch,
-                        ev.AttemptCount, workerId: workerId, errorCode: "PAYLOAD_INTEGRITY_MISMATCH",
-                        details: "SHA-256 mismatch detected prior to dispatch; transitioned to DeadLettered.",
-                        occurredAtUtc: stepNow));
-                    await _db.SaveChangesAsync(cancellationToken);
-                    return IntegrationOutboxStatus.DeadLettered;
-                }
-
-                // Tenant isolation invariant during background processing
-                if (ev.IntegrationConnection == null ||
-                    (ev.ClientId.HasValue && ev.IntegrationConnection.ClientId.HasValue && ev.ClientId.Value != ev.IntegrationConnection.ClientId.Value))
-                {
-                    ev.MarkDeadLettered(stepNow, "TENANT_SCOPE_MISMATCH", "Outbox event tenant scope does not match integration connection.");
-                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
-                        ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.DeadLettered,
-                        ev.AttemptCount, workerId: workerId, errorCode: "TENANT_SCOPE_MISMATCH",
-                        details: "Background worker rejected cross-tenant connection mismatch.",
-                        occurredAtUtc: stepNow));
-                    await _db.SaveChangesAsync(cancellationToken);
-                    return IntegrationOutboxStatus.DeadLettered;
-                }
-
-                IntegrationDispatchResult dispatchResult;
+            if (!snapshot.VerifyPayloadIntegrity())
+            {
+                preCheckIntegrityMismatch = true;
+                preCheckErrorCode = "PAYLOAD_INTEGRITY_MISMATCH";
+                preCheckErrorMessage = "Stored payload JSON failed SHA-256 integrity verification.";
+            }
+            else if (snapshot.IntegrationConnection == null ||
+                     snapshot.IntegrationConnection.IsDeleted ||
+                     snapshot.ClientId != snapshot.IntegrationConnection.ClientId ||
+                     snapshot.FacilityId != snapshot.IntegrationConnection.FacilityId)
+            {
+                // R02: Strict exact nullable ClientId and FacilityId match
+                preCheckErrorCode = "TENANT_SCOPE_MISMATCH";
+                preCheckErrorMessage = "Outbox event tenant/facility scope does not match authoritative integration connection.";
+            }
+            else if (!snapshot.IntegrationConnection.IsActive ||
+                     snapshot.IntegrationConnection.Status != IntegrationConnectionStatus.Active)
+            {
+                dispatchResult = new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: true,
+                    ErrorCode: "CONNECTION_INACTIVE",
+                    RedactedMessage: $"Integration connection '{snapshot.IntegrationConnection.ConnectionCode}' is not Active (status: '{snapshot.IntegrationConnection.Status}').");
+            }
+            else
+            {
+                // R04: External dispatch executes OUTSIDE any DB transaction/lock so execution-strategy retries
+                // NEVER repeat externally visible side effects and DB locks are never held across network I/O!
                 try
                 {
-                    dispatchResult = await _dispatcher.DispatchAsync(ev.IntegrationConnection, ev, cancellationToken);
+                    dispatchResult = await _dispatcher.DispatchAsync(snapshot.IntegrationConnection, snapshot, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -728,15 +972,81 @@ public sealed class IntegrationHubService : IIntegrationHubService
                         IsSuccess: false,
                         IsTransientFailure: true,
                         ErrorCode: "DISPATCH_EXCEPTION",
-                        RedactedMessage: SandboxIntegrationEventDispatcher.RedactDiagnosticError(ex.Message));
+                        RedactedMessage: $"External dispatch failed with {ex.GetType().Name}.");
+                }
+            }
+
+            // Phase 3: Fenced completion inside short DB lock with fresh post-lock reads
+            var outcome = await _db.ExecuteWithOutboxEventLockAsync(eventId, async () =>
+            {
+                var ev = await _db.IntegrationOutboxEvents
+                    .Include(e => e.IntegrationConnection)
+                    .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
+                var stepNow = DateTime.UtcNow;
+
+                // R04: Reject stale/expired/superseded lease ownership before writing completion!
+                if (ev == null || !ev.HasValidLease(workerId, fencingToken, stepNow))
+                {
+                    if (ev != null)
+                    {
+                        _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                            ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.StaleLeaseRejected,
+                            ev.AttemptCount, workerId: workerId, errorCode: "STALE_LEASE_FENCE_MISMATCH",
+                            details: $"Rejected stale worker '{workerId}' completion (fence={fencingToken:N}).",
+                            occurredAtUtc: stepNow));
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
+                    return (Status: (IntegrationOutboxStatus?)null, StaleRejected: true);
                 }
 
-                if (dispatchResult.IsSuccess)
+                if (preCheckErrorCode != null)
+                {
+                    ev.MarkDeadLettered(stepNow, preCheckErrorCode, preCheckErrorMessage!);
+                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                        ev.Id, ev.IntegrationConnectionId,
+                        preCheckIntegrityMismatch ? IntegrationOutboxAuditAction.IntegrityMismatch : IntegrationOutboxAuditAction.DeadLettered,
+                        ev.AttemptCount, workerId: workerId, errorCode: preCheckErrorCode,
+                        details: preCheckErrorMessage, occurredAtUtc: stepNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return (Status: (IntegrationOutboxStatus?)ev.Status, StaleRejected: false);
+                }
+
+                // Re-verify connection eligibility post-lock (guards against suspension/retirement racing with dispatch)
+                if (ev.IntegrationConnection == null ||
+                    ev.IntegrationConnection.IsDeleted ||
+                    !ev.IntegrationConnection.IsActive ||
+                    ev.IntegrationConnection.Status != IntegrationConnectionStatus.Active)
+                {
+                    if (ev.IntegrationConnection?.Status == IntegrationConnectionStatus.Retired || ev.IntegrationConnection?.IsDeleted == true)
+                    {
+                        ev.MarkDeadLettered(stepNow, "CONNECTION_RETIRED_DURING_DISPATCH", "Parent integration connection was retired during processing.");
+                        _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                            ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.DeadLettered,
+                            ev.AttemptCount, workerId: workerId, errorCode: "CONNECTION_RETIRED_DURING_DISPATCH",
+                            details: "Connection retired during dispatch; transitioned to DeadLettered.", occurredAtUtc: stepNow));
+                    }
+                    else
+                    {
+                        ev.RecordTransientFailure(stepNow, ev.IntegrationConnection?.BaseBackoffSeconds ?? 30,
+                            "CONNECTION_INACTIVE_DURING_DISPATCH", "Parent integration connection became inactive during processing.");
+                        _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                            ev.Id, ev.IntegrationConnectionId,
+                            ev.Status == IntegrationOutboxStatus.DeadLettered ? IntegrationOutboxAuditAction.DeadLettered : IntegrationOutboxAuditAction.FailedRetryable,
+                            ev.AttemptCount, workerId: workerId, errorCode: ev.LastErrorCode,
+                            details: ev.LastErrorMessage, occurredAtUtc: stepNow));
+                    }
+
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return (Status: (IntegrationOutboxStatus?)ev.Status, StaleRejected: false);
+                }
+
+                if (dispatchResult!.IsSuccess)
                 {
                     ev.MarkSucceeded(stepNow);
+                    var modeLabel = dispatchResult.IsSimulated ? $"[{dispatchResult.OutcomeMode}] Dispatched (sandbox simulation)." : "Dispatched successfully.";
                     _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
                         ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.Succeeded,
-                        ev.AttemptCount, workerId: workerId, details: "Dispatched successfully.", occurredAtUtc: stepNow));
+                        ev.AttemptCount, workerId: workerId, details: modeLabel, occurredAtUtc: stepNow));
                 }
                 else if (dispatchResult.IsTransientFailure)
                 {
@@ -759,20 +1069,43 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 }
 
                 await _db.SaveChangesAsync(cancellationToken);
-                return ev.Status;
+                return (Status: (IntegrationOutboxStatus?)ev.Status, StaleRejected: false);
             }, cancellationToken);
 
-            if (outcome == IntegrationOutboxStatus.Succeeded) succeeded++;
-            else if (outcome == IntegrationOutboxStatus.FailedRetryable) retryScheduled++;
-            else if (outcome == IntegrationOutboxStatus.DeadLettered) deadLettered++;
+            if (outcome.StaleRejected) staleLeaseRejected++;
+            else if (outcome.Status == IntegrationOutboxStatus.Succeeded) succeeded++;
+            else if (outcome.Status == IntegrationOutboxStatus.FailedRetryable) retryScheduled++;
+            else if (outcome.Status == IntegrationOutboxStatus.DeadLettered) deadLettered++;
         }
 
-        return new IntegrationOutboxSweepResult(claimed.Count, succeeded, retryScheduled, deadLettered, leasesRecovered);
+        return new IntegrationOutboxSweepResult(
+            dispatchable.Count,
+            succeeded,
+            retryScheduled,
+            deadLettered,
+            leasesRecovered,
+            staleLeaseRejected);
     }
 
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    private async Task RevalidateCallerInLockIfApplicableAsync(
+        Guid connectionId,
+        string[] requiredPermissions,
+        bool isWrite,
+        string resourceDescription,
+        CancellationToken cancellationToken)
+    {
+        if (_auth == null || !_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue)
+            return;
+
+        if (!await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
+            return;
+
+        await _auth.RevalidateConnectionAccessInLockAsync(connectionId, requiredPermissions, isWrite, resourceDescription, cancellationToken);
+    }
 
     private async Task ValidateScopeReferencesAsync(
         string? countryCode,
@@ -780,27 +1113,67 @@ public sealed class IntegrationHubService : IIntegrationHubService
         Guid? clientId,
         CancellationToken cancellationToken)
     {
+        string? normCountry = null;
         if (!string.IsNullOrWhiteSpace(countryCode))
         {
-            var norm = countryCode.Trim().ToUpperInvariant();
-            if (norm.Length != 2)
+            normCountry = countryCode.Trim().ToUpperInvariant();
+            if (normCountry.Length != 2)
                 throw new ValidationException(nameof(countryCode), "CountryCode must be a 2-letter ISO-3166 alpha-2 code.");
+
+            if (await _db.CountryProfiles.AsNoTracking().AnyAsync(cancellationToken))
+            {
+                var countryActive = await _db.CountryProfiles.AsNoTracking()
+                    .AnyAsync(c => c.CountryCode == normCountry && c.IsActive, cancellationToken);
+                if (!countryActive)
+                    throw new ValidationException(nameof(countryCode), $"CountryCode '{normCountry}' is not an active registered country.");
+            }
         }
 
+        string? facCountry = null;
         if (facilityId.HasValue)
         {
-            var facExists = await _db.Facilities.IgnoreQueryFilters().AsNoTracking()
-                .AnyAsync(f => f.Id == facilityId.Value && !f.IsDeleted, cancellationToken);
-            if (!facExists)
+            var fac = await _db.Facilities.IgnoreQueryFilters().AsNoTracking()
+                .Where(f => f.Id == facilityId.Value && !f.IsDeleted)
+                .Select(f => new { f.Id, f.IsActive, f.CountryCode })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (fac == null)
                 throw new EntityNotFoundException("Facility", facilityId.Value);
+            if (!fac.IsActive)
+                throw new ValidationException(nameof(facilityId), "Target Facility must be active.");
+            facCountry = fac.CountryCode;
+
+            if (normCountry != null && !string.IsNullOrWhiteSpace(facCountry) &&
+                !string.Equals(normCountry, facCountry, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(nameof(countryCode),
+                    $"CountryCode '{normCountry}' conflicts with target Facility country '{facCountry}'.");
+            }
         }
 
         if (clientId.HasValue)
         {
-            var cliExists = await _db.Clients.IgnoreQueryFilters().AsNoTracking()
-                .AnyAsync(c => c.Id == clientId.Value && !c.IsDeleted, cancellationToken);
-            if (!cliExists)
+            var cli = await _db.Clients.IgnoreQueryFilters().AsNoTracking()
+                .Where(c => c.Id == clientId.Value && !c.IsDeleted)
+                .Select(c => new { c.Id, c.Status })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (cli == null)
                 throw new EntityNotFoundException("Client", clientId.Value);
+            if (cli.Status != ClientStatus.Active)
+                throw new ValidationException(nameof(clientId), "Target Client must be active.");
+        }
+
+        if (facilityId.HasValue && clientId.HasValue)
+        {
+            var hasAccess = await _db.ClientFacilityAccesses.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(a => a.FacilityId == facilityId.Value &&
+                               a.ClientId == clientId.Value &&
+                               a.Status == FacilityAccessStatus.Active &&
+                               !a.RevokedAtUtc.HasValue, cancellationToken);
+            if (!hasAccess)
+            {
+                throw new ValidationException(nameof(clientId),
+                    "Target Client does not have an active ClientFacilityAccess assignment for the specified Facility.");
+            }
         }
     }
 
@@ -844,7 +1217,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
             if (outboundConflict || inboundConflict)
             {
                 throw new DomainException(
-                    $"Active external code mapping conflict in namespace '{@namespace}' for internal='{internalCode}' / external='{externalCode}' during overlapping effective window.",
+                    $"Ambiguous overlapping active mapping in namespace '{@namespace}' for '{internalCode}' <-> '{externalCode}'.",
                     "EXTERNAL_MAPPING_AMBIGUOUS");
             }
         }
@@ -852,19 +1225,17 @@ public sealed class IntegrationHubService : IIntegrationHubService
 
     private static IntegrationConnectionDto ToDto(IntegrationConnection c) => new(
         c.Id, c.ConnectionCode, c.Name, c.Category, c.ProviderCode, c.Environment, c.AuthType,
-        c.CountryCode, c.FacilityId, c.ClientId, c.BaseEndpointUrl, c.CapabilitiesJson,
-        c.ConfigurationJson, c.TimeoutSeconds, c.MaxRetryAttempts, c.BaseBackoffSeconds,
-        c.Status, c.IsActive, c.ConfigRevision, c.Notes, c.CreatedAt, c.UpdatedAt);
+        c.CountryCode, c.FacilityId, c.ClientId, c.BaseEndpointUrl, c.CapabilitiesJson, c.ConfigurationJson,
+        c.TimeoutSeconds, c.MaxRetryAttempts, c.BaseBackoffSeconds, c.Status, c.IsActive, c.ConfigRevision,
+        c.Notes, c.CreatedAt, c.UpdatedAt);
 
     private static ExternalCodeMappingDto ToDto(ExternalCodeMapping m) => new(
-        m.Id, m.IntegrationConnectionId, m.Namespace, m.InternalEntityType, m.InternalCode,
-        m.ExternalCode, m.Direction, m.EffectiveFromUtc, m.EffectiveToUtc, m.Status,
-        m.IsActive, m.ConfigRevision, m.Notes);
+        m.Id, m.IntegrationConnectionId, m.Namespace, m.InternalEntityType, m.InternalCode, m.ExternalCode,
+        m.Direction, m.EffectiveFromUtc, m.EffectiveToUtc, m.Status, m.IsActive, m.ConfigRevision, m.Notes);
 
-    private static IntegrationOutboxEventDto ToDto(IntegrationOutboxEvent e, string? connCode) => new(
-        e.Id, e.IntegrationConnectionId, connCode, e.ClientId, e.FacilityId, e.EventKey,
-        e.IdempotencyKey, e.EventType, e.PayloadVersion, e.PayloadHashSha256, e.Status,
-        e.AttemptCount, e.MaxAttempts, e.NextAttemptAtUtc, e.LeaseOwner, e.LeaseExpiresAtUtc,
-        e.LastErrorCode, e.LastErrorMessage, e.ProcessedAtUtc, e.DeadLetteredAtUtc,
-        e.ReplayCount, e.LastReplayIdempotencyKey, e.ConfigRevision, e.CreatedAt);
+    private static IntegrationOutboxEventDto ToDto(IntegrationOutboxEvent e, string? connectionCode) => new(
+        e.Id, e.IntegrationConnectionId, connectionCode, e.ClientId, e.FacilityId, e.EventKey, e.IdempotencyKey,
+        e.EventType, e.PayloadVersion, e.PayloadHashSha256, e.Status, e.AttemptCount, e.MaxAttempts,
+        e.NextAttemptAtUtc, e.LeaseOwner, e.LeaseExpiresAtUtc, e.LastErrorCode, e.LastErrorMessage,
+        e.ProcessedAtUtc, e.DeadLetteredAtUtc, e.ReplayCount, e.LastReplayIdempotencyKey, e.ConfigRevision, e.CreatedAt);
 }

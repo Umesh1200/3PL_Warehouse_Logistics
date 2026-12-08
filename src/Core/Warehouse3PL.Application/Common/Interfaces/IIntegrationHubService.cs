@@ -15,6 +15,7 @@ public interface ISecretVaultBackend
     Task<string> StoreSecretAsync(string logicalKey, string plaintextSecret, CancellationToken cancellationToken = default);
     Task<string?> RetrieveSecretAsync(string opaqueSecretReference, CancellationToken cancellationToken = default);
     Task RevokeSecretAsync(string opaqueSecretReference, CancellationToken cancellationToken = default);
+    Task<(bool IsAvailable, string StatusMessage)> CheckHealthAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -24,6 +25,11 @@ public interface ISecretVaultBackend
 public interface ICredentialVaultService
 {
     VaultHealthStatusDto GetVaultHealthStatus();
+    Task<VaultHealthStatusDto> GetVaultHealthStatusAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<CredentialHealthCheckResultDto>> CheckConnectionCredentialsHealthAsync(
+        Guid connectionId,
+        CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<VaultedCredentialDto>> GetCredentialsAsync(
         Guid connectionId,
@@ -56,13 +62,17 @@ public interface ICredentialVaultService
 
     /// <summary>
     /// Internal server-side resolution of active secrets (Primary + non-expired Secondary overlap).
+    /// Requires explicit execution scope and exact nullable ClientId/FacilityId validation.
     /// Always records an immutable SecretAccessAuditLog entry. Never exposed via HTTP GET endpoints.
     /// </summary>
     Task<IReadOnlyList<ResolvedActiveSecret>> ResolveActiveSecretsForExecutionAsync(
         Guid connectionId,
         string credentialName,
         Guid? expectedClientId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? expectedFacilityId = null,
+        bool validateFacilityScope = false,
+        IntegrationExecutionScope? executionScope = null);
 
     Task<bool> VerifySecretAsync(
         Guid connectionId,
@@ -178,7 +188,8 @@ public interface IIntegrationHubService
         Guid? facilityId = null,
         Guid? clientId = null,
         int limit = 100,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedConnectionIds = null);
 
     Task<IntegrationOutboxEventDto?> GetOutboxEventByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
@@ -200,11 +211,13 @@ public interface IIntegrationHubService
         Guid? connectionId = null,
         Guid? facilityId = null,
         Guid? clientId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? allowedConnectionIds = null);
 
     Task<IntegrationOutboxSweepResult> ProcessPendingBatchAsync(
         string workerId,
         int batchSize = 20,
         TimeSpan? leaseDuration = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IntegrationExecutionScope? executionScope = null);
 }

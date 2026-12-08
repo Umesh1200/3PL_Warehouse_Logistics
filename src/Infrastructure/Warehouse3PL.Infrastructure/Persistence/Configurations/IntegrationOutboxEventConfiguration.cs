@@ -29,6 +29,7 @@ public class IntegrationOutboxEventConfiguration : IEntityTypeConfiguration<Inte
         builder.Property(e => e.NextAttemptAtUtc).HasColumnName("next_attempt_at_utc").IsRequired();
         builder.Property(e => e.LeaseOwner).HasColumnName("lease_owner").HasMaxLength(120);
         builder.Property(e => e.LeaseExpiresAtUtc).HasColumnName("lease_expires_at_utc");
+        builder.Property(e => e.LeaseFencingToken).HasColumnName("lease_fencing_token");
 
         builder.Property(e => e.LastErrorCode).HasColumnName("last_error_code").HasMaxLength(80);
         builder.Property(e => e.LastErrorMessage).HasColumnName("last_error_message").HasMaxLength(1000);
@@ -57,5 +58,18 @@ public class IntegrationOutboxEventConfiguration : IEntityTypeConfiguration<Inte
 
         builder.HasIndex(e => new { e.Status, e.LeaseExpiresAtUtc })
             .HasDatabaseName("ix_integration_outbox_status_lease");
+
+        builder.HasIndex(e => e.EventKey)
+            .IsUnique()
+            .HasDatabaseName("uq_integration_outbox_event_key");
+
+        builder.HasIndex(e => new { e.IntegrationConnectionId, e.CreatedAt })
+            .HasDatabaseName("ix_integration_outbox_conn_created");
+
+        builder.HasIndex(e => new { e.ClientId, e.Status })
+            .HasDatabaseName("ix_integration_outbox_client_status");
+
+        builder.HasIndex(e => new { e.FacilityId, e.Status })
+            .HasDatabaseName("ix_integration_outbox_facility_status");
     }
 }

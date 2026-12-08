@@ -50,11 +50,20 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         };
         Assert.False(httpEndpoint.ValidateForEnvironment(isDevelopment: false).IsValid);
 
-        var validProd = new CredentialVaultOptions
+        var unimplementedAws = new CredentialVaultOptions
         {
             Provider = CredentialVaultProvider.AwsSecretsManager,
             ExternalVaultEndpoint = "https://secretsmanager.us-east-1.amazonaws.com",
             KmsKeyIdentifier = "arn:aws:kms:us-east-1:123456789012:key/abcd-1234"
+        };
+        Assert.False(unimplementedAws.ValidateForEnvironment(isDevelopment: false).IsValid);
+
+        var validProd = new CredentialVaultOptions
+        {
+            Provider = CredentialVaultProvider.HashiCorpVault,
+            ExternalVaultEndpoint = "https://vault.prod.internal:8200",
+            KmsKeyIdentifier = "kms-vault-prod-key-01",
+            VaultAuthMode = HashiCorpVaultAuthMode.TokenEnvVar
         };
         Assert.True(validProd.ValidateForEnvironment(isDevelopment: false).IsValid);
 
@@ -74,9 +83,10 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-V1", Name = "Vault Hub", CountryCode = "US", Timezone = "America/Chicago", IsActive = true };
         db.Clients.AddRange(cliA, cliB);
         db.Facilities.Add(fac);
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cliA.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
         await db.SaveChangesAsync();
 
-        var opts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev });
+        var opts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
         var devEnv = new FakeHostEnv("Development");
         var backend = new LocalEncryptedCredentialVaultBackend(opts, devEnv);
         var hub = new IntegrationHubService(db, staffUser, new SandboxIntegrationEventDispatcher());
@@ -85,6 +95,7 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         var conn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
             "ERP-CLIA", "Client A ERP", IntegrationCategory.Erp, "SAP",
             IntegrationEnvironment.Sandbox, IntegrationAuthType.ApiKey, "US", fac.Id, cliA.Id));
+        await hub.ActivateConnectionAsync(conn.Id);
 
         const string secretV1 = "super-secret-alpha-1111";
         const string secretV2 = "super-secret-bravo-2222";

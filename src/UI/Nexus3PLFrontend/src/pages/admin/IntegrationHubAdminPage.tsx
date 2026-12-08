@@ -87,6 +87,10 @@ const NS_MAP: Record<number, string> = {
 };
 const DIR_MAP: Record<number, string> = { 1: 'Inbound', 2: 'Outbound', 3: 'Bidirectional' };
 const MAP_STATUS_MAP: Record<number, string> = { 1: 'Active', 2: 'Inactive', 3: 'Deprecated' };
+const VAULT_PROVIDER_MAP: Record<number, string> = {
+  1: 'LocalEncryptedDev', 2: 'AwsSecretsManager', 3: 'AzureKeyVault', 4: 'HashiCorpVault',
+};
+const PLATFORM_CATEGORY_IDS = new Set([1, 2, 3, 4, 8]);
 
 export const IntegrationHubAdminPage: React.FC = () => {
   const { user, isSuperAdmin, hasPermission, hasAnyPermission } = useAuth();
@@ -279,7 +283,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
           providerCode: connForm.providerCode.trim(),
           authType: Number(connForm.authType),
           countryCode: connForm.countryCode.trim() || null,
-          facilityId: editingConn.facilityId ?? activeFacility?.id ?? null,
+          facilityId: editingConn.facilityId ?? null,
           clientId: editingConn.clientId ?? null,
           baseEndpointUrl: connForm.baseEndpointUrl.trim() || null,
           timeoutSeconds: Number(connForm.timeoutSeconds) || 30,
@@ -403,6 +407,10 @@ export const IntegrationHubAdminPage: React.FC = () => {
   };
 
   const selectedConnection = connections.find((c) => c.id === selectedConnId) || null;
+  const isSelectedConnRetired = selectedConnection ? labelOf(selectedConnection.status, STATUS_MAP) === 'Retired' : false;
+  const visibleCategoryOptions = user?.userType === UserType.Client
+    ? CATEGORY_OPTIONS.filter((opt) => !PLATFORM_CATEGORY_IDS.has(opt.value))
+    : CATEGORY_OPTIONS;
 
   return (
     <PermissionGuard
@@ -410,7 +418,10 @@ export const IntegrationHubAdminPage: React.FC = () => {
         'integrations:view',
         'integrations:manage',
         'integrations:credentials:view',
+        'integrations:credentials:manage',
+        'integrations:credentials:rotate',
         'integrations:outbox:view',
+        'integrations:outbox:replay',
       ]}
     >
       <div className="outbound-page-container" data-testid="integration-hub-admin">
@@ -434,7 +445,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
             style={{ marginBottom: '16px' }}
             data-testid="vault-health-banner"
           >
-            <strong>Vault Provider:</strong> {String(vaultHealth.activeProvider)} ({vaultHealth.environmentName}) — {vaultHealth.statusMessage}
+            <strong>Vault Provider:</strong> {labelOf(vaultHealth.activeProvider, VAULT_PROVIDER_MAP)} ({vaultHealth.environmentName}) — {vaultHealth.statusMessage}
           </div>
         )}
 
@@ -660,13 +671,13 @@ export const IntegrationHubAdminPage: React.FC = () => {
                 </select>
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {canManageCreds && selectedConnection && (
-                  <button type="button" className="btn btn-primary" onClick={() => setStoreCredOpen(true)} data-testid="store-credential-btn">
+                {canManageCreds && selectedConnection && !isSelectedConnRetired && (
+                  <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setStoreCredOpen(true)} data-testid="store-credential-btn">
                     Store Credential
                   </button>
                 )}
-                {canRotateCreds && selectedConnection && (
-                  <button type="button" className="btn btn-secondary" onClick={() => setRotateCredOpen(true)} data-testid="rotate-credential-btn">
+                {canRotateCreds && selectedConnection && !isSelectedConnRetired && (
+                  <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setRotateCredOpen(true)} data-testid="rotate-credential-btn">
                     Rotate Credential
                   </button>
                 )}
@@ -702,26 +713,31 @@ export const IntegrationHubAdminPage: React.FC = () => {
                             <td><BillingStatusBadge status={slotLabel} /></td>
                             <td>v{cred.secretVersion}</td>
                             <td className="mono-cell">{cred.maskedPreview}</td>
-                            <td>{String(cred.vaultProvider)}</td>
+                            <td>{labelOf(cred.vaultProvider, VAULT_PROVIDER_MAP)}</td>
                             <td><BillingStatusBadge status={stLabel} /></td>
                             <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                              {canRotateCreds && slotLabel === 'Secondary' && stLabel === 'RotatingOverlap' && (
+                              {canRotateCreds && !isSelectedConnRetired && slotLabel === 'Secondary' && stLabel === 'RotatingOverlap' && (
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-secondary"
                                   disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    try {
-                                      await integrationsApi.promoteCredential(selectedConnection.id, cred.id);
-                                      setFeedback({ type: 'success', message: `Promoted ${cred.credentialName} v${cred.secretVersion} to Primary.` });
-                                      await loadCredentialsAndMappings(selectedConnection.id);
-                                    } catch (err) {
-                                      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Promote failed.' });
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
+                                  onClick={() =>
+                                    setConfirmState({
+                                      isOpen: true,
+                                      title: `Promote ${cred.credentialName} v${cred.secretVersion} to Primary`,
+                                      subtitle: 'Credential slot promotion',
+                                      description: `Promoting ${cred.credentialName} v${cred.secretVersion} (${cred.maskedPreview}) demotes the current Primary into overlap.`,
+                                      confirmLabel: 'Promote to Primary',
+                                      confirmTone: 'primary',
+                                      requireReason: false,
+                                      boundContextKey: `promote-cred:${cred.id}:${cred.configRevision}`,
+                                      onExecute: async () => {
+                                        await integrationsApi.promoteCredential(selectedConnection.id, cred.id);
+                                        setFeedback({ type: 'success', message: `Promoted ${cred.credentialName} v${cred.secretVersion} to Primary.` });
+                                        await loadCredentialsAndMappings(selectedConnection.id);
+                                      },
+                                    })
+                                  }
                                 >
                                   Promote
                                 </button>
@@ -906,15 +922,17 @@ export const IntegrationHubAdminPage: React.FC = () => {
                 >
                   <option value="">All Statuses</option>
                   <option value="Pending">Pending</option>
+                  <option value="Processing">Processing</option>
                   <option value="FailedRetryable">FailedRetryable</option>
                   <option value="DeadLettered">DeadLettered</option>
                   <option value="Succeeded">Succeeded</option>
+                  <option value="Cancelled">Cancelled</option>
                 </select>
                 <button type="button" className="btn btn-secondary" onClick={() => void loadOutbox()} disabled={busy}>
                   Refresh Outbox
                 </button>
               </div>
-              {isStaff && canReplayOutbox && (
+              {isStaff && canReplayOutbox && (isSuperAdmin || Boolean(selectedConnId)) && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -923,7 +941,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
                   onClick={async () => {
                     setBusy(true);
                     try {
-                      const sweep = await integrationsApi.processOutboxBatch(20);
+                      const sweep = await integrationsApi.processOutboxBatch(20, isSuperAdmin ? undefined : selectedConnId);
                       setFeedback({
                         type: 'success',
                         message: `Sweep processed ${sweep.claimedCount} event(s): ${sweep.succeededCount} succeeded, ${sweep.retryScheduledCount} retryable, ${sweep.deadLetteredCount} dead-lettered.`,
@@ -1032,7 +1050,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
                 <div className="form-field-group">
                   <label className="field-label" htmlFor="conn-category">Category</label>
                   <select id="conn-category" className="form-select" value={connForm.category} onChange={(e) => { const v = Number(e.target.value); setConnForm((p) => ({ ...p, category: v })); }}>
-                    {CATEGORY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    {visibleCategoryOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </div>
               )}

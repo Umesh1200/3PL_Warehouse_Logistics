@@ -1,6 +1,7 @@
 import { apiClient } from './apiClient';
 import type {
   CreateIntegrationConnectionRequest,
+  CredentialHealthCheckResultDto,
   ExternalCodeMappingDto,
   IntegrationConnectionDto,
   IntegrationOutboxAuditLogDto,
@@ -49,6 +50,10 @@ export const integrationsApi = {
 
   // Credential Vault
   getVaultStatus: () => apiClient<VaultHealthStatusDto>('/api/v1/integrations/vault/status'),
+  checkCredentialsHealth: (connectionId: string) =>
+    apiClient<CredentialHealthCheckResultDto[]>(`/api/v1/integrations/connections/${connectionId}/credentials/health`, {
+      method: 'POST',
+    }),
   listCredentials: (connectionId: string) =>
     apiClient<VaultedCredentialDto[]>(`/api/v1/integrations/connections/${connectionId}/credentials`),
   storeCredential: (connectionId: string, payload: { credentialName: string; plaintextSecret: string; expiresAtUtc?: string | null }) =>
@@ -115,9 +120,17 @@ export const integrationsApi = {
   },
   getOutboxAuditLogs: (eventId: string) =>
     apiClient<IntegrationOutboxAuditLogDto[]>(`/api/v1/integrations/outbox/${eventId}/audit-logs`),
-  processOutboxBatch: (batchSize = 20) =>
-    apiClient<IntegrationOutboxSweepResult>(`/api/v1/integrations/outbox/process-batch?batchSize=${batchSize}`, {
+  processOutboxBatch: (batchSize = 20, connectionId?: string) => {
+    const qs = new URLSearchParams({ batchSize: String(batchSize) });
+    if (connectionId) qs.set('connectionId', connectionId);
+    return apiClient<IntegrationOutboxSweepResult>(`/api/v1/integrations/outbox/process-batch?${qs.toString()}`, {
       method: 'POST',
+    });
+  },
+  cancelOutboxEvent: (eventId: string, reason?: string) =>
+    apiClient<IntegrationOutboxEventDto>(`/api/v1/integrations/outbox/${eventId}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || 'Cancelled by operator' }),
     }),
   replayOutboxEvent: (
     eventId: string,

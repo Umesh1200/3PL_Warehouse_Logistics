@@ -37,8 +37,7 @@ public sealed class IntegrationOutboxController : ControllerBase
         CancellationToken ct = default)
     {
         var caller = await _auth.VerifyCallerAsync(OutboxViewPerms, ct);
-        var effectiveClientId = caller.UserType == UserType.Client ? caller.AssignedClientId : clientId;
-        var effectiveFacilityId = !caller.IsSuperAdmin && caller.UserType == UserType.Staff ? caller.AssignedFacilityId : facilityId;
+        var (effectiveFacilityId, effectiveClientId) = _auth.ValidateAndResolveScopeFilters(caller, facilityId, clientId);
 
         if (connectionId.HasValue)
         {
@@ -47,16 +46,11 @@ public sealed class IntegrationOutboxController : ControllerBase
             _auth.EnsureConnectionAccess(caller, conn.Category, conn.FacilityId, conn.ClientId, isWrite: false, "outbox events");
         }
 
-        var items = await _hub.GetOutboxEventsAsync(connectionId, status, effectiveFacilityId, effectiveClientId, limit, ct);
-        if (!caller.IsSuperAdmin)
-        {
-            var allowedConns = (await _hub.GetConnectionsAsync(null, null, null, effectiveFacilityId, effectiveClientId, ct))
-                .Where(c => _auth.CanAccessConnection(caller, c.Category, c.FacilityId, c.ClientId, isWrite: false))
-                .Select(c => c.Id)
-                .ToHashSet();
-            items = items.Where(e => allowedConns.Contains(e.IntegrationConnectionId)).ToList();
-        }
+        IReadOnlyCollection<Guid>? allowedConns = caller.IsSuperAdmin
+            ? null
+            : await _auth.GetAuthorizedConnectionIdsAsync(caller, allowGlobalOperationalRead: false, ct);
 
+        var items = await _hub.GetOutboxEventsAsync(connectionId, status, effectiveFacilityId, effectiveClientId, limit, ct, allowedConns);
         return Ok(items);
     }
 
@@ -69,8 +63,7 @@ public sealed class IntegrationOutboxController : ControllerBase
         CancellationToken ct = default)
     {
         var caller = await _auth.VerifyCallerAsync(OutboxViewPerms, ct);
-        var effectiveClientId = caller.UserType == UserType.Client ? caller.AssignedClientId : clientId;
-        var effectiveFacilityId = !caller.IsSuperAdmin && caller.UserType == UserType.Staff ? caller.AssignedFacilityId : facilityId;
+        var (effectiveFacilityId, effectiveClientId) = _auth.ValidateAndResolveScopeFilters(caller, facilityId, clientId);
 
         if (connectionId.HasValue)
         {
@@ -79,7 +72,11 @@ public sealed class IntegrationOutboxController : ControllerBase
             _auth.EnsureConnectionAccess(caller, conn.Category, conn.FacilityId, conn.ClientId, isWrite: false, "outbox metrics");
         }
 
-        return Ok(await _hub.GetOutboxMetricsAsync(connectionId, effectiveFacilityId, effectiveClientId, ct));
+        IReadOnlyCollection<Guid>? allowedConns = caller.IsSuperAdmin
+            ? null
+            : await _auth.GetAuthorizedConnectionIdsAsync(caller, allowGlobalOperationalRead: false, ct);
+
+        return Ok(await _hub.GetOutboxMetricsAsync(connectionId, effectiveFacilityId, effectiveClientId, ct, allowedConns));
     }
 
     [HttpGet("{id:guid}")]
@@ -127,13 +124,38 @@ public sealed class IntegrationOutboxController : ControllerBase
 
     [HttpPost("process-batch")]
     [HasAnyPermission(Permissions.Integrations.OutboxReplay, Permissions.Integrations.Manage)]
-    public async Task<ActionResult<IntegrationOutboxSweepResult>> ProcessBatch([FromQuery] int batchSize = 20, CancellationToken ct = default)
+    public async Task<ActionResult<IntegrationOutboxSweepResult>> ProcessBatch(
+        [FromQuery] int batchSize = 20,
+        [FromQuery] Guid? connectionId = null,
+        CancellationToken ct = default)
     {
         var caller = await _auth.VerifyCallerAsync(OutboxReplayPerms, ct);
         if (caller.UserType != UserType.Staff)
             throw new Warehouse3PL.Domain.Exceptions.ForbiddenException("Only authorized Staff may trigger manual outbox batch sweeps.");
 
-        return Ok(await _hub.ProcessPendingBatchAsync($"manual-sweep-{caller.UserId:N}", batchSize, cancellationToken: ct));
+        IntegrationExecutionScope scope;
+        if (caller.IsSuperAdmin)
+        {
+            scope = connectionId.HasValue
+                ? IntegrationExecutionScope.ForAuthorizedConnections([connectionId.Value])
+                : IntegrationExecutionScope.TrustedSystemWorker();
+        }
+        else
+        {
+            // R02: Non-SuperAdmin Staff may NEVER run system-wide unscoped sweeps; must target an authorized connection
+            if (!connectionId.HasValue)
+            {
+                throw new Warehouse3PL.Domain.Exceptions.ForbiddenException(
+                    "System-wide manual outbox sweeps require SuperAdmin privileges. Specify an authorized connectionId for facility-scoped processing.");
+            }
+
+            var conn = await _hub.GetConnectionByIdAsync(connectionId.Value, ct);
+            if (conn == null) return NotFound();
+            _auth.EnsureConnectionAccess(caller, conn.Category, conn.FacilityId, conn.ClientId, isWrite: true, "scoped outbox batch sweep");
+            scope = IntegrationExecutionScope.ForAuthorizedConnections([conn.Id], conn.ClientId, conn.FacilityId);
+        }
+
+        return Ok(await _hub.ProcessPendingBatchAsync($"manual-sweep-{caller.UserId:N}", batchSize, cancellationToken: ct, executionScope: scope));
     }
 
     [HttpPost("{id:guid}/replay")]

@@ -247,6 +247,7 @@ public interface IApplicationDbContext
     DbSet<ExternalCodeMapping> ExternalCodeMappings { get; }
     DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents { get; }
     DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs { get; }
+    DbSet<IntegrationOutboxReplayLedger> IntegrationOutboxReplayLedgers { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task BeginTransactionAsync(CancellationToken cancellationToken = default);

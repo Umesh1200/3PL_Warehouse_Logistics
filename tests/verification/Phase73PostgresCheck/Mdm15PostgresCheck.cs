@@ -978,7 +978,11 @@ internal static class Mdm15PostgresCheck
             ["Redis:DefaultExpirationMinutes"] = "30",
             ["Redis:LocalFallbackMaxTtlSeconds"] = "30",
             ["ConfigurationConsistency:EnableDispatcher"] = "false",
-            ["ObjectStorage:SigningSecretKey"] = "ProductionGradeTestSigningSecretKeyForMdm15Verification2026!"
+            ["ObjectStorage:SigningSecretKey"] = "ProductionGradeTestSigningSecretKeyForMdm15Verification2026!",
+            ["CredentialVault:Provider"] = "HashiCorpVault",
+            ["CredentialVault:ExternalVaultEndpoint"] = "https://vault.test.internal:8200",
+            ["CredentialVault:KmsKeyIdentifier"] = "kms-prod-test-key-01",
+            ["CredentialVault:VaultAuthMode"] = "TokenEnvVar"
         });
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);

@@ -76,7 +76,11 @@ public sealed class Mdm02StorageDownloadSecurityTests : IDisposable
         {
             ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=unused;Username=postgres;Password=postgres",
             ["ObjectStorage:BaseDirectory"] = _storageDir,
-            ["ObjectStorage:SigningSecretKey"] = invalidKey
+            ["ObjectStorage:SigningSecretKey"] = invalidKey,
+            ["CredentialVault:Provider"] = "HashiCorpVault",
+            ["CredentialVault:ExternalVaultEndpoint"] = "https://vault.test.internal:8200",
+            ["CredentialVault:KmsKeyIdentifier"] = "kms-prod-test-key-01",
+            ["CredentialVault:VaultAuthMode"] = "TokenEnvVar"
         });
 
         builder.Services.AddApplicationServices();

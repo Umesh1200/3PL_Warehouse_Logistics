@@ -47,5 +47,14 @@ public class VaultedCredentialConfiguration : IEntityTypeConfiguration<VaultedCr
 
         builder.HasIndex(v => new { v.IntegrationConnectionId, v.CredentialName, v.Slot, v.Status })
             .HasDatabaseName("ix_vaulted_credentials_active_slot");
+
+        // R03: Enforce at most one active Primary and at most one RotatingOverlap Secondary per credential identity
+        builder.HasIndex(v => new { v.IntegrationConnectionId, v.CredentialName }, "uq_vaulted_credentials_single_active_primary")
+            .IsUnique()
+            .HasFilter("is_deleted = false AND slot = 'Primary' AND status = 'Active'");
+
+        builder.HasIndex(v => new { v.IntegrationConnectionId, v.CredentialName }, "uq_vaulted_credentials_single_active_secondary")
+            .IsUnique()
+            .HasFilter("is_deleted = false AND slot = 'Secondary' AND status = 'RotatingOverlap'");
     }
 }

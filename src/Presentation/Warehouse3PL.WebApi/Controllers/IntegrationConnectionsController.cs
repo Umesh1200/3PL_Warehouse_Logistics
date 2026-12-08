@@ -37,12 +37,11 @@ public sealed class IntegrationConnectionsController : ControllerBase
         CancellationToken ct)
     {
         var caller = await _auth.VerifyCallerAsync(ViewPerms, ct);
-        var effectiveClientId = caller.UserType == UserType.Client ? caller.AssignedClientId : clientId;
-        var effectiveFacilityId = !caller.IsSuperAdmin && caller.UserType == UserType.Staff ? caller.AssignedFacilityId : facilityId;
+        var (effectiveFacilityId, effectiveClientId) = _auth.ValidateAndResolveScopeFilters(caller, facilityId, clientId);
 
         var items = await _hub.GetConnectionsAsync(category, environment, status, effectiveFacilityId, effectiveClientId, ct);
         var filtered = items
-            .Where(c => _auth.CanAccessConnection(caller, c.Category, c.FacilityId, c.ClientId, isWrite: false))
+            .Where(c => _auth.CanAccessConnection(caller, c.Category, c.FacilityId, c.ClientId, isWrite: false, allowGlobalOperationalRead: true))
             .ToList();
 
         return Ok(filtered);
@@ -142,15 +141,14 @@ public sealed class IntegrationConnectionsController : ControllerBase
         CancellationToken ct)
     {
         var caller = await _auth.VerifyCallerAsync(ViewPerms, ct);
-        var effectiveClientId = caller.UserType == UserType.Client ? caller.AssignedClientId : clientId;
-        var effectiveFacilityId = !caller.IsSuperAdmin && caller.UserType == UserType.Staff ? caller.AssignedFacilityId : facilityId;
+        var (effectiveFacilityId, effectiveClientId) = _auth.ValidateAndResolveScopeFilters(caller, facilityId, clientId);
 
-        _auth.EnsureConnectionAccess(caller, category, effectiveFacilityId, effectiveClientId, isWrite: false, "integration connection resolution");
+        _auth.EnsureConnectionAccess(caller, category, effectiveFacilityId, effectiveClientId, isWrite: false, "integration connection resolution", allowGlobalOperationalRead: true);
 
         var resolved = await _hub.ResolveEffectiveConnectionAsync(category, environment, providerCode, countryCode, effectiveFacilityId, effectiveClientId, ct);
         if (resolved == null) return NotFound();
 
-        _auth.EnsureConnectionAccess(caller, resolved.Category, resolved.FacilityId, resolved.ClientId, isWrite: false, "resolved integration connection");
+        _auth.EnsureConnectionAccess(caller, resolved.Category, resolved.FacilityId, resolved.ClientId, isWrite: false, "resolved integration connection", allowGlobalOperationalRead: true);
         return Ok(resolved);
     }
 }

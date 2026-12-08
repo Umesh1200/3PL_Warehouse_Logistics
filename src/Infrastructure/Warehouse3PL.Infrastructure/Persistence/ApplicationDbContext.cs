@@ -91,6 +91,12 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         ChangeTracker.DetectChanges();
         if(ChangeTracker.Entries<AnalyticsIngestionJournal>().Any(x=>x.State==EntityState.Modified||x.State==EntityState.Deleted))
             throw new InvalidOperationException("Analytics ingestion journal entries are immutable.");
+        if (ChangeTracker.Entries<SecretAccessAuditLog>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Secret access audit log entries are append-only and immutable.");
+        if (ChangeTracker.Entries<IntegrationOutboxAuditLog>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Integration outbox audit log entries are append-only and immutable.");
+        if (ChangeTracker.Entries<IntegrationOutboxReplayLedger>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Integration outbox replay ledger entries are append-only and immutable.");
     }
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -1349,6 +1355,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<ExternalCodeMapping> ExternalCodeMappings => Set<ExternalCodeMapping>();
     public DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents => Set<IntegrationOutboxEvent>();
     public DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs => Set<IntegrationOutboxAuditLog>();
+    public DbSet<IntegrationOutboxReplayLedger> IntegrationOutboxReplayLedgers => Set<IntegrationOutboxReplayLedger>();
     public DbSet<UomDefinition> UomDefinitions => Set<UomDefinition>();
     public DbSet<UomConversion> UomConversions => Set<UomConversion>();
     public DbSet<BikramSambatCalendarMonth> BikramSambatCalendarMonths => Set<BikramSambatCalendarMonth>();

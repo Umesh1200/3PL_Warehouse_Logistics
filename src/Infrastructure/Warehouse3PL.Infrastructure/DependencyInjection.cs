@@ -150,7 +150,7 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.Configure<CarrierWebhookOptions>(
             configuration.GetSection(CarrierWebhookOptions.SectionName));
-        var vaultOptionsBuilder = services.AddOptions<CredentialVaultOptions>()
+        services.AddOptions<CredentialVaultOptions>()
             .Bind(configuration.GetSection(CredentialVaultOptions.SectionName))
             .Validate<IServiceProvider>((opts, sp) =>
             {
@@ -158,11 +158,8 @@ public static class DependencyInjection
                 var isDevelopment = env != null && env.IsDevelopment();
                 var (isValid, _) = opts.ValidateForEnvironment(isDevelopment);
                 return isValid;
-            }, "CredentialVault configuration is invalid for the current environment. Non-Development environments require AwsSecretsManager, AzureKeyVault, or HashiCorpVault with HTTPS ExternalVaultEndpoint and KmsKeyIdentifier.");
-        if (configuration.GetSection(CredentialVaultOptions.SectionName).Exists())
-        {
-            vaultOptionsBuilder.ValidateOnStart();
-        }
+            }, "CredentialVault configuration is invalid for the current environment. Non-Development environments require HashiCorpVault with HTTPS ExternalVaultEndpoint, KmsKeyIdentifier, and approved workload identity auth mode.")
+            .ValidateOnStart();
         services.AddSingleton<ISecretVaultBackend>(sp =>
         {
             var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<CredentialVaultOptions>>();
@@ -171,7 +168,14 @@ public static class DependencyInjection
             {
                 return new Warehouse3PL.Infrastructure.Services.Integrations.LocalEncryptedCredentialVaultBackend(opts, env);
             }
-            return new Warehouse3PL.Infrastructure.Services.Integrations.ExternalKmsCredentialVaultBackend(opts);
+            if (opts.Value.Provider == Warehouse3PL.Domain.Enums.CredentialVaultProvider.HashiCorpVault)
+            {
+                var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
+                var httpClient = new HttpClient(handler);
+                return new Warehouse3PL.Infrastructure.Services.Integrations.HashiCorpVaultCredentialVaultBackend(opts, httpClient);
+            }
+            throw new InvalidOperationException(
+                $"CredentialVault provider '{opts.Value.Provider}' is not implemented. Supported production provider: HashiCorpVault.");
         });
         services.AddScoped<ICredentialVaultService, Warehouse3PL.Infrastructure.Services.Integrations.CredentialVaultService>();
         services.AddScoped<IIntegrationEventDispatcher, Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
