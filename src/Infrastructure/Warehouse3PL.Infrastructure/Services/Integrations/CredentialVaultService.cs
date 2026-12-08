@@ -334,10 +334,18 @@ public sealed class CredentialVaultService : ICredentialVaultService
                 var masked = VaultedCredential.BuildMaskedPreview(trimmedNewSecret);
 
                 // Expire any prior Secondary overlap slot before demoting current Primary (keeps <= 1 Secondary invariant)
+                var hasExistingMutations = false;
                 foreach (var sec in existingVersions.Where(v => v.Slot == CredentialSecretSlot.Secondary && v.Status == VaultedCredentialStatus.RotatingOverlap))
                 {
                     sec.MarkExpired();
                     postCommitRefsToRevoke.Add(sec.OpaqueSecretReference);
+                    hasExistingMutations = true;
+                }
+
+                if (hasExistingMutations)
+                {
+                    // Flush prior Secondary expiration first so partial unique Secondary index is free before demoting Primary
+                    await _db.SaveChangesAsync(cancellationToken);
                 }
 
                 var currentPrimary = existingVersions.FirstOrDefault(v => v.Slot == CredentialSecretSlot.Primary && v.Status == VaultedCredentialStatus.Active);
@@ -353,6 +361,10 @@ public sealed class CredentialVaultService : ICredentialVaultService
                         // R03: Defer external backend destruction until AFTER DB commit succeeds!
                         postCommitRefsToRevoke.Add(currentPrimary.OpaqueSecretReference);
                     }
+
+                    // Flush Primary demotion/revocation inside the open transaction BEFORE inserting the new Primary
+                    // (EF Core otherwise batches INSERT before UPDATE, colliding with the partial unique Primary index).
+                    await _db.SaveChangesAsync(cancellationToken);
                 }
 
                 var nextCred = VaultedCredential.Create(
