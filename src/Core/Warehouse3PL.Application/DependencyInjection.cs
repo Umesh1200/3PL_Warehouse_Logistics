@@ -30,6 +30,7 @@ public static class DependencyInjection
         services.AddScoped<PartnerMasterAuthorization>();
         services.AddScoped<PolicyMasterAuthorization>();
         services.AddScoped<BillingAuthorization>();
+        services.AddScoped<IntegrationHubAuthorization>();
         services.AddScoped<IPolicyMasterService, PolicyMasterService>();
         services.AddScoped<IMdm25PolicyMasterService, Mdm25PolicyMasterService>();
         services.AddScoped<Features.Schemas.ISchemaEngineService, Features.Schemas.SchemaEngineService>();

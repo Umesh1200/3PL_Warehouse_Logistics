@@ -192,6 +192,17 @@ public static class Permissions
         public const string ManageFxRates = "global:fx-rates:manage";
     }
 
+    public static class Integrations
+    {
+        public const string View = "integrations:view";
+        public const string Manage = "integrations:manage";
+        public const string CredentialsView = "integrations:credentials:view";
+        public const string CredentialsManage = "integrations:credentials:manage";
+        public const string CredentialsRotate = "integrations:credentials:rotate";
+        public const string OutboxView = "integrations:outbox:view";
+        public const string OutboxReplay = "integrations:outbox:replay";
+    }
+
     /// <summary>
     /// Returns all registered permission strings in the system.
     /// </summary>
@@ -232,6 +243,9 @@ public static class Permissions
         Analytics.TransportationView, Analytics.TransportationClaimsView, Analytics.TransportationFinancialView,
         Global.ReferenceView, Global.NormalizationView, Global.ComplianceView, Global.ComplianceManage,
         Global.ViewLegalEntities, Global.ManageLegalEntities,
-        Global.ViewFxRates, Global.ManageFxRates
+        Global.ViewFxRates, Global.ManageFxRates,
+        Integrations.View, Integrations.Manage,
+        Integrations.CredentialsView, Integrations.CredentialsManage, Integrations.CredentialsRotate,
+        Integrations.OutboxView, Integrations.OutboxReplay
     ];
 }

@@ -27,6 +27,7 @@ import { BillingWorkbenchPage } from './pages/billing/BillingWorkbenchPage';
 import { TaxMasterAdminPage } from './pages/admin/TaxMasterAdminPage';
 import { CarrierMasterAdminPage } from './pages/admin/CarrierMasterAdminPage';
 import { FleetAndDispatchPolicyAdminPage } from './pages/admin/FleetAndDispatchPolicyAdminPage';
+import { IntegrationHubAdminPage } from './pages/admin/IntegrationHubAdminPage';
 import { PublicTrackingPage } from './pages/transportation/PublicTrackingPage';
 import { UserType } from './types/auth';
 import './styles/base.css';
@@ -79,6 +80,10 @@ const AppRoutes: React.FC = () => {
       content = <FleetAndDispatchPolicyAdminPage />;
       pageTitle = 'Fleet, Driver & Dispatch Policies';
       breadcrumb = 'GLOBAL & PLATFORM / FLEET & DISPATCH POLICIES';
+    } else if (path === '/app/admin/integrations') {
+      content = <IntegrationHubAdminPage />;
+      pageTitle = 'Integration Hub & Credential Vault';
+      breadcrumb = 'GLOBAL & PLATFORM / INTEGRATION HUB & VAULT';
     } else if (path === '/app/admin/tax-jurisdictions') {
       content = (
         <TaxMasterAdminPage

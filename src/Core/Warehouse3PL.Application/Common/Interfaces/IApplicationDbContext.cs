@@ -6,6 +6,7 @@ using Warehouse3PL.Domain.Entities.CrossDock;
 using Warehouse3PL.Domain.Entities.Dock;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
+using Warehouse3PL.Domain.Entities.Integrations;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Transportation;
@@ -239,6 +240,14 @@ public interface IApplicationDbContext
     DbSet<CountryNormalizationAlias> CountryNormalizationAliases { get; }
     DbSet<CountryNormalizationAudit> CountryNormalizationAudits { get; }
 
+    // MDM-5.1 Integration Hub, Credential Vault & Outbox/DLQ
+    DbSet<IntegrationConnection> IntegrationConnections { get; }
+    DbSet<VaultedCredential> VaultedCredentials { get; }
+    DbSet<SecretAccessAuditLog> SecretAccessAuditLogs { get; }
+    DbSet<ExternalCodeMapping> ExternalCodeMappings { get; }
+    DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents { get; }
+    DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs { get; }
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task BeginTransactionAsync(CancellationToken cancellationToken = default);
     Task CommitTransactionAsync(CancellationToken cancellationToken = default);
@@ -255,6 +264,14 @@ public interface IApplicationDbContext
     Task<IAsyncDisposable> AcquireFleetUsageLocksAsync(
         Guid? driverProfileId,
         Guid? vehicleFleetId,
+        CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithIntegrationConnectionLockAsync<TResult>(
+        Guid connectionId,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithOutboxEventLockAsync<TResult>(
+        Guid outboxEventId,
+        Func<Task<TResult>> action,
         CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
         Guid clientId,

@@ -13,6 +13,7 @@ using Warehouse3PL.Domain.Entities.CrossDock;
 using Warehouse3PL.Domain.Entities.Dock;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inbound;
+using Warehouse3PL.Domain.Entities.Integrations;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Transportation;
@@ -45,6 +46,8 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryClientLifecycleLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryDriverProfileLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryVehicleFleetLocks = new();
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryIntegrationConnectionLocks = new();
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryOutboxEventLocks = new();
     private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> InMemoryItemLifecycleLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryTenantIdentifierLocks = new();
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> InMemoryClientFacilityAccessLocks = new(StringComparer.Ordinal);
@@ -1338,6 +1341,14 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<CountryCompliancePolicy> CountryCompliancePolicies => Set<CountryCompliancePolicy>();
     public DbSet<CurrencyMaster> Currencies => Set<CurrencyMaster>();
     public DbSet<FxRateRecord> FxRateRecords => Set<FxRateRecord>();
+
+    // MDM-5.1 Integration Hub, Credential Vault (D4) & Outbox/DLQ
+    public DbSet<IntegrationConnection> IntegrationConnections => Set<IntegrationConnection>();
+    public DbSet<VaultedCredential> VaultedCredentials => Set<VaultedCredential>();
+    public DbSet<SecretAccessAuditLog> SecretAccessAuditLogs => Set<SecretAccessAuditLog>();
+    public DbSet<ExternalCodeMapping> ExternalCodeMappings => Set<ExternalCodeMapping>();
+    public DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents => Set<IntegrationOutboxEvent>();
+    public DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs => Set<IntegrationOutboxAuditLog>();
     public DbSet<UomDefinition> UomDefinitions => Set<UomDefinition>();
     public DbSet<UomConversion> UomConversions => Set<UomConversion>();
     public DbSet<BikramSambatCalendarMonth> BikramSambatCalendarMonths => Set<BikramSambatCalendarMonth>();
@@ -2061,6 +2072,114 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         }
 
         return NoOpAsyncDisposable.Instance;
+    }
+
+    public async Task<TResult> ExecuteWithIntegrationConnectionLockAsync<TResult>(
+        Guid connectionId,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var gate = InMemoryIntegrationConnectionLocks.GetOrAdd(connectionId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try { return await action(); }
+            finally { gate.Release(); }
+        }
+
+        async Task AcquireAsync()
+        {
+            if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var lockKey = $"INTEGRATION_CONNECTION:{connectionId:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+            await Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM integration_connections WHERE id = {connectionId} FOR UPDATE",
+                cancellationToken);
+        }
+
+        if (Database.CurrentTransaction != null || _currentTransaction != null)
+        {
+            await AcquireAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt) ClearChangeTracker();
+            firstAttempt = false;
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireAsync();
+                var res = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return res;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
+    public async Task<TResult> ExecuteWithOutboxEventLockAsync<TResult>(
+        Guid outboxEventId,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsRelational())
+        {
+            var gate = InMemoryOutboxEventLocks.GetOrAdd(outboxEventId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try { return await action(); }
+            finally { gate.Release(); }
+        }
+
+        async Task AcquireAsync()
+        {
+            if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var lockKey = $"INTEGRATION_OUTBOX_EVENT:{outboxEventId:N}";
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+            await Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM integration_outbox_events WHERE id = {outboxEventId} FOR UPDATE",
+                cancellationToken);
+        }
+
+        if (Database.CurrentTransaction != null || _currentTransaction != null)
+        {
+            await AcquireAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt) ClearChangeTracker();
+            firstAttempt = false;
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireAsync();
+                var res = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return res;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
     }
 
     public Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(

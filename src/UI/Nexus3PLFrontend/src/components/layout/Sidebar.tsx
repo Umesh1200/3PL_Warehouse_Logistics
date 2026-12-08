@@ -229,6 +229,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           icon: 'ShieldCheck',
         },
         {
+          label: 'Integration Hub & Vault',
+          path: '/app/admin/integrations',
+          permissions: ['integrations:view', 'integrations:manage', 'integrations:credentials:view', 'integrations:outbox:view'],
+          allowedUserTypes: [UserType.Staff, UserType.Client],
+          icon: 'Sliders',
+        },
+        {
           label: 'Tax Jurisdictions',
           path: '/app/admin/tax-jurisdictions',
           permissions: ['global:compliance:view', 'global:compliance:manage', 'billing:view', 'billing:manage-rates'],

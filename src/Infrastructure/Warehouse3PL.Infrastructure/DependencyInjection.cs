@@ -150,6 +150,33 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.Configure<CarrierWebhookOptions>(
             configuration.GetSection(CarrierWebhookOptions.SectionName));
+        services.AddOptions<CredentialVaultOptions>()
+            .Bind(configuration.GetSection(CredentialVaultOptions.SectionName))
+            .Validate<IServiceProvider>((opts, sp) =>
+            {
+                var env = sp.GetService<IHostEnvironment>();
+                var isDevelopment = env != null && env.IsDevelopment();
+                var (isValid, _) = opts.ValidateForEnvironment(isDevelopment);
+                return isValid;
+            }, "CredentialVault configuration is invalid for the current environment. Non-Development environments require AwsSecretsManager, AzureKeyVault, or HashiCorpVault with HTTPS ExternalVaultEndpoint and KmsKeyIdentifier.")
+            .ValidateOnStart();
+        services.AddSingleton<ISecretVaultBackend>(sp =>
+        {
+            var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<CredentialVaultOptions>>();
+            var env = sp.GetRequiredService<IHostEnvironment>();
+            if (opts.Value.Provider == Warehouse3PL.Domain.Enums.CredentialVaultProvider.LocalEncryptedDev)
+            {
+                return new Warehouse3PL.Infrastructure.Services.Integrations.LocalEncryptedCredentialVaultBackend(opts, env);
+            }
+            return new Warehouse3PL.Infrastructure.Services.Integrations.ExternalKmsCredentialVaultBackend(opts);
+        });
+        services.AddScoped<ICredentialVaultService, Warehouse3PL.Infrastructure.Services.Integrations.CredentialVaultService>();
+        services.AddScoped<IIntegrationEventDispatcher, Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
+        services.AddScoped<IIntegrationHubService, Warehouse3PL.Infrastructure.Services.Integrations.IntegrationHubService>();
+        if (configuration.GetValue<bool>("IntegrationOutbox:EnableWorker", false))
+        {
+            services.AddHostedService<Warehouse3PL.Infrastructure.BackgroundJobs.IntegrationOutboxWorker>();
+        }
         services.AddSingleton<IObjectStorageService, Warehouse3PL.Infrastructure.Services.Storage.PrivateObjectStorageService>();
 
         // 2. Persistence (PostgreSQL + EF Core)
