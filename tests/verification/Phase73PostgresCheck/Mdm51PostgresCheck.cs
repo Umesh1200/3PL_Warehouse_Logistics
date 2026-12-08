@@ -241,14 +241,17 @@ public static class Mdm51PostgresCheck
                 conn.Id, "HistReplayTest", "idemp-r05-hist-1", "{\"simulateOutcome\":\"permanent_failure\"}", MaxAttempts: 1));
             using (var sH1 = app.Services.CreateScope())
                 await sH1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-1", batchSize: 10);
-            await hub.ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Cycle 1 replay"));
+            db.ChangeTracker.Clear();
+            using (var sHR1 = app.Services.CreateScope())
+                await sHR1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Cycle 1 replay"));
             using (var sH2 = app.Services.CreateScope())
                 await sH2.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-2", batchSize: 10);
 
             var histReusedRejected = false;
             try
             {
-                await hub.ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Reusing old key"));
+                using var sHR2 = app.Services.CreateScope();
+                await sHR2.ServiceProvider.GetRequiredService<IIntegrationHubService>().ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Reusing old key"));
             }
             catch (DomainException dex) when (dex.Code == "HISTORICAL_REPLAY_KEY_REUSED")
             {
