@@ -147,11 +147,11 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     await page.locator('#pol-code').fill(policyCode);
     await page.locator('#pol-name').fill(`Live Policy ${suffix}`);
     await page.locator('#pol-country').fill('NP');
-    await page.getByLabel(/Require DriverProfile/i).check();
-    await page.getByLabel(/Require VehicleFleet/i).check();
+    await page.getByLabel(/Require Driver Profile/i).check();
+    await page.getByLabel(/Require Vehicle Assignment/i).check();
     await page.getByLabel(/Enforce Vehicle Capacity/i).check();
     await page.getByLabel(/Enable Conditional Nepal VCTS Readiness/i).check();
-    await page.getByLabel(/Block Dispatch When VCTS Data Is Missing/i).check();
+    await page.getByLabel(/Block Dispatch on Missing VCTS Data/i).check();
     const createPolPromise = page.waitForResponse((r) => r.url().endsWith('/api/v1/dispatch-policies') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Create Policy' }).click();
     expect((await createPolPromise).status()).toBe(201);
