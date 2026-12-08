@@ -150,7 +150,7 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.Configure<CarrierWebhookOptions>(
             configuration.GetSection(CarrierWebhookOptions.SectionName));
-        services.AddOptions<CredentialVaultOptions>()
+        var vaultOptionsBuilder = services.AddOptions<CredentialVaultOptions>()
             .Bind(configuration.GetSection(CredentialVaultOptions.SectionName))
             .Validate<IServiceProvider>((opts, sp) =>
             {
@@ -158,8 +158,11 @@ public static class DependencyInjection
                 var isDevelopment = env != null && env.IsDevelopment();
                 var (isValid, _) = opts.ValidateForEnvironment(isDevelopment);
                 return isValid;
-            }, "CredentialVault configuration is invalid for the current environment. Non-Development environments require AwsSecretsManager, AzureKeyVault, or HashiCorpVault with HTTPS ExternalVaultEndpoint and KmsKeyIdentifier.")
-            .ValidateOnStart();
+            }, "CredentialVault configuration is invalid for the current environment. Non-Development environments require AwsSecretsManager, AzureKeyVault, or HashiCorpVault with HTTPS ExternalVaultEndpoint and KmsKeyIdentifier.");
+        if (configuration.GetSection(CredentialVaultOptions.SectionName).Exists())
+        {
+            vaultOptionsBuilder.ValidateOnStart();
+        }
         services.AddSingleton<ISecretVaultBackend>(sp =>
         {
             var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<CredentialVaultOptions>>();
