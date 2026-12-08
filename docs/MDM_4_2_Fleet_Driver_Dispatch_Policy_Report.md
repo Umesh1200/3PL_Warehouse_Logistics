@@ -1,9 +1,10 @@
-# MDM-4.2 — Fleet, Driver, Dispatch Policy, Conditional VCTS & Consolidated R01–R05 Remediation Report
+# MDM-4.2 — Fleet, Driver, Dispatch Policy, Conditional VCTS & Consolidated R01–R05 + F01–F03 Remediation Report
 
 - **Branch:** `feature/phase-7-enterprise-frontend`
-- **Remediation Baseline:** `65c6b8543ea0b30bbb3bdd965e5e5d9cfba430e8`
-- **Verified Implementation Commit SHA:** `98051c8eff6b9cb6663014fc78794fc4a3184359`
-- **CI Verification Run:** [Run `47847363040`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/47847363040) — **Success** (`6x octicon-check-circle-fill`, 0 failures)
+- **R01–R05 Baseline:** `65c6b8543ea0b30bbb3bdd965e5e5d9cfba430e8` (CI Run `47847363040` — Success)
+- **F01–F03 Remediation Baseline:** `9919cfc9b558262daf0554d8d9b5814d6ce8a308`
+- **Verified Implementation Commit SHA:** `2be31a9c74bf2f29fb52917cd7daf0843a6b7bcd`
+- **CI Verification Run:** [Run `48050266847`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48050266847) — **Success** (`.NET Unit & Security Regression Tests`, `rollback-retry` `PG-1`–`PG-130`, and `MDM-2.6 Live Backend Playwright E2E` all completed successfully)
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 
 ---
@@ -96,3 +97,46 @@
 | Frontend Production Build (`tsc --noEmit && vite build`) | Full TypeScript + Vite bundle | **Passed** |
 | Frontend Vitest (`npx vitest run --maxWorkers=1`) | 17 test files including `fleet-dispatch-policies.test.tsx` (create/edit/activate, Client 403, `PublicTrackingPage` state clearing on invalid token) | **137 / 137 passed** |
 | Live Backend Playwright E2E (`MDM-2.6` + `mdm42-live-fleet.spec.ts`) | Live PostgreSQL 16 + Redis 7 + WebApi + Vite preview across all 6 E2E specs including `mdm42-live-fleet.spec.ts` Tests 1–3 | **Passed** (CI Run `47847363040`) |
+
+
+---
+
+## 4. Final Acceptance Remediation (F01–F03 & C01–C06)
+
+### F01 — Transactional Fleet Lifecycle Protection (`IApplicationDbContext`, `ApplicationDbContext`, `FleetDispatchService`, `ShipmentConsolidationService`)
+- Added `ExecuteWithFleetLifecycleLockAsync` (exclusive `pg_advisory_xact_lock` + `FOR UPDATE` on `driver_profiles` / `vehicle_fleets` in PostgreSQL; deterministic `SemaphoreSlim` fallback in InMemory) and `AcquireFleetUsageLocksAsync` (shared `pg_advisory_xact_lock_shared` so legitimate consolidated multi-shipment loads are not unnecessarily blocked while serializing against concurrent master lifecycle/config mutations).
+- Enforced strict global canonical lock ordering across all operational and master paths: `Shipment -> Package -> DriverProfile -> VehicleFleet`.
+- Wrapped `UpdateDriverAsync`, `ActivateDriverAsync`, `SuspendDriverAsync`, `RetireDriverAsync`, `CreateVehicleAsync`, `UpdateVehicleAsync`, `ActivateVehicleAsync`, `SetVehicleMaintenanceAsync`, `SuspendVehicleAsync`, and `RetireVehicleAsync` in `ExecuteWithFleetLifecycleLockAsync`, with fresh post-lock reads and validation.
+- Acquired `AcquireFleetUsageLocksAsync` inside `AssignFleetToShipmentAsync`, `AssignShipmentDriverCommand`, `AcknowledgeShipmentCustodyCommand`, `AddPackageToShipmentAsync`, and `ConfirmDispatchAsync` prior to reading/validating `DriverProfile` and `VehicleFleet`.
+
+### F02 — Unified Fleet & Driver Identity Invariant (`OutboundOperationalAuthorization`, `AssignShipmentDriverCommand`, `AcknowledgeShipmentCustodyCommand`, `FleetDispatchService`, `ShipmentConsolidationService`)
+- Added `OutboundOperationalAuthorization.ValidateFleetCarrierCompatibilityAsync` to validate `DriverProfile.CarrierMasterId` and `VehicleFleet.CarrierMasterId` against active status, facility/client/country scope, and the authoritative scoped `CarrierMaster` for the shipment (eliminating cross-scope `CarrierCode` string spoofing).
+- Reconciled `AssignShipmentDriverCommand`, `AssignFleetToShipmentAsync`, `AcknowledgeShipmentCustodyCommand`, and `ConfirmDispatchAsync`:
+  - `DriverProfileId` and `AssignedDriverUserId` cannot become contradictory; legacy `AssignShipmentDriverCommand` remains supported when compatible, switches `DriverProfileId` if a compatible active profile exists for the new driver user, rejects contradictory overrides, and clears both fields on revocation while preserving immutable `ShipmentCustodyTransfer` records.
+  - `AcknowledgeShipmentCustodyCommand` acquires shared fleet locks and revalidates `DriverProfile` eligibility, scope, user binding, and carrier compatibility.
+  - `ConfirmDispatchAsync` revalidates staff facility authorization, active facility/client status, fresh post-lock `DriverProfile`/`VehicleFleet` eligibility & capacity, authoritative carrier compatibility, and `ValidateAssignableDriverAsync`.
+- Added targeted regression test `F02_UnifiedDriverIdentity_And_AuthoritativeCarrierCompatibility_EnforcedAcrossLegacyAndFleetEntryPoints` in `Mdm42FleetDispatchVctsTests.cs`.
+
+### F03 — Mandatory Live Operational Acceptance & PG-130 Concurrent Races (`Mdm42PostgresCheck.cs`, `mdm42-live-fleet.spec.ts`)
+- Added **`PG-130`** in `tests/verification/Phase73PostgresCheck/Mdm42PostgresCheck.cs` executing genuine concurrent PostgreSQL races across independent DI scopes / `ApplicationDbContext` instances:
+  - `130-A`: Barrier-synchronized `AssignFleetToShipmentAsync` vs `SuspendDriverAsync` + post-suspension `ConfirmDispatchAsync` rejection.
+  - `130-B`: Deterministic in-flight `SuspendDriverAsync` lock hold vs `ConfirmDispatchAsync` (proves `ConfirmDispatchAsync` blocks behind exclusive lock and rejects on freshly committed `Suspended` state).
+  - `130-C`: Deterministic in-flight `UpdateVehicleAsync` capacity downgrade (`1000kg -> 10kg`) vs `ConfirmDispatchAsync` (`VEHICLE_WEIGHT_CAPACITY_EXCEEDED`).
+  - `130-D`: Barrier-synchronized `RetireVehicleAsync` vs `AssignFleetToShipmentAsync`.
+  - `130-E`: Concurrent `RevokePublicTrackingShareAsync` vs `ResolvePublicTrackingByTokenAsync`, expired share (`expires_at_utc` via `WHERE share_id = ...`, C01) fail-closed check, and resolution of an existing active share after package soft-deletion returning `null`.
+- Completed `src/UI/Nexus3PLFrontend/e2e-live/mdm42-live-fleet.spec.ts` with deterministic persisted fixtures (C02–C06 + tote handling unit fixture + `apiPostJson` `isSuccess` assertion) and zero conditional skips, executing in browser:
+  - Fleet/Vehicle/DispatchPolicy Create + Edit + Activate on a dedicated Nepal facility (`NP`).
+  - Capacity rejection (`1kg` vehicle vs `5kg` shipment -> HTTP `>= 400` + modal alert).
+  - Fleet assignment + Default Driver auto-selection (`200`).
+  - Nepal VCTS `MissingRequiredData` evaluation (`200`, `blocksDispatch: true`) + Dispatch rejection (`>= 400` + handover modal alert).
+  - Nepal PAN correction (`LegalEntity` + `Facility.DefaultLegalEntityId`) -> VCTS `ReadyPendingConnector` (`externalSubmissionPerformed: false`) -> successful Dispatch (`200`, `shipment-dispatched-banner`).
+  - Unconditional `PublicTrackingShare` creation (`201`), anonymous `/track/:token` access (`200`), admin Revoke (`200`), and post-revoke denied access (`404` + alert + tracking number cleared).
+  - Responsive mobile (`375x812`) layout and Staff, Client (`403` / `shipping-access-denied`), and Driver (`403` / `shipping-access-denied` / Courier Handheld only) RBAC boundaries.
+
+### Final F01–F03 Verification Evidence
+| Check | Scope | Result |
+|---|---|---|
+| `.NET Unit & Security Regression Tests` | `1,576` tests including `F02_UnifiedDriverIdentity_And_AuthoritativeCarrierCompatibility_EnforcedAcrossLegacyAndFleetEntryPoints` | **1,576 / 1,576 passed** (local & CI Run `48050266847`) |
+| `Phase73PostgresCheck` (`PG-1`–`PG-130`) | PostgreSQL 16 migrations + `PG-129` + `PG-130` genuine concurrent fleet lifecycle & public tracking races | **Passed** (CI Run `48050266847`) |
+| Frontend Build & Vitest | `tsc --noEmit && vite build` + `npx vitest run --maxWorkers=1` | **Passed** (`17 / 17` files, `137 / 137` tests) |
+| Live Backend Playwright E2E | All 8 live E2E scenarios including unconditional `mdm42-live-fleet.spec.ts` Tests 1–3 | **Passed** (CI Run `48050266847`) |
