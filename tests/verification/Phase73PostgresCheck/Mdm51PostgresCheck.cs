@@ -136,9 +136,14 @@ public static class Mdm51PostgresCheck
             var evLease = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "LeaseTest", "idemp-lease-1", "{\"ok\":true}"));
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE integration_outbox_events SET status = 'Processing', lease_owner = 'crashed-worker', lease_expires_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE id = {evLease.Id}");
-            var leaseSweep = await hub.ProcessPendingBatchAsync("pg51-recovery-worker", batchSize: 10);
-            if (leaseSweep.LeasesRecoveredCount != 1 || leaseSweep.SucceededCount != 1)
-                throw new InvalidOperationException($"PG-131 failed: expected 1 recovered lease and 1 success, got recovered={leaseSweep.LeasesRecoveredCount}, succeeded={leaseSweep.SucceededCount}.");
+            db.ChangeTracker.Clear();
+            using (var sLease = app.Services.CreateScope())
+            {
+                var leaseSweep = await sLease.ServiceProvider.GetRequiredService<IIntegrationHubService>()
+                    .ProcessPendingBatchAsync("pg51-recovery-worker", batchSize: 10);
+                if (leaseSweep.LeasesRecoveredCount != 1 || leaseSweep.SucceededCount != 1)
+                    throw new InvalidOperationException($"PG-131 failed: expected 1 recovered lease and 1 success, got recovered={leaseSweep.LeasesRecoveredCount}, succeeded={leaseSweep.SucceededCount}.");
+            }
 
             // 6. Retry exhaustion -> DLQ -> Concurrent idempotent manual replay
             var evDlq = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
@@ -164,23 +169,33 @@ public static class Mdm51PostgresCheck
             });
             repBarrier.SetResult();
             await Task.WhenAll(rep1, rep2);
-            var replayedEv = await hub.GetOutboxEventByIdAsync(evDlq.Id);
-            if (replayedEv == null || replayedEv.ReplayCount != 1 || replayedEv.Status != IntegrationOutboxStatus.Pending)
-                throw new InvalidOperationException($"PG-131 failed: concurrent idempotent replay expected ReplayCount=1 & Pending, got ReplayCount={replayedEv?.ReplayCount}, Status={replayedEv?.Status}.");
+            db.ChangeTracker.Clear();
+            using (var sReplay = app.Services.CreateScope())
+            {
+                var replayHub = sReplay.ServiceProvider.GetRequiredService<IIntegrationHubService>();
+                var replayedEv = await replayHub.GetOutboxEventByIdAsync(evDlq.Id);
+                if (replayedEv == null || replayedEv.ReplayCount != 1 || replayedEv.Status != IntegrationOutboxStatus.Pending)
+                    throw new InvalidOperationException($"PG-131 failed: concurrent idempotent replay expected ReplayCount=1 & Pending, got ReplayCount={replayedEv?.ReplayCount}, Status={replayedEv?.Status}.");
 
-            var afterReplaySweep = await hub.ProcessPendingBatchAsync("pg51-replay-worker", batchSize: 10);
-            if (afterReplaySweep.SucceededCount != 1)
-                throw new InvalidOperationException("PG-131 failed: replayed event did not succeed.");
+                var afterReplaySweep = await replayHub.ProcessPendingBatchAsync("pg51-replay-worker", batchSize: 10);
+                if (afterReplaySweep.SucceededCount != 1)
+                    throw new InvalidOperationException("PG-131 failed: replayed event did not succeed.");
+            }
 
             // 7. Payload integrity verification (tampered payload -> immediate DeadLettered)
             var evTamper = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "IntegrityTest", "idemp-tamper-1", "{\"amount\":100}"));
             var tamperedPayload = "{\"amount\":999999}";
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE integration_outbox_events SET payload_json = {tamperedPayload} WHERE id = {evTamper.Id}");
-            var tamperSweep = await hub.ProcessPendingBatchAsync("pg51-integrity-worker", batchSize: 10);
-            var tamperAfter = await hub.GetOutboxEventByIdAsync(evTamper.Id);
-            if (tamperSweep.DeadLetteredCount != 1 || tamperAfter?.LastErrorCode != "PAYLOAD_INTEGRITY_MISMATCH")
-                throw new InvalidOperationException($"PG-131 failed: tampered payload must dead-letter with PAYLOAD_INTEGRITY_MISMATCH (got {tamperAfter?.LastErrorCode}).");
+            db.ChangeTracker.Clear();
+            using (var sTamper = app.Services.CreateScope())
+            {
+                var tamperHub = sTamper.ServiceProvider.GetRequiredService<IIntegrationHubService>();
+                var tamperSweep = await tamperHub.ProcessPendingBatchAsync("pg51-integrity-worker", batchSize: 10);
+                var tamperAfter = await tamperHub.GetOutboxEventByIdAsync(evTamper.Id);
+                if (tamperSweep.DeadLetteredCount != 1 || tamperAfter?.LastErrorCode != "PAYLOAD_INTEGRITY_MISMATCH")
+                    throw new InvalidOperationException($"PG-131 failed: tampered payload must dead-letter with PAYLOAD_INTEGRITY_MISMATCH (got {tamperAfter?.LastErrorCode}).");
+            }
 
             Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers, Lease Recovery, Idempotent DLQ Replay & Payload Integrity verified on PostgreSQL.");
         }
