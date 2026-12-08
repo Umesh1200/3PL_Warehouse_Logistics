@@ -102,9 +102,12 @@ public static class Mdm51PostgresCheck
                 throw new InvalidOperationException($"PG-131 failed: expected serialized credential versions [2,3], got [{string.Join(",", versions)}].");
 
             // 3. Transaction rollback leaves zero orphaned outbox events
-            await db.BeginTransactionAsync();
-            await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "RollbackEvent", "idemp-rollback-1", "{\"ok\":true}"));
-            await db.RollbackTransactionAsync();
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "RollbackEvent", "idemp-rollback-1", "{\"ok\":true}"));
+                await db.RollbackTransactionAsync();
+            });
             if (await db.IntegrationOutboxEvents.AsNoTracking().AnyAsync(e => e.IdempotencyKey == "idemp-rollback-1"))
                 throw new InvalidOperationException("PG-131 failed: rolled-back transaction left an orphaned outbox event.");
 
@@ -171,8 +174,9 @@ public static class Mdm51PostgresCheck
 
             // 7. Payload integrity verification (tampered payload -> immediate DeadLettered)
             var evTamper = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "IntegrityTest", "idemp-tamper-1", "{\"amount\":100}"));
+            var tamperedPayload = "{\"amount\":999999}";
             await db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE integration_outbox_events SET payload_json = '{{\"amount\":999999}}' WHERE id = {evTamper.Id}");
+                $"UPDATE integration_outbox_events SET payload_json = {tamperedPayload} WHERE id = {evTamper.Id}");
             var tamperSweep = await hub.ProcessPendingBatchAsync("pg51-integrity-worker", batchSize: 10);
             var tamperAfter = await hub.GetOutboxEventByIdAsync(evTamper.Id);
             if (tamperSweep.DeadLetteredCount != 1 || tamperAfter?.LastErrorCode != "PAYLOAD_INTEGRITY_MISMATCH")
