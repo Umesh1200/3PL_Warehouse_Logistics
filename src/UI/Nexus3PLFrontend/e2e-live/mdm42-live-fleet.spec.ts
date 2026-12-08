@@ -1,4 +1,6 @@
 import { test, expect, Page, APIRequestContext } from '@playwright/test';
+import { execFileSync } from 'child_process';
+import { randomUUID } from 'crypto';
 
 const ADMIN_EMAIL = process.env.LIVE_ADMIN_EMAIL || 'admin@3pllogistics.com';
 const ADMIN_PASSWORD = process.env.LIVE_ADMIN_PASSWORD || 'Admin123!';
@@ -27,6 +29,25 @@ async function apiPostJson(
     expect(result.isSuccess, `POST ${url} returned an unsuccessful operation: ${text}`).toBe(true);
   }
   return result;
+}
+
+function seedPickToteHandlingUnit(clientId: string, facilityId: string, toteLpn: string) {
+  const connStr = process.env.ConnectionStrings__DefaultConnection || '';
+  const extract = (key: string, fallback: string) => {
+    const m = connStr.match(new RegExp(`${key}=([^;]+)`, 'i'));
+    return m ? m[1] : fallback;
+  };
+  const host = extract('Host', '127.0.0.1');
+  const port = extract('Port', '5432');
+  const database = extract('Database', 'postgres');
+  const user = extract('Username', 'postgres');
+  const password = extract('Password', 'postgrespassword');
+  const huId = randomUUID();
+  const sql = `INSERT INTO handling_units (handling_unit_id, client_id, facility_id, lpn_code, unit_type, status, version, is_deleted, created_at) VALUES ('${huId}', '${clientId}', '${facilityId}', '${toteLpn}', 'Tote', 'Available', 1, false, NOW() AT TIME ZONE 'utc');`;
+  execFileSync('psql', ['-h', host, '-p', port, '-U', user, '-d', database, '-v', 'ON_ERROR_STOP=1', '-c', sql], {
+    env: { ...process.env, PGPASSWORD: password },
+    stdio: 'pipe',
+  });
 }
 
 test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Conditional VCTS & Public Tracking E2E', () => {
@@ -287,6 +308,7 @@ test.describe.serial('MDM-4.2 Live Backend Fleet, Driver, Dispatch Policy, Condi
     expect(pickTask).toBeTruthy();
     await apiPostJson(request, `/api/v1/outbound/pick-tasks/${pickTask.id}/claim`, npHeaders, {});
     const toteLpn = `TOTE-F42-${suffix}`;
+    seedPickToteHandlingUnit(apexClientId, facNpId, toteLpn);
     await apiPostJson(request, `/api/v1/outbound/pick-tasks/${pickTask.id}/confirm`, npHeaders, {
       scannedLocationBarcode: `BC-PCK-F42-${suffix}`, scannedItemBarcode: sku, scannedToteLpn: toteLpn, quantity: 1,
     });
