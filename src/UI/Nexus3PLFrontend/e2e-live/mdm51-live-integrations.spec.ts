@@ -68,7 +68,7 @@ test.describe.serial('MDM-5.1 Live Backend Integration Hub, Credential Vault & O
     expect(storeResp.status()).toBe(201);
     const storeText = await storeResp.text();
     expect(storeText).not.toContain(secretV1);
-    await expect(page.getByText('****7788')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('cell', { name: '****7788', exact: true })).toBeVisible({ timeout: 15000 });
 
     const secretV2 = `live-vault-v2-${suffix}-9900`;
     await page.getByTestId('rotate-credential-btn').click();
@@ -81,8 +81,8 @@ test.describe.serial('MDM-5.1 Live Backend Integration Hub, Credential Vault & O
     const rotResp = await rotPromise;
     expect(rotResp.status()).toBe(200);
     expect(await rotResp.text()).not.toContain(secretV2);
-    await expect(page.getByText('****9900')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('RotatingOverlap')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('cell', { name: '****9900', exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('RotatingOverlap').first()).toBeVisible({ timeout: 15000 });
 
     // 1c. External Code Mapping creation
     await page.getByTestId('tab-mappings').click();
@@ -97,10 +97,11 @@ test.describe.serial('MDM-5.1 Live Backend Integration Hub, Credential Vault & O
 
     // 1d. MDM-5.2 External Connectors catalog tab renders D2/D5 gated contracts from live API
     await page.getByTestId('tab-connectors').click();
-    await expect(page.getByTestId('connectors-catalog-panel')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('D2-IRD-CBMS')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('D2-DRI-VCTS')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('D2-NRB-FX')).toBeVisible({ timeout: 15000 });
+    const catalogPanel = page.getByTestId('connectors-catalog-panel');
+    await expect(catalogPanel).toBeVisible({ timeout: 15000 });
+    await expect(catalogPanel.getByText('D2-IRD-CBMS', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(catalogPanel.getByText('D2-DRI-VCTS', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(catalogPanel.getByText('D2-NRB-FX', { exact: true })).toBeVisible({ timeout: 15000 });
   });
 
   test('2. Outbox & DLQ: failed event transitions to DeadLettered, confirmed manual Replay succeeds', async ({ page, request }) => {
