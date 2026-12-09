@@ -3,8 +3,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Correction Starting Baseline:** `9d18163355a700aa0fb2edaa49a988f96799c955`
-- **CI-Verified Implementation SHA (C01–C03 + C01-R01/C02-R01):** `2be5a92d515c0d025d400f3d2e7ed3bff0aee755`
-- **Verified CI Run:** [Run `48246060295`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48246060295) — **Success (3/3 required jobs passed)**
+- **CI-Verified Implementation SHA (C01–C03 + C01-R01/C02-R01 + T01–T03):** `c4087c92c2842a63bc13afeb34c6aa008ded28c5`
+- **Verified CI Run:** [Run `48255936711`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48255936711) — **Success (3/3 required jobs passed)**
 - **Additive Migration:** `20261209052513_MDM5_1_C01_VaultCleanupObligations`
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **Preserved User-Owned Untracked Artifacts:** `docs/Phase6_7_8_Discovery.md`, `mapnav/`
@@ -87,3 +87,84 @@ Verified deterministically on PostgreSQL 16 in `Mdm51PostgresCheck` Step 15 (and
 - **`.NET Unit & Security Regression Tests`** (Job `148104708577`): **1,600 / 1,600 passed**
 - **`rollback-retry`** (`PG-1`–`PG-131` Steps 1–17, Job `148104708628`): **Passed**
 - **`MDM-2.6 Live Backend Playwright E2E`** (Job `148104708284`): **11 / 11 passed**
+
+---
+
+## 7. Terminal Acceptance Corrections: MDM51-T01, MDM51-T02 & MDM51-T03
+
+### 7.1 Root Causes & Before/After Behavior
+
+| Finding | Root Cause | Before | After |
+|---|---|---|---|
+| **MDM51-T01** — Exact-reference cleanup protection | `ProcessPendingCleanupObligationsAsync` checked `(OpaqueSecretReference == ob.OpaqueSecretReference \|\| OperationId == ob.OperationId)`. Because `RotateCredentialAsync` tags the new active replacement AND the old-secret cleanup obligations with the same `OperationId`, the new active replacement prevented destruction of the revoked/superseded predecessor. | Zero-overlap and successive-overlap old secrets were erroneously marked `SkippedCommittedReference` and leaked in the external vault. | Known revoked/superseded obligations (`VaultedCredentialId != null`) check **exact `OpaqueSecretReference` match ONLY** (never `OperationId`). Staged-secret reconciliation obligations (`VaultedCredentialId == null`) skip if exact `OpaqueSecretReference` is active/overlap OR if `OperationId` committed under a distinct actual returned reference (mismatched prediction). Historical `SkippedCommittedReference` obligations with `VaultedCredentialId != null` whose exact reference is inactive are safely requeued (`RequeueForExactReferenceVerification`) and destroyed idempotently. |
+| **MDM51-T02** — Transaction-safe staged-secret reconciliation | `ProcessPendingCleanupObligationsAsync` did not acquire the integration-connection lock (`ExecuteWithIntegrationConnectionLockAsync`). If a caller-owned outer transaction stayed open beyond `NextAttemptAtUtc`, an independent cleanup worker could not see uncommitted metadata under MVCC and destroyed an in-flight secret before `COMMIT`. | Cleanup relied on the grace-window delay alone and raced with open caller-owned transactions and concurrent cleanup workers. | `ProcessPendingCleanupObligationsAsync` orders candidate obligations deterministically by `(IntegrationConnectionId, CreatedAtUtc)` and executes every obligation inside `ExecuteWithIntegrationConnectionLockAsync(connectionId)` with `ChangeTracker.Clear()` post-lock re-reads. An open staging transaction holds PostgreSQL `pg_advisory_xact_lock` + `integration_connections FOR UPDATE` until `COMMIT`, `ROLLBACK`, or crash, guaranteeing cleanup waits until the outcome is resolved and serializing concurrent cleanup workers without deadlocks. |
+| **MDM51-T03** — Fail-closed scoped batch authorization | `ProcessPendingBatchAsync` only invoked `RevalidateScopedBatchAuthorizationAsync` when `_auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue && Users.AnyAsync()`. Missing dependencies, unauthenticated callers, or empty `Users` bypassed authorization. | Non-trusted scoped batch execution could bypass DB-authoritative Staff authorization when prerequisites were absent. | Every non-trusted execution (`!executionScope.IsTrustedSystemWorker`) unconditionally requires non-null `_auth`, authenticated Staff `UserId`, and DB-authoritative `RevalidateScopedBatchAuthorizationAsync` both pre-claim and pre-dispatch (zero `Users.AnyAsync()` bypass). `TrustedSystemWorker` background processing and C03 completion fencing remain untouched. |
+
+### 7.2 Credential Staging & Cleanup Synchronization Sequence (`T01` + `T02`)
+
+```mermaid
+sequenceDiagram
+  participant Caller as Caller Outer Tx (Store / Rotate)
+  participant PG as PostgreSQL 16 (Connection Lock)
+  participant Cln as Independent Cleanup Worker
+  participant Vault as External KMS / Local Vault
+
+  Caller->>PG: Acquire pg_advisory_xact_lock(connId) + SELECT ... FOR UPDATE
+  Caller->>PG: Independent Tx: Insert pre-write VaultSecretCleanupObligation (grace delay)
+  Caller->>Vault: StoreSecretAsync(conn/{connId}/{name}/v{N}/{opId})
+  Caller->>PG: Insert VaultedCredential (uncommitted in outer Tx)
+  Note over Cln,PG: Cleanup eligibility reached while outer Tx is STILL OPEN
+  Cln->>PG: Request ExecuteWithIntegrationConnectionLockAsync(connId)
+  Note over Cln,PG: BLOCKS on PostgreSQL advisory + row lock until Caller COMMIT/ROLLBACK/crash
+  alt Caller Commits Outer Tx
+    Caller->>PG: COMMIT (releases lock; VaultedCredential now visible)
+    Cln->>PG: Acquires lock -> Clear ChangeTracker -> Re-reads VaultedCredential
+    Cln->>PG: Exact reference is Active -> MarkSkippedCommittedReference (secret preserved)
+  else Caller Rolls Back (or Crashes)
+    Caller->>PG: ROLLBACK (releases lock; VaultedCredential absent)
+    Cln->>PG: Acquires lock -> Clear ChangeTracker -> Re-reads (no active credential)
+    Cln->>Vault: RevokeSecretAsync(ob.OpaqueSecretReference)
+    Cln->>PG: MarkCompleted + SecretAccessAuditLog(CleanupCompleted)
+  end
+```
+
+### 7.3 Scoped Batch Authorization Decision Flow (`T03`)
+
+```mermaid
+flowchart TD
+  A["ProcessPendingBatchAsync(executionScope)"] --> B{"executionScope == null?"}
+  B -- Yes --> R1["403 ForbiddenException (Fail Closed)"]
+  B -- No --> C{"IsTrustedSystemWorker?"}
+  C -- Yes --> D["Claim & Dispatch under Trusted System Worker"]
+  C -- No --> E{"_auth != null AND IsAuthenticated AND UserId != Empty?"}
+  E -- No --> R2["403 ForbiddenException (Fail Closed)"]
+  E -- Yes --> F["DB-Authoritative Pre-Claim Revalidation (Active Staff, Perms, Facility, ClientFacilityAccess, Exact Scope)"]
+  F -- Fail --> R3["403 ForbiddenException (Zero Events Claimed)"]
+  F -- Pass --> G["Phase 1: FOR UPDATE SKIP LOCKED Claim"]
+  G --> H["Phase 2 Loop: Per-Event Pre-Dispatch Revalidation"]
+  H -- Pass --> I["Dispatch Outside DB Lock -> Phase 3 C03 Fenced Completion"]
+  H -- Revoked --> J["Release Remaining Undispatched Leases (CALLER_AUTHORIZATION_REVOKED, Restore AttemptCount, Preserve C03 Fence)"]
+```
+
+### 7.4 Deterministic Regression Test Matrix (`T01`–`T03`)
+
+| Test / Scenario | Layer | Verified Outcome |
+|---|---|---|
+| `T01_ZeroOverlapRotation_DestroysOldExternalSecret_PreservesReplacement_AndIsIdempotent` | Unit + PG-131 Step 18 | Old `v1` destroyed in vault (`null`), `v2` preserved & verifies; repeated sweeps idempotent. |
+| `T01_SuccessiveOverlapRotations_DestroysSupersededSecondary_PreservesPrimaryAndValidSecondary` | Unit + PG-131 Step 18 | Superseded `v1` destroyed, current primary `v3` and valid overlap `v2` both preserved & verify. |
+| `T01_MismatchedPredictionRef_AndHistoricalIncorrectlySkippedRecovery_WorkSafely` | Unit | Predicted vs actual ref mismatch safely skipped; historical `SkippedCommittedReference` revoked predecessor requeued & destroyed without touching active `v2`. |
+| Open Store Tx beyond eligibility -> COMMIT | PostgreSQL 16 (PG-131 Step 19a) | Cleanup worker blocks on lock, then skips on commit; committed secret remains retrievable. |
+| Open Store Tx beyond eligibility -> ROLLBACK | PostgreSQL 16 (PG-131 Step 19b) | Cleanup worker blocks on lock, then destroys orphan on rollback (`RetrieveSecretAsync == null`). |
+| Open Rotation Tx beyond eligibility -> COMMIT (and ROLLBACK) | PostgreSQL 16 (PG-131 Steps 16 & 19c) | Committed rotation preserves `v2`; rolled-back rotation preserves `v1` and destroys orphaned `v2`. |
+| Concurrent cleanup workers on single eligible obligation | PostgreSQL 16 (PG-131 Step 19d) | Barrier-synchronized race yields `Sum(CompletedCount) == 1`, zero state corruption. |
+| `T03_FailClosedScopedBatchAuthorization_...` | Unit + PG-131 Step 20 | Null `_auth`, empty `Users`, unauthenticated caller, deactivated Staff, reassigned facility, removed permission, revoked `ClientFacilityAccess`, and scope mismatch all fail closed (`403`); `TrustedSystemWorker` unaffected. |
+
+### 7.5 Final Verified Execution Evidence (Run `48255936711` on `c4087c92c2842a63bc13afeb34c6aa008ded28c5`)
+
+- **`.NET Unit & Security Regression Tests`** (CI Job `148137531884` & local): **1,604 / 1,604 passed** (0 failed, 0 skipped).
+- **`rollback-retry`** (`PG-1`–`PG-131` Steps 1–20, CI Job `148137531652`): **Passed**.
+- **`MDM-2.6 Live Backend Playwright E2E`** (CI Job `148137532061`): **11 / 11 passed**.
+- **Frontend TypeScript & Production Build** (`tsc --noEmit && vite build`, local): **Passed**.
+- **Frontend Vitest Suite** (`npx vitest run --maxWorkers=1`, local): **18 / 18 files, 139 / 139 tests passed**.
+- **Preserved Constraints:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; zero new migrations required; accepted C03 completion fencing untouched; `docs/Phase6_7_8_Discovery.md` and `mapnav/` preserved untracked; `MDM-5.2` not started.
+- **Unresolved Limitations (Explicitly Out of Scope for MDM-5.1):** Live cloud HashiCorp Vault / AWS / Azure provisioning remains a Phase 8 deployment responsibility; live statutory and commercial external connectors remain gated under `MDM-5.2`.
