@@ -567,8 +567,41 @@ public static class Mdm51PostgresCheck
                 await vaultBackend.RetrieveSecretAsync(t01OvlpV3.OpaqueSecretReference) != "pg-t01-ovlp-v3-3333")
                 throw new InvalidOperationException("PG-131 T01 failed: successive overlap rotation damaged active v3 or valid overlap v2!");
 
-            // 19. T02: Deterministic PostgreSQL open-transaction staging vs concurrent cleanup races
-            // 19a. Store transaction remains open beyond cleanup eligibility, then COMMITS -> secret MUST remain retrievable!
+            // 19. T02 & T02-R01: Deterministic PostgreSQL open-transaction staging vs concurrent cleanup lock-contention verification
+            // Helper proves via PostgreSQL pg_locks that the independent cleanup session genuinely reached
+            // pg_advisory_xact_lock and is BLOCKED by the open caller-owned transaction before release!
+            async Task AssertAdvisoryLockContentionAsync(Task cleanupTask, string stagedRef, string scenarioLabel)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                var blockedObserved = false;
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (cleanupTask.IsCompleted)
+                        throw new InvalidOperationException($"PG-131 T02-R01 ({scenarioLabel}) failed: cleanup task completed prematurely before originating transaction released its lock!");
+
+                    await using var probeConn = new NpgsqlConnection(dbBuilder.ConnectionString);
+                    await probeConn.OpenAsync();
+                    await using var probeCmd = new NpgsqlCommand(
+                        "SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted;",
+                        probeConn);
+                    var waitingCount = Convert.ToInt64(await probeCmd.ExecuteScalarAsync());
+                    if (waitingCount >= 1)
+                    {
+                        blockedObserved = true;
+                        break;
+                    }
+                    await Task.Delay(25);
+                }
+
+                if (!blockedObserved)
+                    throw new InvalidOperationException($"PG-131 T02-R01 ({scenarioLabel}) failed: did not observe PostgreSQL advisory lock contention in pg_locks within 10s.");
+                if (cleanupTask.IsCompleted)
+                    throw new InvalidOperationException($"PG-131 T02-R01 ({scenarioLabel}) failed: cleanup task did not remain blocked while outer transaction was open.");
+                if (await vaultBackend.RetrieveSecretAsync(stagedRef) == null)
+                    throw new InvalidOperationException($"PG-131 T02-R01 ({scenarioLabel}) failed: external secret was destroyed prematurely while outer transaction was still open!");
+            }
+
+            // 19a. Store commit: open tx holds lock beyond cleanup eligibility -> cleanup blocks in pg_locks -> commit -> SkippedCommittedReference & secret retrievable
             var t02CommitStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var t02CommitRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var t02StoreCommitTask = Task.Run(async () =>
@@ -585,26 +618,39 @@ public static class Mdm51PostgresCheck
                     await openDb.CommitTransactionAsync();
                 });
             });
-            var t02CommitRef = await t02CommitStarted.Task;
-            // Force cleanup eligibility while outer transaction is STILL OPEN, then launch independent cleanup worker (must block on lock!)
-            using (var sElig = app.Services.CreateScope())
+            Task<VaultCleanupSweepResult>? t02CleanupDuringOpenCommit = null;
+            string t02CommitRef;
+            try
             {
-                await sElig.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
-                    $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02CommitRef}");
+                t02CommitRef = await t02CommitStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                using (var sElig = app.Services.CreateScope())
+                {
+                    await sElig.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02CommitRef}");
+                }
+                t02CleanupDuringOpenCommit = Task.Run(async () =>
+                {
+                    using var sCln = app.Services.CreateScope();
+                    return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+                });
+                await AssertAdvisoryLockContentionAsync(t02CleanupDuringOpenCommit, t02CommitRef, "StoreCommit");
             }
-            var t02CleanupDuringOpenCommit = Task.Run(async () =>
+            finally
             {
-                using var sCln = app.Services.CreateScope();
-                return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
-            });
-            // Let outer transaction commit -> cleanup unblocks, sees committed active secret, and SKIPS destruction!
-            t02CommitRelease.SetResult();
-            await t02StoreCommitTask;
-            await t02CleanupDuringOpenCommit;
-            if (await vaultBackend.RetrieveSecretAsync(t02CommitRef) != "pg-t02-open-commit-1111")
-                throw new InvalidOperationException("PG-131 T02 failed: concurrent cleanup destroyed a secret whose open Store transaction committed!");
+                t02CommitRelease.TrySetResult();
+            }
+            await t02StoreCommitTask.WaitAsync(TimeSpan.FromSeconds(15));
+            await t02CleanupDuringOpenCommit!.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var sVerA = app.Services.CreateScope())
+            {
+                var vDb = sVerA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var obA = await vDb.VaultSecretCleanupObligations.AsNoTracking().FirstAsync(o => o.OpaqueSecretReference == t02CommitRef);
+                var credA = await vDb.VaultedCredentials.AsNoTracking().FirstOrDefaultAsync(v => v.OpaqueSecretReference == t02CommitRef && v.Status == VaultedCredentialStatus.Active);
+                if (obA.Status != VaultCleanupStatus.SkippedCommittedReference || credA == null || await vaultBackend.RetrieveSecretAsync(t02CommitRef) != "pg-t02-open-commit-1111")
+                    throw new InvalidOperationException($"PG-131 T02-R01 (StoreCommit) failed: expected SkippedCommittedReference + Active cred + retrievable secret (got ob={obA.Status}, credNull={credA == null}).");
+            }
 
-            // 19b. Store transaction remains open beyond cleanup eligibility, then ROLLS BACK -> orphan MUST be destroyed!
+            // 19b. Store rollback: open tx holds lock beyond eligibility -> cleanup blocks in pg_locks -> rollback -> Completed & orphan destroyed
             var t02RbStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var t02RbRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var t02StoreRbTask = Task.Run(async () =>
@@ -621,24 +667,39 @@ public static class Mdm51PostgresCheck
                     await openDb.RollbackTransactionAsync();
                 });
             });
-            var t02RbRef = await t02RbStarted.Task;
-            using (var sElig2 = app.Services.CreateScope())
+            Task<VaultCleanupSweepResult>? t02CleanupDuringOpenRb = null;
+            string t02RbRef;
+            try
             {
-                await sElig2.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
-                    $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02RbRef}");
+                t02RbRef = await t02RbStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                using (var sElig2 = app.Services.CreateScope())
+                {
+                    await sElig2.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02RbRef}");
+                }
+                t02CleanupDuringOpenRb = Task.Run(async () =>
+                {
+                    using var sCln = app.Services.CreateScope();
+                    return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+                });
+                await AssertAdvisoryLockContentionAsync(t02CleanupDuringOpenRb, t02RbRef, "StoreRollback");
             }
-            var t02CleanupDuringOpenRb = Task.Run(async () =>
+            finally
             {
-                using var sCln = app.Services.CreateScope();
-                return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
-            });
-            t02RbRelease.SetResult();
-            await t02StoreRbTask;
-            await t02CleanupDuringOpenRb;
-            if (await vaultBackend.RetrieveSecretAsync(t02RbRef) != null)
-                throw new InvalidOperationException("PG-131 T02 failed: orphaned secret from rolled-back open Store transaction was not destroyed!");
+                t02RbRelease.TrySetResult();
+            }
+            await t02StoreRbTask.WaitAsync(TimeSpan.FromSeconds(15));
+            await t02CleanupDuringOpenRb!.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var sVerB = app.Services.CreateScope())
+            {
+                var vDb = sVerB.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var obB = await vDb.VaultSecretCleanupObligations.AsNoTracking().FirstAsync(o => o.OpaqueSecretReference == t02RbRef);
+                var credB = await vDb.VaultedCredentials.AsNoTracking().AnyAsync(v => v.OpaqueSecretReference == t02RbRef);
+                if (obB.Status != VaultCleanupStatus.Completed || credB || await vaultBackend.RetrieveSecretAsync(t02RbRef) != null)
+                    throw new InvalidOperationException($"PG-131 T02-R01 (StoreRollback) failed: expected Completed + no cred + destroyed orphan (got ob={obB.Status}, credExists={credB}).");
+            }
 
-            // 19c. Rotation transaction open beyond eligibility, then COMMITS -> new primary MUST remain usable!
+            // 19c. Rotate commit: open rotation tx holds lock -> cleanup blocks in pg_locks -> commit -> SkippedCommittedReference & new primary v2 usable
             await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("PG_T02_ROT_COMMIT", "pg-t02-rot-v1-1111"));
             var t02RotStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var t02RotRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -656,24 +717,92 @@ public static class Mdm51PostgresCheck
                     await openDb.CommitTransactionAsync();
                 });
             });
-            var t02RotV2Ref = await t02RotStarted.Task;
-            using (var sElig3 = app.Services.CreateScope())
+            Task<VaultCleanupSweepResult>? t02CleanupDuringRot = null;
+            string t02RotV2Ref;
+            try
             {
-                await sElig3.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
-                    $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02RotV2Ref}");
+                t02RotV2Ref = await t02RotStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                using (var sElig3 = app.Services.CreateScope())
+                {
+                    await sElig3.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02RotV2Ref}");
+                }
+                t02CleanupDuringRot = Task.Run(async () =>
+                {
+                    using var sCln = app.Services.CreateScope();
+                    return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+                });
+                await AssertAdvisoryLockContentionAsync(t02CleanupDuringRot, t02RotV2Ref, "RotateCommit");
             }
-            var t02CleanupDuringRot = Task.Run(async () =>
+            finally
             {
-                using var sCln = app.Services.CreateScope();
-                return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
-            });
-            t02RotRelease.SetResult();
-            await t02RotCommitTask;
-            await t02CleanupDuringRot;
-            if (await vaultBackend.RetrieveSecretAsync(t02RotV2Ref) != "pg-t02-rot-v2-2222")
-                throw new InvalidOperationException("PG-131 T02 failed: concurrent cleanup destroyed v2 whose open Rotation transaction committed!");
+                t02RotRelease.TrySetResult();
+            }
+            await t02RotCommitTask.WaitAsync(TimeSpan.FromSeconds(15));
+            await t02CleanupDuringRot!.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var sVerC = app.Services.CreateScope())
+            {
+                var vDb = sVerC.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var obC = await vDb.VaultSecretCleanupObligations.AsNoTracking().FirstAsync(o => o.OpaqueSecretReference == t02RotV2Ref);
+                var credC = await vDb.VaultedCredentials.AsNoTracking().FirstOrDefaultAsync(v => v.OpaqueSecretReference == t02RotV2Ref && v.Status == VaultedCredentialStatus.Active);
+                if (obC.Status != VaultCleanupStatus.SkippedCommittedReference || credC == null || await vaultBackend.RetrieveSecretAsync(t02RotV2Ref) != "pg-t02-rot-v2-2222")
+                    throw new InvalidOperationException($"PG-131 T02-R01 (RotateCommit) failed: expected SkippedCommittedReference + Active v2 + retrievable secret (got ob={obC.Status}).");
+            }
 
-            // 19d. Concurrent cleanup workers racing on a single eligible obligation -> exactly 1 completes cleanly!
+            // 19d. Rotate rollback: open rotation tx holds lock -> cleanup blocks in pg_locks -> rollback -> original v1 remains Active & retrievable, orphaned v2 destroyed!
+            var t02RotRbV1 = await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("PG_T02_ROT_RB", "pg-t02-rotrb-v1-1111"));
+            var t02RotRbStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var t02RotRbRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var t02RotRbTask = Task.Run(async () =>
+            {
+                using var sOpen = app.Services.CreateScope();
+                var openDb = sOpen.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var openVault = sOpen.ServiceProvider.GetRequiredService<ICredentialVaultService>();
+                await openDb.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+                {
+                    await openDb.BeginTransactionAsync();
+                    var v2 = await openVault.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("PG_T02_ROT_RB", "pg-t02-rotrb-v2-2222", OverlapWindowHours: 0));
+                    t02RotRbStarted.TrySetResult(v2.OpaqueSecretReference);
+                    await t02RotRbRelease.Task;
+                    await openDb.RollbackTransactionAsync();
+                });
+            });
+            Task<VaultCleanupSweepResult>? t02CleanupDuringRotRb = null;
+            string t02RotRbV2Ref;
+            try
+            {
+                t02RotRbV2Ref = await t02RotRbStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                using (var sElig4 = app.Services.CreateScope())
+                {
+                    await sElig4.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE opaque_secret_reference = {t02RotRbV2Ref}");
+                }
+                t02CleanupDuringRotRb = Task.Run(async () =>
+                {
+                    using var sCln = app.Services.CreateScope();
+                    return await sCln.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+                });
+                await AssertAdvisoryLockContentionAsync(t02CleanupDuringRotRb, t02RotRbV2Ref, "RotateRollback");
+            }
+            finally
+            {
+                t02RotRbRelease.TrySetResult();
+            }
+            await t02RotRbTask.WaitAsync(TimeSpan.FromSeconds(15));
+            await t02CleanupDuringRotRb!.WaitAsync(TimeSpan.FromSeconds(15));
+            using (var sVerD = app.Services.CreateScope())
+            {
+                var vDb = sVerD.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var obD = await vDb.VaultSecretCleanupObligations.AsNoTracking().FirstAsync(o => o.OpaqueSecretReference == t02RotRbV2Ref);
+                var v1StillActive = await vDb.VaultedCredentials.AsNoTracking().AnyAsync(v => v.Id == t02RotRbV1.Id && v.Slot == CredentialSecretSlot.Primary && v.Status == VaultedCredentialStatus.Active);
+                var v2Committed = await vDb.VaultedCredentials.AsNoTracking().AnyAsync(v => v.OpaqueSecretReference == t02RotRbV2Ref);
+                if (obD.Status != VaultCleanupStatus.Completed || !v1StillActive || v2Committed ||
+                    await vaultBackend.RetrieveSecretAsync(t02RotRbV1.OpaqueSecretReference) != "pg-t02-rotrb-v1-1111" ||
+                    await vaultBackend.RetrieveSecretAsync(t02RotRbV2Ref) != null)
+                    throw new InvalidOperationException($"PG-131 T02-R01 (RotateRollback) failed: expected Completed + v1 Active/retrievable + v2 destroyed (got ob={obD.Status}, v1Active={v1StillActive}, v2Exists={v2Committed}).");
+            }
+
+            // 19e. Concurrent cleanup workers racing on a single eligible obligation -> exactly 1 completes cleanly!
             var orphanRaceRef = await vaultBackend.StoreSecretAsync($"conn/{conn.Id:N}/RACE_ORPHAN/v1/{Guid.NewGuid():N}", "pg-t02-race-orphan-9999");
             using (var sSeedRace = app.Services.CreateScope())
             {
@@ -686,9 +815,9 @@ public static class Mdm51PostgresCheck
             var clnW1 = Task.Run(async () => { await clnBarrier.Task; using var s = app.Services.CreateScope(); return await s.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync(); });
             var clnW2 = Task.Run(async () => { await clnBarrier.Task; using var s = app.Services.CreateScope(); return await s.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync(); });
             clnBarrier.SetResult();
-            var clnRaceRes = await Task.WhenAll(clnW1, clnW2);
+            var clnRaceRes = await Task.WhenAll(clnW1, clnW2).WaitAsync(TimeSpan.FromSeconds(15));
             if (clnRaceRes.Sum(x => x.CompletedCount) != 1 || await vaultBackend.RetrieveSecretAsync(orphanRaceRef) != null)
-                throw new InvalidOperationException($"PG-131 T02 failed: concurrent cleanup workers expected exactly 1 completion, got {clnRaceRes.Sum(x => x.CompletedCount)}.");
+                throw new InvalidOperationException($"PG-131 T02-R01 failed: concurrent cleanup workers expected exactly 1 completion, got {clnRaceRes.Sum(x => x.CompletedCount)}.");
 
             // 20. T03: Fail-closed scoped batch authorization with missing auth dependency on PostgreSQL
             var t03NoAuthBlocked = false;

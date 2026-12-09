@@ -169,6 +169,65 @@ public sealed class Mdm51TerminalT01T03Tests
         Assert.Equal("pred-mismatch-2222", await rawBackend.RetrieveSecretAsync(v2.OpaqueSecretReference));
     }
 
+    [Fact]
+    public async Task T01R01_HistoricalSkippedStarvation_ProtectedEntriesOrderedAheadNeverStarveStaleObligations()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm51_T01R01_Starve_{Guid.NewGuid():N}");
+
+        var opts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
+        var devEnv = new FakeHostEnv("Development");
+        var backend = new LocalEncryptedCredentialVaultBackend(opts, devEnv);
+        var hub = new IntegrationHubService(db, user, new SandboxIntegrationEventDispatcher());
+        var vault = new CredentialVaultService(db, backend, user, opts, devEnv);
+
+        var conn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "ERP-T01R01", "ERP T01-R01", IntegrationCategory.Erp, "SAP", IntegrationEnvironment.Sandbox));
+        await hub.ActivateConnectionAsync(conn.Id);
+
+        // Create active Primary (v2) + valid RotatingOverlap Secondary (v1)
+        var v1 = await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("API_KEY", "protected-overlap-1111"));
+        var v2 = await vault.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("API_KEY", "protected-primary-2222", OverlapWindowHours: 24));
+
+        // Seed 4 protected historical SkippedCommittedReference obligations ordered EARLIER than 2 stale obligations
+        var baseTime = DateTime.UtcNow.AddHours(-5);
+        for (int i = 0; i < 2; i++)
+        {
+            var protPrimary = VaultSecretCleanupObligation.Create(Guid.NewGuid(), conn.Id, v2.Id, v2.OpaqueSecretReference, $"Protected primary #{i}", baseTime.AddMinutes(i));
+            protPrimary.MarkSkippedCommittedReference(baseTime.AddMinutes(i + 1), "Protected active primary");
+            var protSecondary = VaultSecretCleanupObligation.Create(Guid.NewGuid(), conn.Id, v1.Id, v1.OpaqueSecretReference, $"Protected overlap #{i}", baseTime.AddMinutes(i + 2));
+            protSecondary.MarkSkippedCommittedReference(baseTime.AddMinutes(i + 3), "Protected valid overlap");
+            db.VaultSecretCleanupObligations.AddRange(protPrimary, protSecondary);
+        }
+
+        // Seed 2 stale obligations ordered LATER (beyond batchSize = 2!)
+        var staleRef1 = await backend.StoreSecretAsync($"conn/{conn.Id:N}/STALE_1/v1/{Guid.NewGuid():N}", "stale-secret-aaaa");
+        var staleRef2 = await backend.StoreSecretAsync($"conn/{conn.Id:N}/STALE_2/v1/{Guid.NewGuid():N}", "stale-secret-bbbb");
+        var staleOb1 = VaultSecretCleanupObligation.Create(Guid.NewGuid(), conn.Id, Guid.NewGuid(), staleRef1, "Stale #1", baseTime.AddMinutes(30));
+        staleOb1.MarkSkippedCommittedReference(baseTime.AddMinutes(31), "Erroneously skipped stale #1");
+        var staleOb2 = VaultSecretCleanupObligation.Create(Guid.NewGuid(), conn.Id, Guid.NewGuid(), staleRef2, "Stale #2", baseTime.AddMinutes(32));
+        staleOb2.MarkSkippedCommittedReference(baseTime.AddMinutes(33), "Erroneously skipped stale #2");
+        db.VaultSecretCleanupObligations.AddRange(staleOb1, staleOb2);
+        await db.SaveChangesAsync();
+
+        // Sweep with batchSize = 2 (smaller than the 4 protected entries ahead of the stale entries!)
+        var sweep1 = await vault.ProcessPendingCleanupObligationsAsync(batchSize: 2);
+        Assert.Equal(2, sweep1.CompletedCount);
+
+        // Stale secrets destroyed; protected active primary and valid overlap secondary remain retrievable!
+        Assert.Null(await backend.RetrieveSecretAsync(staleRef1));
+        Assert.Null(await backend.RetrieveSecretAsync(staleRef2));
+        Assert.Equal("protected-primary-2222", await backend.RetrieveSecretAsync(v2.OpaqueSecretReference));
+        Assert.Equal("protected-overlap-1111", await backend.RetrieveSecretAsync(v1.OpaqueSecretReference));
+
+        // Repeated sweep is idempotent and safe
+        var sweep2 = await vault.ProcessPendingCleanupObligationsAsync(batchSize: 2);
+        Assert.Equal(0, sweep2.CompletedCount);
+        Assert.Equal("protected-primary-2222", await backend.RetrieveSecretAsync(v2.OpaqueSecretReference));
+        Assert.Equal("protected-overlap-1111", await backend.RetrieveSecretAsync(v1.OpaqueSecretReference));
+    }
+
     // =========================================================================
     // T03: Fail-Closed Scoped Batch Authorization
     // =========================================================================

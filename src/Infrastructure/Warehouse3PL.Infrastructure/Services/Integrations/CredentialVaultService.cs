@@ -623,13 +623,20 @@ public sealed class CredentialVaultService : ICredentialVaultService
         var now = DateTime.UtcNow;
         var limit = Math.Clamp(batchSize, 1, 200);
 
-        // T01: Recover any historical superseded/revoked obligations (VaultedCredentialId != null) that were
-        // previously skipped solely due to shared OperationId, ONLY when their exact reference is not active/overlap.
+        // T01 & T01-R01: Recover historical superseded/revoked obligations (VaultedCredentialId != null) that were
+        // previously skipped solely due to shared OperationId. Exclude currently protected exact references BEFORE
+        // applying Take(limit) so protected entries never starve later stale obligations, with stable Id tie-breaker.
         var candidateSkippedIds = await _db.VaultSecretCleanupObligations
             .AsNoTracking()
-            .Where(o => o.Status == VaultCleanupStatus.SkippedCommittedReference && o.VaultedCredentialId != null)
+            .Where(o => o.Status == VaultCleanupStatus.SkippedCommittedReference &&
+                        o.VaultedCredentialId != null &&
+                        !_db.VaultedCredentials.Any(v =>
+                            !v.IsDeleted &&
+                            v.OpaqueSecretReference == o.OpaqueSecretReference &&
+                            (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap)))
             .OrderBy(o => o.IntegrationConnectionId)
             .ThenBy(o => o.CreatedAtUtc)
+            .ThenBy(o => o.Id)
             .Take(limit)
             .Select(o => new { o.Id, o.IntegrationConnectionId, o.OpaqueSecretReference })
             .ToListAsync(cancellationToken);
@@ -664,6 +671,7 @@ public sealed class CredentialVaultService : ICredentialVaultService
                         && o.NextAttemptAtUtc <= now)
             .OrderBy(o => o.IntegrationConnectionId)
             .ThenBy(o => o.CreatedAtUtc)
+            .ThenBy(o => o.Id)
             .Take(limit)
             .Select(o => new { o.Id, o.IntegrationConnectionId })
             .ToListAsync(cancellationToken);
