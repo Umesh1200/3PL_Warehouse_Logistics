@@ -3,8 +3,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Correction Starting Baseline:** `9d18163355a700aa0fb2edaa49a988f96799c955`
-- **CI-Verified Implementation SHA (C01–C03 + C01-R01/C02-R01 + T01–T03):** `c4087c92c2842a63bc13afeb34c6aa008ded28c5`
-- **Verified CI Run:** [Run `48255936711`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48255936711) — **Success (3/3 required jobs passed)**
+- **CI-Verified Implementation SHA (C01–C03 + C01-R01/C02-R01 + T01–T03 + T01-R01/T02-R01):** `8b72eeb27d4cc18b24f4fed64028cfdb646e41a9`
+- **Verified CI Run:** [Run `48262093693`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48262093693) — **Success (3/3 required jobs passed)**
 - **Additive Migration:** `20261209052513_MDM5_1_C01_VaultCleanupObligations`
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **Preserved User-Owned Untracked Artifacts:** `docs/Phase6_7_8_Discovery.md`, `mapnav/`
@@ -168,3 +168,37 @@ flowchart TD
 - **Frontend Vitest Suite** (`npx vitest run --maxWorkers=1`, local): **18 / 18 files, 139 / 139 tests passed**.
 - **Preserved Constraints:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; zero new migrations required; accepted C03 completion fencing untouched; `docs/Phase6_7_8_Discovery.md` and `mapnav/` preserved untracked; `MDM-5.2` not started.
 - **Unresolved Limitations (Explicitly Out of Scope for MDM-5.1):** Live cloud HashiCorp Vault / AWS / Azure provisioning remains a Phase 8 deployment responsibility; live statutory and commercial external connectors remain gated under `MDM-5.2`.
+
+---
+
+## 8. Targeted Terminal Residual Closure: T01-R01 & T02-R01
+
+### 8.1 T01-R01 — Starvation-Free Historical Cleanup Recovery
+- **Root Cause:** In `CredentialVaultService.ProcessPendingCleanupObligationsAsync`, the historical `SkippedCommittedReference` candidate query applied `.Take(limit)` before excluding obligations whose `OpaqueSecretReference` was still `Active` or `RotatingOverlap`, allowing protected entries ordered earlier to repeatedly fill the batch and starve later stale obligations.
+- **Exact Correction:** Added an exact-reference exclusion predicate (`!_db.VaultedCredentials.Any(v => !v.IsDeleted && v.OpaqueSecretReference == o.OpaqueSecretReference && (v.Status == Active || v.Status == RotatingOverlap))`) **before** `.Take(limit)` along with a deterministic `.ThenBy(o => o.Id)` tie-breaker on both candidate queries, while retaining authoritative post-lock obligation and credential revalidation inside `ExecuteWithIntegrationConnectionLockAsync`.
+- **Verified Regression:** `Mdm51TerminalT01T03Tests.T01R01_HistoricalSkippedStarvation_ProtectedEntriesOrderedAheadNeverStarveStaleObligations` seeds 4 protected active/overlap obligations ordered ahead of 2 stale obligations with `batchSize = 2`, confirming both stale obligations complete, both stale external secrets are destroyed, all protected active/overlap secrets remain retrievable, and repeated sweeps are idempotent.
+
+### 8.2 T02-R01 — Deterministic PostgreSQL Lock-Contention Verification
+- **Synchronization Mechanism:** `Mdm51PostgresCheck` Step 19 uses a dedicated PostgreSQL `pg_locks` probe (`SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted`) on an independent Npgsql session with bounded timeouts (`10s` probe / `15s` task await) and `try/finally` guaranteed release of the originating transaction barrier. For each scenario, the test proves the independent cleanup worker reached `pg_advisory_xact_lock`, is actively blocked by the open originating transaction, and has **not** prematurely destroyed the external secret before releasing `COMMIT`/`ROLLBACK`. Zero production locking changes were required.
+- **Four Store/Rotate Scenarios & Actual Outcomes (PostgreSQL 16 `PG-131` Steps 19a–19e):**
+
+| Scenario | Lock Contention Proof (`pg_locks`) | Pre-Release Secret Intact | Post-Release Outcome |
+|---|---|---|---|
+| **19a. Store Commit** | `waitingCount >= 1` & `!cleanupTask.IsCompleted` | Verified retrievable | `SkippedCommittedReference`, `VaultedCredential` `Active`, secret retrievable |
+| **19b. Store Rollback** | `waitingCount >= 1` & `!cleanupTask.IsCompleted` | Verified retrievable | `Completed`, zero `VaultedCredential`, orphan destroyed (`null`) |
+| **19c. Rotate Commit** | `waitingCount >= 1` & `!cleanupTask.IsCompleted` | Verified retrievable | `SkippedCommittedReference`, new `v2` Primary `Active` & retrievable |
+| **19d. Rotate Rollback** | `waitingCount >= 1` & `!cleanupTask.IsCompleted` | Verified retrievable | `Completed`, original `v1` Primary remains `Active` & retrievable, orphaned `v2` destroyed (`null`) |
+| **19e. Concurrent Cleanup Workers** | Barrier-synchronized dual workers | N/A | `Sum(CompletedCount) == 1`, orphan destroyed, zero state corruption |
+
+### 8.3 Changed-File Inventory (`8b72eeb27d4cc18b24f4fed64028cfdb646e41a9`)
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/CredentialVaultService.cs`
+- `tests/Warehouse3PL.UnitTests/Integrations/Mdm51TerminalT01T03Tests.cs`
+- `tests/verification/Phase73PostgresCheck/Mdm51PostgresCheck.cs`
+
+### 8.4 Exact Final Verification Evidence (CI Run `48262093693` on `8b72eeb27d4cc18b24f4fed64028cfdb646e41a9`)
+- **`.NET Unit & Security Regression Tests`** (CI Job `148158251749` & local): **1,605 / 1,605 passed** (0 failed, 0 skipped).
+- **`rollback-retry`** (`PG-1`–`PG-131` Steps 1–20, CI Job `148158252123`): **Passed**.
+- **`MDM-2.6 Live Backend Playwright E2E`** (CI Job `148158251959`): **11 / 11 passed**.
+- **Frontend TypeScript & Production Build** (`tsc --noEmit && vite build`, local): **Passed**.
+- **Frontend Vitest Suite** (`npx vitest run --maxWorkers=1`, local): **18 / 18 files, 139 / 139 tests passed**.
+- **Confirmations:** Zero new migrations; accepted `C03` fencing and `T03` authorization untouched; `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` preserved; `MDM-5.2` not started.
