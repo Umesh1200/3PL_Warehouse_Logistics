@@ -39,6 +39,7 @@ vi.mock('../services/integrationsApi', () => ({
     getOutboxAuditLogs: vi.fn(),
     processOutboxBatch: vi.fn(),
     replayOutboxEvent: vi.fn(),
+    getConnectorCatalog: vi.fn(),
   },
 }));
 
@@ -119,6 +120,18 @@ describe('MDM-5.1 IntegrationHubAdminPage', () => {
       oldestPendingLagSeconds: 0,
       totalRetriesObserved: 2,
     });
+    vi.mocked(integrationsApi.getConnectorCatalog).mockResolvedValue([
+      {
+        category: 'StatutoryCbms',
+        providerCode: 'IRD-NP',
+        displayName: 'Nepal IRD CBMS Statutory Billing Connector',
+        gateCode: 'D2-IRD-CBMS',
+        isLiveProductionGateEnabled: false,
+        supportsOutboundDispatch: true,
+        supportsInboundPolling: false,
+        safeguardSummary: 'Requires ReadyForDispatch and D2 gate.',
+      },
+    ]);
   });
 
   it('blocks Driver users with 403 Forbidden and makes zero API calls', () => {
@@ -189,5 +202,9 @@ describe('MDM-5.1 IntegrationHubAdminPage', () => {
         expect.objectContaining({ reason: 'Schema fixed upstream' }),
       );
     });
+
+    fireEvent.click(screen.getByTestId('tab-connectors'));
+    expect(await screen.findByText('D2-IRD-CBMS')).toBeTruthy();
+    expect(screen.getByText('IRD-NP')).toBeTruthy();
   });
 });

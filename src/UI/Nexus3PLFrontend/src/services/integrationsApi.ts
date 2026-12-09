@@ -3,6 +3,7 @@ import type {
   CreateIntegrationConnectionRequest,
   CredentialHealthCheckResultDto,
   ExternalCodeMappingDto,
+  ExternalConnectorDescriptorDto,
   IntegrationConnectionDto,
   IntegrationOutboxAuditLogDto,
   IntegrationOutboxEventDto,
@@ -140,4 +141,8 @@ export const integrationsApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // MDM-5.2 External Connectors
+  getConnectorCatalog: () =>
+    apiClient<ExternalConnectorDescriptorDto[]>('/api/v1/integrations/connectors/catalog'),
 };

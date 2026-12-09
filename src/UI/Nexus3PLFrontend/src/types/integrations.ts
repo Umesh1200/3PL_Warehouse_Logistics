@@ -237,3 +237,14 @@ export interface IntegrationOutboxSweepResult {
   leasesRecoveredCount: number;
   staleLeaseRejectedCount?: number;
 }
+
+export interface ExternalConnectorDescriptorDto {
+  category: IntegrationCategory | number;
+  providerCode: string;
+  displayName: string;
+  gateCode: string;
+  isLiveProductionGateEnabled: boolean;
+  supportsOutboundDispatch: boolean;
+  supportsInboundPolling: boolean;
+  safeguardSummary: string;
+}

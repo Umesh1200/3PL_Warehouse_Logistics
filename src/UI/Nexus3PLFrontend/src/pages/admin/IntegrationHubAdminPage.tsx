@@ -8,6 +8,7 @@ import { integrationsApi } from '../../services/integrationsApi';
 import { UserType } from '../../types/auth';
 import type {
   ExternalCodeMappingDto,
+  ExternalConnectorDescriptorDto,
   IntegrationConnectionDto,
   IntegrationOutboxAuditLogDto,
   IntegrationOutboxEventDto,
@@ -17,7 +18,7 @@ import type {
   VaultHealthStatusDto,
 } from '../../types/integrations';
 
-type ActiveTab = 'connections' | 'credentials' | 'mappings' | 'outbox';
+type ActiveTab = 'connections' | 'credentials' | 'mappings' | 'outbox' | 'connectors';
 
 const CATEGORY_OPTIONS = [
   { value: 5, label: 'ERP' },
@@ -117,6 +118,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
   const [outboxEvents, setOutboxEvents] = useState<IntegrationOutboxEventDto[]>([]);
   const [outboxMetrics, setOutboxMetrics] = useState<IntegrationOutboxMetricsDto | null>(null);
   const [outboxStatusFilter, setOutboxStatusFilter] = useState<string>('');
+  const [connectorCatalog, setConnectorCatalog] = useState<ExternalConnectorDescriptorDto[]>([]);
 
   // Connection Create/Edit Modal
   const [connModalOpen, setConnModalOpen] = useState(false);
@@ -192,12 +194,14 @@ export const IntegrationHubAdminPage: React.FC = () => {
   const loadConnectionsAndVault = useCallback(async () => {
     setLoading(true);
     try {
-      const [vaultRes, connRes] = await Promise.all([
+      const [vaultRes, connRes, catalogRes] = await Promise.all([
         integrationsApi.getVaultStatus().catch(() => null),
         integrationsApi.listConnections({ facilityId: activeFacility?.id }),
+        integrationsApi.getConnectorCatalog().catch(() => []),
       ]);
       setVaultHealth(vaultRes);
       setConnections(connRes);
+      setConnectorCatalog(catalogRes);
       setSelectedConnId((prev) => (prev && connRes.some((c) => c.id === prev) ? prev : connRes[0]?.id || ''));
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to load Integration Hub data.' });
@@ -468,7 +472,56 @@ export const IntegrationHubAdminPage: React.FC = () => {
           <button type="button" role="tab" aria-selected={tab === 'outbox'} className={`btn ${tab === 'outbox' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('outbox')} data-testid="tab-outbox">
             Outbox &amp; DLQ ({outboxMetrics?.deadLetteredCount ?? 0} DLQ)
           </button>
+          <button type="button" role="tab" aria-selected={tab === 'connectors'} className={`btn ${tab === 'connectors' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('connectors')} data-testid="tab-connectors">
+            Connectors ({connectorCatalog.length})
+          </button>
         </div>
+
+        {/* =============================================================== */}
+        {/* TAB 5: MDM-5.2 EXTERNAL CONNECTORS CATALOG                      */}
+        {/* =============================================================== */}
+        {tab === 'connectors' && (
+          <div className="outbound-card" data-testid="connectors-catalog-panel">
+            <h2 style={{ margin: '0 0 8px' }}>External Integration Connectors (MDM-5.2)</h2>
+            <p className="text-muted" style={{ margin: '0 0 12px' }}>
+              Registered provider contracts with explicit D2/D5 production approval gates. Production submissions fail closed unless live partner/statutory gates are enabled.
+            </p>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Connector</th>
+                    <th>Category</th>
+                    <th>Provider</th>
+                    <th>Gate</th>
+                    <th>Production Gate</th>
+                    <th>Capabilities</th>
+                    <th>Safeguards</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {connectorCatalog.length === 0 ? (
+                    <tr><td colSpan={7}>No external connectors registered for your scope.</td></tr>
+                  ) : connectorCatalog.map((c) => (
+                    <tr key={`${c.category}-${c.providerCode}`}>
+                      <td><strong>{c.displayName}</strong></td>
+                      <td>{labelOf(c.category, CAT_MAP)}</td>
+                      <td className="mono-cell">{c.providerCode}</td>
+                      <td className="mono-cell">{c.gateCode}</td>
+                      <td>
+                        <BillingStatusBadge status={c.isLiveProductionGateEnabled ? 'Active' : 'Suspended'} />
+                      </td>
+                      <td>
+                        {[c.supportsOutboundDispatch ? 'Outbound' : null, c.supportsInboundPolling ? 'Inbound Poll' : null].filter(Boolean).join(', ')}
+                      </td>
+                      <td style={{ maxWidth: '320px', fontSize: '12px' }}>{c.safeguardSummary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* =============================================================== */}
         {/* TAB 1: CONNECTIONS                                               */}

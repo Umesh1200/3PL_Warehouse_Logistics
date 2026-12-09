@@ -94,6 +94,13 @@ test.describe.serial('MDM-5.1 Live Backend Integration Hub, Credential Vault & O
     await page.getByRole('button', { name: 'Create Mapping' }).click();
     expect((await mapPromise).status()).toBe(201);
     await expect(page.getByText(`ERP-MAT-${suffix}`)).toBeVisible({ timeout: 15000 });
+
+    // 1d. MDM-5.2 External Connectors catalog tab renders D2/D5 gated contracts from live API
+    await page.getByTestId('tab-connectors').click();
+    await expect(page.getByTestId('connectors-catalog-panel')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('D2-IRD-CBMS')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('D2-DRI-VCTS')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('D2-NRB-FX')).toBeVisible({ timeout: 15000 });
   });
 
   test('2. Outbox & DLQ: failed event transitions to DeadLettered, confirmed manual Replay succeeds', async ({ page, request }) => {

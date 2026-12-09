@@ -177,9 +177,34 @@ public static class DependencyInjection
             throw new InvalidOperationException(
                 $"CredentialVault provider '{opts.Value.Provider}' is not implemented. Supported production provider: HashiCorpVault.");
         });
+        services.Configure<ExternalConnectorOptions>(
+            configuration.GetSection(ExternalConnectorOptions.SectionName));
+        services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
+        services.AddSingleton<HttpClient>(_ => new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }));
+        services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.IrdCbmsConnector>();
+        services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.DriVctsConnector>();
+        services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.NrbFxPollingConnector>();
+        services.AddSingleton<IExternalConnectorRegistry>(sp =>
+        {
+            var http = sp.GetRequiredService<HttpClient>();
+            var extOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ExternalConnectorOptions>>();
+            var connectors = new IExternalIntegrationConnector[]
+            {
+                sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.IrdCbmsConnector>(),
+                sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.DriVctsConnector>(),
+                sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.NrbFxPollingConnector>(),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Carrier),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Erp),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Ecommerce),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Webhook),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Custom),
+            };
+            return new Warehouse3PL.Infrastructure.Services.Integrations.ExternalConnectorRegistry(connectors);
+        });
         services.AddScoped<ICredentialVaultService, Warehouse3PL.Infrastructure.Services.Integrations.CredentialVaultService>();
-        services.AddScoped<IIntegrationEventDispatcher, Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
+        services.AddScoped<IIntegrationEventDispatcher, Warehouse3PL.Infrastructure.Services.Integrations.ExternalConnectorEventDispatcher>();
         services.AddScoped<IIntegrationHubService, Warehouse3PL.Infrastructure.Services.Integrations.IntegrationHubService>();
+        services.AddScoped<IExternalConnectorService, Warehouse3PL.Infrastructure.Services.Integrations.ExternalConnectorService>();
         if (configuration.GetValue<bool>("IntegrationOutbox:EnableWorker", false))
         {
             services.AddHostedService<Warehouse3PL.Infrastructure.BackgroundJobs.IntegrationOutboxWorker>();
