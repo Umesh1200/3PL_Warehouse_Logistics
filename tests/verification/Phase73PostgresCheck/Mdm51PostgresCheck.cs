@@ -513,7 +513,7 @@ public static class Mdm51PostgresCheck
             using (var sRevoke = app.Services.CreateScope())
             {
                 var revDb = sRevoke.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-                var cfa = await revDb.ClientFacilityAccesses.FirstAsync(a => a.ClientId == cli.Id && a.FacilityId == fac.Id);
+                var cfa = await revDb.ClientFacilityAccesses.IgnoreQueryFilters().FirstAsync(a => a.ClientId == cli.Id && a.FacilityId == fac.Id);
                 cfa.Status = FacilityAccessStatus.Revoked;
                 cfa.RevokedAtUtc = DateTime.UtcNow;
                 await revDb.SaveChangesAsync();
