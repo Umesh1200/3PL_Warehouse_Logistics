@@ -69,6 +69,21 @@ public class VaultSecretCleanupObligation : BaseEntity<Guid>
         }
     }
 
+    /// <summary>
+    /// T01: Safely requeues a historical SkippedCommittedReference obligation for a known superseded/revoked
+    /// credential so exact-reference verification can destroy it if no active/overlap credential uses that reference.
+    /// </summary>
+    public void RequeueForExactReferenceVerification(DateTime nowUtc)
+    {
+        if (Status == VaultCleanupStatus.SkippedCommittedReference && VaultedCredentialId.HasValue)
+        {
+            Status = VaultCleanupStatus.Pending;
+            CompletedAtUtc = null;
+            LastError = null;
+            NextAttemptAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        }
+    }
+
     public void MarkCompleted(DateTime nowUtc)
     {
         AttemptCount++;

@@ -623,90 +623,174 @@ public sealed class CredentialVaultService : ICredentialVaultService
         var now = DateTime.UtcNow;
         var limit = Math.Clamp(batchSize, 1, 200);
 
-        var obligations = await _db.VaultSecretCleanupObligations
-            .Where(o => (o.Status == VaultCleanupStatus.Pending || o.Status == VaultCleanupStatus.FailedRetryable)
-                        && o.NextAttemptAtUtc <= now)
-            .OrderBy(o => o.CreatedAtUtc)
+        // T01: Recover any historical superseded/revoked obligations (VaultedCredentialId != null) that were
+        // previously skipped solely due to shared OperationId, ONLY when their exact reference is not active/overlap.
+        var candidateSkippedIds = await _db.VaultSecretCleanupObligations
+            .AsNoTracking()
+            .Where(o => o.Status == VaultCleanupStatus.SkippedCommittedReference && o.VaultedCredentialId != null)
+            .OrderBy(o => o.IntegrationConnectionId)
+            .ThenBy(o => o.CreatedAtUtc)
             .Take(limit)
+            .Select(o => new { o.Id, o.IntegrationConnectionId, o.OpaqueSecretReference })
             .ToListAsync(cancellationToken);
 
-        int completed = 0, skippedCommitted = 0, failedRetryable = 0;
-
-        foreach (var ob in obligations)
+        foreach (var sk in candidateSkippedIds)
         {
-            var stepNow = DateTime.UtcNow;
-
-            // C01 #3 & C01-R01: NEVER destroy a vault reference still required by committed active/overlap credential metadata!
-            var stillRequired = await _db.VaultedCredentials
-                .AsNoTracking()
-                .AnyAsync(v => !v.IsDeleted &&
-                               (v.OpaqueSecretReference == ob.OpaqueSecretReference || v.OperationId == ob.OperationId) &&
-                               (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap),
-                    cancellationToken);
-
-            if (stillRequired)
+            await _db.ExecuteWithIntegrationConnectionLockAsync(sk.IntegrationConnectionId, async () =>
             {
-                ob.MarkSkippedCommittedReference(stepNow, "Reference still required by active committed credential metadata.");
-                _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
-                    ob.IntegrationConnectionId,
-                    ob.VaultedCredentialId,
-                    null,
-                    null,
-                    SecretAccessAction.CleanupSkipped,
-                    null,
-                    _currentUser.UserId,
-                    _currentUser.UserType?.ToString(),
-                    "Skipped",
-                    $"Skipped cleanup of reference for op={ob.OperationId:N}: still required by active committed credential.",
-                    occurredAtUtc: stepNow));
-                skippedCommitted++;
-                continue;
-            }
+                if (_db is DbContext efDb) efDb.ChangeTracker.Clear();
+                var ob = await _db.VaultSecretCleanupObligations.FirstOrDefaultAsync(o => o.Id == sk.Id, cancellationToken);
+                if (ob == null || ob.Status != VaultCleanupStatus.SkippedCommittedReference || !ob.VaultedCredentialId.HasValue)
+                    return 0;
 
-            try
-            {
-                await _backend.RevokeSecretAsync(ob.OpaqueSecretReference, cancellationToken);
-                ob.MarkCompleted(stepNow);
-                _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
-                    ob.IntegrationConnectionId,
-                    ob.VaultedCredentialId,
-                    null,
-                    null,
-                    SecretAccessAction.CleanupCompleted,
-                    null,
-                    _currentUser.UserId,
-                    _currentUser.UserType?.ToString(),
-                    "Success",
-                    $"Completed durable vault cleanup for op={ob.OperationId:N} (attempt={ob.AttemptCount}).",
-                    occurredAtUtc: stepNow));
-                completed++;
-            }
-            catch (Exception ex)
-            {
-                var errMsg = $"Vault cleanup failed with {ex.GetType().Name}.";
-                ob.RecordFailure(stepNow, errMsg);
-                _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
-                    ob.IntegrationConnectionId,
-                    ob.VaultedCredentialId,
-                    null,
-                    null,
-                    SecretAccessAction.CleanupFailed,
-                    null,
-                    _currentUser.UserId,
-                    _currentUser.UserType?.ToString(),
-                    "Failed",
-                    $"Vault cleanup retry scheduled for op={ob.OperationId:N} (attempt={ob.AttemptCount}): {errMsg}",
-                    occurredAtUtc: stepNow));
-                failedRetryable++;
-            }
+                var exactRefActive = await _db.VaultedCredentials.AsNoTracking()
+                    .AnyAsync(v => !v.IsDeleted &&
+                                   v.OpaqueSecretReference == ob.OpaqueSecretReference &&
+                                   (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap),
+                        cancellationToken);
+                if (!exactRefActive)
+                {
+                    ob.RequeueForExactReferenceVerification(now);
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+                return 0;
+            }, cancellationToken);
         }
 
-        if (obligations.Count > 0)
+        // T02: Fetch candidate obligations ordered deterministically by IntegrationConnectionId to prevent lock-order deadlocks
+        var candidates = await _db.VaultSecretCleanupObligations
+            .AsNoTracking()
+            .Where(o => (o.Status == VaultCleanupStatus.Pending || o.Status == VaultCleanupStatus.FailedRetryable)
+                        && o.NextAttemptAtUtc <= now)
+            .OrderBy(o => o.IntegrationConnectionId)
+            .ThenBy(o => o.CreatedAtUtc)
+            .Take(limit)
+            .Select(o => new { o.Id, o.IntegrationConnectionId })
+            .ToListAsync(cancellationToken);
+
+        int processed = 0, completed = 0, skippedCommitted = 0, failedRetryable = 0;
+
+        foreach (var cand in candidates)
         {
-            await _db.SaveChangesAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // T02: Coordinate cleanup through the SAME authoritative integration-connection lock used by
+            // StoreCredentialAsync and RotateCredentialAsync! An open caller-owned outer transaction holds
+            // this PostgreSQL lock until COMMIT/ROLLBACK (or crash), so cleanup NEVER treats uncommitted
+            // invisible metadata as a failed staging operation and concurrent cleanup workers are serialized.
+            var outcome = await _db.ExecuteWithIntegrationConnectionLockAsync(cand.IntegrationConnectionId, async () =>
+            {
+                if (_db is DbContext efDb)
+                {
+                    efDb.ChangeTracker.Clear();
+                }
+
+                var ob = await _db.VaultSecretCleanupObligations
+                    .FirstOrDefaultAsync(o => o.Id == cand.Id, cancellationToken);
+
+                var stepNow = DateTime.UtcNow;
+                if (ob == null ||
+                    (ob.Status != VaultCleanupStatus.Pending && ob.Status != VaultCleanupStatus.FailedRetryable) ||
+                    ob.NextAttemptAtUtc > stepNow)
+                {
+                    return (VaultCleanupStatus?)null;
+                }
+
+                // T01: Exact-reference protection rule:
+                // 1) For known revoked/expired/superseded credentials (VaultedCredentialId != null):
+                //    protect ONLY by exact OpaqueSecretReference match (NEVER skip merely because a replacement shares OperationId!).
+                // 2) For pre-write staged-secret reconciliation (VaultedCredentialId == null):
+                //    protect if the exact OpaqueSecretReference is active/overlap OR if the staging OperationId committed
+                //    under an actual returned reference (predicted ref differed from returned ref and was never written).
+                var exactRefActive = await _db.VaultedCredentials
+                    .AsNoTracking()
+                    .AnyAsync(v => !v.IsDeleted &&
+                                   v.OpaqueSecretReference == ob.OpaqueSecretReference &&
+                                   (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap),
+                        cancellationToken);
+
+                var committedUnderDifferentActualRef = false;
+                if (!exactRefActive && !ob.VaultedCredentialId.HasValue)
+                {
+                    committedUnderDifferentActualRef = await _db.VaultedCredentials
+                        .AsNoTracking()
+                        .AnyAsync(v => !v.IsDeleted &&
+                                       v.OperationId == ob.OperationId &&
+                                       v.OpaqueSecretReference != ob.OpaqueSecretReference &&
+                                       (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap),
+                            cancellationToken);
+                }
+
+                if (exactRefActive || committedUnderDifferentActualRef)
+                {
+                    var skipReason = exactRefActive
+                        ? "Exact reference is still required by active/overlap committed credential metadata."
+                        : "Staged operation committed under a distinct actual vault reference; predicted reference skipped.";
+                    ob.MarkSkippedCommittedReference(stepNow, skipReason);
+                    _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
+                        ob.IntegrationConnectionId,
+                        ob.VaultedCredentialId,
+                        null,
+                        null,
+                        SecretAccessAction.CleanupSkipped,
+                        null,
+                        _currentUser.UserId,
+                        _currentUser.UserType?.ToString(),
+                        "Skipped",
+                        $"Skipped cleanup for op={ob.OperationId:N}: {skipReason}",
+                        occurredAtUtc: stepNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return VaultCleanupStatus.SkippedCommittedReference;
+                }
+
+                try
+                {
+                    await _backend.RevokeSecretAsync(ob.OpaqueSecretReference, cancellationToken);
+                    ob.MarkCompleted(stepNow);
+                    _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
+                        ob.IntegrationConnectionId,
+                        ob.VaultedCredentialId,
+                        null,
+                        null,
+                        SecretAccessAction.CleanupCompleted,
+                        null,
+                        _currentUser.UserId,
+                        _currentUser.UserType?.ToString(),
+                        "Success",
+                        $"Completed durable vault cleanup for op={ob.OperationId:N} (attempt={ob.AttemptCount}).",
+                        occurredAtUtc: stepNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return VaultCleanupStatus.Completed;
+                }
+                catch (Exception ex)
+                {
+                    var errMsg = $"Vault cleanup failed with {ex.GetType().Name}.";
+                    ob.RecordFailure(stepNow, errMsg);
+                    _db.SecretAccessAuditLogs.Add(SecretAccessAuditLog.Create(
+                        ob.IntegrationConnectionId,
+                        ob.VaultedCredentialId,
+                        null,
+                        null,
+                        SecretAccessAction.CleanupFailed,
+                        null,
+                        _currentUser.UserId,
+                        _currentUser.UserType?.ToString(),
+                        "Failed",
+                        $"Vault cleanup retry scheduled for op={ob.OperationId:N} (attempt={ob.AttemptCount}): {errMsg}",
+                        occurredAtUtc: stepNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                    return VaultCleanupStatus.FailedRetryable;
+                }
+            }, cancellationToken);
+
+            if (outcome == null) continue;
+            processed++;
+            if (outcome == VaultCleanupStatus.Completed) completed++;
+            else if (outcome == VaultCleanupStatus.SkippedCommittedReference) skippedCommitted++;
+            else if (outcome == VaultCleanupStatus.FailedRetryable) failedRetryable++;
         }
 
-        return new VaultCleanupSweepResult(obligations.Count, completed, skippedCommitted, failedRetryable);
+        return new VaultCleanupSweepResult(processed, completed, skippedCommitted, failedRetryable);
     }
 
     public async Task<IReadOnlyList<ResolvedActiveSecret>> ResolveActiveSecretsForExecutionAsync(

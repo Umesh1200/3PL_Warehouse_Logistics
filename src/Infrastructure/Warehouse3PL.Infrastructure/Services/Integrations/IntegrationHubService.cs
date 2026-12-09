@@ -794,7 +794,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
         var limit = Math.Clamp(batchSize, 1, 100);
         var now = DateTime.UtcNow;
 
-        // C02 #2 & #5: Enforce scoped connection filter and revalidate active Staff/ClientFacilityAccess before dispatch
+        // C02 #2, #5 & T03: Unconditional fail-closed authorization for every non-trusted execution
         Guid[]? scopedConnectionIds = null;
         if (!executionScope.IsTrustedSystemWorker)
         {
@@ -803,12 +803,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 return new IntegrationOutboxSweepResult(0, 0, 0, 0, 0, 0);
             }
             scopedConnectionIds = executionScope.AllowedConnectionIds.Distinct().ToArray();
-
-            if (_auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue &&
-                await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
-            {
-                await RevalidateScopedBatchAuthorizationAsync(scopedConnectionIds, executionScope, cancellationToken);
-            }
+            await RevalidateScopedBatchAuthorizationAsync(scopedConnectionIds, executionScope, cancellationToken);
         }
 
         int abandonedExhaustedDeadLettered = 0;
@@ -944,12 +939,8 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 continue;
             }
 
-            // C02-R01: Revalidate initiating Staff authorization, active ClientFacilityAccess, and exact execution scope
-            // IMMEDIATELY BEFORE dispatching each event. If revoked mid-batch, release this and all remaining
-            // undispatched claims safely without dispatching them!
-            if (!executionScope.IsTrustedSystemWorker &&
-                _auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue &&
-                await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
+            // C02-R01 & T03: Unconditional fail-closed pre-dispatch authorization revalidation for every non-trusted event
+            if (!executionScope.IsTrustedSystemWorker)
             {
                 bool authRevoked = false;
                 try
@@ -1152,7 +1143,18 @@ public sealed class IntegrationHubService : IIntegrationHubService
         IntegrationExecutionScope executionScope,
         CancellationToken cancellationToken)
     {
-        var freshCaller = await _auth!.VerifyCallerAsync(OutboxReplayPerms, cancellationToken);
+        // T03: Fail closed when authorization dependency or authenticated caller identity is missing
+        if (_auth == null)
+        {
+            throw new ForbiddenException("Scoped outbox batch processing requires authoritative IntegrationHubAuthorization.");
+        }
+
+        if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+        {
+            throw new ForbiddenException("Scoped outbox batch processing requires an authenticated Staff caller.");
+        }
+
+        var freshCaller = await _auth.VerifyCallerAsync(OutboxReplayPerms, cancellationToken);
         if (freshCaller.UserType != UserType.Staff)
         {
             throw new ForbiddenException("Only authorized Staff may execute scoped outbox batch processing.");

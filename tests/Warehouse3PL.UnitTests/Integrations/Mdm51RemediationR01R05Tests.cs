@@ -329,7 +329,8 @@ public sealed class Mdm51RemediationR01R05Tests
         // 1. Cross-facility manual batch sweep: non-SuperAdmin Staff A rejected when unscoped OR targeting connB, succeeds ONLY for connA!
         var staffACtx = new TestCurrentUserContext { UserId = staffA.Id, UserType = UserType.Staff, FacilityId = facA.Id };
         var staffAuth = new IntegrationHubAuthorization(db, staffACtx);
-        var staffController = new IntegrationOutboxController(superHub, staffAuth);
+        var staffHub = new IntegrationHubService(db, staffACtx, new SandboxIntegrationEventDispatcher(), staffAuth);
+        var staffController = new IntegrationOutboxController(staffHub, staffAuth);
 
         await Assert.ThrowsAsync<ForbiddenException>(() => staffController.ProcessBatch(batchSize: 10, connectionId: null));
         await Assert.ThrowsAsync<ForbiddenException>(() => staffController.ProcessBatch(batchSize: 10, connectionId: connB.Id));
