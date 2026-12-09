@@ -64,6 +64,12 @@ public sealed class LocalEncryptedCredentialVaultBackend : ISecretVaultBackend
     public CredentialVaultProvider Provider => CredentialVaultProvider.LocalEncryptedDev;
     public bool IsProductionCompliant => false;
 
+    public string PredictOpaqueReference(string logicalKey)
+    {
+        var sanitizedKey = Regex.Replace(logicalKey.Trim(), @"[^a-zA-Z0-9/_-]", "_");
+        return $"vault://local-dev/{sanitizedKey}";
+    }
+
     public async Task<string> StoreSecretAsync(string logicalKey, string plaintextSecret, CancellationToken cancellationToken = default)
     {
         if (!_isDevelopment)
@@ -84,8 +90,7 @@ public sealed class LocalEncryptedCredentialVaultBackend : ISecretVaultBackend
             Convert.ToBase64String(ciphertext),
             Convert.ToBase64String(tag));
 
-        var sanitizedKey = Regex.Replace(logicalKey.Trim(), @"[^a-zA-Z0-9/_-]", "_");
-        var opaqueRef = $"vault://local-dev/{sanitizedKey}/{Guid.NewGuid():N}";
+        var opaqueRef = PredictOpaqueReference(logicalKey);
 
         if (_useEphemeral)
         {
@@ -267,6 +272,13 @@ public sealed class HashiCorpVaultCredentialVaultBackend : ISecretVaultBackend
 
     public CredentialVaultProvider Provider => CredentialVaultProvider.HashiCorpVault;
     public bool IsProductionCompliant => true;
+
+    public string PredictOpaqueReference(string logicalKey)
+    {
+        var mount = _options.VaultMountPath.Trim('/');
+        var secretPath = SanitizeVaultPath(logicalKey);
+        return $"{RefPrefix}{mount}/{secretPath}#v1";
+    }
 
     public async Task<string> StoreSecretAsync(string logicalKey, string plaintextSecret, CancellationToken cancellationToken = default)
     {

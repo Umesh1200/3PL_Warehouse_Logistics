@@ -31,7 +31,8 @@ public class VaultSecretCleanupObligation : BaseEntity<Guid>
         Guid? vaultedCredentialId,
         string opaqueSecretReference,
         string reason,
-        DateTime createdAtUtc)
+        DateTime createdAtUtc,
+        DateTime? nextAttemptAtUtc = null)
     {
         if (operationId == Guid.Empty)
             throw new ValidationException(nameof(operationId), "OperationId is required.");
@@ -41,6 +42,7 @@ public class VaultSecretCleanupObligation : BaseEntity<Guid>
             throw new ValidationException(nameof(opaqueSecretReference), "OpaqueSecretReference is required.");
 
         var ts = DateTime.SpecifyKind(createdAtUtc, DateTimeKind.Utc);
+        var nextAt = DateTime.SpecifyKind(nextAttemptAtUtc ?? ts, DateTimeKind.Utc);
         var trimmedReason = string.IsNullOrWhiteSpace(reason) ? "Secret cleanup obligation" : reason.Trim();
         if (trimmedReason.Length > 300) trimmedReason = trimmedReason[..300];
 
@@ -54,9 +56,17 @@ public class VaultSecretCleanupObligation : BaseEntity<Guid>
             Reason = trimmedReason,
             Status = VaultCleanupStatus.Pending,
             AttemptCount = 0,
-            NextAttemptAtUtc = ts,
+            NextAttemptAtUtc = nextAt,
             CreatedAtUtc = ts
         };
+    }
+
+    public void Expedite(DateTime nowUtc)
+    {
+        if (Status is VaultCleanupStatus.Pending or VaultCleanupStatus.FailedRetryable)
+        {
+            NextAttemptAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        }
     }
 
     public void MarkCompleted(DateTime nowUtc)

@@ -206,6 +206,23 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
         ConfigRevision++;
     }
 
+    /// <summary>
+    /// C02-R01: Safely releases a claimed-but-undispatched lease when the initiating Staff caller's
+    /// authorization is revoked mid-batch, without consuming an external delivery attempt or marking success.
+    /// </summary>
+    public void ReleaseLeaseAfterAuthorizationRevoked(DateTime nowUtc, string errorCode, string redactedMessage)
+    {
+        Status = IntegrationOutboxStatus.FailedRetryable;
+        AttemptCount = Math.Max(0, AttemptCount - 1);
+        NextAttemptAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        LeaseOwner = null;
+        LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
+        LastErrorCode = Truncate(errorCode, 80);
+        LastErrorMessage = Truncate(redactedMessage, 1000);
+        ConfigRevision++;
+    }
+
     private static string? Truncate(string? value, int maxLen)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;

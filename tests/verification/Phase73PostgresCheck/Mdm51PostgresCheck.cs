@@ -432,7 +432,115 @@ public static class Mdm51PostgresCheck
                     throw new InvalidOperationException("PG-131 C03 failed: Worker B Succeeded audit was not preserved.");
             }
 
-            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, C01 Outer-Tx Cleanup & Recovery, C02 Mandatory Scope & Durable Denial Audit, C03 Stale-Worker Fencing, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers & Replay Ledger verified on PostgreSQL.");
+            // 16. C01-R01: Outer transaction rollback AFTER successful StoreCredentialAsync & RotateCredentialAsync
+            string rolledBackStoreRef = string.Empty;
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                var staged = await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("OUTER_STORE_RB", "pg-outer-store-rb-1111"));
+                rolledBackStoreRef = staged.OpaqueSecretReference;
+                await db.RollbackTransactionAsync();
+            });
+            db.ChangeTracker.Clear();
+            // Advance grace window on the pre-write staging obligation that survived outer rollback, then drain
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-1)} WHERE opaque_secret_reference = {rolledBackStoreRef}");
+            using (var sRbStore = app.Services.CreateScope())
+            {
+                var res = await sRbStore.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+                if (res.CompletedCount < 1)
+                    throw new InvalidOperationException("PG-131 C01-R01 failed: rolled-back StoreCredentialAsync staged secret was not cleaned up.");
+            }
+            if (await vaultBackend.RetrieveSecretAsync(rolledBackStoreRef) != null)
+                throw new InvalidOperationException("PG-131 C01-R01 failed: rolled-back StoreCredentialAsync secret still exists in vault backend.");
+
+            // RotateCredentialAsync followed by outer transaction rollback: preserves v1 AND cleans up orphaned v2!
+            var rotV1 = await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("OUTER_ROT_RB", "pg-outer-rot-v1-1111"));
+            string rolledBackRotV2Ref = string.Empty;
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                var stagedV2 = await vault.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("OUTER_ROT_RB", "pg-outer-rot-v2-2222", OverlapWindowHours: 24));
+                rolledBackRotV2Ref = stagedV2.OpaqueSecretReference;
+                await db.RollbackTransactionAsync();
+            });
+            db.ChangeTracker.Clear();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE vault_secret_cleanup_obligations SET next_attempt_at_utc = {DateTime.UtcNow.AddMinutes(-1)} WHERE opaque_secret_reference = {rolledBackRotV2Ref}");
+            using (var sRbRot = app.Services.CreateScope())
+            {
+                await sRbRot.ServiceProvider.GetRequiredService<ICredentialVaultService>().ProcessPendingCleanupObligationsAsync();
+            }
+            if (await vaultBackend.RetrieveSecretAsync(rolledBackRotV2Ref) != null)
+                throw new InvalidOperationException("PG-131 C01-R01 failed: rolled-back RotateCredentialAsync v2 secret was not cleaned up.");
+            if (await vaultBackend.RetrieveSecretAsync(rotV1.OpaqueSecretReference) != "pg-outer-rot-v1-1111")
+                throw new InvalidOperationException("PG-131 C01-R01 failed: previous primary v1 was damaged during rolled-back rotation cleanup!");
+
+            // 17. C02-R01: Mid-batch Staff authorization revocation blocks dispatch of 2nd event & releases lease safely
+            var staffRole = new Role { RoleName = "PgC02R01StaffRole", Description = "C02-R01 Scoped Staff" };
+            staffRole.RolePermissions.Add(new RolePermission { Role = staffRole, PermissionKey = Warehouse3PL.Domain.Constants.Permissions.Integrations.OutboxReplay });
+            var staffUser = new User
+            {
+                Email = "pg-c02r01-staff@test.local", PasswordHash = "x", FirstName = "C02", LastName = "Staff",
+                UserType = UserType.Staff, AssignedFacilityId = fac.Id, Status = UserStatus.Active
+            };
+            db.Roles.Add(staffRole);
+            db.Users.Add(staffUser);
+            db.UserRoles.Add(new UserRole { User = staffUser, Role = staffRole });
+            await db.SaveChangesAsync();
+
+            var evAuth1 = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "C02R01Test", "pg-c02r01-ev-1", "{\"seq\":1}"));
+            var evAuth2 = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "C02R01Test", "pg-c02r01-ev-2", "{\"seq\":2}"));
+            var authPauseEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var authPauseRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var dispatchedByStaff = new System.Collections.Concurrent.ConcurrentBag<Guid>();
+
+            var staffScope = IntegrationExecutionScope.ForAuthorizedConnections([conn.Id], cli.Id, fac.Id, validateClientScope: true, validateFacilityScope: true);
+            var staffBatchTask = Task.Run(async () =>
+            {
+                using var sStaff = app.Services.CreateScope();
+                var dbStaff = sStaff.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var staffCtx = new PgC02R01StaffContext(staffUser.Id, fac.Id);
+                var staffAuth = new Warehouse3PL.Application.Common.Security.IntegrationHubAuthorization(dbStaff, staffCtx);
+                var staffHub = new Warehouse3PL.Infrastructure.Services.Integrations.IntegrationHubService(
+                    dbStaff, staffCtx, new PgC03PausingDispatcher(evAuth1.Id, authPauseEntered, authPauseRelease, dispatchedByStaff), staffAuth);
+                return await staffHub.ProcessPendingBatchAsync("pg-c02r01-staff-worker", batchSize: 2, executionScope: staffScope);
+            });
+
+            await authPauseEntered.Task;
+
+            // Revoke Staff's ClientFacilityAccess on an independent DbContext while evAuth1 is paused!
+            using (var sRevoke = app.Services.CreateScope())
+            {
+                var revDb = sRevoke.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var cfa = await revDb.ClientFacilityAccesses.FirstAsync(a => a.ClientId == cli.Id && a.FacilityId == fac.Id);
+                cfa.Status = FacilityAccessStatus.Revoked;
+                cfa.RevokedAtUtc = DateTime.UtcNow;
+                await revDb.SaveChangesAsync();
+            }
+
+            // Resume evAuth1 -> evAuth1 finishes, evAuth2 MUST NOT be dispatched by revoked Staff!
+            authPauseRelease.SetResult();
+            var staffSweepRes = await staffBatchTask;
+            if (dispatchedByStaff.Contains(evAuth2.Id))
+                throw new InvalidOperationException("PG-131 C02-R01 failed: evAuth2 was dispatched under a revoked Staff context!");
+            if (staffSweepRes.SucceededCount != 1 || staffSweepRes.RetryScheduledCount != 1)
+                throw new InvalidOperationException($"PG-131 C02-R01 failed: expected Succeeded=1 (evAuth1) & RetryScheduled=1 (evAuth2 released), got succeeded={staffSweepRes.SucceededCount}, retry={staffSweepRes.RetryScheduledCount}.");
+
+            using (var sCheckEv2 = app.Services.CreateScope())
+            {
+                var ev2State = await sCheckEv2.ServiceProvider.GetRequiredService<IIntegrationHubService>().GetOutboxEventByIdAsync(evAuth2.Id);
+                if (ev2State?.Status != IntegrationOutboxStatus.FailedRetryable || ev2State.LastErrorCode != "CALLER_AUTHORIZATION_REVOKED")
+                    throw new InvalidOperationException($"PG-131 C02-R01 failed: evAuth2 should be FailedRetryable with CALLER_AUTHORIZATION_REVOKED (got status={ev2State?.Status}, code={ev2State?.LastErrorCode}).");
+
+                // Independent TrustedSystemWorker still processes evAuth2 cleanly!
+                var bgSweep = await sCheckEv2.ServiceProvider.GetRequiredService<IIntegrationHubService>()
+                    .ProcessPendingBatchAsync("pg-c02r01-bg-worker", batchSize: 10, executionScope: trustedWorker);
+                if (bgSweep.SucceededCount != 1)
+                    throw new InvalidOperationException("PG-131 C02-R01 failed: independent TrustedSystemWorker could not complete released evAuth2.");
+            }
+
+            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, C01/C01-R01 Outer-Tx Staged Cleanup & Recovery, C02/C02-R01 Per-Event Revocation & Durable Denial Audit, C03 Stale-Worker Fencing, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers & Replay Ledger verified on PostgreSQL.");
         }
         finally
         {
@@ -450,13 +558,15 @@ public static class Mdm51PostgresCheck
     private sealed class PgC03PausingDispatcher(
         Guid targetEventId,
         TaskCompletionSource enteredTcs,
-        TaskCompletionSource releaseTcs) : IIntegrationEventDispatcher
+        TaskCompletionSource releaseTcs,
+        System.Collections.Concurrent.ConcurrentBag<Guid>? dispatchedIds = null) : IIntegrationEventDispatcher
     {
         public async Task<IntegrationDispatchResult> DispatchAsync(
             Warehouse3PL.Domain.Entities.Integrations.IntegrationConnection connection,
             Warehouse3PL.Domain.Entities.Integrations.IntegrationOutboxEvent outboxEvent,
             CancellationToken cancellationToken = default)
         {
+            dispatchedIds?.Add(outboxEvent.Id);
             if (outboxEvent.Id == targetEventId)
             {
                 enteredTcs.TrySetResult();
@@ -464,5 +574,22 @@ public static class Mdm51PostgresCheck
             }
             return new IntegrationDispatchResult(true, false, RedactedMessage: "Simulated PG C03 ok", IsSimulated: true, OutcomeMode: "Simulated");
         }
+    }
+
+    private sealed class PgC02R01StaffContext(Guid userId, Guid facilityId) : ICurrentUserContext
+    {
+        public Guid? UserId => userId;
+        public string? Email => "pg-c02r01-staff@test.local";
+        public Guid? TenantId => null;
+        public Guid? FacilityId => facilityId;
+        public Guid? RequestedFacilityId => facilityId;
+        public UserType? UserType => Warehouse3PL.Domain.Enums.UserType.Staff;
+        public IReadOnlyList<string> Roles => ["PgC02R01StaffRole"];
+        public IReadOnlyList<string> Permissions => [Warehouse3PL.Domain.Constants.Permissions.Integrations.OutboxReplay];
+        public bool IsAuthenticated => true;
+        public bool IsStaff => true;
+        public bool IsSuperAdmin => false;
+        public bool HasPermission(string permission) => Permissions.Contains(permission, StringComparer.OrdinalIgnoreCase);
+        public bool IsInRole(string role) => Roles.Contains(role, StringComparer.OrdinalIgnoreCase);
     }
 }

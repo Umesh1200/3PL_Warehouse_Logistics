@@ -35,6 +35,7 @@ public sealed class CredentialVaultOptions
     public bool UseEphemeralTestStore { get; set; }
     public int DefaultOverlapWindowHours { get; set; } = 24;
     public int HttpTimeoutSeconds { get; set; } = 15;
+    public int StagingReconciliationGraceSeconds { get; set; } = 120;
 
     // HashiCorp Vault KV v2 settings (production provider)
     public string VaultMountPath { get; set; } = "secret";

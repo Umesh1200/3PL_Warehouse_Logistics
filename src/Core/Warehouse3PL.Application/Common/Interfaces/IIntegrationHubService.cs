@@ -16,6 +16,7 @@ public interface ISecretVaultBackend
     Task<string?> RetrieveSecretAsync(string opaqueSecretReference, CancellationToken cancellationToken = default);
     Task RevokeSecretAsync(string opaqueSecretReference, CancellationToken cancellationToken = default);
     Task<(bool IsAvailable, string StatusMessage)> CheckHealthAsync(CancellationToken cancellationToken = default);
+    string? PredictOpaqueReference(string logicalKey) => null;
 }
 
 /// <summary>

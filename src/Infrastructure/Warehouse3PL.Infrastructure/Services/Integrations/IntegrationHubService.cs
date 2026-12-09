@@ -807,28 +807,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
             if (_auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue &&
                 await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
             {
-                var freshCaller = await _auth.VerifyCallerAsync(OutboxReplayPerms, cancellationToken);
-                if (freshCaller.UserType != UserType.Staff)
-                {
-                    throw new ForbiddenException("Only authorized Staff may execute scoped outbox batch processing.");
-                }
-
-                var targetConns = await _db.IntegrationConnections
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(c => scopedConnectionIds.Contains(c.Id) && !c.IsDeleted)
-                    .Select(c => new { c.Id, c.Category, c.FacilityId, c.ClientId })
-                    .ToListAsync(cancellationToken);
-
-                if (targetConns.Count != scopedConnectionIds.Length)
-                {
-                    throw new ForbiddenException("Scoped outbox batch contains an unknown or deleted integration connection.");
-                }
-
-                foreach (var tc in targetConns)
-                {
-                    _auth.EnsureConnectionAccess(freshCaller, tc.Category, tc.FacilityId, tc.ClientId, isWrite: true, "scoped outbox batch processing");
-                }
+                await RevalidateScopedBatchAuthorizationAsync(scopedConnectionIds, executionScope, cancellationToken);
             }
         }
 
@@ -947,8 +926,9 @@ public sealed class IntegrationHubService : IIntegrationHubService
         var dispatchable = claimed.Where(x => x.FencingToken != Guid.Empty).ToList();
 
         // Phase 2 (External dispatch OUTSIDE DB lock) + Phase 3 (Fenced completion inside short DB lock)
-        foreach (var (eventId, fencingToken, _) in dispatchable)
+        for (int idx = 0; idx < dispatchable.Count; idx++)
         {
+            var (eventId, fencingToken, _) = dispatchable[idx];
             cancellationToken.ThrowIfCancellationRequested();
 
             // Fresh read before dispatch (outside DB transaction/lock)
@@ -962,6 +942,36 @@ public sealed class IntegrationHubService : IIntegrationHubService
             {
                 staleLeaseRejected++;
                 continue;
+            }
+
+            // C02-R01: Revalidate initiating Staff authorization, active ClientFacilityAccess, and exact execution scope
+            // IMMEDIATELY BEFORE dispatching each event. If revoked mid-batch, release this and all remaining
+            // undispatched claims safely without dispatching them!
+            if (!executionScope.IsTrustedSystemWorker &&
+                _auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue &&
+                await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
+            {
+                bool authRevoked = false;
+                try
+                {
+                    await RevalidateScopedBatchAuthorizationAsync([snapshot.IntegrationConnectionId], executionScope, cancellationToken);
+                }
+                catch (Exception ex) when (ex is ForbiddenException or UnauthorizedException)
+                {
+                    authRevoked = true;
+                }
+
+                if (authRevoked)
+                {
+                    for (int remIdx = idx; remIdx < dispatchable.Count; remIdx++)
+                    {
+                        var (remEventId, remFence, _) = dispatchable[remIdx];
+                        var released = await ReleaseClaimedEventOnAuthRevocationAsync(remEventId, workerId, remFence, cancellationToken);
+                        if (released == IntegrationOutboxStatus.FailedRetryable) retryScheduled++;
+                        else if (released == null) staleLeaseRejected++;
+                    }
+                    break;
+                }
             }
 
             IntegrationDispatchResult? dispatchResult = null;
@@ -1136,6 +1146,88 @@ public sealed class IntegrationHubService : IIntegrationHubService
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    private async Task RevalidateScopedBatchAuthorizationAsync(
+        Guid[] targetConnectionIds,
+        IntegrationExecutionScope executionScope,
+        CancellationToken cancellationToken)
+    {
+        var freshCaller = await _auth!.VerifyCallerAsync(OutboxReplayPerms, cancellationToken);
+        if (freshCaller.UserType != UserType.Staff)
+        {
+            throw new ForbiddenException("Only authorized Staff may execute scoped outbox batch processing.");
+        }
+
+        var targetConns = await _db.IntegrationConnections
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => targetConnectionIds.Contains(c.Id) && !c.IsDeleted)
+            .Select(c => new { c.Id, c.Category, c.FacilityId, c.ClientId })
+            .ToListAsync(cancellationToken);
+
+        if (targetConns.Count != targetConnectionIds.Length)
+        {
+            throw new ForbiddenException("Scoped outbox batch contains an unknown or deleted integration connection.");
+        }
+
+        foreach (var tc in targetConns)
+        {
+            _auth.EnsureConnectionAccess(freshCaller, tc.Category, tc.FacilityId, tc.ClientId, isWrite: true, "scoped outbox batch processing");
+
+            if (executionScope.AllowedConnectionIds != null && !executionScope.AllowedConnectionIds.Contains(tc.Id))
+                throw new ForbiddenException("Target connection is outside the authorized execution scope.");
+            if ((executionScope.ExpectedClientId.HasValue || executionScope.ValidateClientScope) && tc.ClientId != executionScope.ExpectedClientId)
+                throw new ForbiddenException("Target connection client scope no longer matches execution scope.");
+            if ((executionScope.ExpectedFacilityId.HasValue || executionScope.ValidateFacilityScope) && tc.FacilityId != executionScope.ExpectedFacilityId)
+                throw new ForbiddenException("Target connection facility scope no longer matches execution scope.");
+        }
+    }
+
+    private async Task<IntegrationOutboxStatus?> ReleaseClaimedEventOnAuthRevocationAsync(
+        Guid eventId,
+        string workerId,
+        Guid fencingToken,
+        CancellationToken cancellationToken)
+    {
+        return await _db.ExecuteWithOutboxEventLockAsync(eventId, async () =>
+        {
+            if (_db is DbContext efDb)
+                efDb.ChangeTracker.Clear();
+
+            var ev = await _db.IntegrationOutboxEvents
+                .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
+            var stepNow = DateTime.UtcNow;
+
+            if (ev == null || !ev.HasValidLease(workerId, fencingToken, stepNow))
+            {
+                if (ev != null)
+                {
+                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                        ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.StaleLeaseRejected,
+                        ev.AttemptCount, workerId: workerId, errorCode: "STALE_LEASE_FENCE_MISMATCH",
+                        details: $"Stale worker '{workerId}' skipped release after auth revocation (fence={fencingToken:N}).",
+                        occurredAtUtc: stepNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+                return (IntegrationOutboxStatus?)null;
+            }
+
+            ev.ReleaseLeaseAfterAuthorizationRevoked(
+                stepNow,
+                "CALLER_AUTHORIZATION_REVOKED",
+                "Initiating Staff authorization was revoked prior to dispatch; lease released safely for authorized retry.");
+
+            _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.FailedRetryable,
+                ev.AttemptCount, actorUserId: _currentUser.UserId, workerId: workerId,
+                errorCode: "CALLER_AUTHORIZATION_REVOKED",
+                details: "Pre-dispatch authorization revalidation failed; lease released without external dispatch.",
+                occurredAtUtc: stepNow));
+
+            await _db.SaveChangesAsync(cancellationToken);
+            return (IntegrationOutboxStatus?)ev.Status;
+        }, cancellationToken);
+    }
 
     private async Task RevalidateCallerInLockIfApplicableAsync(
         Guid connectionId,

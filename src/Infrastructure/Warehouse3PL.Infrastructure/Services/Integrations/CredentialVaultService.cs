@@ -244,11 +244,31 @@ public sealed class CredentialVaultService : ICredentialVaultService
                     .MaxAsync(cancellationToken) ?? 0;
 
                 var nextVer = maxVer + 1;
-                // C01 #8: Collision-resistant vault path using immutable connection ID + stable operation ID
+                // C01 #8 & C01-R01: Collision-resistant immutable vault path + durable pre-write staging intent
                 var logicalKey = $"conn/{conn.Id:N}/{normName}/v{nextVer}/{operationId:N}";
+                if (stagedOpaqueRef == null)
+                {
+                    var predictedRef = _backend.PredictOpaqueReference(logicalKey);
+                    if (!string.IsNullOrWhiteSpace(predictedRef))
+                    {
+                        await PersistCleanupObligationIndependentAsync(
+                            operationId, connectionId, null, predictedRef,
+                            "Pre-write staged secret intent (in-flight grace window)",
+                            now.AddSeconds(Math.Max(5, _options.StagingReconciliationGraceSeconds)),
+                            cancellationToken);
+                    }
 
-                // C01 #9: Stage secret once per operation so DB execution-strategy retries never create orphan versions
-                stagedOpaqueRef ??= await _backend.StoreSecretAsync(logicalKey, trimmedSecret, cancellationToken);
+                    stagedOpaqueRef = await _backend.StoreSecretAsync(logicalKey, trimmedSecret, cancellationToken);
+
+                    if (!string.Equals(stagedOpaqueRef, predictedRef, StringComparison.Ordinal))
+                    {
+                        await PersistCleanupObligationIndependentAsync(
+                            operationId, connectionId, null, stagedOpaqueRef,
+                            "Staged secret pending commit (in-flight grace window)",
+                            now.AddSeconds(Math.Max(5, _options.StagingReconciliationGraceSeconds)),
+                            cancellationToken);
+                    }
+                }
                 var masked = VaultedCredential.BuildMaskedPreview(trimmedSecret);
 
                 var entity = VaultedCredential.Create(
@@ -337,11 +357,33 @@ public sealed class CredentialVaultService : ICredentialVaultService
                     .ToListAsync(cancellationToken);
 
                 var nextVer = (existingVersions.FirstOrDefault()?.SecretVersion ?? 0) + 1;
-                // C01 #8: Collision-resistant vault path using immutable connection ID + stable operation ID
+                // C01 #8 & C01-R01: Collision-resistant immutable vault path + durable pre-write staging intent
                 var logicalKey = $"conn/{conn.Id:N}/{normName}/v{nextVer}/{operationId:N}";
 
                 // C01/R03: Stage replacement secret FIRST — never destroy existing usable secret before replacement is safely stored!
-                stagedOpaqueRef ??= await _backend.StoreSecretAsync(logicalKey, trimmedNewSecret, cancellationToken);
+                if (stagedOpaqueRef == null)
+                {
+                    var predictedRef = _backend.PredictOpaqueReference(logicalKey);
+                    if (!string.IsNullOrWhiteSpace(predictedRef))
+                    {
+                        await PersistCleanupObligationIndependentAsync(
+                            operationId, connectionId, null, predictedRef,
+                            "Pre-write staged rotation secret intent (in-flight grace window)",
+                            now.AddSeconds(Math.Max(5, _options.StagingReconciliationGraceSeconds)),
+                            cancellationToken);
+                    }
+
+                    stagedOpaqueRef = await _backend.StoreSecretAsync(logicalKey, trimmedNewSecret, cancellationToken);
+
+                    if (!string.Equals(stagedOpaqueRef, predictedRef, StringComparison.Ordinal))
+                    {
+                        await PersistCleanupObligationIndependentAsync(
+                            operationId, connectionId, null, stagedOpaqueRef,
+                            "Staged rotation secret pending commit (in-flight grace window)",
+                            now.AddSeconds(Math.Max(5, _options.StagingReconciliationGraceSeconds)),
+                            cancellationToken);
+                    }
+                }
                 var masked = VaultedCredential.BuildMaskedPreview(trimmedNewSecret);
 
                 // Expire any prior Secondary overlap slot before demoting current Primary (keeps <= 1 Secondary invariant)
@@ -594,11 +636,11 @@ public sealed class CredentialVaultService : ICredentialVaultService
         {
             var stepNow = DateTime.UtcNow;
 
-            // C01 #3: NEVER destroy a vault reference still required by committed active/overlap credential metadata!
+            // C01 #3 & C01-R01: NEVER destroy a vault reference still required by committed active/overlap credential metadata!
             var stillRequired = await _db.VaultedCredentials
                 .AsNoTracking()
-                .AnyAsync(v => v.OpaqueSecretReference == ob.OpaqueSecretReference &&
-                               !v.IsDeleted &&
+                .AnyAsync(v => !v.IsDeleted &&
+                               (v.OpaqueSecretReference == ob.OpaqueSecretReference || v.OperationId == ob.OperationId) &&
                                (v.Status == VaultedCredentialStatus.Active || v.Status == VaultedCredentialStatus.RotatingOverlap),
                     cancellationToken);
 
@@ -942,10 +984,13 @@ public sealed class CredentialVaultService : ICredentialVaultService
                 return;
             }
 
-            // Transaction did NOT commit: record durable cleanup obligation in an independent transaction
+            // Transaction did NOT commit: record or expedite durable cleanup obligation in an independent transaction
+            var now = DateTime.UtcNow;
             await PersistCleanupObligationIndependentAsync(
                 operationId, connectionId, null, stagedOpaqueRef,
-                "Rolled-back credential staging cleanup obligation", cancellationToken);
+                "Rolled-back credential staging cleanup obligation",
+                expediteToUtc: callerOwnedOuterTx ? now.AddSeconds(Math.Max(5, _options.StagingReconciliationGraceSeconds)) : now,
+                cancellationToken);
 
             // If we are not nested in an outer transaction, attempt immediate durable cleanup now
             if (!callerOwnedOuterTx)
@@ -990,30 +1035,42 @@ public sealed class CredentialVaultService : ICredentialVaultService
         Guid? credentialId,
         string opaqueSecretReference,
         string reason,
+        DateTime? expediteToUtc,
         CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
+        var nextAt = expediteToUtc ?? now;
         if (_scopeFactory != null)
         {
             using var scope = _scopeFactory.CreateScope();
             var freshDb = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
-            var exists = await freshDb.VaultSecretCleanupObligations.AsNoTracking()
-                .AnyAsync(o => o.OpaqueSecretReference == opaqueSecretReference && o.OperationId == operationId, cancellationToken);
-            if (!exists)
+            var existing = await freshDb.VaultSecretCleanupObligations
+                .FirstOrDefaultAsync(o => o.OpaqueSecretReference == opaqueSecretReference && o.OperationId == operationId, cancellationToken);
+            if (existing == null)
             {
                 freshDb.VaultSecretCleanupObligations.Add(VaultSecretCleanupObligation.Create(
-                    operationId, connectionId, credentialId, opaqueSecretReference, reason, now));
+                    operationId, connectionId, credentialId, opaqueSecretReference, reason, now, nextAt));
+                await freshDb.SaveChangesAsync(cancellationToken);
+            }
+            else if (nextAt < existing.NextAttemptAtUtc)
+            {
+                existing.Expedite(nextAt);
                 await freshDb.SaveChangesAsync(cancellationToken);
             }
             return;
         }
 
-        var localExists = await _db.VaultSecretCleanupObligations.AsNoTracking()
-            .AnyAsync(o => o.OpaqueSecretReference == opaqueSecretReference && o.OperationId == operationId, cancellationToken);
-        if (!localExists)
+        var localExisting = await _db.VaultSecretCleanupObligations
+            .FirstOrDefaultAsync(o => o.OpaqueSecretReference == opaqueSecretReference && o.OperationId == operationId, cancellationToken);
+        if (localExisting == null)
         {
             _db.VaultSecretCleanupObligations.Add(VaultSecretCleanupObligation.Create(
-                operationId, connectionId, credentialId, opaqueSecretReference, reason, now));
+                operationId, connectionId, credentialId, opaqueSecretReference, reason, now, nextAt));
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        else if (nextAt < localExisting.NextAttemptAtUtc)
+        {
+            localExisting.Expedite(nextAt);
             await _db.SaveChangesAsync(cancellationToken);
         }
     }

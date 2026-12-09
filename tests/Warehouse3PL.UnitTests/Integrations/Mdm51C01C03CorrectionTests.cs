@@ -38,18 +38,25 @@ public sealed class Mdm51C01C03CorrectionTests
     private sealed class FaultableVaultBackend(ISecretVaultBackend inner) : ISecretVaultBackend
     {
         public bool FailNextRevoke { get; set; }
+        public bool LoseNextStoreAck { get; set; }
         public List<string> StoredKeys { get; } = [];
         public List<string> StoredRefs { get; } = [];
         public List<string> RevokedRefs { get; } = [];
 
         public CredentialVaultProvider Provider => inner.Provider;
         public bool IsProductionCompliant => inner.IsProductionCompliant;
+        public string? PredictOpaqueReference(string logicalKey) => inner.PredictOpaqueReference(logicalKey);
 
         public async Task<string> StoreSecretAsync(string logicalKey, string plaintextSecret, CancellationToken cancellationToken = default)
         {
             StoredKeys.Add(logicalKey);
             var r = await inner.StoreSecretAsync(logicalKey, plaintextSecret, cancellationToken);
             StoredRefs.Add(r);
+            if (LoseNextStoreAck)
+            {
+                LoseNextStoreAck = false;
+                throw new HttpRequestException("Simulated lost HTTP acknowledgement after vault write succeeded.");
+            }
             return r;
         }
 
@@ -195,12 +202,12 @@ public sealed class Mdm51C01C03CorrectionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             vault1.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("API_KEY", "staged-orphan-2222", OverlapWindowHours: 24)));
 
-        var ob = await innerDb.VaultSecretCleanupObligations.AsNoTracking().SingleAsync();
-        Assert.Equal(VaultCleanupStatus.FailedRetryable, ob.Status);
+        var ob = await innerDb.VaultSecretCleanupObligations.AsNoTracking()
+            .SingleAsync(o => o.Status == VaultCleanupStatus.FailedRetryable);
         Assert.Equal(1, ob.AttemptCount);
 
         // Simulate restart (new CredentialVaultService instance) + backoff elapsed -> cleanup recovers idempotently!
-        var trackedOb = await innerDb.VaultSecretCleanupObligations.FirstAsync();
+        var trackedOb = await innerDb.VaultSecretCleanupObligations.FirstAsync(o => o.Id == ob.Id);
         innerDb.Entry(trackedOb).Property(x => x.NextAttemptAtUtc).CurrentValue = DateTime.UtcNow.AddMinutes(-1);
         await innerDb.SaveChangesAsync();
 
@@ -208,7 +215,7 @@ public sealed class Mdm51C01C03CorrectionTests
         var sweep = await vaultAfterRestart.ProcessPendingCleanupObligationsAsync();
         Assert.Equal(1, sweep.CompletedCount);
 
-        var obDone = await innerDb.VaultSecretCleanupObligations.AsNoTracking().SingleAsync();
+        var obDone = await innerDb.VaultSecretCleanupObligations.AsNoTracking().SingleAsync(o => o.Id == ob.Id);
         Assert.Equal(VaultCleanupStatus.Completed, obDone.Status);
         // Orphaned staged secret is destroyed while v1 remains intact!
         Assert.Null(await localBackend.RetrieveSecretAsync(obDone.OpaqueSecretReference));
@@ -222,6 +229,52 @@ public sealed class Mdm51C01C03CorrectionTests
         var skipSweep = await vaultAfterRestart.ProcessPendingCleanupObligationsAsync();
         Assert.Equal(1, skipSweep.SkippedCommittedCount);
         Assert.NotNull(await localBackend.RetrieveSecretAsync(v1.OpaqueSecretReference));
+    }
+
+    [Fact]
+    public async Task C01R01_LostVaultHttpAck_PreservesInFlightGraceWindow_ThenCleansUpOrphanedSecretSafely()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm51_C01R01_{Guid.NewGuid():N}");
+
+        var opts = Options.Create(new CredentialVaultOptions
+        {
+            Provider = CredentialVaultProvider.LocalEncryptedDev,
+            UseEphemeralTestStore = true,
+            StagingReconciliationGraceSeconds = 60
+        });
+        var devEnv = new FakeHostEnv("Development");
+        var localBackend = new LocalEncryptedCredentialVaultBackend(opts, devEnv);
+        var faultBackend = new FaultableVaultBackend(localBackend);
+        var hub = new IntegrationHubService(db, user, new SandboxIntegrationEventDispatcher());
+        var vault = new CredentialVaultService(db, faultBackend, user, opts, devEnv);
+
+        var conn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "ERP-C01R01", "Conn C01-R01", IntegrationCategory.Erp, "SAP", IntegrationEnvironment.Sandbox));
+        await hub.ActivateConnectionAsync(conn.Id);
+
+        // Vault write succeeds internally, then HTTP acknowledgement is lost!
+        faultBackend.LoseNextStoreAck = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("API_KEY", "lost-ack-secret-5555")));
+
+        var writtenRef = Assert.Single(faultBackend.StoredRefs);
+        Assert.Equal("lost-ack-secret-5555", await localBackend.RetrieveSecretAsync(writtenRef));
+
+        // While still within in-flight grace window, cleanup sweep MUST NOT prematurely destroy it
+        var earlySweep = await vault.ProcessPendingCleanupObligationsAsync();
+        Assert.Equal(0, earlySweep.ProcessedCount);
+        Assert.Equal("lost-ack-secret-5555", await localBackend.RetrieveSecretAsync(writtenRef));
+
+        // Once grace window elapses, reconciler sees no committed VaultedCredential and cleans up the orphaned secret!
+        var stagingOb = await db.VaultSecretCleanupObligations.SingleAsync(o => o.OpaqueSecretReference == writtenRef);
+        db.Entry(stagingOb).Property(x => x.NextAttemptAtUtc).CurrentValue = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+
+        var recoverySweep = await vault.ProcessPendingCleanupObligationsAsync();
+        Assert.Equal(1, recoverySweep.CompletedCount);
+        Assert.Null(await localBackend.RetrieveSecretAsync(writtenRef));
     }
 
     // =========================================================================
