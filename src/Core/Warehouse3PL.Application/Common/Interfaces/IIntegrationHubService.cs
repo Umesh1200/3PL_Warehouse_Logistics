@@ -78,6 +78,11 @@ public interface ICredentialVaultService
         Guid connectionId,
         string credentialName,
         string candidatePlaintext,
+        CancellationToken cancellationToken = default,
+        IntegrationExecutionScope? executionScope = null);
+
+    Task<VaultCleanupSweepResult> ProcessPendingCleanupObligationsAsync(
+        int batchSize = 50,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<SecretAccessAuditLogDto>> GetAuditLogsAsync(

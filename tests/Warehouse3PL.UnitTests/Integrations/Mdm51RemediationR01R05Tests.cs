@@ -403,7 +403,7 @@ public sealed class Mdm51RemediationR01R05Tests
                 vault.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("API_KEY", "new-secret-2222", OverlapWindowHours: 0)));
 
             Assert.Empty(faultBackend.RevokedReferences);
-            Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", "live-primary-secret-1111"));
+            Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", "live-primary-secret-1111", executionScope: IntegrationExecutionScope.TrustedSystemWorker()));
 
             // Process restart durability: new backend instance reads persisted encrypted file
             var durableBackend2 = new LocalEncryptedCredentialVaultBackend(opts, devEnv);
@@ -497,7 +497,7 @@ public sealed class Mdm51RemediationR01R05Tests
         tracked.Claim("crashed-worker", DateTime.UtcNow.AddMinutes(-10), TimeSpan.FromMinutes(1), Guid.NewGuid());
         await db.SaveChangesAsync();
 
-        var sweep = await hub.ProcessPendingBatchAsync("recovery-worker");
+        var sweep = await hub.ProcessPendingBatchAsync("recovery-worker", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
         Assert.Equal(1, sweep.DeadLetteredCount);
         Assert.Equal(0, sweep.SucceededCount);
 
@@ -537,13 +537,14 @@ public sealed class Mdm51RemediationR01R05Tests
         Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", conflictEx.Code);
 
         // Cycle 1: fails -> DLQ -> replayed with "hist-key-1" -> fails again -> DLQ
-        await hub.ProcessPendingBatchAsync("w1");
+        var workerScope = IntegrationExecutionScope.TrustedSystemWorker();
+        await hub.ProcessPendingBatchAsync("w1", executionScope: workerScope);
         await hub.ReplayOutboxEventAsync(ev1.Id, new ReplayOutboxEventRequest("hist-key-1", 1, "First replay"));
         // Idempotent duplicate of current pending replay succeeds
         var samePending = await hub.ReplayOutboxEventAsync(ev1.Id, new ReplayOutboxEventRequest("hist-key-1", 1, "First replay"));
         Assert.Equal(1, samePending.ReplayCount);
 
-        await hub.ProcessPendingBatchAsync("w1"); // DeadLettered again
+        await hub.ProcessPendingBatchAsync("w1", executionScope: workerScope); // DeadLettered again
 
         // Cycle 2: reusing historical key "hist-key-1" MUST be rejected!
         var replayEx = await Assert.ThrowsAsync<DomainException>(() =>

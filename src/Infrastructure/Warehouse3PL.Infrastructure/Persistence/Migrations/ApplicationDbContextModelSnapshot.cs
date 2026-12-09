@@ -12669,6 +12669,77 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("secret_access_audit_logs", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.VaultSecretCleanupObligation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt_count");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at_utc");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("IntegrationConnectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("integration_connection_id");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("last_error");
+
+                    b.Property<DateTime>("NextAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at_utc");
+
+                    b.Property<string>("OpaqueSecretReference")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("opaque_secret_reference");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("operation_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("status");
+
+                    b.Property<Guid?>("VaultedCredentialId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vaulted_credential_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vault_secret_cleanup_obligations");
+
+                    b.HasIndex("OpaqueSecretReference", "OperationId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_vault_cleanup_ref_operation");
+
+                    b.HasIndex("Status", "NextAttemptAtUtc")
+                        .HasDatabaseName("ix_vault_cleanup_status_next_attempt");
+
+                    b.ToTable("vault_secret_cleanup_obligations", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Integrations.VaultedCredential", b =>
                 {
                     b.Property<Guid>("Id")
@@ -12731,6 +12802,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("opaque_secret_reference");
 
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("operation_id");
+
                     b.Property<DateTime?>("OverlapExpiresAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("overlap_expires_at_utc");
@@ -12776,6 +12851,9 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_vaulted_credentials");
+
+                    b.HasIndex("OperationId")
+                        .HasDatabaseName("ix_vaulted_credentials_operation_id");
 
                     b.HasIndex("IntegrationConnectionId", "CredentialName", "SecretVersion")
                         .IsUnique()

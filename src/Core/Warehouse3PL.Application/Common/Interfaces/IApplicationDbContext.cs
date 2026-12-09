@@ -248,6 +248,7 @@ public interface IApplicationDbContext
     DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents { get; }
     DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs { get; }
     DbSet<IntegrationOutboxReplayLedger> IntegrationOutboxReplayLedgers { get; }
+    DbSet<VaultSecretCleanupObligation> VaultSecretCleanupObligations { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task BeginTransactionAsync(CancellationToken cancellationToken = default);

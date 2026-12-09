@@ -784,19 +784,52 @@ public sealed class IntegrationHubService : IIntegrationHubService
         CancellationToken cancellationToken = default,
         IntegrationExecutionScope? executionScope = null)
     {
+        // C02 #1 & #2: Missing execution scope MUST NEVER implicitly grant trusted system access!
+        if (executionScope == null)
+        {
+            throw new ForbiddenException("Explicit IntegrationExecutionScope is required for outbox batch processing.");
+        }
+
         var lease = leaseDuration ?? TimeSpan.FromMinutes(2);
         var limit = Math.Clamp(batchSize, 1, 100);
         var now = DateTime.UtcNow;
 
-        // R02: Enforce scoped connection filter when caller is not TrustedSystemWorker
+        // C02 #2 & #5: Enforce scoped connection filter and revalidate active Staff/ClientFacilityAccess before dispatch
         Guid[]? scopedConnectionIds = null;
-        if (executionScope != null && !executionScope.IsTrustedSystemWorker)
+        if (!executionScope.IsTrustedSystemWorker)
         {
             if (executionScope.AllowedConnectionIds == null || executionScope.AllowedConnectionIds.Count == 0)
             {
                 return new IntegrationOutboxSweepResult(0, 0, 0, 0, 0, 0);
             }
             scopedConnectionIds = executionScope.AllowedConnectionIds.Distinct().ToArray();
+
+            if (_auth != null && _currentUser.IsAuthenticated && _currentUser.UserId.HasValue &&
+                await _db.Users.IgnoreQueryFilters().AsNoTracking().AnyAsync(cancellationToken))
+            {
+                var freshCaller = await _auth.VerifyCallerAsync(OutboxReplayPerms, cancellationToken);
+                if (freshCaller.UserType != UserType.Staff)
+                {
+                    throw new ForbiddenException("Only authorized Staff may execute scoped outbox batch processing.");
+                }
+
+                var targetConns = await _db.IntegrationConnections
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(c => scopedConnectionIds.Contains(c.Id) && !c.IsDeleted)
+                    .Select(c => new { c.Id, c.Category, c.FacilityId, c.ClientId })
+                    .ToListAsync(cancellationToken);
+
+                if (targetConns.Count != scopedConnectionIds.Length)
+                {
+                    throw new ForbiddenException("Scoped outbox batch contains an unknown or deleted integration connection.");
+                }
+
+                foreach (var tc in targetConns)
+                {
+                    _auth.EnsureConnectionAccess(freshCaller, tc.Category, tc.FacilityId, tc.ClientId, isWrite: true, "scoped outbox batch processing");
+                }
+            }
         }
 
         int abandonedExhaustedDeadLettered = 0;
@@ -903,6 +936,12 @@ public sealed class IntegrationHubService : IIntegrationHubService
             return claimedList;
         }, cancellationToken);
 
+        // C03 #1 & #2: Clear Phase 1 tracked entities so Phase 3 NEVER reads stale cached outbox/connection state!
+        if (_db is DbContext efDbAfterClaim)
+        {
+            efDbAfterClaim.ChangeTracker.Clear();
+        }
+
         int succeeded = 0, retryScheduled = 0, deadLettered = abandonedExhaustedDeadLettered, staleLeaseRejected = 0;
         int leasesRecovered = claimed.Count(x => x.RecoveredLease);
         var dispatchable = claimed.Where(x => x.FencingToken != Guid.Empty).ToList();
@@ -976,9 +1015,16 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 }
             }
 
-            // Phase 3: Fenced completion inside short DB lock with fresh post-lock reads
+            // Phase 3: Fenced completion inside short DB lock with authoritative fresh post-lock reads
             var outcome = await _db.ExecuteWithOutboxEventLockAsync(eventId, async () =>
             {
+                // C03 #1 & #2: Detach any previously tracked entities AFTER acquiring the row lock so EF Core
+                // materializes the 100% authoritative post-lock PostgreSQL state for both event and connection!
+                if (_db is DbContext efDbPhase3)
+                {
+                    efDbPhase3.ChangeTracker.Clear();
+                }
+
                 var ev = await _db.IntegrationOutboxEvents
                     .Include(e => e.IntegrationConnection)
                     .FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);

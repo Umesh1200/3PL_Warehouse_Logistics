@@ -263,21 +263,37 @@ public sealed record IntegrationOutboxSweepResult(
     int LeasesRecoveredCount,
     int StaleLeaseRejectedCount = 0);
 
+public sealed record VaultCleanupSweepResult(
+    int ProcessedCount,
+    int CompletedCount,
+    int SkippedCommittedCount,
+    int FailedRetryableCount);
+
 /// <summary>
-/// MDM-5.1 R02: Explicit execution scope required for server-side credential resolution and outbox processing.
-/// Prevents unverified ambient execution from crossing tenant/facility boundaries.
+/// MDM-5.1 R02 / C02: Mandatory explicit execution scope required for server-side credential resolution
+/// and outbox processing. Missing scope is NEVER implicitly trusted.
 /// </summary>
 public sealed record IntegrationExecutionScope(
     bool IsTrustedSystemWorker,
     IReadOnlyCollection<Guid>? AllowedConnectionIds = null,
     Guid? ExpectedClientId = null,
-    Guid? ExpectedFacilityId = null)
+    Guid? ExpectedFacilityId = null,
+    bool ValidateClientScope = false,
+    bool ValidateFacilityScope = false)
 {
     public static IntegrationExecutionScope TrustedSystemWorker() => new(IsTrustedSystemWorker: true);
 
     public static IntegrationExecutionScope ForAuthorizedConnections(
         IReadOnlyCollection<Guid> allowedConnectionIds,
         Guid? expectedClientId = null,
-        Guid? expectedFacilityId = null) =>
-        new(IsTrustedSystemWorker: false, AllowedConnectionIds: allowedConnectionIds, ExpectedClientId: expectedClientId, ExpectedFacilityId: expectedFacilityId);
+        Guid? expectedFacilityId = null,
+        bool validateClientScope = false,
+        bool validateFacilityScope = false) =>
+        new(
+            IsTrustedSystemWorker: false,
+            AllowedConnectionIds: allowedConnectionIds,
+            ExpectedClientId: expectedClientId,
+            ExpectedFacilityId: expectedFacilityId,
+            ValidateClientScope: validateClientScope,
+            ValidateFacilityScope: validateFacilityScope);
 }

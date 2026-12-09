@@ -71,7 +71,18 @@ public enum SecretAccessAction
     VerificationSucceeded = 6,
     VerificationFailed = 7,
     AccessDenied = 8,
-    HealthCheck = 9
+    HealthCheck = 9,
+    CleanupCompleted = 10,
+    CleanupFailed = 11,
+    CleanupSkipped = 12
+}
+
+public enum VaultCleanupStatus
+{
+    Pending = 1,
+    Completed = 2,
+    SkippedCommittedReference = 3,
+    FailedRetryable = 4
 }
 
 public enum ExternalMappingNamespace

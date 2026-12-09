@@ -38,6 +38,11 @@ public sealed class IntegrationOutboxWorker : BackgroundService
                     batchSize: 20,
                     cancellationToken: stoppingToken,
                     executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+                var vault = scope.ServiceProvider.GetService<ICredentialVaultService>();
+                if (vault != null)
+                {
+                    await vault.ProcessPendingCleanupObligationsAsync(batchSize: 25, cancellationToken: stoppingToken);
+                }
                 if (sweep.ClaimedCount > 0 || sweep.StaleLeaseRejectedCount > 0)
                 {
                     _logger.LogInformation(

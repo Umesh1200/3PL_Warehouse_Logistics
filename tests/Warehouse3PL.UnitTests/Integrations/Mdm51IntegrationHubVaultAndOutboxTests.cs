@@ -109,17 +109,18 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         var v2 = await vault.RotateCredentialAsync(conn.Id, new RotateVaultedCredentialRequest("API_KEY", secretV2, 24, Reason: "Quarterly rotation"));
         Assert.Equal(2, v2.SecretVersion);
         Assert.Equal("****2222", v2.MaskedPreview);
-        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV1));
-        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV2));
+        var trustedScope = IntegrationExecutionScope.TrustedSystemWorker();
+        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV1, executionScope: trustedScope));
+        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV2, executionScope: trustedScope));
 
         // Revoke v1 -> v1 rejected, v2 still valid
         await vault.RevokeCredentialAsync(conn.Id, v1.Id, "Overlap complete");
-        Assert.False(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV1));
-        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV2));
+        Assert.False(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV1, executionScope: trustedScope));
+        Assert.True(await vault.VerifySecretAsync(conn.Id, "API_KEY", secretV2, executionScope: trustedScope));
 
         // Cross-tenant execution resolution rejected & audited
         await Assert.ThrowsAsync<ForbiddenException>(() =>
-            vault.ResolveActiveSecretsForExecutionAsync(conn.Id, "API_KEY", expectedClientId: cliB.Id));
+            vault.ResolveActiveSecretsForExecutionAsync(conn.Id, "API_KEY", expectedClientId: cliB.Id, executionScope: trustedScope));
 
         var audits = await vault.GetAuditLogsAsync(conn.Id);
         Assert.True(audits.Count >= 6);
@@ -242,7 +243,8 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
             "{\"simulateOutcome\":\"fail_until_replay\",\"simulateMessage\":\"Upstream rejected Bearer secret_token_12345\"}",
             MaxAttempts: 2));
 
-        var sweep1 = await hub.ProcessPendingBatchAsync("worker-1");
+        var workerScope = IntegrationExecutionScope.TrustedSystemWorker();
+        var sweep1 = await hub.ProcessPendingBatchAsync("worker-1", executionScope: workerScope);
         Assert.Equal(1, sweep1.DeadLetteredCount);
         var dlqEv = await hub.GetOutboxEventByIdAsync(ev.Id);
         Assert.Equal(IntegrationOutboxStatus.DeadLettered, dlqEv!.Status);
@@ -252,7 +254,7 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         Assert.Equal(IntegrationOutboxStatus.Pending, replayed.Status);
         Assert.Equal(1, replayed.ReplayCount);
 
-        var sweep2 = await hub.ProcessPendingBatchAsync("worker-1");
+        var sweep2 = await hub.ProcessPendingBatchAsync("worker-1", executionScope: workerScope);
         Assert.Equal(1, sweep2.SucceededCount);
         var doneEv = await hub.GetOutboxEventByIdAsync(ev.Id);
         Assert.Equal(IntegrationOutboxStatus.Succeeded, doneEv!.Status);
@@ -263,7 +265,7 @@ public sealed class Mdm51IntegrationHubVaultAndOutboxTests
         await hub.ActivateConnectionAsync(cbmsProd.Id);
         var cbmsEv = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
             cbmsProd.Id, "InvoiceCbmsSubmit", "cbms-idemp-1", "{\"invoice\":\"INV-1\"}"));
-        var sweep3 = await hub.ProcessPendingBatchAsync("worker-1");
+        var sweep3 = await hub.ProcessPendingBatchAsync("worker-1", executionScope: workerScope);
         Assert.Equal(1, sweep3.DeadLetteredCount);
         var cbmsAfter = await hub.GetOutboxEventByIdAsync(cbmsEv.Id);
         Assert.Equal("MDM_5_2_CONNECTOR_GATED", cbmsAfter!.LastErrorCode);

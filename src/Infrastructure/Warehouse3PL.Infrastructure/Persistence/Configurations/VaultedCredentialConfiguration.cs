@@ -26,6 +26,7 @@ public class VaultedCredentialConfiguration : IEntityTypeConfiguration<VaultedCr
         builder.Property(v => v.ExpiresAtUtc).HasColumnName("expires_at_utc");
         builder.Property(v => v.RevokedAtUtc).HasColumnName("revoked_at_utc");
         builder.Property(v => v.RevocationReason).HasColumnName("revocation_reason").HasMaxLength(500);
+        builder.Property(v => v.OperationId).HasColumnName("operation_id");
         builder.Property(v => v.ConfigRevision).HasColumnName("config_revision").IsRequired().IsConcurrencyToken();
 
         builder.Property(v => v.CreatedAt).HasColumnName("created_at").IsRequired();
@@ -44,6 +45,9 @@ public class VaultedCredentialConfiguration : IEntityTypeConfiguration<VaultedCr
         builder.HasIndex(v => new { v.IntegrationConnectionId, v.CredentialName, v.SecretVersion })
             .IsUnique()
             .HasDatabaseName("uq_vaulted_credentials_conn_name_version");
+
+        builder.HasIndex(v => v.OperationId)
+            .HasDatabaseName("ix_vaulted_credentials_operation_id");
 
         builder.HasIndex(v => new { v.IntegrationConnectionId, v.CredentialName, v.Slot, v.Status })
             .HasDatabaseName("ix_vaulted_credentials_active_slot");

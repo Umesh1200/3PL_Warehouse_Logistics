@@ -116,18 +116,19 @@ public static class Mdm51PostgresCheck
             // 4. Concurrent worker event claiming (FOR UPDATE SKIP LOCKED) across 2 independent scopes
             var evA = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "OrderSync", "idemp-conc-a", "{\"order\":1}"));
             var evB = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "OrderSync", "idemp-conc-b", "{\"order\":2}"));
+            var trustedWorker = IntegrationExecutionScope.TrustedSystemWorker();
             var wBarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var w1 = Task.Run(async () =>
             {
                 await wBarrier.Task;
                 using var s = app.Services.CreateScope();
-                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-worker-1", batchSize: 1);
+                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-worker-1", batchSize: 1, executionScope: trustedWorker);
             });
             var w2 = Task.Run(async () =>
             {
                 await wBarrier.Task;
                 using var s = app.Services.CreateScope();
-                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-worker-2", batchSize: 1);
+                return await s.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-worker-2", batchSize: 1, executionScope: trustedWorker);
             });
             wBarrier.SetResult();
             var wRes = await Task.WhenAll(w1, w2);
@@ -142,7 +143,7 @@ public static class Mdm51PostgresCheck
             using (var sLease = app.Services.CreateScope())
             {
                 var leaseSweep = await sLease.ServiceProvider.GetRequiredService<IIntegrationHubService>()
-                    .ProcessPendingBatchAsync("pg51-recovery-worker", batchSize: 10);
+                    .ProcessPendingBatchAsync("pg51-recovery-worker", batchSize: 10, executionScope: trustedWorker);
                 if (leaseSweep.LeasesRecoveredCount != 1 || leaseSweep.SucceededCount != 1)
                     throw new InvalidOperationException($"PG-131 failed: expected 1 recovered lease and 1 success, got recovered={leaseSweep.LeasesRecoveredCount}, succeeded={leaseSweep.SucceededCount}.");
             }
@@ -150,7 +151,7 @@ public static class Mdm51PostgresCheck
             // 6. Retry exhaustion -> DLQ -> Concurrent idempotent manual replay
             var evDlq = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
                 conn.Id, "DlqReplayTest", "idemp-dlq-1", "{\"simulateOutcome\":\"fail_until_replay\"}", MaxAttempts: 1));
-            var dlqSweep = await hub.ProcessPendingBatchAsync("pg51-dlq-worker", batchSize: 10);
+            var dlqSweep = await hub.ProcessPendingBatchAsync("pg51-dlq-worker", batchSize: 10, executionScope: trustedWorker);
             if (dlqSweep.DeadLetteredCount != 1)
                 throw new InvalidOperationException("PG-131 failed: expected event to transition to DeadLettered.");
 
@@ -179,7 +180,7 @@ public static class Mdm51PostgresCheck
                 if (replayedEv == null || replayedEv.ReplayCount != 1 || replayedEv.Status != IntegrationOutboxStatus.Pending)
                     throw new InvalidOperationException($"PG-131 failed: concurrent idempotent replay expected ReplayCount=1 & Pending, got ReplayCount={replayedEv?.ReplayCount}, Status={replayedEv?.Status}.");
 
-                var afterReplaySweep = await replayHub.ProcessPendingBatchAsync("pg51-replay-worker", batchSize: 10);
+                var afterReplaySweep = await replayHub.ProcessPendingBatchAsync("pg51-replay-worker", batchSize: 10, executionScope: trustedWorker);
                 if (afterReplaySweep.SucceededCount != 1)
                     throw new InvalidOperationException("PG-131 failed: replayed event did not succeed.");
             }
@@ -193,7 +194,7 @@ public static class Mdm51PostgresCheck
             using (var sTamper = app.Services.CreateScope())
             {
                 var tamperHub = sTamper.ServiceProvider.GetRequiredService<IIntegrationHubService>();
-                var tamperSweep = await tamperHub.ProcessPendingBatchAsync("pg51-integrity-worker", batchSize: 10);
+                var tamperSweep = await tamperHub.ProcessPendingBatchAsync("pg51-integrity-worker", batchSize: 10, executionScope: trustedWorker);
                 var tamperAfter = await tamperHub.GetOutboxEventByIdAsync(evTamper.Id);
                 if (tamperSweep.DeadLetteredCount != 1 || tamperAfter?.LastErrorCode != "PAYLOAD_INTEGRITY_MISMATCH")
                     throw new InvalidOperationException($"PG-131 failed: tampered payload must dead-letter with PAYLOAD_INTEGRITY_MISMATCH (got {tamperAfter?.LastErrorCode}).");
@@ -234,18 +235,18 @@ public static class Mdm51PostgresCheck
 
             // Drain idemp-r05-conc-1 so queue is clean
             using (var sDrain = app.Services.CreateScope())
-                await sDrain.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-drain-worker", batchSize: 10);
+                await sDrain.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-drain-worker", batchSize: 10, executionScope: trustedWorker);
 
             // 9. R05: Durable historical replay key reuse rejection across DLQ cycles
             var evHist = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
                 conn.Id, "HistReplayTest", "idemp-r05-hist-1", "{\"simulateOutcome\":\"permanent_failure\"}", MaxAttempts: 1));
             using (var sH1 = app.Services.CreateScope())
-                await sH1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-1", batchSize: 10);
+                await sH1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-1", batchSize: 10, executionScope: trustedWorker);
             db.ChangeTracker.Clear();
             using (var sHR1 = app.Services.CreateScope())
                 await sHR1.ServiceProvider.GetRequiredService<IIntegrationHubService>().ReplayOutboxEventAsync(evHist.Id, new ReplayOutboxEventRequest("pg-hist-replay-key-1", 1, "Cycle 1 replay"));
             using (var sH2 = app.Services.CreateScope())
-                await sH2.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-2", batchSize: 10);
+                await sH2.ServiceProvider.GetRequiredService<IIntegrationHubService>().ProcessPendingBatchAsync("pg51-hist-2", batchSize: 10, executionScope: trustedWorker);
 
             var histReusedRejected = false;
             try
@@ -269,7 +270,7 @@ public static class Mdm51PostgresCheck
             using (var sBudget = app.Services.CreateScope())
             {
                 var bHub = sBudget.ServiceProvider.GetRequiredService<IIntegrationHubService>();
-                var bSweep = await bHub.ProcessPendingBatchAsync("pg51-budget-worker", batchSize: 10);
+                var bSweep = await bHub.ProcessPendingBatchAsync("pg51-budget-worker", batchSize: 10, executionScope: trustedWorker);
                 var bAfter = await bHub.GetOutboxEventByIdAsync(evBudget.Id);
                 if (bSweep.DeadLetteredCount != 1 || bAfter?.LastErrorCode != "LEASE_ABANDONED_MAX_ATTEMPTS_EXCEEDED" || bAfter.AttemptCount != 1)
                     throw new InvalidOperationException($"PG-131 failed: abandoned lease at MaxAttempts must dead-letter without exceeding budget (got status={bAfter?.Status}, code={bAfter?.LastErrorCode}, attempts={bAfter?.AttemptCount}).");
@@ -308,7 +309,130 @@ public static class Mdm51PostgresCheck
             if (!immutBlocked)
                 throw new InvalidOperationException("PG-131 failed: SecretAccessAuditLog deletion must be blocked by append-only immutability guard.");
 
-            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers, Lease Recovery/Budget, Concurrent Idempotency, Historical Replay Ledger, Scope Lock & Audit Immutability verified on PostgreSQL.");
+            // 13. C01: Caller-owned outer transaction rollback MUST NOT destroy live secret; commit + durable cleanup recovery
+            var outerSecret = await vault.StoreCredentialAsync(conn.Id, new StoreVaultedCredentialRequest("OUTER_TX_KEY", "pg-outer-tx-secret-7777"));
+            var vaultBackend = scope.ServiceProvider.GetRequiredService<ISecretVaultBackend>();
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                await vault.RevokeCredentialAsync(conn.Id, outerSecret.Id, "Rolled-back outer tx revoke");
+                await db.RollbackTransactionAsync();
+            });
+            db.ChangeTracker.Clear();
+            var liveAfterOuterRollback = await vaultBackend.RetrieveSecretAsync(outerSecret.OpaqueSecretReference);
+            if (liveAfterOuterRollback != "pg-outer-tx-secret-7777")
+                throw new InvalidOperationException("PG-131 C01 failed: caller-owned outer transaction rollback destroyed the live vault secret!");
+
+            // Commit outer transaction -> durable VaultSecretCleanupObligation commits & drains cleanly
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                await vault.RevokeCredentialAsync(conn.Id, outerSecret.Id, "Committed outer tx revoke");
+                await db.CommitTransactionAsync();
+            });
+            using (var sDrainCleanup = app.Services.CreateScope())
+            {
+                var cleanVault = sDrainCleanup.ServiceProvider.GetRequiredService<ICredentialVaultService>();
+                var cleanRes = await cleanVault.ProcessPendingCleanupObligationsAsync();
+                if (cleanRes.CompletedCount < 1)
+                    throw new InvalidOperationException($"PG-131 C01 failed: expected >= 1 completed cleanup obligation after outer tx commit, got {cleanRes.CompletedCount}.");
+            }
+            if (await vaultBackend.RetrieveSecretAsync(outerSecret.OpaqueSecretReference) != null)
+                throw new InvalidOperationException("PG-131 C01 failed: revoked secret still retrievable after durable cleanup completed.");
+
+            // 14. C02: Missing execution scope rejected & denied secret resolution audit persists across rolled-back PostgreSQL transaction!
+            var missingScopeRejected = false;
+            try { await hub.ProcessPendingBatchAsync("no-scope-pg", executionScope: null); }
+            catch (ForbiddenException) { missingScopeRejected = true; }
+            if (!missingScopeRejected)
+                throw new InvalidOperationException("PG-131 C02 failed: missing executionScope must be rejected on ProcessPendingBatchAsync.");
+
+            var missingVaultScopeRejected = false;
+            try { await vault.ResolveActiveSecretsForExecutionAsync(conn.Id, "API_KEY", executionScope: null); }
+            catch (ForbiddenException) { missingVaultScopeRejected = true; }
+            if (!missingVaultScopeRejected)
+                throw new InvalidOperationException("PG-131 C02 failed: missing executionScope must be rejected on ResolveActiveSecretsForExecutionAsync.");
+
+            var foreignClientId = Guid.NewGuid();
+            var beforeDeniedCount = await db.SecretAccessAuditLogs.AsNoTracking()
+                .CountAsync(a => a.IntegrationConnectionId == conn.Id && a.Action == SecretAccessAction.AccessDenied);
+            await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await db.BeginTransactionAsync();
+                try
+                {
+                    await vault.ResolveActiveSecretsForExecutionAsync(conn.Id, "API_KEY", expectedClientId: foreignClientId, executionScope: trustedWorker);
+                    throw new InvalidOperationException("PG-131 C02 failed: foreign client secret resolution should have thrown ForbiddenException.");
+                }
+                catch (ForbiddenException)
+                {
+                    await db.RollbackTransactionAsync();
+                }
+            });
+            using (var sAuditCheck = app.Services.CreateScope())
+            {
+                var afterDeniedCount = await sAuditCheck.ServiceProvider.GetRequiredService<ApplicationDbContext>()
+                    .SecretAccessAuditLogs.AsNoTracking()
+                    .CountAsync(a => a.IntegrationConnectionId == conn.Id && a.Action == SecretAccessAction.AccessDenied);
+                if (afterDeniedCount <= beforeDeniedCount)
+                    throw new InvalidOperationException("PG-131 C02 failed: denied secret access audit record was lost when outer PostgreSQL transaction rolled back!");
+            }
+
+            // 15. C03: Deterministic PostgreSQL stale-worker lease fencing across independent DbContexts
+            var evFence1 = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "FenceTest", "pg-c03-fence-1", "{\"item\":1}"));
+            var evFence2 = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(conn.Id, "FenceTest", "pg-c03-fence-2", "{\"item\":2}"));
+            var fenceEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fenceRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var workerATask = Task.Run(async () =>
+            {
+                using var sA = app.Services.CreateScope();
+                var dbA = sA.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var userA = sA.ServiceProvider.GetRequiredService<ICurrentUserContext>();
+                var hubA = new Warehouse3PL.Infrastructure.Services.Integrations.IntegrationHubService(
+                    dbA, userA, new PgC03PausingDispatcher(evFence1.Id, fenceEntered, fenceRelease));
+                return await hubA.ProcessPendingBatchAsync("pg-c03-worker-A", batchSize: 2, leaseDuration: TimeSpan.FromMinutes(2), executionScope: trustedWorker);
+            });
+
+            await fenceEntered.Task;
+
+            // Deterministically expire evFence1's lease in PostgreSQL and let Worker B recover on an independent DbContext
+            using (var sExpire = app.Services.CreateScope())
+            {
+                var expDb = sExpire.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                await expDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE integration_outbox_events SET lease_expires_at_utc = {DateTime.UtcNow.AddMinutes(-5)} WHERE id = {evFence1.Id}");
+            }
+
+            using (var sB = app.Services.CreateScope())
+            {
+                var bRes = await sB.ServiceProvider.GetRequiredService<IIntegrationHubService>()
+                    .ProcessPendingBatchAsync("pg-c03-worker-B", batchSize: 10, executionScope: trustedWorker);
+                if (bRes.LeasesRecoveredCount != 1 || bRes.SucceededCount != 1)
+                    throw new InvalidOperationException($"PG-131 C03 failed: Worker B expected 1 recovered & 1 succeeded, got recovered={bRes.LeasesRecoveredCount}, succeeded={bRes.SucceededCount}.");
+            }
+
+            // Release Worker A -> must reject evFence1 as stale on its original DbContext AND still complete evFence2!
+            fenceRelease.SetResult();
+            var aRes = await workerATask;
+            if (aRes.StaleLeaseRejectedCount != 1 || aRes.SucceededCount != 1)
+                throw new InvalidOperationException($"PG-131 C03 failed: Worker A expected StaleLeaseRejected=1 & Succeeded=1 (for evFence2), got stale={aRes.StaleLeaseRejectedCount}, succeeded={aRes.SucceededCount}.");
+
+            using (var sFenceVerify = app.Services.CreateScope())
+            {
+                var vHub = sFenceVerify.ServiceProvider.GetRequiredService<IIntegrationHubService>();
+                var f1 = await vHub.GetOutboxEventByIdAsync(evFence1.Id);
+                var f2 = await vHub.GetOutboxEventByIdAsync(evFence2.Id);
+                var f1Audits = await vHub.GetOutboxAuditLogsAsync(evFence1.Id);
+                if (f1?.Status != IntegrationOutboxStatus.Succeeded || f2?.Status != IntegrationOutboxStatus.Succeeded)
+                    throw new InvalidOperationException("PG-131 C03 failed: final statuses for evFence1/evFence2 must both be Succeeded.");
+                if (!f1Audits.Any(a => a.Action == IntegrationOutboxAuditAction.StaleLeaseRejected && a.WorkerId == "pg-c03-worker-A"))
+                    throw new InvalidOperationException("PG-131 C03 failed: StaleLeaseRejected audit for pg-c03-worker-A was not persisted.");
+                if (!f1Audits.Any(a => a.Action == IntegrationOutboxAuditAction.Succeeded && a.WorkerId == "pg-c03-worker-B"))
+                    throw new InvalidOperationException("PG-131 C03 failed: Worker B Succeeded audit was not preserved.");
+            }
+
+            Console.WriteLine("  [PASS] PG-131: Integration Hub, D4 KMS Vault Concurrency, C01 Outer-Tx Cleanup & Recovery, C02 Mandatory Scope & Durable Denial Audit, C03 Stale-Worker Fencing, Rollback Atomicity, FOR UPDATE SKIP LOCKED Workers & Replay Ledger verified on PostgreSQL.");
         }
         finally
         {
@@ -320,6 +444,25 @@ public static class Mdm51PostgresCheck
             await termCmd.ExecuteNonQueryAsync();
             await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{testDbName}\";", adminConn);
             await dropCmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class PgC03PausingDispatcher(
+        Guid targetEventId,
+        TaskCompletionSource enteredTcs,
+        TaskCompletionSource releaseTcs) : IIntegrationEventDispatcher
+    {
+        public async Task<IntegrationDispatchResult> DispatchAsync(
+            Warehouse3PL.Domain.Entities.Integrations.IntegrationConnection connection,
+            Warehouse3PL.Domain.Entities.Integrations.IntegrationOutboxEvent outboxEvent,
+            CancellationToken cancellationToken = default)
+        {
+            if (outboxEvent.Id == targetEventId)
+            {
+                enteredTcs.TrySetResult();
+                await releaseTcs.Task;
+            }
+            return new IntegrationDispatchResult(true, false, RedactedMessage: "Simulated PG C03 ok", IsSimulated: true, OutcomeMode: "Simulated");
         }
     }
 }

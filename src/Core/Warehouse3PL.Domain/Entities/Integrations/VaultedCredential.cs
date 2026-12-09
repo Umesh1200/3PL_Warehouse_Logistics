@@ -25,6 +25,7 @@ public class VaultedCredential : AuditableEntity<Guid>, ISoftDeletable
     public DateTime? ExpiresAtUtc { get; private set; }
     public DateTime? RevokedAtUtc { get; private set; }
     public string? RevocationReason { get; private set; }
+    public Guid? OperationId { get; private set; }
     public int ConfigRevision { get; private set; } = 1;
 
     public bool IsDeleted { get; set; }
@@ -43,7 +44,8 @@ public class VaultedCredential : AuditableEntity<Guid>, ISoftDeletable
         string opaqueSecretReference,
         string maskedPreview,
         DateTime activatedAtUtc,
-        DateTime? expiresAtUtc = null)
+        DateTime? expiresAtUtc = null,
+        Guid? operationId = null)
     {
         if (integrationConnectionId == Guid.Empty)
             throw new ValidationException(nameof(integrationConnectionId), "IntegrationConnectionId is required.");
@@ -69,6 +71,7 @@ public class VaultedCredential : AuditableEntity<Guid>, ISoftDeletable
             Status = VaultedCredentialStatus.Active,
             ActivatedAtUtc = DateTime.SpecifyKind(activatedAtUtc, DateTimeKind.Utc),
             ExpiresAtUtc = expiresAtUtc.HasValue ? DateTime.SpecifyKind(expiresAtUtc.Value, DateTimeKind.Utc) : null,
+            OperationId = operationId,
             ConfigRevision = 1
         };
     }

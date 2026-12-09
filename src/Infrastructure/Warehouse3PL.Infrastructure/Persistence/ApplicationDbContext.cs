@@ -1356,6 +1356,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<IntegrationOutboxEvent> IntegrationOutboxEvents => Set<IntegrationOutboxEvent>();
     public DbSet<IntegrationOutboxAuditLog> IntegrationOutboxAuditLogs => Set<IntegrationOutboxAuditLog>();
     public DbSet<IntegrationOutboxReplayLedger> IntegrationOutboxReplayLedgers => Set<IntegrationOutboxReplayLedger>();
+    public DbSet<VaultSecretCleanupObligation> VaultSecretCleanupObligations => Set<VaultSecretCleanupObligation>();
     public DbSet<UomDefinition> UomDefinitions => Set<UomDefinition>();
     public DbSet<UomConversion> UomConversions => Set<UomConversion>();
     public DbSet<BikramSambatCalendarMonth> BikramSambatCalendarMonths => Set<BikramSambatCalendarMonth>();
