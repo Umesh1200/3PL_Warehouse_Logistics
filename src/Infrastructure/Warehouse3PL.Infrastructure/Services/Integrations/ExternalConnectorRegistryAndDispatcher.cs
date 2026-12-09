@@ -34,21 +34,20 @@ public sealed class ExternalConnectorRegistry : IExternalConnectorRegistry
 
     public IExternalIntegrationConnector? ResolveConnector(IntegrationConnection connection)
     {
-        // 1. Exact provider match first (e.g., StatutoryCbms + IRD-NP, StatutoryVcts + DRI-NP, StatutoryFx + NRB-NP)
         var exact = _connectors.FirstOrDefault(c =>
             c.ProviderCode != "*" && c.CanHandle(connection));
         if (exact != null) return exact;
 
-        // 2. Wildcard category connector fallback (e.g., Webhook/*, Erp/*, Ecommerce/*, Carrier/*, Custom/*)
         return _connectors.FirstOrDefault(c =>
             c.ProviderCode == "*" && c.CanHandle(connection));
     }
 }
 
 /// <summary>
-/// MDM-5.2: Production-aware outbox event dispatcher routing eligible connections through
-/// IExternalConnectorRegistry + ICredentialVaultService while strictly preserving MDM-5.1
-/// D2/D5 fail-closed Production gates and deterministic Sandbox simulation compatibility.
+/// MDM-5.2 (F01 + F02 hardened): Production-aware outbox event dispatcher routing eligible connections
+/// through authoritative statutory revalidation (F01), shared endpoint security validation (F02),
+/// D4 Credential Vault resolution, and IExternalConnectorRegistry while preserving MDM-5.1 D2/D5
+/// fail-closed Production gates and deterministic Sandbox simulation compatibility.
 /// </summary>
 public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatcher
 {
@@ -56,17 +55,20 @@ public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatch
     private readonly ICredentialVaultService _vault;
     private readonly SandboxIntegrationEventDispatcher _sandboxFallback;
     private readonly ExternalConnectorOptions _options;
+    private readonly StatutoryDispatchValidator? _statutoryValidator;
 
     public ExternalConnectorEventDispatcher(
         IExternalConnectorRegistry registry,
         ICredentialVaultService vault,
         SandboxIntegrationEventDispatcher sandboxFallback,
-        IOptions<ExternalConnectorOptions> options)
+        IOptions<ExternalConnectorOptions> options,
+        StatutoryDispatchValidator? statutoryValidator = null)
     {
         _registry = registry;
         _vault = vault;
         _sandboxFallback = sandboxFallback;
         _options = options.Value;
+        _statutoryValidator = statutoryValidator;
     }
 
     public async Task<IntegrationDispatchResult> DispatchAsync(
@@ -103,17 +105,76 @@ public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatch
                     OutcomeMode: "GatedProduction");
             }
 
+            // F01: Authoritative pre-transmission statutory validation BEFORE vault resolution or network I/O
+            if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category) && _statutoryValidator != null)
+            {
+                var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
+                    connection, outboxEvent.EventType, outboxEvent.IdempotencyKey, outboxEvent.PayloadJson, outboxEvent.Id, cancellationToken);
+                if (!statCheck.IsValid)
+                {
+                    return new IntegrationDispatchResult(
+                        IsSuccess: false,
+                        IsTransientFailure: false,
+                        ErrorCode: statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED",
+                        RedactedMessage: statCheck.ErrorMessage ?? "Authoritative statutory pre-dispatch validation failed.",
+                        IsSimulated: false,
+                        OutcomeMode: "RejectedStatutoryValidation");
+                }
+            }
+
+            // F02: Validate external endpoint BEFORE resolving vaulted credentials!
+            var prodEp = await ExternalEndpointSecurityPolicy.ValidateAsync(connection, _options, cancellationToken);
+            if (!prodEp.IsAllowed)
+            {
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: prodEp.ErrorCode ?? "ENDPOINT_BLOCKED",
+                    RedactedMessage: prodEp.ErrorMessage ?? "External endpoint rejected by security policy.",
+                    IsSimulated: false,
+                    OutcomeMode: "RejectedEndpoint");
+            }
+
             var prodSecrets = await ResolveVaultSecretsForDispatchAsync(connection, cancellationToken);
             return await connector.DispatchAsync(connection, outboxEvent, prodSecrets, cancellationToken);
         }
 
         // Sandbox / Staging path:
         // 1. Preserve deterministic simulateOutcome payloads and endpoint-less connections via SandboxIntegrationEventDispatcher
-        if (HasSimulationDirective(outboxEvent.PayloadJson) ||
-            string.IsNullOrWhiteSpace(connection.BaseEndpointUrl) ||
-            IsPlaceholderExampleHost(connection.BaseEndpointUrl))
+        //    (never allow statutory connections to bypass F01 via simulateOutcome if statutory payload validation applies!)
+        if (!StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category) &&
+            (HasSimulationDirective(outboxEvent.PayloadJson) ||
+             string.IsNullOrWhiteSpace(connection.BaseEndpointUrl) ||
+             IsPlaceholderExampleHost(connection.BaseEndpointUrl)))
         {
             return await _sandboxFallback.DispatchAsync(connection, outboxEvent, cancellationToken);
+        }
+
+        // F01: Authoritative pre-transmission statutory validation for Sandbox contract-test CBMS/VCTS too
+        if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category))
+        {
+            if (_statutoryValidator != null)
+            {
+                var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
+                    connection, outboxEvent.EventType, outboxEvent.IdempotencyKey, outboxEvent.PayloadJson, outboxEvent.Id, cancellationToken);
+                if (!statCheck.IsValid)
+                {
+                    return new IntegrationDispatchResult(
+                        IsSuccess: false,
+                        IsTransientFailure: false,
+                        ErrorCode: statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED",
+                        RedactedMessage: statCheck.ErrorMessage ?? "Authoritative statutory pre-dispatch validation failed.",
+                        IsSimulated: true,
+                        OutcomeMode: "RejectedStatutoryValidation");
+                }
+            }
+
+            if (HasSimulationDirective(outboxEvent.PayloadJson) ||
+                string.IsNullOrWhiteSpace(connection.BaseEndpointUrl) ||
+                IsPlaceholderExampleHost(connection.BaseEndpointUrl))
+            {
+                return await _sandboxFallback.DispatchAsync(connection, outboxEvent, cancellationToken);
+            }
         }
 
         // 2. Real Sandbox / Contract-Test HTTP dispatch via registered connector + Credential Vault
@@ -122,15 +183,15 @@ public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatch
             return await _sandboxFallback.DispatchAsync(connection, outboxEvent, cancellationToken);
         }
 
-        if (Uri.TryCreate(connection.BaseEndpointUrl.Trim(), UriKind.Absolute, out var uri) &&
-            (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) &&
-            !_options.AllowLoopbackTestEndpoints)
+        // F02: Shared endpoint security validation BEFORE resolving vaulted credentials!
+        var sandboxEp = await ExternalEndpointSecurityPolicy.ValidateAsync(connection, _options, cancellationToken);
+        if (!sandboxEp.IsAllowed)
         {
             return new IntegrationDispatchResult(
                 IsSuccess: false,
                 IsTransientFailure: false,
-                ErrorCode: "LOOPBACK_ENDPOINT_DISABLED",
-                RedactedMessage: "Loopback contract-test endpoints require ExternalConnectors:AllowLoopbackTestEndpoints=true in non-Production.",
+                ErrorCode: sandboxEp.ErrorCode ?? "ENDPOINT_BLOCKED",
+                RedactedMessage: sandboxEp.ErrorMessage ?? "External endpoint rejected by security policy.",
                 IsSimulated: true,
                 OutcomeMode: "RejectedEndpoint");
         }

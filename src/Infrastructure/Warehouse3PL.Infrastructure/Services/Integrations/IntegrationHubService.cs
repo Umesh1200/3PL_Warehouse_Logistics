@@ -16,6 +16,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
     private readonly ICurrentUserContext _currentUser;
     private readonly IIntegrationEventDispatcher _dispatcher;
     private readonly IntegrationHubAuthorization? _auth;
+    private readonly StatutoryDispatchValidator? _statutoryValidator;
 
     private static readonly string[] ManagePerms = [Permissions.Integrations.Manage];
     private static readonly string[] OutboxReplayPerms = [Permissions.Integrations.OutboxReplay, Permissions.Integrations.Manage];
@@ -24,12 +25,14 @@ public sealed class IntegrationHubService : IIntegrationHubService
         IApplicationDbContext db,
         ICurrentUserContext currentUser,
         IIntegrationEventDispatcher dispatcher,
-        IntegrationHubAuthorization? auth = null)
+        IntegrationHubAuthorization? auth = null,
+        StatutoryDispatchValidator? statutoryValidator = null)
     {
         _db = db;
         _currentUser = currentUser;
         _dispatcher = dispatcher;
         _auth = auth;
+        _statutoryValidator = statutoryValidator;
     }
 
     // =========================================================================
@@ -544,6 +547,19 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 return ToDto(existing, conn.ConnectionCode);
             }
 
+            // MDM-5.2 (F01 + F03): Enforce authoritative statutory validation & cross-connection duplicate guard at enqueue
+            if (_statutoryValidator != null && StatutoryDispatchValidator.IsStatutoryOutboundCategory(conn.Category))
+            {
+                var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
+                    conn, normEventType, normIdemp, trimmedPayload, currentOutboxEventId: null, cancellationToken);
+                if (!statCheck.IsValid)
+                {
+                    if (statCheck.ErrorCode is "CBMS_SCOPE_MISMATCH" or "VCTS_SCOPE_MISMATCH")
+                        throw new ForbiddenException(statCheck.ErrorMessage ?? "Statutory resource scope mismatch.");
+                    throw new DomainException(statCheck.ErrorMessage ?? "Statutory outbox validation failed.", statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED");
+                }
+            }
+
             var now = DateTime.UtcNow;
             var ev = IntegrationOutboxEvent.Create(
                 conn.Id,
@@ -675,6 +691,37 @@ public sealed class IntegrationHubService : IIntegrationHubService
 
             if (!ev.VerifyPayloadIntegrity())
                 throw new DomainException("Cannot replay outbox event: SHA-256 payload integrity verification failed.", "PAYLOAD_INTEGRITY_MISMATCH");
+
+            // MDM-5.2 (F01 + F03): Guard statutory replay against stale/ineligible source documents,
+            // already-acknowledged obligations, and blind replay of ambiguous statutory outcomes!
+            if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(ev.IntegrationConnection.Category))
+            {
+                if (string.Equals(ev.LastErrorCode, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, StringComparison.Ordinal))
+                {
+                    var reasonText = request.Reason?.Trim() ?? string.Empty;
+                    var hasExplicitReconciliation =
+                        reasonText.Contains("reconciled:", StringComparison.OrdinalIgnoreCase) ||
+                        reasonText.Contains("verified-not-accepted:", StringComparison.OrdinalIgnoreCase);
+                    if (!hasExplicitReconciliation)
+                    {
+                        throw new DomainException(
+                            "Blind replay of an ambiguous statutory submission is prohibited; operator reason must confirm remote non-acceptance ('reconciled:' or 'verified-not-accepted:').",
+                            "STATUTORY_RECONCILIATION_REQUIRED");
+                    }
+                }
+
+                if (_statutoryValidator != null)
+                {
+                    var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
+                        ev.IntegrationConnection, ev.EventType, ev.IdempotencyKey, ev.PayloadJson, ev.Id, cancellationToken);
+                    if (!statCheck.IsValid)
+                    {
+                        throw new DomainException(
+                            statCheck.ErrorMessage ?? "Cannot replay statutory outbox event: authoritative source is no longer eligible.",
+                            statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED");
+                    }
+                }
+            }
 
             var now = DateTime.UtcNow;
             var safeReason = IntegrationSecretRedactor.Redact(request.Reason, maxLength: 300);
@@ -1090,10 +1137,61 @@ public sealed class IntegrationHubService : IIntegrationHubService
                 if (dispatchResult!.IsSuccess)
                 {
                     ev.MarkSucceeded(stepNow);
-                    var modeLabel = dispatchResult.IsSimulated ? $"[{dispatchResult.OutcomeMode}] Dispatched (sandbox simulation)." : "Dispatched successfully.";
+                    string auditDetails;
+                    if (!string.IsNullOrWhiteSpace(dispatchResult.ProviderAcknowledgementId))
+                    {
+                        // F03: Persist structured provider acknowledgement evidence linked to the event & idempotency identity
+                        auditDetails = JsonSerializer.Serialize(new
+                        {
+                            providerAckId = dispatchResult.ProviderAcknowledgementId,
+                            outcomeMode = dispatchResult.OutcomeMode,
+                            isSimulated = dispatchResult.IsSimulated,
+                            idempotencyKey = ev.IdempotencyKey,
+                            eventKey = ev.EventKey
+                        });
+
+                        // Only genuine LIVE Production CBMS acknowledgements link back to CbmsStatutoryQueueAuditLog;
+                        // simulated/contract-test acknowledgements NEVER become statutory submissions!
+                        if (!dispatchResult.IsSimulated &&
+                            ev.IntegrationConnection.Environment == IntegrationEnvironment.Production &&
+                            ev.IntegrationConnection.Category == IntegrationCategory.StatutoryCbms)
+                        {
+                            try
+                            {
+                                using var pDoc = JsonDocument.Parse(ev.PayloadJson);
+                                if (pDoc.RootElement.TryGetProperty("queueEntryId", out var qEl) &&
+                                    Guid.TryParse(qEl.GetString(), out var cbmsEntryId))
+                                {
+                                    var cbmsEntry = await _db.CbmsStatutoryQueueEntries
+                                        .IgnoreQueryFilters()
+                                        .AsNoTracking()
+                                        .FirstOrDefaultAsync(e => e.Id == cbmsEntryId, cancellationToken);
+                                    if (cbmsEntry != null)
+                                    {
+                                        _db.CbmsStatutoryQueueAuditLogs.Add(
+                                            Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueAuditLog.Create(
+                                                cbmsEntry.Id,
+                                                cbmsEntry.ClientId,
+                                                cbmsEntry.Status,
+                                                cbmsEntry.Status,
+                                                action: "ExternalAcknowledgementRecorded",
+                                                reason: $"ProviderAck={dispatchResult.ProviderAcknowledgementId}; OutboxEvent={ev.Id:N}; Idempotency={ev.IdempotencyKey}",
+                                                actorUserId: Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry.SystemBillingActorId,
+                                                occurredAtUtc: stepNow));
+                                    }
+                                }
+                            }
+                            catch (JsonException) { }
+                        }
+                    }
+                    else
+                    {
+                        auditDetails = dispatchResult.IsSimulated ? $"[{dispatchResult.OutcomeMode}] Dispatched (sandbox simulation)." : "Dispatched successfully.";
+                    }
+
                     _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
                         ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.Succeeded,
-                        ev.AttemptCount, workerId: workerId, details: modeLabel, occurredAtUtc: stepNow));
+                        ev.AttemptCount, workerId: workerId, details: auditDetails, occurredAtUtc: stepNow));
                 }
                 else if (dispatchResult.IsTransientFailure)
                 {

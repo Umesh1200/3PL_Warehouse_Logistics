@@ -143,12 +143,42 @@ public static class Mdm52PostgresCheck
             db.Clients.Add(cli);
             db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
 
+            var bpPg52 = new BillingPeriod
+            {
+                Id = Guid.NewGuid(),
+                ClientId = cli.Id,
+                FacilityId = fac.Id,
+                PeriodCode = "BP-PG52-202612",
+                Name = "PG52 Dec 2026",
+                StartDateUtc = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-30), DateTimeKind.Utc),
+                EndDateUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc),
+                Status = BillingPeriodStatus.Invoiced
+            };
+            db.BillingPeriods.Add(bpPg52);
+
+            var invPg52 = new Invoice
+            {
+                Id = Guid.NewGuid(),
+                ClientId = cli.Id,
+                FacilityId = fac.Id,
+                BillingPeriodId = bpPg52.Id,
+                InvoiceNumber = "INV-PG52-1",
+                InvoiceDate = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc),
+                DueDate = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(30), DateTimeKind.Utc),
+                Currency = "NPR",
+                SubtotalAmount = 2000m,
+                TaxAmount = 260m,
+                TotalAmount = 2260m,
+                Status = InvoiceStatus.Issued
+            };
+            db.Invoices.Add(invPg52);
+
             var canonicalJson = "{\"invoice\":\"INV-PG52-1\",\"total\":2260.00}";
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson))).ToLowerInvariant();
             var actorId = Guid.NewGuid();
             var cbmsEntry = CbmsStatutoryQueueEntry.Create(
                 clientId: cli.Id, facilityId: fac.Id, legalEntityId: Guid.NewGuid(),
-                documentType: CbmsDocumentType.Invoice, documentId: Guid.NewGuid(),
+                documentType: CbmsDocumentType.Invoice, documentId: invPg52.Id,
                 documentNumber: "INV-PG52-1", fiscalYearLabel: "2082/83",
                 sellerPanSnapshot: "601112223", iroSoftwarePermitRefSnapshot: "IRD-PERMIT-52",
                 buyerNameSnapshot: "Buyer Corp", buyerTaxNumberSnapshot: "609998887",
@@ -190,23 +220,37 @@ public static class Mdm52PostgresCheck
             if (prodAfter?.LastErrorCode != "MDM_5_2_CONNECTOR_GATED")
                 throw new InvalidOperationException($"PG-132 failed: Production CBMS must fail closed with MDM_5_2_CONNECTOR_GATED (got {prodAfter?.LastErrorCode}).");
 
-            // 3. NRB Daily FX Polling -> PostgreSQL Draft FxRateRecords (multi-unit INR=100 + idempotent re-poll)
+            // 3. F04: NRB Sandbox FX Polling -> ContractTestDryRun (zero simulated rows written to authoritative fx_rates!)
             var nrbConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
                 "NRB-PG52", "NRB FX PG52", IntegrationCategory.StatutoryFx, "NRB-NP",
                 IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP",
                 BaseEndpointUrl: $"{baseUrl}nrb"));
             await hub.ActivateConnectionAsync(nrbConn.Id);
 
-            var fxPoll1 = await connectors.PollNrbFxRatesAsync(new PollNrbFxRatesRequest(nrbConn.Id, new DateOnly(2026, 12, 9)));
-            var fxPoll2 = await connectors.PollNrbFxRatesAsync(new PollNrbFxRatesRequest(nrbConn.Id, new DateOnly(2026, 12, 9)));
-            if (fxPoll1.DraftRatesCreatedCount != 2 || fxPoll2.DraftRatesCreatedCount != 0 || fxPoll2.DuplicateRatesSkippedCount != 2)
-                throw new InvalidOperationException($"PG-132 failed: NRB FX polling expected 2 created then 2 skipped (got {fxPoll1.DraftRatesCreatedCount}/{fxPoll2.DuplicateRatesSkippedCount}).");
+            var fxDryRun = await connectors.PollNrbFxRatesAsync(new PollNrbFxRatesRequest(nrbConn.Id, new DateOnly(2026, 12, 9)));
+            if (!fxDryRun.IsSimulated || fxDryRun.OutcomeMode != "ContractTestDryRun" || fxDryRun.RatesFetchedCount != 2 || fxDryRun.DraftRatesCreatedCount != 0)
+                throw new InvalidOperationException($"PG-132 failed: NRB Sandbox FX polling must execute ContractTestDryRun without writing fx_rates (got mode={fxDryRun.OutcomeMode}, created={fxDryRun.DraftRatesCreatedCount}).");
 
-            var inrRow = await db.FxRateRecords.AsNoTracking().SingleAsync(r => r.BaseCurrencyCode == "INR" && r.BulletinVersion == "NRB-2026-12-09");
-            if (inrRow.UnitMultiplier != 100 || inrRow.ApprovalStatus != FxRateApprovalStatus.Draft || inrRow.IsActive)
-                throw new InvalidOperationException("PG-132 failed: NRB INR FX rate must be persisted as Draft with UnitMultiplier=100.");
+            var simulatedNrbRows = await db.FxRateRecords.AsNoTracking().CountAsync(r => r.BulletinVersion == "NRB-2026-12-09");
+            if (simulatedNrbRows != 0)
+                throw new InvalidOperationException("PG-132 failed: Sandbox NRB contract test must never pollute authoritative fx_rates.");
 
-            // 4. Outbound HMAC-SHA256 Webhook signed via vaulted secret + immutable SecretAccessAuditLog
+            // 4. F02: Blocked private IP destination rejected BEFORE vault credential read (zero SecretAccessAuditLog Read rows!)
+            var privConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+                "WH-PG52-PRIV", "Blocked Metadata Endpoint", IntegrationCategory.Webhook, "CUSTOM",
+                IntegrationEnvironment.Sandbox, IntegrationAuthType.ApiKey, "NP", fac.Id, cli.Id,
+                BaseEndpointUrl: "https://169.254.169.254/latest/meta-data"));
+            await hub.ActivateConnectionAsync(privConn.Id);
+            await vault.StoreCredentialAsync(privConn.Id, new StoreVaultedCredentialRequest("API_KEY", "pg52-never-read-secret"));
+            var privEv = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(privConn.Id, "OrderDispatched", "pg52-priv-1", "{\"order\":\"ORD-PRIV\"}"));
+            await hub.ProcessPendingBatchAsync("pg52-priv-worker", executionScope: trusted);
+            var privAfter = await hub.GetOutboxEventByIdAsync(privEv.Id);
+            var privReads = await db.SecretAccessAuditLogs.AsNoTracking()
+                .CountAsync(a => a.IntegrationConnectionId == privConn.Id && a.Action == SecretAccessAction.Read);
+            if (privAfter?.LastErrorCode != "ENDPOINT_PRIVATE_IP_BLOCKED" || privReads != 0)
+                throw new InvalidOperationException($"PG-132 failed: private IP endpoint must fail closed before vault read (code={privAfter?.LastErrorCode}, reads={privReads}).");
+
+            // 5. Outbound HMAC-SHA256 Webhook signed via vaulted secret + immutable SecretAccessAuditLog
             const string whSecret = "pg52-hmac-vault-secret-8899";
             var whConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
                 "WH-PG52", "Webhook PG52", IntegrationCategory.Webhook, "CUSTOM",

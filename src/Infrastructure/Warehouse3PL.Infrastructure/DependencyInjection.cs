@@ -180,7 +180,12 @@ public static class DependencyInjection
         services.Configure<ExternalConnectorOptions>(
             configuration.GetSection(ExternalConnectorOptions.SectionName));
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
-        services.AddSingleton<HttpClient>(_ => new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }));
+        services.AddSingleton<HttpClient>(sp =>
+        {
+            var allowLoopback = configuration.GetValue<bool>("ExternalConnectors:AllowLoopbackTestEndpoints", false);
+            return new HttpClient(Warehouse3PL.Infrastructure.Services.Integrations.ExternalEndpointSecurityPolicy.CreateHardenedHandler(allowLoopback));
+        });
+        services.AddScoped<Warehouse3PL.Infrastructure.Services.Integrations.StatutoryDispatchValidator>();
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.IrdCbmsConnector>();
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.DriVctsConnector>();
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.NrbFxPollingConnector>();

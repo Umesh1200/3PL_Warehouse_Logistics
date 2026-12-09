@@ -253,7 +253,9 @@ public sealed record IntegrationDispatchResult(
     string? ErrorCode = null,
     string? RedactedMessage = null,
     bool IsSimulated = false,
-    string OutcomeMode = "Live");
+    string OutcomeMode = "Live",
+    string? ProviderAcknowledgementId = null,
+    bool IsAmbiguousOutcome = false);
 
 public sealed record IntegrationOutboxSweepResult(
     int ClaimedCount,

@@ -48,9 +48,12 @@ public static class ExternalConnectorAuthHelper
                 break;
 
             case IntegrationAuthType.BearerToken:
-            case IntegrationAuthType.OAuth2ClientCredentials:
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
                 break;
+
+            case IntegrationAuthType.OAuth2ClientCredentials:
+                return (false, "OAUTH2_TOKEN_EXCHANGE_NOT_IMPLEMENTED",
+                    "OAuth2 client-credentials token exchange is deferred until an approved partner specification requires it; use BearerToken for pre-provisioned vaulted bearer tokens.");
 
             case IntegrationAuthType.BasicAuth:
                 var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(secret));

@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
@@ -118,6 +119,12 @@ public sealed class IntegrationOutboxController : ControllerBase
         if (conn == null) return NotFound();
 
         _auth.EnsureConnectionAccess(caller, conn.Category, conn.FacilityId, conn.ClientId, isWrite: true, "outbox event enqueue");
+        if (conn.Category is IntegrationCategory.StatutoryCbms or IntegrationCategory.StatutoryVcts)
+        {
+            throw new DomainException(
+                $"Direct generic outbox enqueue is prohibited for statutory category '{conn.Category}'; use the authoritative /api/v1/integrations/connectors endpoint.",
+                "STATUTORY_GENERIC_ENQUEUE_PROHIBITED");
+        }
         var created = await _hub.EnqueueOutboxEventAsync(request, ct);
         return StatusCode(StatusCodes.Status201Created, created);
     }

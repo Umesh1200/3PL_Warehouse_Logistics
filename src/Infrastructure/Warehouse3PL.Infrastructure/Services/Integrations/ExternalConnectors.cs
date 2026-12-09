@@ -15,7 +15,8 @@ namespace Warehouse3PL.Infrastructure.Services.Integrations;
 /// <summary>
 /// MDM-5.2: Nepal IRD CBMS Statutory Connector (D2-gated).
 /// Validates MDM-3.5 immutable payload hash, seller PAN, and resolved tax breakdown before
-/// dispatching to an approved IRD CBMS endpoint. Never fabricates government acknowledgements.
+/// dispatching to an approved IRD CBMS endpoint. Never fabricates government acknowledgements
+/// and halts blind retries on ambiguous transport/timeout outcomes (F03).
 /// </summary>
 public sealed class IrdCbmsConnector : IExternalIntegrationConnector
 {
@@ -35,7 +36,7 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
     public bool SupportsOutboundDispatch => true;
     public bool SupportsInboundPolling => false;
     public string SafeguardSummary =>
-        "Requires MDM-3.5 ReadyForDispatch status, resolved tax breakdown, SHA-256 payload integrity, and authentic IRD acknowledgementCode. Gated in Production unless ExternalConnectors:EnableLiveStatutoryCbms=true.";
+        "Requires MDM-3.5 ReadyForDispatch status, eligible non-Draft/non-Voided source document, resolved tax breakdown, SHA-256 payload integrity, HTTPS/SSRF policy, and authentic IRD acknowledgementCode. Gated in Production unless ExternalConnectors:EnableLiveStatutoryCbms=true.";
 
     public bool CanHandle(IntegrationConnection connection)
         => connection.Category == IntegrationCategory.StatutoryCbms &&
@@ -52,7 +53,6 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
         var isLiveProd = connection.Environment == IntegrationEnvironment.Production;
         var mode = isLiveProd ? "LiveExternal" : "ContractTestHttp";
 
-        // Validate mandatory MDM-3.5 CBMS contract fields before any external transmission
         try
         {
             using var doc = JsonDocument.Parse(outboxEvent.PayloadJson);
@@ -78,36 +78,63 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
         }
 
         return await SendJsonAndRequireAckFieldAsync(
-            _httpClient, connection, outboxEvent, activeSecrets,
+            _httpClient, _options, connection, outboxEvent, activeSecrets,
             requiredAckField: "acknowledgementCode",
             missingAckErrorCode: "CBMS_MISSING_AUTHORITY_ACK",
+            isStatutory: true,
             isLiveProd, mode, cancellationToken);
+    }
+
+    internal static string ResolveCorrelationId(IntegrationOutboxEvent outboxEvent)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(outboxEvent.PayloadJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("correlationId", out var el) &&
+                el.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(el.GetString()))
+            {
+                return el.GetString()!.Trim();
+            }
+        }
+        catch (JsonException) { }
+
+        return outboxEvent.EventKey;
     }
 
     internal static async Task<IntegrationDispatchResult> SendJsonAndRequireAckFieldAsync(
         HttpClient httpClient,
+        ExternalConnectorOptions options,
         IntegrationConnection connection,
         IntegrationOutboxEvent outboxEvent,
         IReadOnlyList<ResolvedActiveSecret> activeSecrets,
         string? requiredAckField,
         string missingAckErrorCode,
+        bool isStatutory,
         bool isLiveProd,
         string mode,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(connection.BaseEndpointUrl) ||
-            !Uri.TryCreate(connection.BaseEndpointUrl.Trim(), UriKind.Absolute, out var endpointUri))
+        var epCheck = await ExternalEndpointSecurityPolicy.ValidateAsync(connection, options, cancellationToken);
+        if (!epCheck.IsAllowed || epCheck.ValidatedUri == null)
         {
-            return new IntegrationDispatchResult(false, false, "MISSING_ENDPOINT_URL",
-                $"Connection '{connection.ConnectionCode}' has no valid BaseEndpointUrl.", !isLiveProd, mode);
+            return new IntegrationDispatchResult(
+                IsSuccess: false,
+                IsTransientFailure: false,
+                ErrorCode: epCheck.ErrorCode ?? "ENDPOINT_BLOCKED",
+                RedactedMessage: epCheck.ErrorMessage ?? "External endpoint rejected by security policy.",
+                IsSimulated: !isLiveProd,
+                OutcomeMode: "RejectedEndpoint");
         }
 
         var knownSecrets = activeSecrets.Select(s => s.PlaintextSecret).ToList();
-        using var req = new HttpRequestMessage(HttpMethod.Post, endpointUri);
+        var correlationId = ResolveCorrelationId(outboxEvent);
+        using var req = new HttpRequestMessage(HttpMethod.Post, epCheck.ValidatedUri);
         req.Content = new StringContent(outboxEvent.PayloadJson, Encoding.UTF8, "application/json");
 
         var (authOk, authErrCode, authErrMsg) = ExternalConnectorAuthHelper.ApplyOutboundHeaders(
-            req, connection, outboxEvent.PayloadJson, outboxEvent.IdempotencyKey, outboxEvent.EventKey, activeSecrets);
+            req, connection, outboxEvent.PayloadJson, outboxEvent.IdempotencyKey, correlationId, activeSecrets);
         if (!authOk)
         {
             return new IntegrationDispatchResult(false, false, authErrCode, authErrMsg, !isLiveProd, mode);
@@ -119,34 +146,86 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
         HttpResponseMessage resp;
         try
         {
-            resp = await httpClient.SendAsync(req, cts.Token);
+            resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (isStatutory)
+            {
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                    RedactedMessage: $"Statutory connector '{connection.ProviderCode}' timed out after {connection.TimeoutSeconds}s; remote acceptance is ambiguous and automatic retry is halted pending reconciliation.",
+                    IsSimulated: !isLiveProd,
+                    OutcomeMode: mode,
+                    IsAmbiguousOutcome: true);
+            }
+
             return new IntegrationDispatchResult(false, true, "UPSTREAM_TIMEOUT",
                 $"External connector '{connection.ProviderCode}' timed out after {connection.TimeoutSeconds}s.", !isLiveProd, mode);
         }
-        catch (HttpRequestException ex)
+        catch (HttpRequestException)
         {
+            if (isStatutory)
+            {
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                    RedactedMessage: $"Statutory connector '{connection.ProviderCode}' encountered a transport failure after send; remote acceptance is ambiguous and automatic retry is halted pending reconciliation.",
+                    IsSimulated: !isLiveProd,
+                    OutcomeMode: mode,
+                    IsAmbiguousOutcome: true);
+            }
+
             return new IntegrationDispatchResult(false, true, "UPSTREAM_TRANSPORT_ERROR",
-                IntegrationSecretRedactor.Redact($"Transport failure contacting '{connection.ProviderCode}': {ex.Message}", knownSecrets),
-                !isLiveProd, mode);
+                $"Transport failure contacting external connector '{connection.ProviderCode}'.", !isLiveProd, mode);
         }
 
         using (resp)
         {
             var code = (int)resp.StatusCode;
-            var body = await resp.Content.ReadAsStringAsync(cancellationToken);
+
+            // F02: Strictly block 3xx redirects so redirects can never bypass SSRF validation or forward vaulted headers
+            if (ExternalEndpointSecurityPolicy.IsRedirectStatus(code))
+            {
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: "UPSTREAM_REDIRECT_BLOCKED",
+                    RedactedMessage: $"Provider '{connection.ProviderCode}' returned HTTP {code} redirect, which is blocked by endpoint security policy.",
+                    IsSimulated: !isLiveProd,
+                    OutcomeMode: mode);
+            }
+
+            string body;
+            try
+            {
+                body = await ExternalEndpointSecurityPolicy.ReadBoundedResponseBodyAsync(
+                    resp.Content, ExternalEndpointSecurityPolicy.DefaultMaxResponseBytes, cts.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (isStatutory)
+                {
+                    return new IntegrationDispatchResult(false, false, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                        $"Statutory connector '{connection.ProviderCode}' timed out while reading acknowledgement body; reconciliation required.",
+                        !isLiveProd, mode, IsAmbiguousOutcome: true);
+                }
+                return new IntegrationDispatchResult(false, true, "UPSTREAM_RESPONSE_TIMEOUT",
+                    $"External connector '{connection.ProviderCode}' timed out reading response body.", !isLiveProd, mode);
+            }
 
             if (!resp.IsSuccessStatusCode)
             {
                 var transient = ExternalConnectorAuthHelper.IsTransientHttpStatus(code);
-                var safeBody = IntegrationSecretRedactor.Redact(body, knownSecrets, maxLength: 300);
+                // F06: Data minimization & diagnostic redaction — do not echo raw upstream response bodies into persisted diagnostics
                 return new IntegrationDispatchResult(
                     IsSuccess: false,
                     IsTransientFailure: transient,
                     ErrorCode: $"UPSTREAM_HTTP_{code}",
-                    RedactedMessage: $"Provider '{connection.ProviderCode}' returned HTTP {code}: {safeBody}",
+                    RedactedMessage: $"Provider '{connection.ProviderCode}' rejected request with HTTP {code} (response body redacted).",
                     IsSimulated: !isLiveProd,
                     OutcomeMode: mode);
             }
@@ -176,7 +255,8 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
                         IsTransientFailure: false,
                         RedactedMessage: $"{mode} delivery acknowledged ({requiredAckField}={ackVal}).",
                         IsSimulated: !isLiveProd,
-                        OutcomeMode: mode);
+                        OutcomeMode: mode,
+                        ProviderAcknowledgementId: ackVal);
                 }
                 catch (JsonException)
                 {
@@ -202,8 +282,9 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
 
 /// <summary>
 /// MDM-5.2: Nepal DRI VCTS Conditional Consignment Connector (D2-gated).
-/// Validates MDM-4.2 ReadyPendingConnector consignment fields (PAN, vehicle, driver, BOL, weight)
-/// and requires an authentic vctsManifestId acknowledgement from the DRI endpoint.
+/// Validates MDM-4.2 ReadyPendingConnector consignment fields (NP facility, legal entity PAN,
+/// active vehicle, active driver, BOL, positive weight) and requires an authentic vctsManifestId
+/// acknowledgement from the DRI endpoint. Halts blind retries on ambiguous outcomes (F03).
 /// </summary>
 public sealed class DriVctsConnector : IExternalIntegrationConnector
 {
@@ -223,7 +304,7 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
     public bool SupportsOutboundDispatch => true;
     public bool SupportsInboundPolling => false;
     public string SafeguardSummary =>
-        "Requires MDM-4.2 ReadyPendingConnector status (NP consignor PAN, vehicle registration, driver license, BOL, positive weight) and authentic vctsManifestId. Gated in Production unless ExternalConnectors:EnableLiveStatutoryVcts=true.";
+        "Requires MDM-4.2 ReadyPendingConnector status (active NP facility, issuing legal entity PAN, active vehicle registration, active driver license, BOL, positive weight), HTTPS/SSRF policy, and authentic vctsManifestId. Gated in Production unless ExternalConnectors:EnableLiveStatutoryVcts=true.";
 
     public bool CanHandle(IntegrationConnection connection)
         => connection.Category == IntegrationCategory.StatutoryVcts &&
@@ -246,6 +327,7 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
                 !root.TryGetProperty("shipmentId", out _) ||
+                !root.TryGetProperty("consignorPan", out var panEl) || string.IsNullOrWhiteSpace(panEl.GetString()) ||
                 !root.TryGetProperty("billOfLadingNumber", out var bolEl) || string.IsNullOrWhiteSpace(bolEl.GetString()) ||
                 !root.TryGetProperty("vehicleRegistration", out var vehEl) || string.IsNullOrWhiteSpace(vehEl.GetString()) ||
                 !root.TryGetProperty("driverLicense", out var drvEl) || string.IsNullOrWhiteSpace(drvEl.GetString()) ||
@@ -255,7 +337,7 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
                     IsSuccess: false,
                     IsTransientFailure: false,
                     ErrorCode: "VCTS_PAYLOAD_CONTRACT_INVALID",
-                    RedactedMessage: "VCTS consignment payload missing required MDM-4.2 fields (shipmentId, billOfLadingNumber, vehicleRegistration, driverLicense, totalWeightKg > 0).",
+                    RedactedMessage: "VCTS consignment payload missing required MDM-4.2 fields (shipmentId, consignorPan, billOfLadingNumber, vehicleRegistration, driverLicense, totalWeightKg > 0).",
                     IsSimulated: !isLiveProd,
                     OutcomeMode: mode);
             }
@@ -266,16 +348,18 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
         }
 
         return await IrdCbmsConnector.SendJsonAndRequireAckFieldAsync(
-            _httpClient, connection, outboxEvent, activeSecrets,
+            _httpClient, _options, connection, outboxEvent, activeSecrets,
             requiredAckField: "vctsManifestId",
             missingAckErrorCode: "VCTS_MISSING_AUTHORITY_ACK",
+            isStatutory: true,
             isLiveProd, mode, cancellationToken);
     }
 }
 
 /// <summary>
 /// MDM-5.2: Nepal Rastra Bank (NRB) Daily FX Polling Connector (D2-gated).
-/// Parses official NRB multi-unit FX JSON bulletins and feeds MDM-1.2 FxRateRecord as Drafts.
+/// Parses official NRB multi-unit FX JSON bulletins, validates exact requested bulletin date,
+/// enforces endpoint security policy, and feeds MDM-1.2 FxRateRecord Drafts only in Production.
 /// </summary>
 public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
 {
@@ -308,7 +392,7 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
     public bool SupportsOutboundDispatch => false;
     public bool SupportsInboundPolling => true;
     public string SafeguardSummary =>
-        "Polls NRB multi-unit FX JSON bulletin into MDM-1.2 FxRateRecord Drafts only (never bypasses approval governance). Gated in Production unless ExternalConnectors:EnableLiveNrbFxPolling=true.";
+        "Polls NRB multi-unit FX JSON bulletin with HTTPS/SSRF validation, date verification, and SHA-256 hash conflict detection. Sandbox runs dry-run validation without mutating authoritative fx_rates; Production writes MDM-1.2 Drafts only (never auto-approved) when ExternalConnectors:EnableLiveNrbFxPolling=true.";
 
     public bool CanHandle(IntegrationConnection connection)
         => connection.Category == IntegrationCategory.StatutoryFx &&
@@ -335,12 +419,15 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
         DateOnly? asOfDate,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(connection.BaseEndpointUrl) ||
-            !Uri.TryCreate(connection.BaseEndpointUrl.Trim(), UriKind.Absolute, out var baseUri))
+        var epCheck = await ExternalEndpointSecurityPolicy.ValidateAsync(connection, _options, cancellationToken);
+        if (!epCheck.IsAllowed || epCheck.ValidatedUri == null)
         {
-            throw new DomainException($"NRB FX connection '{connection.ConnectionCode}' has no valid BaseEndpointUrl.", "MISSING_ENDPOINT_URL");
+            throw new DomainException(
+                epCheck.ErrorMessage ?? $"NRB FX connection '{connection.ConnectionCode}' endpoint blocked by security policy.",
+                epCheck.ErrorCode ?? "ENDPOINT_BLOCKED");
         }
 
+        var baseUri = epCheck.ValidatedUri;
         var targetDate = asOfDate ?? DateOnly.FromDateTime(DateTime.UtcNow);
         var separator = string.IsNullOrEmpty(baseUri.Query) ? "?" : "&";
         var requestUri = new Uri($"{baseUri}{separator}from={targetDate:yyyy-MM-dd}&to={targetDate:yyyy-MM-dd}&per_page=1&page=1");
@@ -359,24 +446,32 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
         HttpResponseMessage resp;
         try
         {
-            resp = await _httpClient.SendAsync(req, cts.Token);
+            resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new DomainException("NRB FX upstream endpoint is unreachable or timed out.", "NRB_FX_TRANSPORT_UNAVAILABLE");
         }
 
         using (resp)
         {
-            var rawJson = await resp.Content.ReadAsStringAsync(cancellationToken);
+            var code = (int)resp.StatusCode;
+            if (ExternalEndpointSecurityPolicy.IsRedirectStatus(code))
+            {
+                throw new DomainException($"NRB FX endpoint returned blocked HTTP {code} redirect.", "UPSTREAM_REDIRECT_BLOCKED");
+            }
+
             if (!resp.IsSuccessStatusCode)
             {
-                throw new DomainException($"NRB FX endpoint returned HTTP {(int)resp.StatusCode}.", $"NRB_FX_HTTP_{(int)resp.StatusCode}");
+                throw new DomainException($"NRB FX endpoint returned HTTP {code}.", $"NRB_FX_HTTP_{code}");
             }
+
+            var rawJson = await ExternalEndpointSecurityPolicy.ReadBoundedResponseBodyAsync(
+                resp.Content, ExternalEndpointSecurityPolicy.NrbMaxResponseBytes, cts.Token);
 
             var hashHex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawJson))).ToLowerInvariant();
             var quotes = new List<ParsedNrbFxQuote>();
-            string dateLabel = targetDate.ToString("yyyy-MM-dd");
+            string? returnedDateLabel = null;
 
             using var doc = JsonDocument.Parse(rawJson);
             if (doc.RootElement.TryGetProperty("data", out var dataEl) &&
@@ -387,7 +482,7 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
                 var firstDay = payloadEl[0];
                 if (firstDay.TryGetProperty("date", out var dEl) && !string.IsNullOrWhiteSpace(dEl.GetString()))
                 {
-                    dateLabel = dEl.GetString()!.Trim();
+                    returnedDateLabel = dEl.GetString()!.Trim();
                 }
 
                 if (firstDay.TryGetProperty("rates", out var ratesEl) && ratesEl.ValueKind == JsonValueKind.Array)
@@ -412,9 +507,21 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
                 throw new DomainException("NRB FX bulletin response contained zero valid currency quotations.", "NRB_FX_EMPTY_BULLETIN");
             }
 
-            var publishedUtc = DateOnly.TryParse(dateLabel, out var parsedDate)
-                ? DateTime.SpecifyKind(parsedDate.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc)
-                : DateTime.SpecifyKind(targetDate.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc);
+            // F04: Validate exact returned bulletin date against requested date
+            if (string.IsNullOrWhiteSpace(returnedDateLabel) || !DateOnly.TryParse(returnedDateLabel, out var parsedDate))
+            {
+                throw new DomainException("NRB FX bulletin response is missing a valid ISO publication date.", "NRB_FX_BULLETIN_DATE_INVALID");
+            }
+
+            if (asOfDate.HasValue && parsedDate != asOfDate.Value)
+            {
+                throw new DomainException(
+                    $"NRB FX bulletin date '{parsedDate:yyyy-MM-dd}' does not match requested asOfDate '{asOfDate.Value:yyyy-MM-dd}'.",
+                    "NRB_FX_BULLETIN_DATE_MISMATCH");
+            }
+
+            var dateLabel = parsedDate.ToString("yyyy-MM-dd");
+            var publishedUtc = DateTime.SpecifyKind(parsedDate.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc);
 
             return new NrbFxBulletinFetchResult(
                 BulletinVersion: $"NRB-{dateLabel}",
@@ -437,10 +544,11 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
 }
 
 /// <summary>
-/// MDM-5.2: Generic Contract-Tested Outbound HTTP JSON Connector for approved Carrier (D5),
+/// MDM-5.2: Generic Outbound HTTP JSON Connector for approved Carrier (D5),
 /// ERP, E-Commerce, Webhook, and Custom external integrations.
-/// Signs requests via vaulted credentials (HMAC-SHA256 / API Key / Bearer / Basic) and propagates
-/// stable Idempotency-Key and X-Correlation-Id headers.
+/// Enforces shared endpoint security policy (HTTPS/SSRF/no-redirect), resolves vaulted credentials
+/// (HMAC-SHA256 / ApiKey / BearerToken / BasicAuth; OAuth2 token exchange explicitly deferred),
+/// propagates Idempotency-Key &amp; X-Correlation-Id, and redacts response bodies from diagnostics.
 /// </summary>
 public sealed class GenericHttpExternalConnector : IExternalIntegrationConnector
 {
@@ -467,8 +575,8 @@ public sealed class GenericHttpExternalConnector : IExternalIntegrationConnector
     public bool SupportsOutboundDispatch => true;
     public bool SupportsInboundPolling => false;
     public string SafeguardSummary => _category == IntegrationCategory.Carrier
-        ? "Resolves vaulted credentials, propagates Idempotency-Key & X-Correlation-Id, redacts diagnostics. Gated in Production unless ExternalConnectors:EnableLiveExternalCarriers=true."
-        : "Resolves vaulted credentials (HMAC/ApiKey/Bearer/Basic), propagates Idempotency-Key & X-Correlation-Id, redacts diagnostics. Gated in Production unless ExternalConnectors:EnableLiveOutboundWebhooks=true.";
+        ? "Enforces HTTPS/SSRF policy, vaulted credentials, Idempotency-Key & X-Correlation-Id, redacted diagnostics; verifies HTTP 2xx without fabricating carrier bookings/tracking. Gated in Production unless ExternalConnectors:EnableLiveExternalCarriers=true."
+        : "Enforces HTTPS/SSRF policy, vaulted credentials (HMAC-SHA256/ApiKey/BearerToken/BasicAuth), Idempotency-Key & X-Correlation-Id, and redacted diagnostics. Gated in Production unless ExternalConnectors:EnableLiveOutboundWebhooks=true.";
 
     public bool CanHandle(IntegrationConnection connection) => connection.Category == _category;
     public bool IsLiveProductionEnabled() => _options.IsLiveProductionEnabledFor(_category);
@@ -482,9 +590,10 @@ public sealed class GenericHttpExternalConnector : IExternalIntegrationConnector
         var isLiveProd = connection.Environment == IntegrationEnvironment.Production;
         var mode = isLiveProd ? "LiveExternal" : "ContractTestHttp";
         return IrdCbmsConnector.SendJsonAndRequireAckFieldAsync(
-            _httpClient, connection, outboxEvent, activeSecrets,
+            _httpClient, _options, connection, outboxEvent, activeSecrets,
             requiredAckField: null,
             missingAckErrorCode: string.Empty,
+            isStatutory: false,
             isLiveProd, mode, cancellationToken);
     }
 }
