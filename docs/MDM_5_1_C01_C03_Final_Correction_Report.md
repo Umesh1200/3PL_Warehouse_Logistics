@@ -3,8 +3,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Correction Starting Baseline:** `9d18163355a700aa0fb2edaa49a988f96799c955`
-- **CI-Verified Implementation SHA:** `1d7d5bc62c48292808e808c58cbb369a678c150e`
-- **Verified CI Run:** [Run `48237438180`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48237438180) — **Success (3/3 required jobs passed)**
+- **CI-Verified Implementation SHA (C01–C03 + C01-R01/C02-R01):** `2be5a92d515c0d025d400f3d2e7ed3bff0aee755`
+- **Verified CI Run:** [Run `48246060295`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48246060295) — **Success (3/3 required jobs passed)**
 - **Additive Migration:** `20261209052513_MDM5_1_C01_VaultCleanupObligations`
 - **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **Preserved User-Owned Untracked Artifacts:** `docs/Phase6_7_8_Discovery.md`, `mapnav/`
@@ -58,3 +58,32 @@ Verified deterministically on PostgreSQL 16 in `Mdm51PostgresCheck` Step 15 (and
 | **`rollback-retry` (`PG-1`–`PG-131`)** | Additive migration `20261209052513_MDM5_1_C01_VaultCleanupObligations` + `Mdm51PostgresCheck` Steps 1–15 (including C01 outer-tx rollback/commit durable cleanup, C02 missing scope & rollback-resistant denial audit, C03 deterministic independent-DbContext stale-worker lease fencing) | **Passed** (CI Run [`48237438180`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48237438180) Job `148075912148`) |
 | **`MDM-2.6 Live Backend Playwright E2E`** | All 11 mandatory live E2E scenarios including `mdm51-live-integrations.spec.ts` Tests 1–3 | **11 / 11 passed** (CI Run [`48237438180`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48237438180) Job `148075911819`) |
 | **Frontend Build & Vitest** | `tsc --noEmit && vite build` + `npx vitest run --maxWorkers=1` (`18/18` files, unchanged frontend baseline) | **139 / 139 passed** |
+
+---
+
+## 6. Residual Closures: C01-R01 & C02-R01
+
+### C01-R01 — Durable Pre-Write Staged-Secret Recovery
+- **Mechanism (Zero New Migration):** Reused `OperationId`, `VaultSecretCleanupObligation`, and deterministic immutable vault path prediction (`ISecretVaultBackend.PredictOpaqueReference`: `hcv://{mount}/conn/{connId:N}/{name}/v{ver}/{opId:N}#v1` for HashiCorp Vault and `vault://local-dev/conn/{connId:N}/{name}/v{ver}/{opId:N}` for local dev). Before invoking `_backend.StoreSecretAsync`, `CredentialVaultService` persists a durable pre-write staging obligation on an **independent DB transaction** with `NextAttemptAtUtc = now + StagingReconciliationGraceSeconds` (default `120s`).
+- **Safety Invariants:**
+  - **In-flight protection:** Cleanup sweeps skip obligations inside the grace window and always verify `!(v.OpaqueSecretReference == ob.OpaqueSecretReference || v.OperationId == ob.OperationId)` in `Active`/`RotatingOverlap` status before calling `RevokeSecretAsync` (marking committed secrets `SkippedCommittedReference`).
+  - **Outer transaction rollback after `StoreCredentialAsync` or `RotateCredentialAsync`:** The independent pre-write staging obligation survives the caller's outer rollback; once the grace window elapses, `ProcessPendingCleanupObligationsAsync` detects zero committed metadata for `OperationId`, destroys the orphaned staged secret, and preserves the previous primary credential untouched.
+  - **Lost HTTP acknowledgement / process crash before commit:** Because the deterministic vault reference was persisted before the external write, recovery destroys the orphaned secret after restart/grace expiry without leaking versions.
+- **Verified Regressions:**
+  - Unit & vault fault-injection: `Mdm51C01C03CorrectionTests.C01R01_LostVaultHttpAck_PreservesInFlightGraceWindow_ThenCleansUpOrphanedSecretSafely` (`1,600 / 1,600` passed).
+  - PostgreSQL 16 (`Mdm51PostgresCheck` Step 16): Verified outer-transaction rollback after both `StoreCredentialAsync` and `RotateCredentialAsync`, confirming orphaned staged secret destruction while preserving previous primary v1.
+
+### C02-R01 — Per-Event Scoped Batch Execution Authorization
+- **Mechanism:** In `IntegrationHubService.ProcessPendingBatchAsync`, when `!executionScope.IsTrustedSystemWorker`, `RevalidateScopedBatchAuthorizationAsync` runs both before Phase 1 (throwing `403 ForbiddenException` if already revoked) AND **immediately before dispatching each claimed event** in Phase 2 (re-verifying Staff user active status, `OutboxReplay`/`Manage` permissions, active `ClientFacilityAccess`, and exact `AllowedConnectionIds`/`ExpectedClientId`/`ExpectedFacilityId` scope).
+- **Authorization Boundary (Already-Started vs Not-Yet-Started Dispatches):**
+  - **Already-started dispatch (Event #1):** If revocation occurs while Event #1 is already executing external I/O, Event #1 completes Phase 3 fenced recording honestly so an already-executed external side effect is not lost or falsely retried.
+  - **Not-yet-started dispatches (Event #2..N):** Per-event pre-dispatch revalidation catches the revocation, **blocks dispatch**, safely releases the lease under `ExecuteWithOutboxEventLockAsync` (verifying `HasValidLease` C03 fencing first!) via `ReleaseLeaseAfterAuthorizationRevoked` (`Status = FailedRetryable`, `AttemptCount` restored so retry budget is not burned, `ErrorCode = "CALLER_AUTHORIZATION_REVOKED"`), and aborts the remainder of the revoked Staff's batch. Independent `TrustedSystemWorker` background processing remains completely unaffected and immediately picks up the released event.
+- **Verified Regression (PostgreSQL 16 — `Mdm51PostgresCheck` Step 17):**
+  - Authorized Staff claims `[evAuth1, evAuth2]` and pauses inside `DispatchAsync(evAuth1)` via a `TaskCompletionSource`.
+  - An independent `DbContext` revokes `ClientFacilityAccess`.
+  - Resuming `evAuth1` completes `evAuth1` (`Succeeded`), **blocks dispatch of `evAuth2`** (`dispatchedByStaff` does NOT contain `evAuth2.Id`), releases `evAuth2` to `FailedRetryable` (`CALLER_AUTHORIZATION_REVOKED`), and verifies an independent `TrustedSystemWorker` sweep completes `evAuth2` cleanly.
+
+### Final Verified CI Evidence (Run `48246060295` on `2be5a92d515c0d025d400f3d2e7ed3bff0aee755`)
+- **`.NET Unit & Security Regression Tests`** (Job `148104708577`): **1,600 / 1,600 passed**
+- **`rollback-retry`** (`PG-1`–`PG-131` Steps 1–17, Job `148104708628`): **Passed**
+- **`MDM-2.6 Live Backend Playwright E2E`** (Job `148104708284`): **11 / 11 passed**
