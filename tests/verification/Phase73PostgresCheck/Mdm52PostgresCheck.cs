@@ -235,11 +235,26 @@ public static class Mdm52PostgresCheck
             if (simulatedNrbRows != 0)
                 throw new InvalidOperationException("PG-132 failed: Sandbox NRB contract test must never pollute authoritative fx_rates.");
 
-            // 4. F02: Blocked private IP destination rejected BEFORE vault credential read (zero SecretAccessAuditLog Read rows!)
+            // 4. F02: Link-local metadata rejected at creation AND private IP rejected at execution BEFORE vault read!
+            bool metadataBlockedAtCreate = false;
+            try
+            {
+                await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+                    "WH-PG52-META", "Blocked Metadata Endpoint", IntegrationCategory.Webhook, "CUSTOM",
+                    IntegrationEnvironment.Sandbox, IntegrationAuthType.ApiKey, "NP", fac.Id, cli.Id,
+                    BaseEndpointUrl: "https://169.254.169.254/latest/meta-data"));
+            }
+            catch (ValidationException)
+            {
+                metadataBlockedAtCreate = true;
+            }
+            if (!metadataBlockedAtCreate)
+                throw new InvalidOperationException("PG-132 failed: link-local metadata URL must be rejected at connection creation.");
+
             var privConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
-                "WH-PG52-PRIV", "Blocked Metadata Endpoint", IntegrationCategory.Webhook, "CUSTOM",
+                "WH-PG52-PRIV", "Private IP Endpoint", IntegrationCategory.Webhook, "CUSTOM",
                 IntegrationEnvironment.Sandbox, IntegrationAuthType.ApiKey, "NP", fac.Id, cli.Id,
-                BaseEndpointUrl: "https://169.254.169.254/latest/meta-data"));
+                BaseEndpointUrl: "https://10.10.10.5/events"));
             await hub.ActivateConnectionAsync(privConn.Id);
             await vault.StoreCredentialAsync(privConn.Id, new StoreVaultedCredentialRequest("API_KEY", "pg52-never-read-secret"));
             var privEv = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(privConn.Id, "OrderDispatched", "pg52-priv-1", "{\"order\":\"ORD-PRIV\"}"));
