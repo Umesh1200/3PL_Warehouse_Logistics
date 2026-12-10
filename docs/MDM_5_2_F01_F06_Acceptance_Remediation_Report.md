@@ -262,3 +262,58 @@ sequenceDiagram
 
 - **Preserved State:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` untouched; zero new migrations; all D2/D5 production gates remain `false` by default.
 - **Deferred External Dependencies:** Official D2 IRD CBMS / DRI VCTS / NRB FX production approvals & provider reconciliation APIs, D5 courier contracts, OAuth2 token-exchange grant flow, and Phase 8 production Vault/KMS deployment remain deferred.
+
+---
+
+## 8. Terminal Statutory Recovery Corrections (T01–T02)
+
+**Starting Baseline:** Implementation `3d946d476401c5d7e98fbb188fa4cef7c399d394` / Documentation `27d90cef74fcf4eb083ad9044b10a0ac323fa6e9`  
+**Final CI-Verified Implementation SHA:** `4e2040a72a47ba2fbfdf31b21b4a7246d7252305`  
+**GitHub Actions Verification:** Workflow Run `#428` (`48484285890`), Attempt `1` — **3/3 Required Jobs Passed** (`success`)  
+**Database Migrations Added:** **0 (Zero)**
+
+### 8.1 T01 — Statutory vs. Generic Connector Outcome Classification Matrix
+
+| Outcome / Failure Mode | Statutory Connectors (`StatutoryCbms`, `StatutoryVcts`) | Generic Connectors (`Carrier`, `Erp`, `Ecommerce`, `Webhook`, `Custom`) |
+|---|---|---|
+| HTTP `2xx` with valid required acknowledgement | `Succeeded` + immutable `ProviderAcknowledgementId` / `environment` / `providerCode` / `originalEventId` audit (+ live-only `CbmsStatutoryQueueAuditLog`) | `Succeeded` |
+| HTTP `2xx` with missing or malformed/non-JSON acknowledgement | `DeadLettered` (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`, `IsAmbiguousOutcome=true`, **no auto-retry**) | `Succeeded` (or non-retryable missing-ack if configured) |
+| HTTP `408`, `429`, `5xx` | `DeadLettered` (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`, `IsAmbiguousOutcome=true`, **no auto-retry**) | `FailedRetryable` (`UPSTREAM_HTTP_{code}`, bounded exponential backoff) |
+| Response-body read exception (`IOException`, `HttpRequestException`, timeout) | `DeadLettered` (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`, `IsAmbiguousOutcome=true`) | `FailedRetryable` (`UPSTREAM_RESPONSE_TIMEOUT`) |
+| Unexpected dispatcher exception after durable `TransmissionAttemptStarted` | `DeadLettered` (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`, `IsAmbiguousOutcome=true`, NOT `DISPATCH_EXCEPTION`) | `FailedRetryable` (`DISPATCH_EXCEPTION`) |
+| Connection suspended/retired while transmission was in flight | **Preserves** confirmed `Succeeded` acknowledgement OR `DeadLettered` ambiguous reservation using original pre-send transmission identity | `CONNECTION_INACTIVE_DURING_DISPATCH` / `CONNECTION_RETIRED_DURING_DISPATCH` |
+| Abandoned expired `Processing` lease | `DeadLettered` (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`, **no auto-retransmit**) | Bounded abandoned-lease recovery (`LeaseRecovered`) |
+| Cross-connection duplicate reservation guard | Blocks `Pending`, `Processing`, `FailedRetryable`, `Succeeded`, and unresolved ambiguous `DeadLettered` reservations; serialized via `STATUTORY_OBLIGATION:{kind}:{id}` lock on both enqueue and replay | Per-connection idempotency key |
+
+### 8.2 T02 — Exhaustive Structured Reconciliation State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ambiguous_DeadLettered : Statutory HTTP 408/429/5xx, Missing/Malformed Ack,\nBody IO Error, Post-Send Exception, or Expired Lease
+    Ambiguous_DeadLettered --> Rejected_Validation : Missing Reconciliation OR Undefined Enum Value (e.g. 999)\nOR Missing Required EvidenceSummary / ExternalReference
+    Ambiguous_DeadLettered --> Rejected_Unresolved : Decision == Unresolved\n(STATUTORY_RECONCILIATION_UNRESOLVED)
+    Ambiguous_DeadLettered --> Succeeded_Reconciled : Decision == ConfirmedAcceptedExternally\n(Records operatorUserId, verifiedAtUtc, originalEventId,\nproviderAckId, ReplayLedger; 0 HTTP Retransmissions)
+    Ambiguous_DeadLettered --> Pending_Replayed : Decision == ConfirmedNotAccepted\n(Records operatorUserId, verifiedAtUtc, originalEventId,\nevidenceSummary under STATUTORY_OBLIGATION lock)
+```
+
+### 8.3 Changed Files & Methods (5 Files in `4e2040a`)
+
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/ExternalConnectors.cs` — `IrdCbmsConnector.SendJsonAndRequireAckFieldAsync` (conservative statutory classification for HTTP `408`/`429`/`5xx`, missing/malformed `2xx` acks, and body `IOException`/`HttpRequestException`; generic connectors unchanged).
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/IntegrationHubService.cs` — `ReplayOutboxEventAsync` (canonical `STATUTORY_OBLIGATION` lock before outbox lock + exhaustive `Enum.IsDefined` + `switch` on `StatutoryReconciliationDecision` + full operator/timestamp/originalEventId audit), `ProcessPendingBatchAsync` (post-`TransmissionAttemptStarted` exception ambiguity + preservation of confirmed statutory acknowledgements and ambiguous reservations when connection is suspended/retired in flight).
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/StatutoryDispatchValidator.cs` — `CheckDuplicateStatutorySubmissionAsync` (adds `FailedRetryable` to cross-connection statutory reservation blocking).
+- `tests/Warehouse3PL.UnitTests/Integrations/Mdm52ExternalConnectorsTests.cs` — `Terminal_T01_T02_StatutoryOutcomeClassificationAndExhaustiveReconciliation_AllPathsVerified` (covers HTTP 500, missing ack, malformed ack, body `IOException`, post-send dispatcher exception, connection suspension after remote 200 ack, undefined enum `999`, missing `EvidenceSummary`, and unchanged generic 503 retry).
+- `tests/verification/Phase73PostgresCheck/Mdm52PostgresCheck.cs` — `PG-132` Step 7 (PostgreSQL 16 verification of undefined enum rejection + concurrent `ReplayOutboxEventAsync` vs cross-connection `EnqueueCbmsQueueEntryAsync` across independent `DbContext` scopes).
+
+### 8.4 Final Verified CI & Local Evidence (`4e2040a72a47ba2fbfdf31b21b4a7246d7252305`)
+
+- **GitHub Actions Workflow Run `#428` (`48484285890`, Attempt 1):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48484285890 — **`completed` / `success` (3/3 Required Jobs Passed)**
+
+| Suite / CI Job | Job ID | Exact Result |
+|---|---|---|
+| `.NET Unit & Security Regression Tests` (CI & Local) | `148939208345` | **1,613 / 1,613 passed**, 0 failed, 0 skipped |
+| `rollback-retry` (PostgreSQL 16 CI) | `148939207985` | **PG-1 through PG-132 passed cleanly** |
+| `MDM-2.6 Live Backend Playwright E2E` (CI) | `148939208336` | **11 / 11 passed** |
+| Local Frontend Production Build (`tsc --noEmit && vite build`) | Local | **Succeeded** (0 errors) |
+| Local Frontend Full Vitest Suite (`npx vitest run --maxWorkers=1`) | Local | **18 / 18 files, 139 / 139 tests passed** |
+
+- **Preserved State:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` untouched; zero new migrations; all D2/D5 production gates remain `false` by default. Stopped at the **MDM-5.2 independent acceptance gate**.
