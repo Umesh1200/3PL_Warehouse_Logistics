@@ -211,7 +211,7 @@ test.describe('MDM-6 Consolidated Multi-Country Audit (Nepal NP/NPR & US USD + F
         companyName: `MDM6 ${opts.tag} Client ${suffix}`,
         currency: opts.currency,
       });
-      await apiPostJson(request, '/api/v1/client-facility-access', fHeaders, {
+      await apiPostJson(request, `/api/v1/clients/${cli.id}/facilities`, fHeaders, {
         clientId: cli.id,
         facilityId: opts.facilityId,
       });
