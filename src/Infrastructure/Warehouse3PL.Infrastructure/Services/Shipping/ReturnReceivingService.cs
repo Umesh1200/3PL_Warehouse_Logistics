@@ -809,27 +809,36 @@ public class ReturnReceivingService : IReturnReceivingService
 
                 if (!localStocks.TryGetValue(stockKey, out var stock))
                 {
-                    stock = await _context.StockOnHand
-                        .FirstOrDefaultAsync(s => s.ClientId == session.ClientId &&
-                                                  s.FacilityId == session.FacilityId &&
-                                                  s.ItemId == line.ItemId &&
-                                                  s.LocationId == targetLocId &&
-                                                  s.HandlingUnitId == null, cancellationToken);
-
-                    if (stock == null)
+                    var identityLockKey = StockOnHand.BuildIdentityLockKey(
+                        session.ClientId, session.FacilityId, line.ItemId, targetLocId, null, null);
+                    stock = await _context.ExecuteWithNamedAdvisoryLockAsync(identityLockKey, async () =>
                     {
-                        stock = new StockOnHand
+                        var existing = await _context.StockOnHand
+                            .FirstOrDefaultAsync(s => s.ClientId == session.ClientId &&
+                                                      s.FacilityId == session.FacilityId &&
+                                                      s.ItemId == line.ItemId &&
+                                                      s.LocationId == targetLocId &&
+                                                      s.LotId == null &&
+                                                      s.HandlingUnitId == null, cancellationToken);
+
+                        if (existing == null)
                         {
-                            Id = Guid.NewGuid(),
-                            ClientId = session.ClientId,
-                            FacilityId = session.FacilityId,
-                            ItemId = line.ItemId,
-                            LocationId = targetLocId,
-                            ReceivedAtUtc = DateTime.UtcNow,
-                            Version = 1
-                        };
-                        _context.StockOnHand.Add(stock);
-                    }
+                            existing = new StockOnHand
+                            {
+                                Id = Guid.NewGuid(),
+                                ClientId = session.ClientId,
+                                FacilityId = session.FacilityId,
+                                ItemId = line.ItemId,
+                                LocationId = targetLocId,
+                                LotId = null,
+                                HandlingUnitId = null,
+                                ReceivedAtUtc = DateTime.UtcNow,
+                                Version = 1
+                            };
+                            _context.StockOnHand.Add(existing);
+                        }
+                        return existing;
+                    }, cancellationToken);
 
                     localStocks[stockKey] = stock;
                 }

@@ -1167,4 +1167,127 @@ public sealed class Mdm52ExternalConnectorsTests
         await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
             hub.ReplayOutboxEventAsync(whEv.Id, new ReplayOutboxEventRequest("wh-rep-inactive", Reason: "Should fail")));
     }
+
+    [Fact]
+    public async Task Mdm52_FinalClosure_IntegrationOutboxController_InactiveConnectionReconciliationAndAuth()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var superId = Guid.NewGuid();
+        var superCtx = new TestCurrentUserContext { UserId = superId, UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, superCtx, $"Mdm52_HttpClose_{Guid.NewGuid():N}");
+
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-HC", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
+        var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLIHC", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
+
+        var superRole = new Role { RoleName = SystemRoles.SuperAdmin, Description = "SuperAdmin" };
+        superRole.RolePermissions.Add(new RolePermission { Role = superRole, PermissionKey = Permissions.Integrations.Manage });
+        superRole.RolePermissions.Add(new RolePermission { Role = superRole, PermissionKey = Permissions.Integrations.OutboxReplay });
+        var viewOnlyRole = new Role { RoleName = "IntViewOnly", Description = "ViewOnly" };
+        viewOnlyRole.RolePermissions.Add(new RolePermission { Role = viewOnlyRole, PermissionKey = Permissions.Integrations.View });
+
+        var superUser = new User { Id = superId, Email = "sa@hc.local", PasswordHash = "x", FirstName = "S", LastName = "A", UserType = UserType.Staff, Status = UserStatus.Active };
+        var unauthStaff = new User { Email = "view@hc.local", PasswordHash = "x", FirstName = "V", LastName = "S", UserType = UserType.Staff, AssignedFacilityId = fac.Id, Status = UserStatus.Active };
+        var drvUser = new User { Email = "drv@hc.local", PasswordHash = "x", FirstName = "D", LastName = "U", UserType = UserType.Driver, Status = UserStatus.Active };
+        db.Roles.AddRange(superRole, viewOnlyRole);
+        db.Users.AddRange(superUser, unauthStaff, drvUser);
+        db.UserRoles.AddRange(
+            new UserRole { User = superUser, Role = superRole },
+            new UserRole { User = unauthStaff, Role = viewOnlyRole },
+            new UserRole { User = drvUser, Role = viewOnlyRole });
+
+        CbmsStatutoryQueueEntry MakeCbms(string num)
+        {
+            var inv = CreateIssuedInvoice(cli.Id, num, 1130m);
+            db.Invoices.Add(inv);
+            var json = $"{{\"invoice\":\"{num}\"}}";
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+            var e = CbmsStatutoryQueueEntry.Create(
+                cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, inv.Id, num, "2082/83",
+                "601234567", "IRD-SW-2026", "Buyer Corp", "609999999", "NPR", 1000m, 130m, 1130m,
+                hash, json, superId);
+            e.MarkReadyForDispatch(superId);
+            db.CbmsStatutoryQueueEntries.Add(e);
+            return e;
+        }
+
+        var eSusp = MakeCbms("INV-HC-SUSP");
+        var eRet = MakeCbms("INV-HC-RET");
+        await db.SaveChangesAsync();
+
+        var handler = new ContractHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        var extOpts = Options.Create(new ExternalConnectorOptions { EnableLiveStatutoryCbms = true });
+        var vaultOpts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
+        var devEnv = new FakeHostEnv("Development");
+        var vault = new CredentialVaultService(db, new LocalEncryptedCredentialVaultBackend(vaultOpts, devEnv), superCtx, vaultOpts, devEnv);
+        var (reg, nrb) = BuildRegistry(new HttpClient(handler), extOpts);
+        var validator = new StatutoryDispatchValidator(db);
+        var dispatcher = new ExternalConnectorEventDispatcher(reg, vault, new SandboxIntegrationEventDispatcher(), extOpts, validator);
+        var hub = new IntegrationHubService(db, superCtx, dispatcher, new IntegrationHubAuthorization(db, superCtx), validator);
+        var svc = new ExternalConnectorService(db, hub, vault, reg, nrb, extOpts, validator);
+
+        var connSusp = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-HC-S", "CBMS Susp", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms.ird.gov.np/api/submit"));
+        var connRet = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-HC-R", "CBMS Ret", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms-dr.ird.gov.np/api/submit"));
+        await hub.ActivateConnectionAsync(connSusp.Id);
+        await hub.ActivateConnectionAsync(connRet.Id);
+
+        var evSusp = await svc.EnqueueCbmsQueueEntryAsync(eSusp.Id, new EnqueueCbmsSubmissionRequest(connSusp.Id));
+        var evRet = await svc.EnqueueCbmsQueueEntryAsync(eRet.Id, new EnqueueCbmsSubmissionRequest(connRet.Id));
+        await hub.ProcessPendingBatchAsync("w-hc", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        await hub.SuspendConnectionAsync(connSusp.Id);
+        await hub.RetireConnectionAsync(connRet.Id);
+
+        var callsBefore = handler.CapturedRequests.Count;
+        var saCtrl = new IntegrationOutboxController(hub, new IntegrationHubAuthorization(db, superCtx));
+
+        // 1. HTTP ConfirmedAcceptedExternally on Suspended connection succeeds without HTTP transmission
+        var r1 = await saCtrl.Replay(evSusp.Id, new ReplayOutboxEventRequest(
+            "hc-ack-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedAcceptedExternally,
+                ExternalReference: "IRD-HC-ACK-1",
+                EvidenceSummary: "Verified via HTTP API")), default);
+        var dto1 = Assert.IsType<IntegrationOutboxEventDto>(Assert.IsType<OkObjectResult>(r1.Result).Value);
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, dto1.Status);
+        Assert.Equal(callsBefore, handler.CapturedRequests.Count);
+
+        // 2. HTTP ConfirmedNotAccepted on Retired connection resolves & releases reservation without reactivating or transmitting
+        var r2 = await saCtrl.Replay(evRet.Id, new ReplayOutboxEventRequest(
+            "hc-na-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedNotAccepted,
+                EvidenceSummary: "Verified absent via HTTP API")), default);
+        var dto2 = Assert.IsType<IntegrationOutboxEventDto>(Assert.IsType<OkObjectResult>(r2.Result).Value);
+        Assert.Equal(IntegrationOutboxStatus.Cancelled, dto2.Status);
+        Assert.Equal("STATUTORY_RECONCILED_NOT_ACCEPTED", dto2.LastErrorCode);
+        Assert.Equal(callsBefore, handler.CapturedRequests.Count);
+        Assert.Equal(IntegrationConnectionStatus.Retired, (await hub.GetConnectionByIdAsync(connRet.Id))!.Status);
+
+        // 3. Unauthorized callers (view-only Staff & Driver) strictly prohibited (403 Forbidden)
+        var unauthCtrl = new IntegrationOutboxController(hub, new IntegrationHubAuthorization(db, new TestCurrentUserContext { UserId = unauthStaff.Id, UserType = UserType.Staff }));
+        await Assert.ThrowsAsync<ForbiddenException>(() => unauthCtrl.Replay(evRet.Id, new ReplayOutboxEventRequest("hc-u1"), default));
+
+        var drvCtrl = new IntegrationOutboxController(hub, new IntegrationHubAuthorization(db, new TestCurrentUserContext { UserId = drvUser.Id, UserType = UserType.Driver }));
+        await Assert.ThrowsAsync<ForbiddenException>(() => drvCtrl.Replay(evRet.Id, new ReplayOutboxEventRequest("hc-d1"), default));
+
+        // 4. Ordinary inactive-connection replay remains strictly prohibited
+        var whConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "WH-HC-1", "WH HC", IntegrationCategory.Webhook, "CUSTOM",
+            IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://webhooks.partner.org/events"));
+        await hub.ActivateConnectionAsync(whConn.Id);
+        var whEv = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(whConn.Id, "Evt", "wh-hc-1", "{\"ok\":true}"));
+        await hub.SuspendConnectionAsync(whConn.Id);
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() => saCtrl.Replay(whEv.Id, new ReplayOutboxEventRequest("hc-wh-1", Reason: "ordinary"), default));
+    }
 }

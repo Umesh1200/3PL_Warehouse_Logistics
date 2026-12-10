@@ -612,36 +612,45 @@ public class PackingExecutionService : IPackingExecutionService
             toteStock.QtyAllocated -= request.Quantity;
             toteStock.Version++;
 
-            // b. Add to carton
-            var cartonStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s => s.HandlingUnitId == package.HandlingUnitId &&
-                                          s.ItemId == item.Id &&
-                                          s.LotId == toteStock.LotId, cancellationToken);
+            // b. Add to carton under TD-01 6-tuple identity lock
+            var cartonLockKey = StockOnHand.BuildIdentityLockKey(
+                order.ClientId, session.FacilityId, item.Id, session.PackingStationLocationId, toteStock.LotId, package.HandlingUnitId);
+            var cartonStock = await _context.ExecuteWithNamedAdvisoryLockAsync(cartonLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s => s.ClientId == order.ClientId &&
+                                              s.FacilityId == session.FacilityId &&
+                                              s.ItemId == item.Id &&
+                                              s.LocationId == session.PackingStationLocationId &&
+                                              s.LotId == toteStock.LotId &&
+                                              s.HandlingUnitId == package.HandlingUnitId, cancellationToken);
 
-            if (cartonStock != null)
-            {
-                cartonStock.QtyAllocated += request.Quantity;
-                cartonStock.Version++;
-            }
-            else
-            {
-                cartonStock = new StockOnHand
+                if (existing != null)
                 {
-                    Id = Guid.NewGuid(),
-                    ClientId = order.ClientId,
-                    FacilityId = session.FacilityId,
-                    ItemId = item.Id,
-                    LotId = toteStock.LotId,
-                    LocationId = session.PackingStationLocationId,
-                    HandlingUnitId = package.HandlingUnitId,
-                    LpnCode = package.HandlingUnit.LpnCode,
-                    QtyAvailable = 0m, // Invariant: QtyAvailable must remain 0
-                    QtyAllocated = request.Quantity,
-                    ReceivedAtUtc = DateTime.UtcNow,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(cartonStock);
-            }
+                    existing.QtyAllocated += request.Quantity;
+                    existing.Version++;
+                }
+                else
+                {
+                    existing = new StockOnHand
+                    {
+                        Id = Guid.NewGuid(),
+                        ClientId = order.ClientId,
+                        FacilityId = session.FacilityId,
+                        ItemId = item.Id,
+                        LotId = toteStock.LotId,
+                        LocationId = session.PackingStationLocationId,
+                        HandlingUnitId = package.HandlingUnitId,
+                        LpnCode = package.HandlingUnit.LpnCode,
+                        QtyAvailable = 0m, // Invariant: QtyAvailable must remain 0
+                        QtyAllocated = request.Quantity,
+                        ReceivedAtUtc = DateTime.UtcNow,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                return existing;
+            }, cancellationToken);
 
             // c. Record Package Line
             package.AddLine(matchingLine.Id, item.Id, toteStock.LotId, request.Quantity, tote.Id, allocation.Id);

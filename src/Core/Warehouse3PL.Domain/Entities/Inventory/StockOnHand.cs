@@ -88,5 +88,20 @@ public class StockOnHand : AuditableEntity<Guid>, ITenantEntity
     {
         Id = Guid.NewGuid();
     }
+
+    /// <summary>
+    /// TD-01: Canonical advisory-lock key for the authoritative 6-tuple StockOnHand business identity
+    /// (ClientId, FacilityId, ItemId, LocationId, LotId, HandlingUnitId) with NULLS NOT DISTINCT semantics.
+    /// Prevents concurrent duplicate stock record creation across receiving, putaway, transfers,
+    /// replenishment, picking, packing, and returns.
+    /// </summary>
+    public static string BuildIdentityLockKey(
+        Guid clientId,
+        Guid facilityId,
+        Guid itemId,
+        Guid locationId,
+        Guid? lotId,
+        Guid? handlingUnitId)
+        => $"STOCK_ON_HAND_IDENTITY:{clientId:N}:{facilityId:N}:{itemId:N}:{locationId:N}:{(lotId.HasValue ? lotId.Value.ToString("N") : "NULL")}:{(handlingUnitId.HasValue ? handlingUnitId.Value.ToString("N") : "NULL")}";
 }
 

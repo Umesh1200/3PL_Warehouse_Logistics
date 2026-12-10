@@ -181,35 +181,43 @@ public class ConfirmCrossDockTaskCommandHandler : IRequestHandler<ConfirmCrossDo
                 sourceStock.Version++;
             }
 
-            // 4. Atomic Ledger Relocation: Increment QtyAllocated at Outbound Staging Destination
-            var destStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == task.ClientId &&
-                    s.FacilityId == task.FacilityId &&
-                    s.ItemId == task.ItemId &&
-                    s.LocationId == actualDestLocation.Id &&
-                    s.LotId == task.LotId, cancellationToken);
+            // 4. Atomic Ledger Relocation: Increment QtyAllocated at Outbound Staging Destination under TD-01 identity lock
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                task.ClientId, task.FacilityId, task.ItemId, actualDestLocation.Id, task.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.ItemId == task.ItemId &&
+                        s.LocationId == actualDestLocation.Id &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, cancellationToken);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = task.ClientId,
-                    FacilityId = task.FacilityId,
-                    ItemId = task.ItemId,
-                    LocationId = actualDestLocation.Id,
-                    LotId = task.LotId,
-                    QtyAvailable = 0,
-                    QtyAllocated = task.Quantity,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAllocated += task.Quantity;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = task.ClientId,
+                        FacilityId = task.FacilityId,
+                        ItemId = task.ItemId,
+                        LocationId = actualDestLocation.Id,
+                        LotId = task.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = 0,
+                        QtyAllocated = task.Quantity,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAllocated += task.Quantity;
+                    existing.Version++;
+                }
+                return existing;
+            }, cancellationToken);
 
             // 5. Immutable Ledger Transaction
             var tx = new InventoryTransaction

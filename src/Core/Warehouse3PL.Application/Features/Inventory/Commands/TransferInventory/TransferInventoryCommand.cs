@@ -144,34 +144,42 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
             sourceStock.QtyAvailable -= request.Quantity;
             sourceStock.Version++;
 
-            // 4. Increment Destination Balance (or insert if non-existent)
-            var destStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == request.ClientId &&
-                    s.FacilityId == request.FacilityId &&
-                    s.ItemId == request.ItemId &&
-                    s.LocationId == request.ToLocationId &&
-                    s.LotId == request.LotId, cancellationToken);
+            // 4. Increment Destination Balance (or insert if non-existent) under TD-01 identity lock
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                request.ClientId, request.FacilityId, request.ItemId, request.ToLocationId, request.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == request.ClientId &&
+                        s.FacilityId == request.FacilityId &&
+                        s.ItemId == request.ItemId &&
+                        s.LocationId == request.ToLocationId &&
+                        s.LotId == request.LotId &&
+                        s.HandlingUnitId == null, cancellationToken);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = request.ClientId,
-                    FacilityId = request.FacilityId,
-                    ItemId = request.ItemId,
-                    LocationId = request.ToLocationId,
-                    LotId = request.LotId,
-                    QtyAvailable = request.Quantity,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAvailable += request.Quantity;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = request.ClientId,
+                        FacilityId = request.FacilityId,
+                        ItemId = request.ItemId,
+                        LocationId = request.ToLocationId,
+                        LotId = request.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = request.Quantity,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAvailable += request.Quantity;
+                    existing.Version++;
+                }
+                return existing;
+            }, cancellationToken);
 
             // 5. Append Immutable Ledger Entry
             var transaction = new InventoryTransaction

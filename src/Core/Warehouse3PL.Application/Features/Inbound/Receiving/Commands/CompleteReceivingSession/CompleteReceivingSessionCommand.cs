@@ -464,30 +464,37 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
 
                 if (!localStocks.TryGetValue(stockKey, out var stock))
                 {
-                    stock = await _context.StockOnHand
-                        .FirstOrDefaultAsync(s =>
-                            s.ClientId == clientId &&
-                            s.FacilityId == lockedSession.FacilityId &&
-                            s.ItemId == line.ItemId &&
-                            s.LocationId == stagingLocId &&
-                            s.LotId == lotId,
-                            cancellationToken);
-
-                    if (stock == null)
+                    var identityLockKey = StockOnHand.BuildIdentityLockKey(clientId, lockedSession.FacilityId, line.ItemId, stagingLocId, lotId, null);
+                    stock = await _context.ExecuteWithNamedAdvisoryLockAsync(identityLockKey, async () =>
                     {
-                        stock = new StockOnHand
+                        var existing = await _context.StockOnHand
+                            .FirstOrDefaultAsync(s =>
+                                s.ClientId == clientId &&
+                                s.FacilityId == lockedSession.FacilityId &&
+                                s.ItemId == line.ItemId &&
+                                s.LocationId == stagingLocId &&
+                                s.LotId == lotId &&
+                                s.HandlingUnitId == null,
+                                cancellationToken);
+
+                        if (existing == null)
                         {
-                            ClientId = clientId,
-                            FacilityId = lockedSession.FacilityId,
-                            ItemId = line.ItemId,
-                            LocationId = stagingLocId,
-                            LotId = lotId,
-                            QtyAvailable = 0m,
-                            QtyDamaged = 0m,
-                            QtyQuarantined = 0m
-                        };
-                        _context.StockOnHand.Add(stock);
-                    }
+                            existing = new StockOnHand
+                            {
+                                ClientId = clientId,
+                                FacilityId = lockedSession.FacilityId,
+                                ItemId = line.ItemId,
+                                LocationId = stagingLocId,
+                                LotId = lotId,
+                                HandlingUnitId = null,
+                                QtyAvailable = 0m,
+                                QtyDamaged = 0m,
+                                QtyQuarantined = 0m
+                            };
+                            _context.StockOnHand.Add(existing);
+                        }
+                        return existing;
+                    }, cancellationToken);
 
                     localStocks[stockKey] = stock;
                 }

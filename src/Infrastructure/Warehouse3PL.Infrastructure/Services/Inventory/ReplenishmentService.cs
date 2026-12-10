@@ -783,29 +783,42 @@ public sealed class ReplenishmentService : IReplenishmentService
             sourceStock.QtyAvailable -= task.RequestedQty;
             sourceStock.Version++;
 
-            var destStock = destStockId.HasValue
-                ? await _context.StockOnHand.FirstOrDefaultAsync(s => s.Id == destStockId.Value, ct)
-                : null;
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                task.ClientId, task.FacilityId, task.ItemId, task.DestinationLocationId, task.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = destStockId.HasValue
+                    ? await _context.StockOnHand.FirstOrDefaultAsync(s => s.Id == destStockId.Value && s.HandlingUnitId == null, ct)
+                    : await _context.StockOnHand.FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.ItemId == task.ItemId &&
+                        s.LocationId == task.DestinationLocationId &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, ct);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = task.ClientId,
-                    FacilityId = task.FacilityId,
-                    ItemId = task.ItemId,
-                    LocationId = task.DestinationLocationId,
-                    LotId = task.LotId,
-                    QtyAvailable = task.RequestedQty,
-                    ReceivedAtUtc = sourceStock.ReceivedAtUtc ?? nowUtc
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAvailable += task.RequestedQty;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = task.ClientId,
+                        FacilityId = task.FacilityId,
+                        ItemId = task.ItemId,
+                        LocationId = task.DestinationLocationId,
+                        LotId = task.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = task.RequestedQty,
+                        ReceivedAtUtc = sourceStock.ReceivedAtUtc ?? nowUtc
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAvailable += task.RequestedQty;
+                    existing.Version++;
+                }
+                return existing;
+            }, ct);
 
             _context.InventoryTransactions.Add(new InventoryTransaction
             {

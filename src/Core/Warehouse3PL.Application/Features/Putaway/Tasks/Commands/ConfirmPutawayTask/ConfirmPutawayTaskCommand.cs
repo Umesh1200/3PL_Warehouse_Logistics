@@ -238,34 +238,42 @@ public class ConfirmPutawayTaskCommandHandler : IRequestHandler<ConfirmPutawayTa
             sourceStock.QtyAvailable -= task.Quantity;
             sourceStock.Version++;
 
-            // 4. Atomic Ledger Relocation: Increment stock at Target Bin
-            var destStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == task.ClientId &&
-                    s.FacilityId == task.FacilityId &&
-                    s.ItemId == task.ItemId &&
-                    s.LocationId == actualLocation.Id &&
-                    s.LotId == task.LotId, cancellationToken);
+            // 4. Atomic Ledger Relocation: Increment stock at Target Bin under TD-01 identity lock
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                task.ClientId, task.FacilityId, task.ItemId, actualLocation.Id, task.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.ItemId == task.ItemId &&
+                        s.LocationId == actualLocation.Id &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, cancellationToken);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = task.ClientId,
-                    FacilityId = task.FacilityId,
-                    ItemId = task.ItemId,
-                    LocationId = actualLocation.Id,
-                    LotId = task.LotId,
-                    QtyAvailable = task.Quantity,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAvailable += task.Quantity;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = task.ClientId,
+                        FacilityId = task.FacilityId,
+                        ItemId = task.ItemId,
+                        LocationId = actualLocation.Id,
+                        LotId = task.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = task.Quantity,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAvailable += task.Quantity;
+                    existing.Version++;
+                }
+                return existing;
+            }, cancellationToken);
 
             // 5. Complete task
             task.Complete(actualLocation.Id, _currentUser.UserId ?? Guid.Empty);

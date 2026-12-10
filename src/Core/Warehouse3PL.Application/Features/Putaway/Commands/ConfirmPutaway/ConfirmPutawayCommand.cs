@@ -153,14 +153,15 @@ public class ConfirmPutawayCommandHandler : IRequestHandler<ConfirmPutawayComman
             await PutawaySafetyValidator.ValidateDestinationSafetyAndCapacityAsync(
                 _context, destinationWithZone, task.Item, putawayQty, cancellationToken, task.LotId);
 
-            // 1. Decrement Stock from Receiving/Source Location
+            // 1. Decrement Stock from Receiving/Source Location (loose bin stock only)
             var sourceStock = await _context.StockOnHand
                 .FirstOrDefaultAsync(s =>
                     s.ClientId == task.ClientId &&
                     s.FacilityId == task.FacilityId &&
                     s.ItemId == task.ItemId &&
                     s.LocationId == task.SourceLocationId &&
-                    s.LotId == task.LotId, cancellationToken);
+                    s.LotId == task.LotId &&
+                    s.HandlingUnitId == null, cancellationToken);
 
             if (sourceStock == null || sourceStock.QtyAvailable < putawayQty)
             {
@@ -171,34 +172,42 @@ public class ConfirmPutawayCommandHandler : IRequestHandler<ConfirmPutawayComman
             sourceStock.QtyAvailable -= putawayQty;
             sourceStock.Version++;
 
-            // 2. Increment Stock at Destination Bin
-            var destStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == task.ClientId &&
-                    s.FacilityId == task.FacilityId &&
-                    s.ItemId == task.ItemId &&
-                    s.LocationId == targetLocationId &&
-                    s.LotId == task.LotId, cancellationToken);
+            // 2. Increment Stock at Destination Bin under TD-01 identity lock
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                task.ClientId, task.FacilityId, task.ItemId, targetLocationId, task.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.ItemId == task.ItemId &&
+                        s.LocationId == targetLocationId &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, cancellationToken);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = task.ClientId,
-                    FacilityId = task.FacilityId,
-                    ItemId = task.ItemId,
-                    LocationId = targetLocationId,
-                    LotId = task.LotId,
-                    QtyAvailable = putawayQty,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAvailable += putawayQty;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = task.ClientId,
+                        FacilityId = task.FacilityId,
+                        ItemId = task.ItemId,
+                        LocationId = targetLocationId,
+                        LotId = task.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = putawayQty,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAvailable += putawayQty;
+                    existing.Version++;
+                }
+                return existing;
+            }, cancellationToken);
 
             // 3. Mark Task Completed
             task.TargetLocationId = targetLocationId;

@@ -14444,9 +14444,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.HasIndex("ReceivedAtUtc")
                         .HasDatabaseName("ix_stock_on_hand_received_at_utc");
 
-                    b.HasIndex("ClientId", "FacilityId", "ItemId", "LocationId", "LotId")
+                    b.HasIndex("ClientId", "FacilityId", "ItemId", "LocationId", "LotId", "HandlingUnitId")
                         .IsUnique()
-                        .HasDatabaseName("ix_stock_on_hand_client_id_facility_id_item_id_location_id_lot");
+                        .HasDatabaseName("uq_stock_on_hand_identity");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ClientId", "FacilityId", "ItemId", "LocationId", "LotId", "HandlingUnitId"), false);
 
                     b.ToTable("stock_on_hand", (string)null);
                 });

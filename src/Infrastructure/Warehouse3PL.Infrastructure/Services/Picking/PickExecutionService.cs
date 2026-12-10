@@ -592,35 +592,45 @@ public class PickExecutionService : IPickExecutionService
         sourceStock.QtyAllocated -= request.Quantity;
         sourceStock.Version++;
 
-        var destStock = await _context.StockOnHand
-            .FirstOrDefaultAsync(s => s.HandlingUnitId == tote.Id &&
-                                      s.ItemId == task.ItemId &&
-                                      s.LotId == task.LotId, cancellationToken);
+        var destLocId = tote.CurrentLocationId ?? task.DestinationLocationId ?? task.SourceLocationId;
+        var destLockKey = StockOnHand.BuildIdentityLockKey(
+            task.ClientId, task.FacilityId, task.ItemId, destLocId, task.LotId, tote.Id);
+        var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+        {
+            var existing = await _context.StockOnHand
+                .FirstOrDefaultAsync(s => s.ClientId == task.ClientId &&
+                                          s.FacilityId == task.FacilityId &&
+                                          s.ItemId == task.ItemId &&
+                                          s.LocationId == destLocId &&
+                                          s.LotId == task.LotId &&
+                                          s.HandlingUnitId == tote.Id, cancellationToken);
 
-        if (destStock != null)
-        {
-            destStock.QtyAllocated += request.Quantity;
-            destStock.Version++;
-        }
-        else
-        {
-            destStock = new StockOnHand
+            if (existing != null)
             {
-                Id = Guid.NewGuid(),
-                ClientId = task.ClientId,
-                FacilityId = task.FacilityId,
-                ItemId = task.ItemId,
-                LocationId = tote.CurrentLocationId ?? task.DestinationLocationId ?? task.SourceLocationId,
-                LotId = task.LotId,
-                HandlingUnitId = tote.Id,
-                LpnCode = tote.LpnCode,
-                QtyAvailable = 0m,
-                QtyAllocated = request.Quantity,
-                ReceivedAtUtc = DateTime.UtcNow,
-                Version = 1
-            };
-            _context.StockOnHand.Add(destStock);
-        }
+                existing.QtyAllocated += request.Quantity;
+                existing.Version++;
+            }
+            else
+            {
+                existing = new StockOnHand
+                {
+                    Id = Guid.NewGuid(),
+                    ClientId = task.ClientId,
+                    FacilityId = task.FacilityId,
+                    ItemId = task.ItemId,
+                    LocationId = destLocId,
+                    LotId = task.LotId,
+                    HandlingUnitId = tote.Id,
+                    LpnCode = tote.LpnCode,
+                    QtyAvailable = 0m,
+                    QtyAllocated = request.Quantity,
+                    ReceivedAtUtc = DateTime.UtcNow,
+                    Version = 1
+                };
+                _context.StockOnHand.Add(existing);
+            }
+            return existing;
+        }, cancellationToken);
 
         // Update Allocation and Task
         allocation.RecordPick(request.Quantity, destStock.Id, tote.Id, tote.LpnCode);
