@@ -157,3 +157,22 @@ Three concrete carried-forward concurrency/scoping improvements were identified 
 - Untracked user-owned artifacts (`docs/Phase6_7_8_Discovery.md` and `mapnav/`) are preserved.
 - Zero new migrations introduced in MDM-6.
 - Stopped at the **MDM-6 independent acceptance gate**; **Phase 8** has not been initiated.
+
+---
+
+## 12. Formal Closure & Recorded Evidence Limitations
+
+**Decision:** **MDM-6 ACCEPTED — Phase 7 Functional Baseline Complete**  
+**Accepted Implementation SHA:** `1d48f762d59756eaab96816e82d77c80be7cd9ed`  
+**Accepted Documentation Baseline:** `ed2e94aa38a663ed6c1de4eabc76b16eda9924a4`  
+**Verified CI:** Workflow `#441`, Run [`48534557301`](https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48534557301), Attempt `1` (3/3 jobs passed)
+
+### Recorded Evidence Limitations
+
+1. **Route Audit Scope:** 24 core operational and master-data routes were exercised in the new live browser audit (`mdm6-live-multi-country.spec.ts`), alongside previously accepted domain-specific live and mocked Playwright suites.
+2. **Nepal & US Pipeline Execution Mode:** The consolidated Nepal (`NP`/`NPR`) and United States (`US`/`USD`) operational pipelines in `mdm6-live-multi-country.spec.ts` primarily executed through live backend API requests with browser-level inventory verification (complementing the browser-driven workflows in `mdm26`, `mdm27`, `mdm36`, `mdm41`, `mdm42`, and `mdm51`).
+3. **Responsive Verification Scope:** Desktop (`1440×900`), Tablet (`768×1024`), and Mobile (`375×812`) dashboard verification in MDM-6 does not constitute exhaustive responsive verification of every route in the application.
+4. **Manual UAT Recommended:** Full manual user acceptance testing, local website exploration, and functional demonstration remain recommended prior to Phase 8.
+5. **External Production Gates:** Real external integrations (IRD CBMS, Nepal VCTS, NRB live FX polling, external commercial carriers, outbound webhooks) remain gated (`false` by default) and deferred to Phase 8.
+
+**Next Activity:** Local application operation (see [Local_Application_Run_Guide.md](Local_Application_Run_Guide.md)), manual website exploration, functional demonstration, and user acceptance testing. Phase 8 requires separate execution authorization.
