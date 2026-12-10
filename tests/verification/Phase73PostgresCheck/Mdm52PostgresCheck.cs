@@ -379,6 +379,7 @@ public static class Mdm52PostgresCheck
                 .SingleAsync(e => e.IdempotencyKey.StartsWith($"cbms:{cbmsConc.Id:N}:"));
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE integration_outbox_events SET status = 'DeadLettered', last_error_code = 'STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED' WHERE id = {winnerEv.Id}");
+            db.ChangeTracker.Clear();
 
             bool undefRejected = false;
             try
@@ -431,6 +432,7 @@ public static class Mdm52PostgresCheck
             // 8. T01-R01 + T02-R01 on PostgreSQL: Ambiguous cancellation blocked & Retired-connection ConfirmedNotAccepted atomically unlocks replacement connection!
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE integration_outbox_events SET status = 'DeadLettered', last_error_code = 'STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED' WHERE id = {winnerEv.Id}");
+            db.ChangeTracker.Clear();
             bool cancelAmbigBlocked = false;
             try
             {
