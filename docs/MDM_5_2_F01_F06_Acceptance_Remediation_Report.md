@@ -158,3 +158,107 @@ stateDiagram-v2
   4. **Phase 8 Production Infrastructure:** Cloud/HashiCorp Vault cluster provisioning, IAM workload identities, and production outbound egress policies remain Phase 8 responsibilities.
 
 Stopped at the **MDM-5.2 independent acceptance gate**. MDM-6, TD-01, and Phase 8 have **not** been initiated.
+
+---
+
+## 7. Targeted Residual Acceptance Remediation Closure (F01-R01 through F05-R01)
+
+**Residual Remediation Starting Baseline:** Implementation `de1415e23fb76f5dfe49164bcf4f17570c0cdc5f` / Documentation `1ca2fecacd6d567e34f65b4596d9c4f8bc0abc06`  
+**Final CI-Verified Implementation SHA:** `3d946d476401c5d7e98fbb188fa4cef7c399d394`  
+**GitHub Actions Verification:** Workflow Run `#426` (`48475823724`), Attempt `1` — **3/3 Required Jobs Passed** (`success`)  
+**Database Migrations Added:** **0 (Zero)** — durable cross-connection reservation and global NRB bulletin serialization use PostgreSQL `pg_advisory_xact_lock(hashtextextended(...))` and immutable append-only `IntegrationOutboxAuditLog` + `CbmsStatutoryQueueAuditLog` records.
+
+### 7.1 Finding-by-Finding Residual Closure Evidence
+
+| Residual | Requirement | Closure Implementation | Regression Verification |
+|---|---|---|---|
+| **F01-R01** | Complete authoritative payload binding, exact canonical idempotency key, strict JSON hygiene, mandatory validator | `StatutoryDispatchValidator` requires exact canonical idempotency keys (`cbms:{id:N}:{hash[..16]}` / `vcts:{id:N}:{BOL}`), validates EVERY CBMS & VCTS business field including `canonicalPayloadJson`, tax amounts, buyer details, currency, and fiscal year, rejects duplicate JSON keys (`STATUTORY_PAYLOAD_DUPLICATE_PROPERTY`) and unauthorized properties (`STATUTORY_PAYLOAD_UNAUTHORIZED_PROPERTY`) via single-pass `Utf8JsonReader`, and reconstructs authoritative JSON. `ExternalConnectorEventDispatcher` fails closed (`STATUTORY_VALIDATOR_REQUIRED`) if `StatutoryDispatchValidator` is absent. | `Residuals_F01R01_...` (non-canonical key, tampered `buyerName`, duplicate prop, injected prop, missing validator) |
+| **F02-R01** | Environment-bound socket security | Added `IExternalConnectorHttpClientFactory` / `ExternalConnectorHttpClientFactory` maintaining two isolated `HttpClient` / `SocketsHttpHandler` pools: Production (`allowLoopbackForNonProd: false` unconditionally, `AllowAutoRedirect = false`) and Non-Production (`allowLoopbackForNonProd: options.AllowLoopbackTestEndpoints`, `AllowAutoRedirect = false`). All connectors select `_httpFactory.GetClient(connection.Environment)`. | `Residuals_F01R01_...` verifies distinct pools and real socket-level `ConnectCallback` rejection of `127.0.0.1` on the Production client even when `AllowLoopbackTestEndpoints=true` |
+| **F03-R01** | Durable structured ambiguous-outcome reconciliation & conservative lease recovery | Removed free-text `"reconciled:"` substring checks completely. Added `StatutoryReconciliationDecision` (`Unresolved`, `ConfirmedNotAccepted`, `ConfirmedAcceptedExternally`) and `StatutoryReconciliationEvidence` on `ReplayOutboxEventRequest`. Persists durable `TransmissionAttemptStarted` audit boundary before external HTTP I/O (outside DB transactions). Phase 1 abandoned-lease recovery halts automatic retransmission on expired statutory leases (`STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED`). `ConfirmedAcceptedExternally` resolves to `Succeeded` + live CBMS audit with zero retransmission; only `ConfirmedNotAccepted` with evidence summary permits replay. | `F03_StatutoryAmbiguousTimeout_...` (free-text rejected, `Unresolved` rejected, `ConfirmedNotAccepted` allowed) + `Residuals_F01R01_...` (expired statutory lease halts auto-retransmit, `ConfirmedAcceptedExternally` resolves without HTTP call) |
+| **F03-R02** | Atomic cross-connection statutory reservation & immutable environment evidence | Added `IApplicationDbContext.ExecuteWithNamedAdvisoryLockAsync` (`pg_advisory_xact_lock` on PostgreSQL, async-flow-reentrant `SemaphoreSlim` in InMemory). Statutory enqueue/replay serializes on `STATUTORY_OBLIGATION:cbms:{id:N}` / `STATUTORY_OBLIGATION:vcts:{id:N}` BEFORE connection/outbox locks. `Succeeded` audit JSON records immutable `environment`, `providerCode`, `providerAckId`, and `isSimulated`, inspected via `IsImmutableLiveProductionAcknowledgement` rather than relying solely on mutable `IntegrationConnection.Environment`. | `PG-132` concurrent cross-connection CBMS reservation across two independent PostgreSQL `DbContext` scopes (`exactly 1 winner`, `STATUTORY_DUPLICATE_SUBMISSION_BLOCKED`) |
+| **F04-R01** | Global NRB bulletin concurrency & duplicate currency rejection | Replaced connection-only lock in `PollNrbFxRatesAsync` with global `NRB_FX_BULLETIN:{bulletinVersion}` advisory lock across all NRB connections. `NrbFxPollingConnector.FetchBulletinAsync` rejects duplicate currencies in one bulletin (`NRB_FX_DUPLICATE_CURRENCY_IN_BULLETIN`). All quotes are hash-checked before any `Draft` row is added (zero partial ingestion). Non-Production remains `ContractTestDryRun` with 0 `fx_rates` writes. | `Residuals_F01R01_...` (duplicate `USD` in one bulletin rejected with 0 rows written) + `Mdm52_NrbFxPollingConnector_F04_...` + `PG-132` |
+| **F05-R01** | Fail-closed legal entity eligibility & facility compatibility | `StatutoryDispatchValidator` and `ExternalConnectorsController` fail closed on missing, deleted, inactive, or non-Nepal `LegalEntity` (`CBMS_LEGAL_ENTITY_INELIGIBLE` / `VCTS_LEGAL_ENTITY_INVALID`) and enforce `Facility.DefaultLegalEntityId` compatibility (`CBMS_FACILITY_LEGAL_ENTITY_MISMATCH` / `VCTS_FACILITY_LEGAL_ENTITY_MISMATCH`) at enqueue, replay, and pre-transmission. | `Residuals_F01R01_...` (inactive legal entity rejected) + all CBMS tests + `PG-132` |
+
+### 7.2 Exact Changed Files & Methods (13 Files in `3d946d4`)
+
+- `src/Core/Warehouse3PL.Application/Common/Interfaces/IApplicationDbContext.cs` — `ExecuteWithNamedAdvisoryLockAsync<TResult>`
+- `src/Core/Warehouse3PL.Application/Common/Models/IntegrationHubModels.cs` — `StatutoryReconciliationDecision`, `StatutoryReconciliationEvidence`, `ReplayOutboxEventRequest.Reconciliation`
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/ApplicationDbContext.cs` — `ExecuteWithNamedAdvisoryLockAsync<TResult>` (PostgreSQL `pg_advisory_xact_lock` + `AsyncLocal`-reentrant InMemory semaphore)
+- `src/Infrastructure/Warehouse3PL.Infrastructure/DependencyInjection.cs` — `IExternalConnectorHttpClientFactory` singleton registration
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/ExternalEndpointSecurityPolicy.cs` — `CreateProductionHardenedHandler`, `CreateNonProductionHardenedHandler`, `IExternalConnectorHttpClientFactory`, `ExternalConnectorHttpClientFactory`
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/StatutoryDispatchValidator.cs` — exact canonical key check, complete business payload binding, `ParseStrictJsonObject`, `IsImmutableLiveProductionAcknowledgement`, fail-closed `LegalEntity` + `Facility.DefaultLegalEntityId` checks
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/ExternalConnectors.cs` — environment-isolated `_httpFactory.GetClient(connection.Environment)`, duplicate currency detection (`NRB_FX_DUPLICATE_CURRENCY_IN_BULLETIN`)
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/ExternalConnectorRegistryAndDispatcher.cs` — mandatory fail-closed `STATUTORY_VALIDATOR_REQUIRED`
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/ExternalConnectorService.cs` — global `STATUTORY_OBLIGATION:*` and `NRB_FX_BULLETIN:*` advisory locks, atomic pre-insert validation loop
+- `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Integrations/IntegrationHubService.cs` — canonical lock ordering on statutory enqueue, structured reconciliation in `ReplayOutboxEventAsync`, conservative abandoned statutory lease halt in Phase 1, durable pre-send `TransmissionAttemptStarted` boundary in Phase 2, immutable `environment`/`providerCode` in Phase 3 audit JSON
+- `src/Presentation/Warehouse3PL.WebApi/Controllers/ExternalConnectorsController.cs` — fail-closed `LegalEntity` + `Facility.DefaultLegalEntityId` checks in `EnqueueCbms` and `EnqueueVcts`
+- `tests/Warehouse3PL.UnitTests/Integrations/Mdm52ExternalConnectorsTests.cs` — `Residuals_F01R01_F02R01_F03R01_F03R02_F04R01_F05R01_ComprehensiveVerification` + updated structured reconciliation and legal entity fixtures
+- `tests/verification/Phase73PostgresCheck/Mdm52PostgresCheck.cs` — `PG-132` active Nepal `LegalEntity` fixture + concurrent cross-connection CBMS reservation test
+
+### 7.3 Statutory Reservation & Structured Reconciliation State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> Reserved_Pending : Enqueue under STATUTORY_OBLIGATION advisory lock\n(Exact Canonical Key + Full Field Validation + Active NP LegalEntity)
+    Reserved_Pending --> Processing_AttemptPersisted : Claim + C03 FencingToken +\nDurable TransmissionAttemptStarted Audit
+    Processing_AttemptPersisted --> Succeeded_LiveAck : Authentic 2xx Ack\n(Immutable env/providerCode JSON +\nLive-Only CbmsStatutoryQueueAuditLog)
+    Processing_AttemptPersisted --> DeadLettered_Ambiguous : Timeout / Transport Error /\nAbandoned Expired Lease (No Auto-Retransmit!)
+    DeadLettered_Ambiguous --> DeadLettered_Ambiguous : Free-Text or Unresolved Replay Rejected
+    DeadLettered_Ambiguous --> Succeeded_LiveAck : Structured ConfirmedAcceptedExternally\n(ExternalReference Recorded; Zero Retransmission)
+    DeadLettered_Ambiguous --> Reserved_Pending : Structured ConfirmedNotAccepted\n(EvidenceSummary Recorded; Source Still Eligible)
+    Succeeded_LiveAck --> [*] : Immutable Audit Permanently Blocks\nCross-Connection Duplicates
+```
+
+### 7.4 Worker Interruption & Abandoned Lease Recovery Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W1 as Worker 1 (Crashes Mid-Flight)
+    participant DB as PostgreSQL 16 (Outbox + Audit)
+    participant Ext as External Statutory Endpoint
+    participant W2 as Worker 2 (Recovery Sweep)
+    participant Op as Authorized Operator
+
+    W1->>DB: Phase 1 Claim (Processing, LeaseExpiresAtUtc, Fence1)
+    W1->>DB: Phase 2 Pre-Send Audit (TransmissionAttemptStarted, Fence1)
+    W1->>Ext: HTTP POST (Idempotency-Key, X-Correlation-Id)
+    Note over W1,Ext: Worker 1 crashes or DB completion fails after send!
+    Note over DB: Lease expires while status remains Processing
+    W2->>DB: Phase 1 Recovery detects expired statutory Processing lease
+    W2->>DB: Halt Auto-Retransmit -> DeadLettered (STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED)
+    Note over W2,Ext: Zero automatic external retransmission!
+    Op->>DB: ReplayOutboxEventAsync with Structured StatutoryReconciliationEvidence
+    alt Decision == ConfirmedAcceptedExternally
+        DB-->>Op: Marked Succeeded + Immutable Ack Audit (0 HTTP calls)
+    else Decision == ConfirmedNotAccepted
+        DB-->>Op: Re-queued Pending under STATUTORY_OBLIGATION lock
+    else Decision == Unresolved or Missing
+        DB-->>Op: Rejected (STATUTORY_STRUCTURED_RECONCILIATION_REQUIRED / UNRESOLVED)
+    end
+```
+
+### 7.5 Lock Ordering, Transaction Boundaries & Environment HTTP Isolation
+
+- **Canonical Lock Ordering (Deadlock-Free):**
+  1. Global obligation or bulletin advisory lock (`STATUTORY_OBLIGATION:{kind}:{id}` or `NRB_FX_BULLETIN:{version}`) — acquired FIRST.
+  2. Connection or outbox event lock (`INTEGRATION_CONNECTION:{connId}` or `INTEGRATION_OUTBOX_EVENT:{eventId}`) — acquired SECOND.
+- **Transaction Boundaries:** External HTTP I/O NEVER executes inside any database transaction or advisory lock. Pre-send validation, `TransmissionAttemptStarted` audit persistence, external HTTP execution, and C03 post-lock completion execute in separate short transactions.
+- **Production vs. Contract-Test HTTP Isolation (`F02-R01`):**
+  - `Production` pool: `AllowAutoRedirect = false`, `ConnectCallback` unconditionally rejects loopback (`127.0.0.0/8`, `::1`), RFC1918, link-local, CGNAT, ULA, and metadata IPs regardless of `AllowLoopbackTestEndpoints`.
+  - `Non-Production` pool: `AllowAutoRedirect = false`, permits loopback ONLY when `AllowLoopbackTestEndpoints = true`; still blocks private/link-local/metadata IPs.
+
+### 7.6 Final Verified CI & Local Test Counts (`3d946d476401c5d7e98fbb188fa4cef7c399d394`)
+
+- **GitHub Actions Workflow Run `#426` (`48475823724`, Attempt 1):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48475823724 — **`completed` / `success` (3/3 Jobs Passed)**
+
+| Suite / CI Job | Job ID | Exact Result |
+|---|---|---|
+| `.NET Unit & Security Regression Tests` (CI & Local) | `148911008299` | **1,612 / 1,612 passed**, 0 failed, 0 skipped |
+| `rollback-retry` (PostgreSQL 16 CI) | `148911007997` | **PG-1 through PG-132 passed cleanly** (including `PG-132` concurrent cross-connection CBMS reservation) |
+| `MDM-2.6 Live Backend Playwright E2E` (CI) | `148911008488` | **11 / 11 passed** |
+| Local Frontend Production Build (`tsc --noEmit && vite build`) | Local | **Succeeded** (0 errors) |
+| Local Frontend Full Vitest Suite (`npx vitest run --maxWorkers=1`) | Local | **18 / 18 files, 139 / 139 tests passed** |
+
+- **Preserved State:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` untouched; zero new migrations; all D2/D5 production gates remain `false` by default.
+- **Deferred External Dependencies:** Official D2 IRD CBMS / DRI VCTS / NRB FX production approvals & provider reconciliation APIs, D5 courier contracts, OAuth2 token-exchange grant flow, and Phase 8 production Vault/KMS deployment remain deferred.
