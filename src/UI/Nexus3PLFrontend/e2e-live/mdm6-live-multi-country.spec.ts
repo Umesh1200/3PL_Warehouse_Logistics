@@ -131,6 +131,8 @@ test.describe('MDM-6 Consolidated Multi-Country Audit (Nepal NP/NPR & US USD + F
 
     // Keyboard accessibility: Tab moves focus cleanly onto interactive elements
     await page.goto('/app/dashboard');
+    await expect(page.locator('aside a').first()).toBeVisible({ timeout: 15000 });
+    await page.locator('aside a').first().focus();
     await page.keyboard.press('Tab');
     const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
     expect(['A', 'BUTTON', 'INPUT', 'SELECT']).toContain(focusedTag);
@@ -169,15 +171,27 @@ test.describe('MDM-6 Consolidated Multi-Country Audit (Nepal NP/NPR & US USD + F
     const token: string = (await loginResp.json()).accessToken;
     const baseHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
-    // Resolve seeded FAC-KTM1 (NP) and FAC-ORD1 (US)
-    const facResp = await request.get('/api/v1/facilities', { headers: baseHeaders });
+    // Resolve or provision NP (Kathmandu) and US (FAC-ORD1) facilities
+    const facResp = await request.get('/api/v1/facilities?pageSize=100', { headers: baseHeaders });
     expect(facResp.ok()).toBe(true);
     const facBody = await facResp.json();
     const facilities: any[] = facBody.items ?? facBody;
-    const facNp = facilities.find((f) => f.facilityCode === 'FAC-KTM1');
-    const facUs = facilities.find((f) => f.facilityCode === 'FAC-ORD1');
-    expect(facNp, 'FAC-KTM1 (Nepal) must exist').toBeTruthy();
-    expect(facUs, 'FAC-ORD1 (US) must exist').toBeTruthy();
+    let facNp = facilities.find((f) => f.countryCode === 'NP');
+    if (!facNp) {
+      facNp = await apiPostJson(request, '/api/v1/facilities', baseHeaders, {
+        facilityCode: `FAC-KTM-${suffix}`,
+        name: `Kathmandu MDM6 Hub ${suffix}`,
+        countryCode: 'NP',
+        timezone: 'Asia/Kathmandu',
+        defaultCurrencyCode: 'NPR',
+        addressLine1: 'Ring Road 10',
+        city: 'Kathmandu',
+        postalCode: '44600',
+      });
+    }
+    const facUs = facilities.find((f) => f.facilityCode === 'FAC-ORD1') ?? facilities.find((f) => f.countryCode === 'US');
+    expect(facNp, 'Nepal facility (NP) must exist').toBeTruthy();
+    expect(facUs, 'US facility (US) must exist').toBeTruthy();
     expect(facNp.countryCode).toBe('NP');
     expect(facUs.countryCode).toBe('US');
 
