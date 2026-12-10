@@ -317,3 +317,54 @@ stateDiagram-v2
 | Local Frontend Full Vitest Suite (`npx vitest run --maxWorkers=1`) | Local | **18 / 18 files, 139 / 139 tests passed** |
 
 - **Preserved State:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` untouched; zero new migrations; all D2/D5 production gates remain `false` by default. Stopped at the **MDM-5.2 independent acceptance gate**.
+
+---
+
+## 9. Terminal Residual Lifecycle Closure (T01-R01 & T02-R01)
+
+**Starting Baseline:** Implementation `4e2040a72a47ba2fbfdf31b21b4a7246d7252305` / Documentation `b822a8718314a4a82447452bcd32ac7e5977bc54`  
+**Final CI-Verified Implementation SHA:** `1febdf95331d925c1bdb8ce73ea961abce53aee3` (core T01-R01/T02-R01 commit `1b7a359f70d53d36f60f4ea884e4ddf2fce4cd80` + PG-132 ChangeTracker clear `1febdf95331d925c1bdb8ce73ea961abce53aee3`)  
+**GitHub Actions Verification:** Workflow Run `#431` (`48490621482`), Attempt `1` — **3/3 Required Jobs Passed** (`success`)  
+**Database Migrations Added:** **0 (Zero)**
+
+### 9.1 T01-R01 & T02-R01 Closure Evidence
+
+| Residual | Requirement | Implemented Closure | Verification |
+|---|---|---|---|
+| **T01-R01** | Statutory cancellation reservation protection | `IntegrationHubService.CancelOutboxEventAsync` acquires global `STATUTORY_OBLIGATION:{kind}:{id}` lock BEFORE `ExecuteWithOutboxEventLockAsync` (canonical lock order), rejects cancellation of `Processing` in-flight statutory events (`InvalidDomainStateException`), rejects cancellation of ambiguous statutory events (`STATUTORY_AMBIGUOUS_CANCELLATION_PROHIBITED`), and rejects cancellation after any transmission attempt (`AttemptCount > 0` or `TransmissionAttemptStarted` audit -> `STATUTORY_ATTEMPTED_CANCELLATION_PROHIBITED`). Permits safe cancellation of genuinely undispatched (`Pending`, `AttemptCount == 0`) statutory events. `StatutoryDispatchValidator.CheckDuplicateStatutorySubmissionAsync` adds defense-in-depth blocking for any non-reconciled `Cancelled` event with a `TransmissionAttemptStarted` audit. Ordinary non-statutory cancellation is unchanged. | `TerminalResiduals_T01R01_T02R01_StatutoryCancellationAndInactiveConnectionReconciliation`, `PG-132` Step 8 |
+| **T02-R01** | Non-transmitting reconciliation of ambiguous statutory obligations on inactive (`Suspended`/`Retired`) connections | `IntegrationHubService.ReplayOutboxEventCoreAsync` separates non-transmitting structured reconciliation on `Suspended`/`Retired` connections from active-connection retransmission. `ConfirmedAcceptedExternally` records immutable acceptance audit (`operatorUserId`, `verifiedAtUtc`, `originalEventId`, `environment`, `providerCode`, `providerAckId`, `ReplayLedger`, live-only `CbmsStatutoryQueueAuditLog`) with **0 HTTP calls** and without reactivating the connection. `ConfirmedNotAccepted` on an inactive connection calls `IntegrationOutboxEvent.ResolveAmbiguityAsReconciledNotAccepted` -> transitions to `Cancelled` (`STATUTORY_RECONCILED_NOT_ACCEPTED`) with structured audit & replay ledger, **0 HTTP calls**, no connection reactivation, and atomically releases the `STATUTORY_OBLIGATION` reservation so a replacement Active connection can submit. Ordinary replay on inactive connections remains strictly prohibited (`InvalidDomainStateException`). | `TerminalResiduals_T01R01_T02R01_StatutoryCancellationAndInactiveConnectionReconciliation` (Suspended ack, Retired ack, Retired non-acceptance -> replacement Active conn3, ordinary Webhook inactive replay rejected), `PG-132` Step 8 |
+
+### 9.2 Statutory Cancellation & Inactive-Connection Reconciliation State Transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending_Undispatched : Enqueued (AttemptCount == 0)
+    Pending_Undispatched --> Cancelled_Safe : CancelOutboxEventAsync\n(Under STATUTORY_OBLIGATION Lock; Safe Release)
+    Pending_Undispatched --> Processing_InFlight : Claimed + TransmissionAttemptStarted
+    Processing_InFlight --> Processing_InFlight : Cancel Rejected\n(STATUTORY_IN_FLIGHT_CANCELLATION_PROHIBITED)
+    Processing_InFlight --> Ambiguous_DeadLettered : Timeout / 5xx / Missing Ack / Expired Lease
+    Ambiguous_DeadLettered --> Ambiguous_DeadLettered : Ordinary Cancel Rejected\n(STATUTORY_AMBIGUOUS_CANCELLATION_PROHIBITED)
+    Ambiguous_DeadLettered --> Succeeded_Reconciled : ConfirmedAcceptedExternally\n(Active, Suspended, or Retired Conn; 0 HTTP Calls)
+    Ambiguous_DeadLettered --> Pending_ReplayActive : ConfirmedNotAccepted on Active Conn\n(Under STATUTORY_OBLIGATION Lock)
+    Ambiguous_DeadLettered --> Cancelled_ReconciledNotAccepted : ConfirmedNotAccepted on Suspended/Retired Conn\n(STATUTORY_RECONCILED_NOT_ACCEPTED; 0 HTTP Calls;\nAtomically Unlocks Replacement Active Conn)
+```
+
+### 9.3 Canonical Lock Ordering
+
+All statutory lifecycle mutations (`EnqueueCbmsQueueEntryAsync`, `EnqueueVctsShipmentAsync`, `EnqueueOutboxEventAsync`, `ReplayOutboxEventAsync`, `CancelOutboxEventAsync`) acquire locks in strict canonical order:
+1. `STATUTORY_OBLIGATION:{kind}:{id}` (`pg_advisory_xact_lock`) — **first**
+2. `INTEGRATION_CONNECTION:{connectionId}` or `INTEGRATION_OUTBOX_EVENT:{outboxEventId}` — **second**
+
+### 9.4 Final Verified CI & Local Evidence (`1febdf95331d925c1bdb8ce73ea961abce53aee3`)
+
+- **GitHub Actions Workflow Run `#431` (`48490621482`, Attempt 1):** https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/48490621482 — **`completed` / `success` (3/3 Required Jobs Passed)**
+
+| Suite / CI Job | Job ID | Exact Result |
+|---|---|---|
+| `.NET Unit & Security Regression Tests` (CI & Local) | `148960332528` | **1,614 / 1,614 passed**, 0 failed, 0 skipped |
+| `rollback-retry` (PostgreSQL 16 CI) | `148960332135` | **PG-1 through PG-132 passed cleanly** |
+| `MDM-2.6 Live Backend Playwright E2E` (CI) | `148960332588` | **11 / 11 passed** |
+| Local Frontend Production Build (`tsc --noEmit && vite build`) | Local | **Succeeded** (0 errors) |
+| Local Frontend Full Vitest Suite (`npx vitest run --maxWorkers=1`) | Local | **18 / 18 files, 139 / 139 tests passed** |
+
+- **Preserved State:** `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; untracked `docs/Phase6_7_8_Discovery.md` and `mapnav/` untouched; zero new migrations; all D2/D5 production gates remain `false` by default. Stopped at the **MDM-5.2 independent acceptance gate**.
