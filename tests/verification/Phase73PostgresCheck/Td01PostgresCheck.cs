@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Warehouse3PL.Application;
+using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -124,6 +125,7 @@ public static class Td01PostgresCheck
             async Task UpsertConcurrentAsync(decimal addQty)
             {
                 using var s = app.Services.CreateScope();
+                s.ServiceProvider.GetRequiredService<ITenantProvider>().SetTenantId(cli1.Id);
                 var d = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                 var key = StockOnHand.BuildIdentityLockKey(cli1.Id, fac.Id, item.Id, loc.Id, null, null);
                 await gate.Task;
@@ -155,7 +157,7 @@ public static class Td01PostgresCheck
             gate.SetResult();
             await Task.WhenAll(t1, t2);
 
-            var concRows = await db.StockOnHand.AsNoTracking()
+            var concRows = await db.StockOnHand.IgnoreQueryFilters().AsNoTracking()
                 .Where(x => x.ClientId == cli1.Id && x.FacilityId == fac.Id && x.ItemId == item.Id &&
                             x.LocationId == loc.Id && x.LotId == null && x.HandlingUnitId == null)
                 .ToListAsync();
@@ -209,7 +211,7 @@ public static class Td01PostgresCheck
                 throw new InvalidOperationException("PG-133 failed: TD-01 migration must abort with actionable diagnostic when duplicate stock_on_hand rows exist.");
 
             // Verify zero inventory rows were silently deleted!
-            var preservedCount = await migDb.StockOnHand.AsNoTracking().CountAsync();
+            var preservedCount = await migDb.StockOnHand.IgnoreQueryFilters().AsNoTracking().CountAsync();
             if (preservedCount != 2)
                 throw new InvalidOperationException($"PG-133 failed: aborted TD-01 migration must preserve both duplicate rows untouched (found {preservedCount}).");
 
