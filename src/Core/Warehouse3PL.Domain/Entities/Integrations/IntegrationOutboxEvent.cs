@@ -207,6 +207,29 @@ public class IntegrationOutboxEvent : AuditableEntity<Guid>
     }
 
     /// <summary>
+    /// T02-R01: Durably resolves an ambiguous statutory submission on an inactive (Suspended/Retired)
+    /// connection as ConfirmedNotAccepted without scheduling retransmission through that connection.
+    /// </summary>
+    public void ResolveAmbiguityAsReconciledNotAccepted(DateTime nowUtc, string replayIdempotencyKey, string summary)
+    {
+        if (Status != IntegrationOutboxStatus.DeadLettered && Status != IntegrationOutboxStatus.FailedRetryable)
+            throw new InvalidDomainStateException($"Cannot resolve ambiguity from status '{Status}'.");
+        if (string.IsNullOrWhiteSpace(replayIdempotencyKey))
+            throw new ValidationException(nameof(replayIdempotencyKey), "ReplayIdempotencyKey is required.");
+
+        Status = IntegrationOutboxStatus.Cancelled;
+        LeaseOwner = null;
+        LeaseExpiresAtUtc = null;
+        LeaseFencingToken = null;
+        LastErrorCode = "STATUTORY_RECONCILED_NOT_ACCEPTED";
+        LastErrorMessage = Truncate(summary, 1000);
+        LastReplayIdempotencyKey = replayIdempotencyKey.Trim();
+        ReplayCount++;
+        ProcessedAtUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        ConfigRevision++;
+    }
+
+    /// <summary>
     /// C02-R01: Safely releases a claimed-but-undispatched lease when the initiating Staff caller's
     /// authorization is revoked mid-batch, without consuming an external delivery attempt or marking success.
     /// </summary>

@@ -1008,4 +1008,163 @@ public sealed class Mdm52ExternalConnectorsTests
         Assert.Single(survAudits);
         Assert.Contains("IRD-ACK-SURVIVED-SUSPEND", survAudits[0].Reason);
     }
+
+    [Fact]
+    public async Task TerminalResiduals_T01R01_T02R01_StatutoryCancellationAndInactiveConnectionReconciliation()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_T01R01_{Guid.NewGuid():N}");
+
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-TR", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
+        var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLITR", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
+
+        CbmsStatutoryQueueEntry MakeCbms(string num)
+        {
+            var inv = CreateIssuedInvoice(cli.Id, num, 1130m);
+            db.Invoices.Add(inv);
+            var json = $"{{\"invoice\":\"{num}\"}}";
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+            var e = CbmsStatutoryQueueEntry.Create(
+                cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, inv.Id, num, "2082/83",
+                "601234567", "IRD-SW-2026", "Buyer Corp", "609999999", "NPR", 1000m, 130m, 1130m,
+                hash, json, user.UserId!.Value);
+            e.MarkReadyForDispatch(user.UserId!.Value);
+            db.CbmsStatutoryQueueEntries.Add(e);
+            return e;
+        }
+
+        var eCancelSafe = MakeCbms("INV-TR-SAFE");
+        var eInFlight = MakeCbms("INV-TR-FLIGHT");
+        var eSuspAck = MakeCbms("INV-TR-SUSP");
+        var eRetAck = MakeCbms("INV-TR-RET-ACK");
+        var eRetNotAcc = MakeCbms("INV-TR-RET-NA");
+        await db.SaveChangesAsync();
+
+        var return500 = true;
+        var handler = new ContractHttpHandler((_, _) => return500
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            : new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"acknowledgementCode\":\"IRD-ACK-REPLACEMENT\"}", Encoding.UTF8, "application/json")
+            });
+
+        var extOpts = Options.Create(new ExternalConnectorOptions { EnableLiveStatutoryCbms = true });
+        var vaultOpts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
+        var devEnv = new FakeHostEnv("Development");
+        var vault = new CredentialVaultService(db, new LocalEncryptedCredentialVaultBackend(vaultOpts, devEnv), user, vaultOpts, devEnv);
+        var (reg, nrb) = BuildRegistry(new HttpClient(handler), extOpts);
+        var validator = new StatutoryDispatchValidator(db);
+        var dispatcher = new ExternalConnectorEventDispatcher(reg, vault, new SandboxIntegrationEventDispatcher(), extOpts, validator);
+        var hub = new IntegrationHubService(db, user, dispatcher, statutoryValidator: validator);
+        var svc = new ExternalConnectorService(db, hub, vault, reg, nrb, extOpts, validator);
+
+        var conn1 = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-TR-1", "CBMS 1", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms.ird.gov.np/api/v1/submit"));
+        var conn2 = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-TR-2", "CBMS 2", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms-dr.ird.gov.np/api/v1/submit"));
+        var conn3 = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-TR-3", "CBMS 3 Replacement", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms-rep.ird.gov.np/api/v1/submit"));
+        await hub.ActivateConnectionAsync(conn1.Id);
+        await hub.ActivateConnectionAsync(conn2.Id);
+        await hub.ActivateConnectionAsync(conn3.Id);
+
+        // 1. Safe pre-transmission statutory cancellation (Pending, 0 attempts) succeeds!
+        var evSafe = await svc.EnqueueCbmsQueueEntryAsync(eCancelSafe.Id, new EnqueueCbmsSubmissionRequest(conn1.Id));
+        var cancelledSafe = await hub.CancelOutboxEventAsync(evSafe.Id, "Operator cancelled before dispatch");
+        Assert.Equal(IntegrationOutboxStatus.Cancelled, cancelledSafe.Status);
+
+        // 2. Cancellation during in-flight statutory Processing rejected & cannot release reservation!
+        var evFlight = await svc.EnqueueCbmsQueueEntryAsync(eInFlight.Id, new EnqueueCbmsSubmissionRequest(conn1.Id));
+        var trackedFlight = await db.IntegrationOutboxEvents.SingleAsync(e => e.Id == evFlight.Id);
+        trackedFlight.Claim("w-flight", DateTime.UtcNow, TimeSpan.FromMinutes(5), Guid.NewGuid());
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() => hub.CancelOutboxEventAsync(evFlight.Id, "Trying cancel in flight"));
+        var dupFlight = await Assert.ThrowsAsync<DomainException>(() => svc.EnqueueCbmsQueueEntryAsync(eInFlight.Id, new EnqueueCbmsSubmissionRequest(conn3.Id)));
+        Assert.Equal("STATUTORY_DUPLICATE_SUBMISSION_BLOCKED", dupFlight.Code);
+
+        // 3. Ambiguous statutory event on conn1 -> Cancel rejected AND cross-connection enqueue rejected!
+        var evSusp = await svc.EnqueueCbmsQueueEntryAsync(eSuspAck.Id, new EnqueueCbmsSubmissionRequest(conn1.Id));
+        await hub.ProcessPendingBatchAsync("w-tr", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        var ambigCancelEx = await Assert.ThrowsAsync<DomainException>(() => hub.CancelOutboxEventAsync(evSusp.Id, "Trying cancel ambiguous"));
+        Assert.Equal("STATUTORY_AMBIGUOUS_CANCELLATION_PROHIBITED", ambigCancelEx.Code);
+        var crossAfterCancelEx = await Assert.ThrowsAsync<DomainException>(() => svc.EnqueueCbmsQueueEntryAsync(eSuspAck.Id, new EnqueueCbmsSubmissionRequest(conn3.Id)));
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, crossAfterCancelEx.Code);
+
+        // 4. T02-R01: Suspend conn1 -> ConfirmedAcceptedExternally reconciliation succeeds with 0 HTTP calls & conn1 remains Suspended!
+        await hub.SuspendConnectionAsync(conn1.Id);
+        var callsBeforeSuspRecon = handler.CapturedRequests.Count;
+        var suspReconciled = await hub.ReplayOutboxEventAsync(evSusp.Id, new ReplayOutboxEventRequest(
+            "tr-susp-ack-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedAcceptedExternally,
+                ExternalReference: "IRD-SUSP-ACK-1",
+                EvidenceSummary: "Verified in IRD portal while conn1 suspended")));
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, suspReconciled.Status);
+        Assert.Equal(callsBeforeSuspRecon, handler.CapturedRequests.Count);
+        Assert.Equal(IntegrationConnectionStatus.Suspended, (await hub.GetConnectionByIdAsync(conn1.Id))!.Status);
+        Assert.Equal(1, await db.CbmsStatutoryQueueAuditLogs.CountAsync(a => a.QueueEntryId == eSuspAck.Id && a.Action == "ExternalAcknowledgementRecorded"));
+
+        // 5. T02-R01: Ambiguous events on conn2 -> Retire conn2!
+        var evRetAck = await svc.EnqueueCbmsQueueEntryAsync(eRetAck.Id, new EnqueueCbmsSubmissionRequest(conn2.Id));
+        var evRetNA = await svc.EnqueueCbmsQueueEntryAsync(eRetNotAcc.Id, new EnqueueCbmsSubmissionRequest(conn2.Id));
+        await hub.ProcessPendingBatchAsync("w-tr", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        await hub.RetireConnectionAsync(conn2.Id);
+
+        // 5a. ConfirmedAcceptedExternally on Retired conn2 -> succeeds with 0 HTTP calls & conn2 remains Retired!
+        var callsBeforeRetAck = handler.CapturedRequests.Count;
+        var retAckRes = await hub.ReplayOutboxEventAsync(evRetAck.Id, new ReplayOutboxEventRequest(
+            "tr-ret-ack-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedAcceptedExternally,
+                ExternalReference: "IRD-RET-ACK-2",
+                EvidenceSummary: "Verified accepted after conn2 retired")));
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, retAckRes.Status);
+        Assert.Equal(callsBeforeRetAck, handler.CapturedRequests.Count);
+        Assert.Equal(IntegrationConnectionStatus.Retired, (await hub.GetConnectionByIdAsync(conn2.Id))!.Status);
+
+        // 5b. ConfirmedNotAccepted on Retired conn2 -> resolves to Cancelled (STATUTORY_RECONCILED_NOT_ACCEPTED),
+        //     does NOT transmit through conn2, does NOT reactivate conn2, and atomically permits replacement conn3!
+        var callsBeforeRetNA = handler.CapturedRequests.Count;
+        var retNaRes = await hub.ReplayOutboxEventAsync(evRetNA.Id, new ReplayOutboxEventRequest(
+            "tr-ret-na-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedNotAccepted,
+                EvidenceSummary: "Verified absent in IRD portal; moving to replacement conn3")));
+        Assert.Equal(IntegrationOutboxStatus.Cancelled, retNaRes.Status);
+        Assert.Equal("STATUTORY_RECONCILED_NOT_ACCEPTED", retNaRes.LastErrorCode);
+        Assert.Equal(callsBeforeRetNA, handler.CapturedRequests.Count);
+        Assert.Equal(IntegrationConnectionStatus.Retired, (await hub.GetConnectionByIdAsync(conn2.Id))!.Status);
+
+        // Replacement Active conn3 can now submit eRetNotAcc!
+        return500 = false;
+        var evRep = await svc.EnqueueCbmsQueueEntryAsync(eRetNotAcc.Id, new EnqueueCbmsSubmissionRequest(conn3.Id));
+        var sweepRep = await hub.ProcessPendingBatchAsync("w-rep", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        Assert.Equal(1, sweepRep.SucceededCount);
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, (await hub.GetOutboxEventByIdAsync(evRep.Id))!.Status);
+
+        // 6. Ordinary non-statutory (Webhook) cancellation & inactive-connection replay prohibition preserved!
+        var whConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "WH-TR-1", "WH TR", IntegrationCategory.Webhook, "CUSTOM",
+            IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://webhooks.partner.org/events"));
+        await hub.ActivateConnectionAsync(whConn.Id);
+        var whEv = await hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(whConn.Id, "OrderShipped", "wh-tr-1", "{\"ok\":true}"));
+        var whCancelled = await hub.CancelOutboxEventAsync(whEv.Id, "Cancel ordinary webhook");
+        Assert.Equal(IntegrationOutboxStatus.Cancelled, whCancelled.Status);
+        await hub.SuspendConnectionAsync(whConn.Id);
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
+            hub.ReplayOutboxEventAsync(whEv.Id, new ReplayOutboxEventRequest("wh-rep-inactive", Reason: "Should fail")));
+    }
 }

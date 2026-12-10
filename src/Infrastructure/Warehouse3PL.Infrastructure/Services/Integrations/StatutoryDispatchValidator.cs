@@ -582,6 +582,29 @@ public sealed class StatutoryDispatchValidator
                 "A prior statutory submission had an ambiguous transport/timeout/lease outcome and requires structured operator reconciliation before any new submission.");
         }
 
+        // T01-R01 defense-in-depth: A Cancelled statutory event that was NOT reconciled as ConfirmedNotAccepted
+        // must still block cross-connection submission if a durable TransmissionAttemptStarted audit exists!
+        var unreconciledCancelledIds = related
+            .Where(r => r.CurrentConnEnv == targetEnv &&
+                        r.Status == IntegrationOutboxStatus.Cancelled &&
+                        !string.Equals(r.LastErrorCode, "STATUTORY_RECONCILED_NOT_ACCEPTED", StringComparison.Ordinal))
+            .Select(r => r.Id)
+            .ToList();
+        if (unreconciledCancelledIds.Count > 0)
+        {
+            var attemptedCancelled = await _db.IntegrationOutboxAuditLogs
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .AnyAsync(a => unreconciledCancelledIds.Contains(a.OutboxEventId) &&
+                               a.Details != null &&
+                               a.Details.Contains("TransmissionAttemptStarted"), ct);
+            if (attemptedCancelled)
+            {
+                return new StatutoryValidationResult(false, AmbiguousOutcomeErrorCode,
+                    "A prior cancelled statutory event has an unresolved TransmissionAttemptStarted audit and requires structured reconciliation.");
+            }
+        }
+
         return new StatutoryValidationResult(true, null, null);
     }
 

@@ -709,29 +709,40 @@ public sealed class IntegrationHubService : IIntegrationHubService
             await RevalidateCallerInLockIfApplicableAsync(
                 ev.IntegrationConnectionId, OutboxReplayPerms, isWrite: true, "integration outbox replay", cancellationToken);
 
-            // R02/R05: Reject replay if parent connection is retired, suspended, or deleted
-            if (ev.IntegrationConnection == null ||
-                ev.IntegrationConnection.IsDeleted ||
-                ev.IntegrationConnection.Status != IntegrationConnectionStatus.Active ||
-                !ev.IntegrationConnection.IsActive)
+            // R02/R05 + T02-R01: Distinguish ordinary retransmission (requires Active connection)
+            // from non-transmitting structured reconciliation of ambiguous statutory obligations on Suspended/Retired connections!
+            var isConnectionActive =
+                ev.IntegrationConnection != null &&
+                !ev.IntegrationConnection.IsDeleted &&
+                ev.IntegrationConnection.Status == IntegrationConnectionStatus.Active &&
+                ev.IntegrationConnection.IsActive;
+
+            var isStatutoryAmbiguousEvent =
+                ev.IntegrationConnection != null &&
+                !ev.IntegrationConnection.IsDeleted &&
+                StatutoryDispatchValidator.IsStatutoryOutboundCategory(ev.IntegrationConnection.Category) &&
+                string.Equals(ev.LastErrorCode, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, StringComparison.Ordinal);
+
+            if (!isConnectionActive && !isStatutoryAmbiguousEvent)
             {
                 throw new InvalidDomainStateException("Cannot replay outbox event: parent integration connection is not Active.");
             }
 
             var normReplayKey = request.ReplayIdempotencyKey.Trim();
 
-            // R05: Check durable historical replay ledger
+            // R05 + T02-R01: Check durable historical replay ledger (idempotent for matching current replay/reconciliation)
             var ledgerExists = await _db.IntegrationOutboxReplayLedgers.AsNoTracking()
                 .AnyAsync(r => r.OutboxEventId == ev.Id && r.ReplayIdempotencyKey == normReplayKey, cancellationToken);
 
             if (ledgerExists)
             {
-                // Idempotent duplicate of the CURRENT pending replay request is safe to return;
-                // reuse of a HISTORICAL replay key on a subsequent DLQ/retry cycle is strictly rejected!
                 if (string.Equals(ev.LastReplayIdempotencyKey, normReplayKey, StringComparison.Ordinal) &&
-                    ev.Status == IntegrationOutboxStatus.Pending)
+                    (ev.Status == IntegrationOutboxStatus.Pending ||
+                     ev.Status == IntegrationOutboxStatus.Succeeded ||
+                     (ev.Status == IntegrationOutboxStatus.Cancelled &&
+                      string.Equals(ev.LastErrorCode, "STATUTORY_RECONCILED_NOT_ACCEPTED", StringComparison.Ordinal))))
                 {
-                    return ToDto(ev, ev.IntegrationConnection.ConnectionCode);
+                    return ToDto(ev, ev.IntegrationConnection!.ConnectionCode);
                 }
 
                 throw new DomainException(
@@ -832,10 +843,32 @@ public sealed class IntegrationHubService : IIntegrationHubService
                                 decision = recon.Decision.ToString(),
                                 operatorUserId = _currentUser.UserId,
                                 originalEventId = ev.Id,
+                                environment = ev.IntegrationConnection.Environment.ToString(),
+                                providerCode = ev.IntegrationConnection.ProviderCode,
                                 idempotencyKey = ev.IdempotencyKey,
                                 evidenceSummary = IntegrationSecretRedactor.Redact(recon.EvidenceSummary.Trim(), maxLength: 300),
-                                verifiedAtUtc
+                                verifiedAtUtc,
+                                connectionWasInactive = !isConnectionActive
                             });
+
+                            // T02-R01: If the parent connection is Suspended or Retired, durably resolve the ambiguity
+                            // WITHOUT scheduling retransmission through the inactive connection and WITHOUT reactivating it!
+                            // This atomically releases the statutory reservation so a replacement Active connection may submit.
+                            if (!isConnectionActive)
+                            {
+                                var reconNow = DateTime.UtcNow;
+                                ev.ResolveAmbiguityAsReconciledNotAccepted(reconNow, normReplayKey, structuredReconciliationAudit);
+                                _db.IntegrationOutboxReplayLedgers.Add(IntegrationOutboxReplayLedger.Create(
+                                    ev.Id, ev.IntegrationConnectionId, normReplayKey, ev.ReplayCount,
+                                    _currentUser.UserId, $"ConfirmedNotAcceptedOnInactiveConnection:{IntegrationSecretRedactor.Redact(recon.EvidenceSummary.Trim(), maxLength: 200)}", reconNow));
+                                _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                                    ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.Cancelled,
+                                    ev.AttemptCount, actorUserId: _currentUser.UserId,
+                                    errorCode: "STATUTORY_RECONCILED_NOT_ACCEPTED",
+                                    details: structuredReconciliationAudit, occurredAtUtc: reconNow));
+                                await _db.SaveChangesAsync(cancellationToken);
+                                return ToDto(ev, ev.IntegrationConnection.ConnectionCode);
+                            }
                             break;
 
                         default:
@@ -886,10 +919,35 @@ public sealed class IntegrationHubService : IIntegrationHubService
         }, cancellationToken);
     }
 
-    public Task<IntegrationOutboxEventDto> CancelOutboxEventAsync(
+    public async Task<IntegrationOutboxEventDto> CancelOutboxEventAsync(
         Guid outboxEventId,
         string reason,
         CancellationToken cancellationToken = default)
+    {
+        // T01-R01: Coordinate statutory cancellation with enqueue & replay through the global STATUTORY_OBLIGATION lock
+        // using canonical lock ordering (obligation lock -> outbox event lock)!
+        var peek = await _db.IntegrationOutboxEvents
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(e => e.Id == outboxEventId)
+            .Select(e => new { e.PayloadJson, e.IntegrationConnection.Category })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (peek != null &&
+            StatutoryDispatchValidator.IsStatutoryOutboundCategory(peek.Category) &&
+            StatutoryDispatchValidator.TryExtractObligationReservationKey(peek.Category, peek.PayloadJson, out var obligationKey))
+        {
+            return await _db.ExecuteWithNamedAdvisoryLockAsync(obligationKey, () =>
+                CancelOutboxEventCoreAsync(outboxEventId, reason, cancellationToken), cancellationToken);
+        }
+
+        return await CancelOutboxEventCoreAsync(outboxEventId, reason, cancellationToken);
+    }
+
+    private Task<IntegrationOutboxEventDto> CancelOutboxEventCoreAsync(
+        Guid outboxEventId,
+        string reason,
+        CancellationToken cancellationToken)
     {
         return _db.ExecuteWithOutboxEventLockAsync(outboxEventId, async () =>
         {
@@ -900,6 +958,40 @@ public sealed class IntegrationHubService : IIntegrationHubService
 
             await RevalidateCallerInLockIfApplicableAsync(
                 ev.IntegrationConnectionId, OutboxReplayPerms, isWrite: true, "integration outbox cancellation", cancellationToken);
+
+            // T01-R01: Protect statutory reservations from unsafe ordinary cancellation!
+            // Only genuinely undispatched statutory events (Pending, AttemptCount == 0, no TransmissionAttemptStarted)
+            // may be cancelled; in-flight, ambiguous, or previously attempted statutory events require structured reconciliation!
+            if (ev.IntegrationConnection != null &&
+                StatutoryDispatchValidator.IsStatutoryOutboundCategory(ev.IntegrationConnection.Category))
+            {
+                if (ev.Status == IntegrationOutboxStatus.Processing)
+                {
+                    throw new InvalidDomainStateException(
+                        $"Cannot cancel in-flight statutory outbox event '{ev.EventKey}' while Processing; wait for completion or lease recovery and structured reconciliation.");
+                }
+
+                if (string.Equals(ev.LastErrorCode, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, StringComparison.Ordinal))
+                {
+                    throw new DomainException(
+                        $"Cannot cancel ambiguous statutory outbox event '{ev.EventKey}'; unresolved external acceptance requires structured reconciliation.",
+                        "STATUTORY_AMBIGUOUS_CANCELLATION_PROHIBITED");
+                }
+
+                var hasTransmissionAttempt = ev.AttemptCount > 0 || await _db.IntegrationOutboxAuditLogs
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.OutboxEventId == ev.Id &&
+                                   a.Details != null &&
+                                   a.Details.Contains("TransmissionAttemptStarted"), cancellationToken);
+
+                if (hasTransmissionAttempt)
+                {
+                    throw new DomainException(
+                        $"Cannot cancel statutory outbox event '{ev.EventKey}' after a transmission attempt has occurred; use structured reconciliation.",
+                        "STATUTORY_ATTEMPTED_CANCELLATION_PROHIBITED");
+                }
+            }
 
             var now = DateTime.UtcNow;
             var cleanReason = IntegrationSecretRedactor.Redact(string.IsNullOrWhiteSpace(reason) ? "Cancelled by operator" : reason, maxLength: 500);

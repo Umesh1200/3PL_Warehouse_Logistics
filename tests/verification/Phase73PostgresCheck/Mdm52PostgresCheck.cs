@@ -428,7 +428,35 @@ public static class Mdm52PostgresCheck
             if (!replayWon || !crossBlocked)
                 throw new InvalidOperationException($"PG-132 failed: concurrent replay vs cross-conn enqueue must allow replay and block cross-conn duplicate (replayWon={replayWon}, crossBlocked={crossBlocked}).");
 
-            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS F01/F05 + D2 Gate, NRB DryRun, F02 Pre-Vault SSRF Block, HMAC Webhook, F03-R02/T01/T02 Concurrent Reservation & Reconciliation) verified on PostgreSQL.");
+            // 8. T01-R01 + T02-R01 on PostgreSQL: Ambiguous cancellation blocked & Retired-connection ConfirmedNotAccepted atomically unlocks replacement connection!
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE integration_outbox_events SET status = 'DeadLettered', last_error_code = 'STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED' WHERE id = {winnerEv.Id}");
+            bool cancelAmbigBlocked = false;
+            try
+            {
+                await hub.CancelOutboxEventAsync(winnerEv.Id, "PG-132 unsafe cancel attempt");
+            }
+            catch (DomainException ex) when (ex.Code == "STATUTORY_AMBIGUOUS_CANCELLATION_PROHIBITED")
+            {
+                cancelAmbigBlocked = true;
+            }
+            if (!cancelAmbigBlocked)
+                throw new InvalidOperationException("PG-132 failed: ordinary cancellation of ambiguous statutory event must be rejected.");
+
+            await hub.RetireConnectionAsync(winnerEv.IntegrationConnectionId);
+            var retiredRecon = await hub.ReplayOutboxEventAsync(winnerEv.Id, new ReplayOutboxEventRequest(
+                "pg52-t02r01-ret-na",
+                Reconciliation: new StatutoryReconciliationEvidence(
+                    StatutoryReconciliationDecision.ConfirmedNotAccepted,
+                    EvidenceSummary: "PG-132 verified absent after connection retirement")));
+            if (retiredRecon.Status != IntegrationOutboxStatus.Cancelled || retiredRecon.LastErrorCode != "STATUTORY_RECONCILED_NOT_ACCEPTED")
+                throw new InvalidOperationException($"PG-132 failed: ConfirmedNotAccepted on retired connection expected Cancelled/STATUTORY_RECONCILED_NOT_ACCEPTED (got {retiredRecon.Status}/{retiredRecon.LastErrorCode}).");
+
+            var replacementEv = await connectors.EnqueueCbmsQueueEntryAsync(cbmsConc.Id, new EnqueueCbmsSubmissionRequest(otherConnId));
+            if (replacementEv.IntegrationConnectionId != otherConnId)
+                throw new InvalidOperationException("PG-132 failed: replacement active connection should succeed after retired-connection ConfirmedNotAccepted reconciliation.");
+
+            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS F01/F05 + D2 Gate, NRB DryRun, F02 Pre-Vault SSRF Block, HMAC Webhook, T01-R01/T02-R01 Lifecycle & Concurrency) verified on PostgreSQL.");
         }
         finally
         {
