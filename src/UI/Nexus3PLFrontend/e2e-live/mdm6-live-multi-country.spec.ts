@@ -490,8 +490,11 @@ test.describe('MDM-6 Consolidated Multi-Country Audit (Nepal NP/NPR & US USD + F
 
     const deniedTax = await request.get('/api/v1/tax-jurisdictions', { headers: cliHeaders });
     expect([401, 403]).toContain(deniedTax.status());
-    const deniedPolicy = await request.get('/api/v1/dispatch-policies', { headers: cliHeaders });
-    expect([401, 403]).toContain(deniedPolicy.status());
+    const deniedPolicyMutation = await request.post('/api/v1/dispatch-policies', {
+      headers: cliHeaders,
+      data: { policyCode: `DENY-${suffix}`, policyName: 'Unauthorized Client Policy', countryCode: 'US' },
+    });
+    expect([401, 403]).toContain(deniedPolicyMutation.status());
 
     await clientCtx.close();
   });
