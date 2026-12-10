@@ -61,7 +61,7 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
         {
             await _context.AcquireSharedItemLifecycleLocksAsync([request.ItemId], cancellationToken);
 
-            // 1. Locate Source Stock Balance ID for locking
+            // 1. Locate Source Stock Balance ID for locking (TD-01: scope loose transfer to HandlingUnitId == null)
             var sourceStockId = await _context.StockOnHand
                 .AsNoTracking()
                 .Where(s =>
@@ -69,7 +69,8 @@ public class TransferInventoryCommandHandler : IRequestHandler<TransferInventory
                     s.FacilityId == request.FacilityId &&
                     s.ItemId == request.ItemId &&
                     s.LocationId == request.FromLocationId &&
-                    s.LotId == request.LotId)
+                    s.LotId == request.LotId &&
+                    s.HandlingUnitId == null)
                 .Select(s => (Guid?)s.Id)
                 .FirstOrDefaultAsync(cancellationToken);
 

@@ -404,7 +404,17 @@ public class CompleteReceivingSessionCommandHandler : IRequestHandler<CompleteRe
             var localLots = new Dictionary<(Guid ClientId, Guid ItemId, string LotNumber), InventoryLot>();
             var localStocks = new Dictionary<(Guid ClientId, Guid FacilityId, Guid ItemId, Guid LocationId, Guid? LotId), StockOnHand>();
 
-            foreach (var line in lockedSession.Lines)
+            // TD01-V03: Process lines in canonical deterministic order so multi-line STOCK_ON_HAND_IDENTITY
+            // advisory locks are always acquired in ascending order across concurrent receiving sessions.
+            var orderedLines = lockedSession.Lines
+                .OrderBy(l => lockedSession.ClientId ?? l.Item.ClientId)
+                .ThenBy(l => l.ItemId)
+                .ThenBy(l => resolvedLineTargets[l.Id])
+                .ThenBy(l => (l.LotNumber ?? string.Empty).Trim().ToUpperInvariant(), StringComparer.Ordinal)
+                .ThenBy(l => l.Id)
+                .ToList();
+
+            foreach (var line in orderedLines)
             {
                 var clientId = lockedSession.ClientId ?? line.Item.ClientId;
                 var stagingLocId = resolvedLineTargets[line.Id];

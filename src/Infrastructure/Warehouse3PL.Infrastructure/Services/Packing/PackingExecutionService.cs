@@ -608,20 +608,39 @@ public class PackingExecutionService : IPackingExecutionService
             }
 
             // 7. Atomic Inventory Transfer (Physical Conservation: Delta Q_tote = -Q, Delta Q_carton = +Q)
-            // a. Deduct from tote
-            toteStock.QtyAllocated -= request.Quantity;
-            toteStock.Version++;
-
-            // b. Add to carton under TD-01 HU identity lock
+            // TD01-V02: Serialize both source tote HU and target carton HU in canonical lock order
+            // so concurrent picks into the tote or concurrent packs from the same tote cannot race.
+            var toteLockKey = StockOnHand.BuildIdentityLockKey(
+                order.ClientId, session.FacilityId, item.Id, Guid.Empty, toteStock.LotId, tote.Id);
             var cartonLockKey = StockOnHand.BuildIdentityLockKey(
                 order.ClientId, session.FacilityId, item.Id, Guid.Empty, toteStock.LotId, package.HandlingUnitId);
-            var cartonStock = await _context.ExecuteWithNamedAdvisoryLockAsync(cartonLockKey, async () =>
+            var orderedHuLockKeys = new[] { toteLockKey, cartonLockKey }
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(k => k, StringComparer.Ordinal)
+                .ToArray();
+
+            async Task<StockOnHand> ExecuteHuTransferCoreAsync()
             {
+                // Re-read authoritative tote stock under HU identity lock
+                var lockedToteStock = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s => s.Id == toteStock.Id, cancellationToken);
+                if (lockedToteStock == null || request.Quantity > lockedToteStock.QtyAllocated)
+                {
+                    var avail = lockedToteStock?.QtyAllocated ?? 0m;
+                    throw new ValidationException(nameof(request.Quantity),
+                        $"Pack quantity {request.Quantity} exceeds available picked quantity {avail} in tote '{tote.LpnCode}'.");
+                }
+
+                // a. Deduct from tote
+                lockedToteStock.QtyAllocated -= request.Quantity;
+                lockedToteStock.Version++;
+
+                // b. Add to carton
                 var existing = await _context.StockOnHand
                     .FirstOrDefaultAsync(s => s.ClientId == order.ClientId &&
                                               s.FacilityId == session.FacilityId &&
                                               s.ItemId == item.Id &&
-                                              s.LotId == toteStock.LotId &&
+                                              s.LotId == lockedToteStock.LotId &&
                                               s.HandlingUnitId == package.HandlingUnitId, cancellationToken);
 
                 if (existing != null)
@@ -637,7 +656,7 @@ public class PackingExecutionService : IPackingExecutionService
                         ClientId = order.ClientId,
                         FacilityId = session.FacilityId,
                         ItemId = item.Id,
-                        LotId = toteStock.LotId,
+                        LotId = lockedToteStock.LotId,
                         LocationId = session.PackingStationLocationId,
                         HandlingUnitId = package.HandlingUnitId,
                         LpnCode = package.HandlingUnit.LpnCode,
@@ -648,8 +667,21 @@ public class PackingExecutionService : IPackingExecutionService
                     };
                     _context.StockOnHand.Add(existing);
                 }
+                toteStock = lockedToteStock;
                 return existing;
-            }, cancellationToken);
+            }
+
+            StockOnHand cartonStock;
+            if (orderedHuLockKeys.Length == 2)
+            {
+                cartonStock = await _context.ExecuteWithNamedAdvisoryLockAsync(orderedHuLockKeys[0],
+                    () => _context.ExecuteWithNamedAdvisoryLockAsync(orderedHuLockKeys[1], ExecuteHuTransferCoreAsync, cancellationToken),
+                    cancellationToken);
+            }
+            else
+            {
+                cartonStock = await _context.ExecuteWithNamedAdvisoryLockAsync(orderedHuLockKeys[0], ExecuteHuTransferCoreAsync, cancellationToken);
+            }
 
             // c. Record Package Line
             package.AddLine(matchingLine.Id, item.Id, toteStock.LotId, request.Quantity, tote.Id, allocation.Id);

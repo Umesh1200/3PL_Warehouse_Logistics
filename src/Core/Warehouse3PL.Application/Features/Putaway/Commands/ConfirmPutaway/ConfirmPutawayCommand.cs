@@ -112,7 +112,8 @@ public class ConfirmPutawayCommandHandler : IRequestHandler<ConfirmPutawayComman
                     s.FacilityId == task.FacilityId &&
                     s.ItemId == task.ItemId &&
                     s.LocationId == task.SourceLocationId &&
-                    s.LotId == task.LotId)
+                    s.LotId == task.LotId &&
+                    s.HandlingUnitId == null)
                 .Select(s => (Guid?)s.Id)
                 .FirstOrDefaultAsync(cancellationToken);
 

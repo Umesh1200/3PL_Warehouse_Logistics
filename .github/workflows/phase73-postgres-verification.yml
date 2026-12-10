@@ -160,4 +160,5 @@ jobs:
           path: |
             docs/audits/mdm26-live/
             docs/audits/mdm27/
+            docs/audits/mdm6/
             src/UI/Nexus3PLFrontend/playwright-report/
