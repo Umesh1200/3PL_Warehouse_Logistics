@@ -561,14 +561,16 @@ public sealed class StatutoryDispatchValidator
                 "This statutory obligation already has a confirmed live Production external acknowledgement and cannot be re-submitted.");
         }
 
-        // Prevent concurrent/duplicate reservations across connections within the same environment
+        // T01 + F03-R02: Prevent concurrent/duplicate reservations across connections within the same environment,
+        // including Pending, Processing, FailedRetryable, and Succeeded states!
         if (related.Any(r => r.CurrentConnEnv == targetEnv &&
                              (r.Status == IntegrationOutboxStatus.Pending ||
                               r.Status == IntegrationOutboxStatus.Processing ||
+                              r.Status == IntegrationOutboxStatus.FailedRetryable ||
                               r.Status == IntegrationOutboxStatus.Succeeded)))
         {
             return new StatutoryValidationResult(false, "STATUTORY_DUPLICATE_SUBMISSION_BLOCKED",
-                $"An active or completed statutory submission reservation already exists for this obligation in environment '{targetEnv}'.");
+                $"An active, retryable, or completed statutory submission reservation already exists for this obligation in environment '{targetEnv}'.");
         }
 
         // Prevent cross-connection bypass while an ambiguous submission is awaiting structured reconciliation

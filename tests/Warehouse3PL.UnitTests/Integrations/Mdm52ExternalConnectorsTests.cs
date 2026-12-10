@@ -207,13 +207,14 @@ public sealed class Mdm52ExternalConnectorsTests
             .CountAsync(a => a.QueueEntryId == cbmsEntry.Id && a.Action == "ExternalAcknowledgementRecorded");
         Assert.Equal(0, statutoryAckAudits);
 
-        // 3. Missing acknowledgementCode from upstream -> DeadLettered (CBMS_MISSING_AUTHORITY_ACK), never fabricated!
+        // 3. T01: Missing acknowledgementCode from upstream -> DeadLettered as ambiguous (STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED), never fabricated!
         returnValidAck = false;
         var evNoAck = await svc.EnqueueCbmsQueueEntryAsync(cbmsEntry2.Id, new EnqueueCbmsSubmissionRequest(conn.Id));
         await hub.ProcessPendingBatchAsync("cbms-worker", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
         var afterNoAck = await hub.GetOutboxEventByIdAsync(evNoAck.Id);
         Assert.Equal(IntegrationOutboxStatus.DeadLettered, afterNoAck!.Status);
-        Assert.Equal("CBMS_MISSING_AUTHORITY_ACK", afterNoAck.LastErrorCode);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, afterNoAck.LastErrorCode);
+        Assert.Contains("CBMS_MISSING_AUTHORITY_ACK", afterNoAck.LastErrorMessage ?? string.Empty);
 
         // 4. Production CBMS with EnableLiveStatutoryCbms=false -> fail closed MDM_5_2_CONNECTOR_GATED (zero HTTP calls!)
         var prodConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
@@ -860,5 +861,151 @@ public sealed class Mdm52ExternalConnectorsTests
             dupSvc.PollNrbFxRatesAsync(new PollNrbFxRatesRequest(nrbProd.Id, new DateOnly(2026, 12, 9))));
         Assert.Equal("NRB_FX_DUPLICATE_CURRENCY_IN_BULLETIN", dupCurrEx.Code);
         Assert.Equal(0, await db.FxRateRecords.CountAsync());
+    }
+
+    private sealed class ThrowingBodyHttpContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => Task.CompletedTask;
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task<Stream> CreateContentReadStreamAsync() => throw new IOException("Simulated mid-body stream reset");
+    }
+
+    private sealed class ThrowingDispatcher : IIntegrationEventDispatcher
+    {
+        public Task<IntegrationDispatchResult> DispatchAsync(IntegrationConnection connection, IntegrationOutboxEvent outboxEvent, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Simulated unexpected dispatcher fault after transmission boundary");
+    }
+
+    [Fact]
+    public async Task Terminal_T01_T02_StatutoryOutcomeClassificationAndExhaustiveReconciliation_AllPathsVerified()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_T01T02_{Guid.NewGuid():N}");
+
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-T01", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
+        var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLIT01", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
+
+        CbmsStatutoryQueueEntry MakeCbms(string num)
+        {
+            var inv = CreateIssuedInvoice(cli.Id, num, 1130m);
+            db.Invoices.Add(inv);
+            var json = $"{{\"invoice\":\"{num}\"}}";
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+            var e = CbmsStatutoryQueueEntry.Create(
+                cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, inv.Id, num, "2082/83",
+                "601234567", "IRD-SW-2026", "Buyer Corp", "609999999", "NPR", 1000m, 130m, 1130m,
+                hash, json, user.UserId!.Value);
+            e.MarkReadyForDispatch(user.UserId!.Value);
+            db.CbmsStatutoryQueueEntries.Add(e);
+            return e;
+        }
+
+        var e500 = MakeCbms("INV-T01-500");
+        var eMalformed = MakeCbms("INV-T01-MAL");
+        var eBodyIo = MakeCbms("INV-T01-IO");
+        var eDispEx = MakeCbms("INV-T01-EX");
+        var eSuspend = MakeCbms("INV-T01-SUSP");
+        await db.SaveChangesAsync();
+
+        var mode = "500";
+        Guid? connToSuspendDuringSend = null;
+        var handler = new ContractHttpHandler(async (_, _, _) =>
+        {
+            if (mode == "suspend-after-ok" && connToSuspendDuringSend.HasValue)
+            {
+                var c = await db.IntegrationConnections.SingleAsync(x => x.Id == connToSuspendDuringSend.Value);
+                c.Suspend();
+                await db.SaveChangesAsync();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"acknowledgementCode\":\"IRD-ACK-SURVIVED-SUSPEND\"}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return mode switch
+            {
+                "500" => new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{\"error\":\"db timeout after commit\"}") },
+                "malformed" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("NOT-JSON{{{", Encoding.UTF8, "application/json") },
+                "body-io" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ThrowingBodyHttpContent() },
+                _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"acknowledgementCode\":\"IRD-ACK-OK\"}", Encoding.UTF8, "application/json") }
+            };
+        });
+
+        var extOpts = Options.Create(new ExternalConnectorOptions { EnableLiveStatutoryCbms = true });
+        var vaultOpts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
+        var devEnv = new FakeHostEnv("Development");
+        var vault = new CredentialVaultService(db, new LocalEncryptedCredentialVaultBackend(vaultOpts, devEnv), user, vaultOpts, devEnv);
+        var (reg, nrb) = BuildRegistry(new HttpClient(handler), extOpts);
+        var validator = new StatutoryDispatchValidator(db);
+        var dispatcher = new ExternalConnectorEventDispatcher(reg, vault, new SandboxIntegrationEventDispatcher(), extOpts, validator);
+        var hub = new IntegrationHubService(db, user, dispatcher, statutoryValidator: validator);
+        var svc = new ExternalConnectorService(db, hub, vault, reg, nrb, extOpts, validator);
+
+        var prodConn = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-T01-P1", "CBMS Prod T01", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms.ird.gov.np/api/submit"));
+        await hub.ActivateConnectionAsync(prodConn.Id);
+
+        // 1. Statutory HTTP 500 -> Ambiguous DeadLettered (no blind retry!)
+        mode = "500";
+        var ev500 = await svc.EnqueueCbmsQueueEntryAsync(e500.Id, new EnqueueCbmsSubmissionRequest(prodConn.Id));
+        var s500 = await hub.ProcessPendingBatchAsync("w-t01", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        Assert.Equal(1, s500.DeadLetteredCount);
+        Assert.Equal(0, s500.RetryScheduledCount);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, (await hub.GetOutboxEventByIdAsync(ev500.Id))!.LastErrorCode);
+
+        // 2. T02: Undefined numeric enum (999) rejected unconditionally at service boundary!
+        await Assert.ThrowsAsync<ValidationException>(() => hub.ReplayOutboxEventAsync(ev500.Id, new ReplayOutboxEventRequest(
+            "t02-undef", Reconciliation: new StatutoryReconciliationEvidence((StatutoryReconciliationDecision)999, EvidenceSummary: "bad"))));
+
+        // 3. T02: ConfirmedNotAccepted without EvidenceSummary rejected!
+        await Assert.ThrowsAsync<ValidationException>(() => hub.ReplayOutboxEventAsync(ev500.Id, new ReplayOutboxEventRequest(
+            "t02-no-ev", Reconciliation: new StatutoryReconciliationEvidence(StatutoryReconciliationDecision.ConfirmedNotAccepted, EvidenceSummary: "   "))));
+
+        // 4. HTTP 200 with malformed/non-JSON acknowledgement -> Ambiguous DeadLettered!
+        mode = "malformed";
+        var evMal = await svc.EnqueueCbmsQueueEntryAsync(eMalformed.Id, new EnqueueCbmsSubmissionRequest(prodConn.Id));
+        await hub.ProcessPendingBatchAsync("w-t01", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        var afterMal = await hub.GetOutboxEventByIdAsync(evMal.Id);
+        Assert.Equal(IntegrationOutboxStatus.DeadLettered, afterMal!.Status);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, afterMal.LastErrorCode);
+
+        // 5. Response-body IOException after HTTP 200 -> Ambiguous DeadLettered!
+        mode = "body-io";
+        var evIo = await svc.EnqueueCbmsQueueEntryAsync(eBodyIo.Id, new EnqueueCbmsSubmissionRequest(prodConn.Id));
+        await hub.ProcessPendingBatchAsync("w-t01", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        var afterIo = await hub.GetOutboxEventByIdAsync(evIo.Id);
+        Assert.Equal(IntegrationOutboxStatus.DeadLettered, afterIo!.Status);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, afterIo.LastErrorCode);
+
+        // 6. Unexpected dispatcher exception AFTER durable TransmissionAttemptStarted -> Ambiguous DeadLettered (NOT DISPATCH_EXCEPTION)!
+        var throwingHub = new IntegrationHubService(db, user, new ThrowingDispatcher(), statutoryValidator: validator);
+        var throwingSvc = new ExternalConnectorService(db, throwingHub, vault, reg, nrb, extOpts, validator);
+        var evEx = await throwingSvc.EnqueueCbmsQueueEntryAsync(eDispEx.Id, new EnqueueCbmsSubmissionRequest(prodConn.Id));
+        var sEx = await throwingHub.ProcessPendingBatchAsync("w-throw", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        Assert.Equal(1, sEx.DeadLetteredCount);
+        Assert.Equal(0, sEx.RetryScheduledCount);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, (await throwingHub.GetOutboxEventByIdAsync(evEx.Id))!.LastErrorCode);
+
+        // 7. Connection suspended DURING in-flight transmission AFTER remote 200 ack -> preserves Succeeded + live ack!
+        var evSusp = await svc.EnqueueCbmsQueueEntryAsync(eSuspend.Id, new EnqueueCbmsSubmissionRequest(prodConn.Id));
+        mode = "suspend-after-ok";
+        connToSuspendDuringSend = prodConn.Id;
+        var sSusp = await hub.ProcessPendingBatchAsync("w-susp", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        Assert.Equal(1, sSusp.SucceededCount);
+        var afterSusp = await hub.GetOutboxEventByIdAsync(evSusp.Id);
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, afterSusp!.Status);
+        var survAudits = await db.CbmsStatutoryQueueAuditLogs.AsNoTracking()
+            .Where(a => a.QueueEntryId == eSuspend.Id && a.Action == "ExternalAcknowledgementRecorded")
+            .ToListAsync();
+        Assert.Single(survAudits);
+        Assert.Contains("IRD-ACK-SURVIVED-SUSPEND", survAudits[0].Reason);
     }
 }

@@ -374,7 +374,61 @@ public static class Mdm52PostgresCheck
             if (resArr.Count(x => x) != 1)
                 throw new InvalidOperationException($"PG-132 failed: concurrent cross-connection CBMS reservation expected exactly 1 winner (got {resArr.Count(x => x)}).");
 
-            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS F01/F05 + D2 Gate, NRB DryRun, F02 Pre-Vault SSRF Block, HMAC Webhook, F03-R02 Concurrent Cross-Conn Reservation) verified on PostgreSQL.");
+            // 7. T01 + T02 on PostgreSQL: Undefined numeric reconciliation enum rejected & concurrent replay vs cross-conn enqueue serialized!
+            var winnerEv = await db.IntegrationOutboxEvents.AsNoTracking()
+                .SingleAsync(e => e.IdempotencyKey.StartsWith($"cbms:{cbmsConc.Id:N}:"));
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE integration_outbox_events SET status = 'DeadLettered', last_error_code = 'STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED' WHERE id = {winnerEv.Id}");
+
+            bool undefRejected = false;
+            try
+            {
+                await hub.ReplayOutboxEventAsync(winnerEv.Id, new ReplayOutboxEventRequest(
+                    "pg52-t02-undef", Reconciliation: new StatutoryReconciliationEvidence((StatutoryReconciliationDecision)99, EvidenceSummary: "invalid")));
+            }
+            catch (ValidationException)
+            {
+                undefRejected = true;
+            }
+            if (!undefRejected)
+                throw new InvalidOperationException("PG-132 failed: undefined numeric StatutoryReconciliationDecision must be rejected with ValidationException.");
+
+            var otherConnId = winnerEv.IntegrationConnectionId == cbmsConnA.Id ? cbmsConnB.Id : cbmsConnA.Id;
+            var t01Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tReplay = Task.Run(async () =>
+            {
+                using var s = app.Services.CreateScope();
+                var h = s.ServiceProvider.GetRequiredService<IIntegrationHubService>();
+                await t01Gate.Task;
+                await h.ReplayOutboxEventAsync(winnerEv.Id, new ReplayOutboxEventRequest(
+                    "pg52-t02-recon-ok",
+                    Reconciliation: new StatutoryReconciliationEvidence(
+                        StatutoryReconciliationDecision.ConfirmedNotAccepted,
+                        EvidenceSummary: "PG-132 verified absent")));
+                return true;
+            });
+            var tCross = Task.Run(async () =>
+            {
+                using var s = app.Services.CreateScope();
+                var sv = s.ServiceProvider.GetRequiredService<IExternalConnectorService>();
+                await t01Gate.Task;
+                try
+                {
+                    await sv.EnqueueCbmsQueueEntryAsync(cbmsConc.Id, new EnqueueCbmsSubmissionRequest(otherConnId));
+                    return true;
+                }
+                catch (DomainException)
+                {
+                    return false;
+                }
+            });
+            t01Gate.SetResult();
+            var replayWon = await tReplay;
+            var crossBlocked = !(await tCross);
+            if (!replayWon || !crossBlocked)
+                throw new InvalidOperationException($"PG-132 failed: concurrent replay vs cross-conn enqueue must allow replay and block cross-conn duplicate (replayWon={replayWon}, crossBlocked={crossBlocked}).");
+
+            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS F01/F05 + D2 Gate, NRB DryRun, F02 Pre-Vault SSRF Block, HMAC Webhook, F03-R02/T01/T02 Concurrent Reservation & Reconciliation) verified on PostgreSQL.");
         }
         finally
         {

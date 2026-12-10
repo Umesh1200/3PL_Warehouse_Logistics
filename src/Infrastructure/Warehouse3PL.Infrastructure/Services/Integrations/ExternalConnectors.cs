@@ -208,21 +208,35 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
                 body = await ExternalEndpointSecurityPolicy.ReadBoundedResponseBodyAsync(
                     resp.Content, ExternalEndpointSecurityPolicy.DefaultMaxResponseBytes, cts.Token);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when ((ex is OperationCanceledException or IOException or HttpRequestException) && !cancellationToken.IsCancellationRequested)
             {
                 if (isStatutory)
                 {
                     return new IntegrationDispatchResult(false, false, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
-                        $"Statutory connector '{connection.ProviderCode}' timed out while reading acknowledgement body; reconciliation required.",
+                        $"Statutory connector '{connection.ProviderCode}' failed reading acknowledgement body ({ex.GetType().Name}); remote acceptance is ambiguous and reconciliation is required.",
                         !isLiveProd, mode, IsAmbiguousOutcome: true);
                 }
                 return new IntegrationDispatchResult(false, true, "UPSTREAM_RESPONSE_TIMEOUT",
-                    $"External connector '{connection.ProviderCode}' timed out reading response body.", !isLiveProd, mode);
+                    $"External connector '{connection.ProviderCode}' failed reading response body ({ex.GetType().Name}).", !isLiveProd, mode);
             }
 
             if (!resp.IsSuccessStatusCode)
             {
                 var transient = ExternalConnectorAuthHelper.IsTransientHttpStatus(code);
+                // T01: Statutory HTTP 408 / 429 / 5xx responses are classified conservatively as ambiguous
+                // unless an approved provider contract guarantees definitive non-acceptance!
+                if (isStatutory && transient)
+                {
+                    return new IntegrationDispatchResult(
+                        IsSuccess: false,
+                        IsTransientFailure: false,
+                        ErrorCode: StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                        RedactedMessage: $"Statutory provider '{connection.ProviderCode}' returned HTTP {code} (response body redacted); remote acceptance is ambiguous and automatic retry is halted pending reconciliation.",
+                        IsSimulated: !isLiveProd,
+                        OutcomeMode: mode,
+                        IsAmbiguousOutcome: true);
+                }
+
                 // F06: Data minimization & diagnostic redaction — do not echo raw upstream response bodies into persisted diagnostics
                 return new IntegrationDispatchResult(
                     IsSuccess: false,
@@ -243,13 +257,15 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
                         ackEl.ValueKind != JsonValueKind.String ||
                         string.IsNullOrWhiteSpace(ackEl.GetString()))
                     {
+                        // T01: HTTP 2xx with missing acknowledgement on a statutory endpoint is ambiguous (remote may have accepted!)
                         return new IntegrationDispatchResult(
                             IsSuccess: false,
                             IsTransientFailure: false,
-                            ErrorCode: missingAckErrorCode,
-                            RedactedMessage: $"Provider '{connection.ProviderCode}' returned HTTP {code} without required '{requiredAckField}' acknowledgement field.",
+                            ErrorCode: isStatutory ? StatutoryDispatchValidator.AmbiguousOutcomeErrorCode : missingAckErrorCode,
+                            RedactedMessage: $"Provider '{connection.ProviderCode}' returned HTTP {code} without required '{requiredAckField}' acknowledgement field ({missingAckErrorCode}); reconciliation required.",
                             IsSimulated: !isLiveProd,
-                            OutcomeMode: mode);
+                            OutcomeMode: mode,
+                            IsAmbiguousOutcome: isStatutory);
                     }
 
                     var ackVal = IntegrationSecretRedactor.Redact(ackEl.GetString(), knownSecrets, maxLength: 100);
@@ -263,13 +279,15 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
                 }
                 catch (JsonException)
                 {
+                    // T01: HTTP 2xx with malformed/non-JSON acknowledgement on a statutory endpoint is ambiguous!
                     return new IntegrationDispatchResult(
                         IsSuccess: false,
                         IsTransientFailure: false,
-                        ErrorCode: missingAckErrorCode,
-                        RedactedMessage: $"Provider '{connection.ProviderCode}' returned non-JSON acknowledgement payload.",
+                        ErrorCode: isStatutory ? StatutoryDispatchValidator.AmbiguousOutcomeErrorCode : missingAckErrorCode,
+                        RedactedMessage: $"Provider '{connection.ProviderCode}' returned HTTP {code} with malformed/non-JSON acknowledgement payload ({missingAckErrorCode}); reconciliation required.",
                         IsSimulated: !isLiveProd,
-                        OutcomeMode: mode);
+                        OutcomeMode: mode,
+                        IsAmbiguousOutcome: isStatutory);
                 }
             }
 
