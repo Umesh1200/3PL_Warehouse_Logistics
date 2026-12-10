@@ -429,11 +429,11 @@ test.describe('MDM-6 Consolidated Multi-Country Audit (Nepal NP/NPR & US USD + F
       const shipmentId: string = shp.shipmentId || shp.id;
       await apiPostJson(request, `/api/v1/outbound/shipments/${shipmentId}/packages`, fHeaders, { packageId: pkg.packageId });
       await apiPostJson(request, `/api/v1/outbound/shipments/packages/${pkg.packageId}/stage`, fHeaders, { stagingLocationId: stgLocId });
-      await apiPostJson(request, `/api/v1/outbound/shipments/${shipmentId}/load`, fHeaders, { trailerNumber: `TRL-OUT-${opts.tag}-${suffix}`, sealNumber: `SEAL-${suffix}` });
-      await apiPostJson(request, `/api/v1/outbound/shipments/${shipmentId}/bol`, fHeaders, {});
+      await apiPostJson(request, `/api/v1/outbound/shipments/packages/${pkg.packageId}/load`, fHeaders, { trailerNumber: `TRL-OUT-${opts.tag}-${suffix}` });
+      await apiPostJson(request, `/api/v1/outbound/shipments/${shipmentId}/bol`, fHeaders, { trailerNumber: `TRL-OUT-${opts.tag}-${suffix}`, sealNumber: `SEAL-${suffix}` });
 
       // 12. Evaluate conditional VCTS readiness (NP applicable, US NOT applicable; zero external submission!)
-      const vctsResp = await request.get(`/api/v1/fleet/shipments/${shipmentId}/vcts-readiness`, { headers: fHeaders });
+      const vctsResp = await request.get(`/api/v1/outbound/dispatch/shipments/${shipmentId}/vcts-readiness`, { headers: fHeaders });
       expect(vctsResp.ok()).toBe(true);
       const vcts = await vctsResp.json();
       if (opts.tag === 'US') {
