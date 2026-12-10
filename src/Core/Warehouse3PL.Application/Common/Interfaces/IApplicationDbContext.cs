@@ -275,6 +275,10 @@ public interface IApplicationDbContext
         Guid outboxEventId,
         Func<Task<TResult>> action,
         CancellationToken cancellationToken = default);
+    Task<TResult> ExecuteWithNamedAdvisoryLockAsync<TResult>(
+        string lockKey,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default);
     Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
         Guid clientId,
         int fiscalYear,

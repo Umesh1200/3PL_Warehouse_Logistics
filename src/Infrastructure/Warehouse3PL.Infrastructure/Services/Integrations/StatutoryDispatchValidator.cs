@@ -12,18 +12,34 @@ using Warehouse3PL.Domain.Exceptions;
 namespace Warehouse3PL.Infrastructure.Services.Integrations;
 
 /// <summary>
-/// MDM-5.2 (F01 + F03): Shared authoritative statutory validator invoked at:
+/// MDM-5.2 (F01-R01 + F03-R02 + F05-R01 hardened): Shared authoritative statutory validator invoked at:
 /// 1. Connector enqueue (ExternalConnectorService),
-/// 2. Generic outbox enqueue & manual replay (IntegrationHubService — closes bypass routes),
-/// 3. Pre-transmission dispatch (ExternalConnectorEventDispatcher — catches source mutations after enqueue).
-/// Always reloads authoritative database state for CBMS queue entries + source invoices/credit notes
-/// and VCTS shipments + facilities + legal entities + fleet + driver profiles.
+/// 2. Generic outbox enqueue &amp; manual replay (IntegrationHubService),
+/// 3. Pre-transmission dispatch (ExternalConnectorEventDispatcher — mandatory, fail-closed if absent).
+/// Validates exact canonical idempotency keys, complete authoritative business payloads (rejecting
+/// duplicate JSON keys, malformed field types, and unauthorized properties), fail-closed active
+/// Nepal LegalEntity + Facility compatibility, and immutable cross-connection reservation/acknowledgement evidence.
 /// </summary>
 public sealed class StatutoryDispatchValidator
 {
     public const string CbmsEventType = "CbmsStatutorySubmission";
     public const string VctsEventType = "VctsConsignmentSubmission";
     public const string AmbiguousOutcomeErrorCode = "STATUTORY_OUTCOME_AMBIGUOUS_RECONCILIATION_REQUIRED";
+
+    private static readonly HashSet<string> AllowedCbmsPayloadProps = new(StringComparer.Ordinal)
+    {
+        "queueEntryId", "documentType", "documentId", "documentNumber", "fiscalYearLabel",
+        "sellerPan", "iroSoftwarePermitRef", "buyerName", "buyerTaxNumber", "currency",
+        "subtotalAmount", "taxAmount", "totalAmount", "isTaxBreakdownResolved",
+        "taxBreakdownStatus", "payloadHashSha256", "canonicalPayloadJson", "correlationId"
+    };
+
+    private static readonly HashSet<string> AllowedVctsPayloadProps = new(StringComparer.Ordinal)
+    {
+        "shipmentId", "shipmentNumber", "originCountryCode", "issuingLegalEntityId",
+        "issuingLegalName", "consignorPan", "billOfLadingNumber", "vehicleRegistration",
+        "driverLicense", "totalWeightKg", "vctsReferenceCode", "correlationId"
+    };
 
     private readonly IApplicationDbContext _db;
 
@@ -36,10 +52,13 @@ public sealed class StatutoryDispatchValidator
         bool IsValid,
         string? ErrorCode,
         string? ErrorMessage,
-        Guid? SourceObligationId = null);
+        Guid? SourceObligationId = null,
+        string? ObligationReservationKey = null,
+        string? AuthoritativePayloadJson = null);
 
     public sealed record ValidatedCbmsContext(
         CbmsStatutoryQueueEntry Entry,
+        string ObligationReservationKey,
         string IdempotencyKey,
         string AuthoritativePayloadJson);
 
@@ -48,11 +67,49 @@ public sealed class StatutoryDispatchValidator
         string ConsignorPan,
         string VehicleRegistration,
         string DriverLicense,
+        string ObligationReservationKey,
         string IdempotencyKey,
         string AuthoritativePayloadJson);
 
     public static bool IsStatutoryOutboundCategory(IntegrationCategory category)
         => category is IntegrationCategory.StatutoryCbms or IntegrationCategory.StatutoryVcts;
+
+    public static bool IsStatutoryEventType(string? eventType)
+        => string.Equals(eventType, CbmsEventType, StringComparison.Ordinal) ||
+           string.Equals(eventType, VctsEventType, StringComparison.Ordinal);
+
+    public static string BuildCbmsReservationKey(Guid queueEntryId) => $"STATUTORY_OBLIGATION:cbms:{queueEntryId:N}";
+    public static string BuildVctsReservationKey(Guid shipmentId) => $"STATUTORY_OBLIGATION:vcts:{shipmentId:N}";
+
+    public static bool TryExtractObligationReservationKey(IntegrationCategory category, string payloadJson, out string reservationKey)
+    {
+        reservationKey = string.Empty;
+        if (!IsStatutoryOutboundCategory(category) || string.IsNullOrWhiteSpace(payloadJson))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (category == IntegrationCategory.StatutoryCbms &&
+                doc.RootElement.TryGetProperty("queueEntryId", out var qEl) &&
+                Guid.TryParse(qEl.GetString(), out var qId) && qId != Guid.Empty)
+            {
+                reservationKey = BuildCbmsReservationKey(qId);
+                return true;
+            }
+            if (category == IntegrationCategory.StatutoryVcts &&
+                doc.RootElement.TryGetProperty("shipmentId", out var sEl) &&
+                Guid.TryParse(sEl.GetString(), out var sId) && sId != Guid.Empty)
+            {
+                reservationKey = BuildVctsReservationKey(sId);
+                return true;
+            }
+        }
+        catch (JsonException) { }
+
+        return false;
+    }
 
     public async Task<ValidatedCbmsContext> ValidateCbmsForEnqueueAsync(
         IntegrationConnection conn,
@@ -79,7 +136,7 @@ public sealed class StatutoryDispatchValidator
 
         var idempotencyKey = BuildCbmsIdempotencyKey(entry);
         var payloadJson = BuildCbmsAuthoritativePayload(entry, correlationId);
-        return new ValidatedCbmsContext(entry, idempotencyKey, payloadJson);
+        return new ValidatedCbmsContext(entry, BuildCbmsReservationKey(entry.Id), idempotencyKey, payloadJson);
     }
 
     public async Task<ValidatedVctsContext> ValidateVctsForEnqueueAsync(
@@ -107,12 +164,14 @@ public sealed class StatutoryDispatchValidator
 
         var idempotencyKey = BuildVctsIdempotencyKey(shipment);
         var payloadJson = BuildVctsAuthoritativePayload(shipment, consignorPan!, vehicleReg!, driverLic!, correlationId);
-        return new ValidatedVctsContext(shipment, consignorPan!, vehicleReg!, driverLic!, idempotencyKey, payloadJson);
+        return new ValidatedVctsContext(shipment, consignorPan!, vehicleReg!, driverLic!, BuildVctsReservationKey(shipment.Id), idempotencyKey, payloadJson);
     }
 
     /// <summary>
-    /// Validates a statutory outbox event payload against authoritative database state.
-    /// Enforced at generic outbox enqueue, manual replay, and immediately prior to external transmission.
+    /// Validates a statutory outbox event payload completely against authoritative database state,
+    /// requiring exact canonical idempotency key, zero duplicate/unknown JSON properties,
+    /// complete business-field equality, and fail-closed legal entity + cross-connection checks.
+    /// Returns freshly reconstructed AuthoritativePayloadJson for transmission.
     /// </summary>
     public async Task<StatutoryValidationResult> ValidateStatutoryOutboxEventAsync(
         IntegrationConnection conn,
@@ -130,10 +189,13 @@ public sealed class StatutoryDispatchValidator
                     $"StatutoryCbms connection accepts only '{CbmsEventType}' events (received '{eventType}').");
             }
 
-            if (!TryParseJsonObject(payloadJson, out var root))
-                return new StatutoryValidationResult(false, "INVALID_PAYLOAD_JSON", "CBMS payload must be a JSON object.");
+            var strict = ParseStrictJsonObject(payloadJson, AllowedCbmsPayloadProps);
+            if (!strict.IsValid)
+                return new StatutoryValidationResult(false, strict.ErrorCode, strict.ErrorMessage);
+            var root = strict.Root;
 
-            if (!root.TryGetProperty("queueEntryId", out var qIdEl) || !Guid.TryParse(qIdEl.GetString(), out var queueEntryId))
+            if (!root.TryGetProperty("queueEntryId", out var qIdEl) || qIdEl.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(qIdEl.GetString(), out var queueEntryId))
                 return new StatutoryValidationResult(false, "CBMS_PAYLOAD_CONTRACT_INVALID", "CBMS payload missing valid queueEntryId.");
 
             var entry = await _db.CbmsStatutoryQueueEntries
@@ -146,26 +208,41 @@ public sealed class StatutoryDispatchValidator
             var core = await ValidateCbmsEntryCoreAsync(conn, entry, currentOutboxEventId, ct);
             if (!core.IsValid) return core;
 
-            var expectedPrefix = $"cbms:{entry.Id:N}:";
-            if (!idempotencyKey.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            // F01-R01: Require EXACT canonical idempotency key (never merely prefix)
+            var expectedIdempotencyKey = BuildCbmsIdempotencyKey(entry);
+            if (!string.Equals(idempotencyKey?.Trim(), expectedIdempotencyKey, StringComparison.OrdinalIgnoreCase))
             {
                 return new StatutoryValidationResult(false, "CBMS_IDEMPOTENCY_KEY_MISMATCH",
-                    $"CBMS idempotency key must bind to authoritative queue entry prefix '{expectedPrefix}'.");
+                    $"CBMS idempotency key must exactly match canonical key '{expectedIdempotencyKey}'.", entry.Id);
             }
 
-            // Bind outbound payload fields strictly to authoritative CBMS queue entry content
-            if (!MatchesString(root, "documentNumber", entry.DocumentNumber, ignoreCase: true) ||
+            // F01-R01: Validate EVERY authoritative CBMS business field
+            if (!MatchesString(root, "documentType", entry.DocumentType.ToString(), ignoreCase: false) ||
                 !MatchesGuid(root, "documentId", entry.DocumentId) ||
+                !MatchesString(root, "documentNumber", entry.DocumentNumber, ignoreCase: true) ||
+                !MatchesString(root, "fiscalYearLabel", entry.FiscalYearLabel, ignoreCase: false) ||
                 !MatchesString(root, "sellerPan", entry.SellerPanSnapshot, ignoreCase: false) ||
-                !MatchesString(root, "payloadHashSha256", entry.PayloadHashSha256, ignoreCase: true) ||
+                !MatchesString(root, "iroSoftwarePermitRef", entry.IroSoftwarePermitRefSnapshot, ignoreCase: false) ||
+                !MatchesString(root, "buyerName", entry.BuyerNameSnapshot, ignoreCase: false) ||
+                !MatchesNullableString(root, "buyerTaxNumber", entry.BuyerTaxNumberSnapshot, ignoreCase: false) ||
+                !MatchesString(root, "currency", entry.Currency, ignoreCase: true) ||
+                !MatchesNullableDecimal(root, "subtotalAmount", entry.SubtotalAmount) ||
+                !MatchesNullableDecimal(root, "taxAmount", entry.TaxAmount) ||
+                !MatchesDecimal(root, "totalAmount", entry.TotalAmount) ||
                 !MatchesBool(root, "isTaxBreakdownResolved", true) ||
-                !MatchesDecimal(root, "totalAmount", entry.TotalAmount))
+                !MatchesString(root, "taxBreakdownStatus", entry.TaxBreakdownStatus, ignoreCase: false) ||
+                !MatchesString(root, "payloadHashSha256", entry.PayloadHashSha256, ignoreCase: true) ||
+                !MatchesString(root, "canonicalPayloadJson", entry.CanonicalPayloadJson, ignoreCase: false))
             {
                 return new StatutoryValidationResult(false, "CBMS_PAYLOAD_SOURCE_MISMATCH",
-                    "CBMS outbound payload does not match authoritative CbmsStatutoryQueueEntry fields or immutable hash.", entry.Id);
+                    "CBMS outbound payload does not match complete authoritative CbmsStatutoryQueueEntry business fields or canonical JSON.", entry.Id);
             }
 
-            return new StatutoryValidationResult(true, null, null, entry.Id);
+            var correlationId = root.TryGetProperty("correlationId", out var corrEl) && corrEl.ValueKind == JsonValueKind.String
+                ? corrEl.GetString()
+                : null;
+            var authoritativePayload = BuildCbmsAuthoritativePayload(entry, correlationId);
+            return new StatutoryValidationResult(true, null, null, entry.Id, BuildCbmsReservationKey(entry.Id), authoritativePayload);
         }
 
         if (conn.Category == IntegrationCategory.StatutoryVcts)
@@ -176,10 +253,13 @@ public sealed class StatutoryDispatchValidator
                     $"StatutoryVcts connection accepts only '{VctsEventType}' events (received '{eventType}').");
             }
 
-            if (!TryParseJsonObject(payloadJson, out var root))
-                return new StatutoryValidationResult(false, "INVALID_PAYLOAD_JSON", "VCTS payload must be a JSON object.");
+            var strict = ParseStrictJsonObject(payloadJson, AllowedVctsPayloadProps);
+            if (!strict.IsValid)
+                return new StatutoryValidationResult(false, strict.ErrorCode, strict.ErrorMessage);
+            var root = strict.Root;
 
-            if (!root.TryGetProperty("shipmentId", out var sIdEl) || !Guid.TryParse(sIdEl.GetString(), out var shipmentId))
+            if (!root.TryGetProperty("shipmentId", out var sIdEl) || sIdEl.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(sIdEl.GetString(), out var shipmentId))
                 return new StatutoryValidationResult(false, "VCTS_PAYLOAD_CONTRACT_INVALID", "VCTS payload missing valid shipmentId.");
 
             var shipment = await _db.Shipments
@@ -192,25 +272,35 @@ public sealed class StatutoryDispatchValidator
             var (core, consignorPan, vehicleReg, driverLic) = await ValidateVctsShipmentCoreAsync(conn, shipment, currentOutboxEventId, ct);
             if (!core.IsValid) return core;
 
-            var expectedPrefix = $"vcts:{shipment.Id:N}:";
-            if (!idempotencyKey.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            // F01-R01: Require EXACT canonical VCTS idempotency key
+            var expectedIdempotencyKey = BuildVctsIdempotencyKey(shipment);
+            if (!string.Equals(idempotencyKey?.Trim(), expectedIdempotencyKey, StringComparison.OrdinalIgnoreCase))
             {
                 return new StatutoryValidationResult(false, "VCTS_IDEMPOTENCY_KEY_MISMATCH",
-                    $"VCTS idempotency key must bind to authoritative shipment prefix '{expectedPrefix}'.");
+                    $"VCTS idempotency key must exactly match canonical key '{expectedIdempotencyKey}'.", shipment.Id);
             }
 
-            if (!MatchesString(root, "billOfLadingNumber", shipment.BillOfLadingNumber!, ignoreCase: true) ||
+            // F01-R01: Validate EVERY authoritative VCTS business field
+            if (!MatchesString(root, "shipmentNumber", shipment.ShipmentNumber, ignoreCase: true) ||
+                !MatchesString(root, "originCountryCode", "NP", ignoreCase: true) ||
+                !MatchesGuid(root, "issuingLegalEntityId", shipment.IssuingLegalEntityId!.Value) ||
+                !MatchesNullableString(root, "issuingLegalName", shipment.IssuingLegalName, ignoreCase: false) ||
+                !MatchesString(root, "consignorPan", consignorPan!, ignoreCase: false) ||
+                !MatchesString(root, "billOfLadingNumber", shipment.BillOfLadingNumber!, ignoreCase: true) ||
                 !MatchesString(root, "vehicleRegistration", vehicleReg!, ignoreCase: true) ||
                 !MatchesString(root, "driverLicense", driverLic!, ignoreCase: true) ||
-                !MatchesString(root, "consignorPan", consignorPan!, ignoreCase: false) ||
-                !MatchesGuid(root, "issuingLegalEntityId", shipment.IssuingLegalEntityId!.Value) ||
-                !MatchesDecimal(root, "totalWeightKg", shipment.TotalWeightKg))
+                !MatchesDecimal(root, "totalWeightKg", shipment.TotalWeightKg) ||
+                !MatchesNullableString(root, "vctsReferenceCode", shipment.VctsReferenceCode, ignoreCase: false))
             {
                 return new StatutoryValidationResult(false, "VCTS_PAYLOAD_SOURCE_MISMATCH",
-                    "VCTS outbound payload is stale or mismatched against authoritative shipment, legal entity, vehicle, or driver state.", shipment.Id);
+                    "VCTS outbound payload is stale or mismatched against complete authoritative shipment, legal entity, vehicle, or driver state.", shipment.Id);
             }
 
-            return new StatutoryValidationResult(true, null, null, shipment.Id);
+            var correlationId = root.TryGetProperty("correlationId", out var corrEl) && corrEl.ValueKind == JsonValueKind.String
+                ? corrEl.GetString()
+                : null;
+            var authoritativePayload = BuildVctsAuthoritativePayload(shipment, consignorPan!, vehicleReg!, driverLic!, correlationId);
+            return new StatutoryValidationResult(true, null, null, shipment.Id, BuildVctsReservationKey(shipment.Id), authoritativePayload);
         }
 
         return new StatutoryValidationResult(true, null, null);
@@ -239,6 +329,37 @@ public sealed class StatutoryDispatchValidator
         {
             return new StatutoryValidationResult(false, "CBMS_PAYLOAD_HASH_MISMATCH",
                 $"CBMS queue entry '{entry.DocumentNumber}' failed immutable SHA-256 payload hash verification.", entry.Id);
+        }
+
+        // F05-R01: Fail-closed mandatory active Nepal LegalEntity & Facility-to-LegalEntity compatibility check
+        var legalEntity = await _db.LegalEntities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(le => le.Id == entry.LegalEntityId && !le.IsDeleted && le.IsActive, ct);
+        if (legalEntity == null ||
+            !string.Equals(legalEntity.CountryCode, "NP", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(legalEntity.TaxRegistrationNumber, entry.SellerPanSnapshot, StringComparison.Ordinal))
+        {
+            return new StatutoryValidationResult(false, "CBMS_LEGAL_ENTITY_INELIGIBLE",
+                $"Issuing legal entity '{entry.LegalEntityId}' is missing, deleted, inactive, non-Nepal, or inconsistent with CBMS Seller PAN snapshot.", entry.Id);
+        }
+
+        if (entry.FacilityId.HasValue)
+        {
+            var facility = await _db.Facilities
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(f => f.Id == entry.FacilityId.Value && !f.IsDeleted && f.IsActive, ct);
+            if (facility == null || !string.Equals(facility.CountryCode, "NP", StringComparison.OrdinalIgnoreCase))
+            {
+                return new StatutoryValidationResult(false, "CBMS_FACILITY_INELIGIBLE",
+                    $"Facility '{entry.FacilityId.Value}' is missing, inactive, or not a Nepal (NP) facility.", entry.Id);
+            }
+            if (facility.DefaultLegalEntityId.HasValue && facility.DefaultLegalEntityId.Value != entry.LegalEntityId)
+            {
+                return new StatutoryValidationResult(false, "CBMS_FACILITY_LEGAL_ENTITY_MISMATCH",
+                    $"Facility '{facility.FacilityCode}' default legal entity does not match CBMS entry issuing legal entity.", entry.Id);
+            }
         }
 
         // Reload authoritative source Invoice or CreditNote and reject Draft / Voided / mismatched documents!
@@ -292,17 +413,15 @@ public sealed class StatutoryDispatchValidator
                 $"Unsupported CBMS document type '{entry.DocumentType}'.", entry.Id);
         }
 
-        // Strict nullable scope compatibility between connection and statutory document
         if (conn.ClientId.HasValue && conn.ClientId.Value != entry.ClientId)
             return new StatutoryValidationResult(false, "CBMS_SCOPE_MISMATCH", "CBMS queue entry ClientId does not match target StatutoryCbms connection scope.", entry.Id);
         if (conn.FacilityId.HasValue && (!entry.FacilityId.HasValue || conn.FacilityId.Value != entry.FacilityId.Value))
             return new StatutoryValidationResult(false, "CBMS_SCOPE_MISMATCH", "CBMS queue entry FacilityId does not match target StatutoryCbms connection scope.", entry.Id);
 
-        // Cross-connection duplicate & already-acknowledged guard (F03)
         var dupCheck = await CheckDuplicateStatutorySubmissionAsync($"cbms:{entry.Id:N}:", conn.Environment, currentOutboxEventId, ct);
         if (!dupCheck.IsValid) return dupCheck;
 
-        return new StatutoryValidationResult(true, null, null, entry.Id);
+        return new StatutoryValidationResult(true, null, null, entry.Id, BuildCbmsReservationKey(entry.Id));
     }
 
     private async Task<(StatutoryValidationResult Result, string? ConsignorPan, string? VehicleReg, string? DriverLic)> ValidateVctsShipmentCoreAsync(
@@ -329,7 +448,6 @@ public sealed class StatutoryDispatchValidator
                 $"Shipment '{shipment.ShipmentNumber}' lacks mandatory BOL number or positive weight for VCTS submission.", shipment.Id), null, null, null);
         }
 
-        // Verify conditional Nepal VCTS obligation on authoritative origin facility
         var facility = await _db.Facilities
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -340,13 +458,13 @@ public sealed class StatutoryDispatchValidator
                 $"Shipment '{shipment.ShipmentNumber}' does not originate from an active Nepal (NP) facility subject to DRI VCTS.", shipment.Id), null, null, null);
         }
 
-        // Verify authoritative issuing legal entity & Nepal PAN
         if (!shipment.IssuingLegalEntityId.HasValue)
         {
             return (new StatutoryValidationResult(false, "VCTS_LEGAL_ENTITY_MISSING",
                 $"Shipment '{shipment.ShipmentNumber}' lacks an authoritative IssuingLegalEntityId required for VCTS.", shipment.Id), null, null, null);
         }
 
+        // F05-R01: Fail-closed active Nepal LegalEntity + Facility compatibility
         var legalEntity = await _db.LegalEntities
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -356,10 +474,15 @@ public sealed class StatutoryDispatchValidator
             string.IsNullOrWhiteSpace(legalEntity.TaxRegistrationNumber))
         {
             return (new StatutoryValidationResult(false, "VCTS_LEGAL_ENTITY_INVALID",
-                $"Shipment '{shipment.ShipmentNumber}' issuing legal entity is inactive, non-Nepal, or missing a registered PAN.", shipment.Id), null, null, null);
+                $"Shipment '{shipment.ShipmentNumber}' issuing legal entity is missing, deleted, inactive, non-Nepal, or missing a registered PAN.", shipment.Id), null, null, null);
         }
 
-        // Verify active VehicleFleet & DriverProfile
+        if (facility.DefaultLegalEntityId.HasValue && facility.DefaultLegalEntityId.Value != shipment.IssuingLegalEntityId.Value)
+        {
+            return (new StatutoryValidationResult(false, "VCTS_FACILITY_LEGAL_ENTITY_MISMATCH",
+                $"Facility '{facility.FacilityCode}' default legal entity does not match shipment issuing legal entity.", shipment.Id), null, null, null);
+        }
+
         var vehicle = shipment.VehicleFleetId.HasValue
             ? await _db.VehicleFleets.IgnoreQueryFilters().AsNoTracking()
                 .FirstOrDefaultAsync(v => v.Id == shipment.VehicleFleetId.Value && !v.IsDeleted, ct)
@@ -384,7 +507,7 @@ public sealed class StatutoryDispatchValidator
         var dupCheck = await CheckDuplicateStatutorySubmissionAsync($"vcts:{shipment.Id:N}:", conn.Environment, currentOutboxEventId, ct);
         if (!dupCheck.IsValid) return (dupCheck, null, null, null);
 
-        return (new StatutoryValidationResult(true, null, null, shipment.Id),
+        return (new StatutoryValidationResult(true, null, null, shipment.Id, BuildVctsReservationKey(shipment.Id)),
             legalEntity.TaxRegistrationNumber.Trim(), vehicle.RegistrationNumber.Trim(), driver.LicenseNumber.Trim());
     }
 
@@ -405,37 +528,82 @@ public sealed class StatutoryDispatchValidator
                 e.Id,
                 e.Status,
                 e.LastErrorCode,
-                Env = e.IntegrationConnection.Environment
+                CurrentConnEnv = e.IntegrationConnection.Environment
             })
             .ToListAsync(ct);
 
-        // Any live Production Succeeded submission permanently prevents duplicate statutory transmission across all connections!
-        if (related.Any(r => r.Env == IntegrationEnvironment.Production && r.Status == IntegrationOutboxStatus.Succeeded))
+        if (related.Count == 0)
+            return new StatutoryValidationResult(true, null, null);
+
+        // F03-R02: Check IMMUTABLE append-only Succeeded audit logs for live Production acknowledgement evidence
+        // (never rely solely on the connection's mutable current Environment column!)
+        var succeededIds = related.Where(r => r.Status == IntegrationOutboxStatus.Succeeded).Select(r => r.Id).ToList();
+        if (succeededIds.Count > 0)
+        {
+            var succeededAudits = await _db.IntegrationOutboxAuditLogs
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(a => succeededIds.Contains(a.OutboxEventId) && a.Action == IntegrationOutboxAuditAction.Succeeded)
+                .Select(a => a.Details)
+                .ToListAsync(ct);
+
+            if (succeededAudits.Any(IsImmutableLiveProductionAcknowledgement))
+            {
+                return new StatutoryValidationResult(false, "STATUTORY_ALREADY_ACKNOWLEDGED",
+                    "This statutory obligation already has an immutable live Production external acknowledgement and cannot be re-submitted.");
+            }
+        }
+
+        // Fallback guard if a Production succeeded event exists
+        if (related.Any(r => r.CurrentConnEnv == IntegrationEnvironment.Production && r.Status == IntegrationOutboxStatus.Succeeded))
         {
             return new StatutoryValidationResult(false, "STATUTORY_ALREADY_ACKNOWLEDGED",
                 "This statutory obligation already has a confirmed live Production external acknowledgement and cannot be re-submitted.");
         }
 
-        // Prevent concurrent/duplicate submissions across connections within the same environment
-        if (related.Any(r => r.Env == targetEnv &&
+        // Prevent concurrent/duplicate reservations across connections within the same environment
+        if (related.Any(r => r.CurrentConnEnv == targetEnv &&
                              (r.Status == IntegrationOutboxStatus.Pending ||
                               r.Status == IntegrationOutboxStatus.Processing ||
                               r.Status == IntegrationOutboxStatus.Succeeded)))
         {
             return new StatutoryValidationResult(false, "STATUTORY_DUPLICATE_SUBMISSION_BLOCKED",
-                $"An active or completed statutory submission already exists for this obligation in environment '{targetEnv}'.");
+                $"An active or completed statutory submission reservation already exists for this obligation in environment '{targetEnv}'.");
         }
 
-        // Prevent cross-connection bypass while an ambiguous submission is awaiting reconciliation
-        if (related.Any(r => r.Env == targetEnv &&
+        // Prevent cross-connection bypass while an ambiguous submission is awaiting structured reconciliation
+        if (related.Any(r => r.CurrentConnEnv == targetEnv &&
                              r.Status == IntegrationOutboxStatus.DeadLettered &&
                              string.Equals(r.LastErrorCode, AmbiguousOutcomeErrorCode, StringComparison.Ordinal)))
         {
             return new StatutoryValidationResult(false, AmbiguousOutcomeErrorCode,
-                "A prior statutory submission had an ambiguous transport/timeout outcome and requires explicit operator reconciliation before any new submission.");
+                "A prior statutory submission had an ambiguous transport/timeout/lease outcome and requires structured operator reconciliation before any new submission.");
         }
 
         return new StatutoryValidationResult(true, null, null);
+    }
+
+    public static bool IsImmutableLiveProductionAcknowledgement(string? auditDetails)
+    {
+        if (string.IsNullOrWhiteSpace(auditDetails) || !auditDetails.TrimStart().StartsWith('{'))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(auditDetails);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            var isNotSimulated = root.TryGetProperty("isSimulated", out var simEl) && simEl.ValueKind == JsonValueKind.False;
+            var isProdEnv = root.TryGetProperty("environment", out var envEl) &&
+                            string.Equals(envEl.GetString(), nameof(IntegrationEnvironment.Production), StringComparison.OrdinalIgnoreCase);
+            var hasAck = root.TryGetProperty("providerAckId", out var ackEl) &&
+                         ackEl.ValueKind == JsonValueKind.String &&
+                         !string.IsNullOrWhiteSpace(ackEl.GetString());
+            return isNotSimulated && isProdEnv && hasAck;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public static string BuildCbmsIdempotencyKey(CbmsStatutoryQueueEntry entry)
@@ -498,26 +666,67 @@ public sealed class StatutoryDispatchValidator
         throw new DomainException(check.ErrorMessage ?? "Statutory validation failed.", check.ErrorCode ?? "STATUTORY_VALIDATION_FAILED");
     }
 
-    private static bool TryParseJsonObject(string json, out JsonElement root)
+    private sealed record StrictJsonParseResult(bool IsValid, JsonElement Root, string? ErrorCode, string? ErrorMessage);
+
+    private static StrictJsonParseResult ParseStrictJsonObject(string json, HashSet<string> allowedProperties)
     {
-        root = default;
-        if (string.IsNullOrWhiteSpace(json)) return false;
+        if (string.IsNullOrWhiteSpace(json))
+            return new StrictJsonParseResult(false, default, "INVALID_PAYLOAD_JSON", "Statutory payload is empty.");
+
         try
         {
+            // Strict single-pass token validation: reject duplicate top-level property names and unauthorized fields!
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return new StrictJsonParseResult(false, default, "INVALID_PAYLOAD_JSON", "Statutory payload must be a JSON object.");
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject) break;
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    return new StrictJsonParseResult(false, default, "INVALID_PAYLOAD_JSON", "Malformed JSON object structure.");
+
+                var propName = reader.GetString() ?? string.Empty;
+                if (!seen.Add(propName))
+                    return new StrictJsonParseResult(false, default, "STATUTORY_PAYLOAD_DUPLICATE_PROPERTY", $"Duplicate JSON property '{propName}' is prohibited in statutory payloads.");
+
+                if (!allowedProperties.Contains(propName))
+                    return new StrictJsonParseResult(false, default, "STATUTORY_PAYLOAD_UNAUTHORIZED_PROPERTY", $"Unauthorized property '{propName}' is prohibited in statutory payloads.");
+
+                if (!reader.Read())
+                    return new StrictJsonParseResult(false, default, "INVALID_PAYLOAD_JSON", "Unexpected end of JSON payload.");
+
+                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+                {
+                    reader.Skip();
+                }
+            }
+
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            root = doc.RootElement.Clone();
-            return true;
+            return new StrictJsonParseResult(true, doc.RootElement.Clone(), null, null);
         }
         catch (JsonException)
         {
-            return false;
+            return new StrictJsonParseResult(false, default, "INVALID_PAYLOAD_JSON", "Statutory payload is not valid JSON.");
         }
     }
 
     private static bool MatchesString(JsonElement root, string prop, string expected, bool ignoreCase)
         => root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String &&
            string.Equals(el.GetString()?.Trim(), expected.Trim(), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static bool MatchesNullableString(JsonElement root, string prop, string? expected, bool ignoreCase)
+    {
+        if (!root.TryGetProperty(prop, out var el))
+            return string.IsNullOrWhiteSpace(expected);
+        if (el.ValueKind == JsonValueKind.Null)
+            return string.IsNullOrWhiteSpace(expected);
+        if (el.ValueKind != JsonValueKind.String)
+            return false;
+        return string.Equals(el.GetString()?.Trim(), (expected ?? string.Empty).Trim(), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
 
     private static bool MatchesGuid(JsonElement root, string prop, Guid expected)
         => root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String &&
@@ -528,5 +737,16 @@ public sealed class StatutoryDispatchValidator
            ((expected && el.ValueKind == JsonValueKind.True) || (!expected && el.ValueKind == JsonValueKind.False));
 
     private static bool MatchesDecimal(JsonElement root, string prop, decimal expected)
-        => root.TryGetProperty(prop, out var el) && el.TryGetDecimal(out var actual) && actual == expected;
+        => root.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number &&
+           el.TryGetDecimal(out var actual) && actual == expected;
+
+    private static bool MatchesNullableDecimal(JsonElement root, string prop, decimal? expected)
+    {
+        if (!root.TryGetProperty(prop, out var el))
+            return !expected.HasValue;
+        if (el.ValueKind == JsonValueKind.Null)
+            return !expected.HasValue;
+        return expected.HasValue && el.ValueKind == JsonValueKind.Number &&
+               el.TryGetDecimal(out var actual) && actual == expected.Value;
+    }
 }

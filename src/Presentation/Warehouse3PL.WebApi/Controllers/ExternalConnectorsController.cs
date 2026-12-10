@@ -83,18 +83,33 @@ public sealed class ExternalConnectorsController : ControllerBase
             connectionClientId: conn.ClientId,
             connectionFacilityId: conn.FacilityId);
 
-        // Verify legal entity compatibility when present
+        // F05-R01: Fail-closed mandatory active Nepal legal entity & facility-to-legal-entity compatibility
         var legalEntity = await _db.LegalEntities
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(le => le.Id == entry.LegalEntityId && !le.IsDeleted && le.IsActive)
             .Select(le => new { le.CountryCode, le.TaxRegistrationNumber })
             .FirstOrDefaultAsync(ct);
-        if (legalEntity != null &&
-            (!string.Equals(legalEntity.CountryCode, "NP", StringComparison.OrdinalIgnoreCase) ||
-             !string.Equals(legalEntity.TaxRegistrationNumber, entry.SellerPanSnapshot, StringComparison.Ordinal)))
+        if (legalEntity == null ||
+            !string.Equals(legalEntity.CountryCode, "NP", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(legalEntity.TaxRegistrationNumber, entry.SellerPanSnapshot, StringComparison.Ordinal))
         {
-            throw new ForbiddenException("CBMS queue entry issuing legal entity does not match authoritative Nepal PAN configuration.");
+            throw new ForbiddenException("CBMS queue entry issuing legal entity is missing, inactive, non-Nepal, or does not match authoritative PAN configuration.");
+        }
+
+        if (entry.FacilityId.HasValue)
+        {
+            var facility = await _db.Facilities
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(f => f.Id == entry.FacilityId.Value && !f.IsDeleted && f.IsActive)
+                .Select(f => new { f.CountryCode, f.DefaultLegalEntityId })
+                .FirstOrDefaultAsync(ct);
+            if (facility == null || !string.Equals(facility.CountryCode, "NP", StringComparison.OrdinalIgnoreCase) ||
+                (facility.DefaultLegalEntityId.HasValue && facility.DefaultLegalEntityId.Value != entry.LegalEntityId))
+            {
+                throw new ForbiddenException("CBMS queue entry facility is inactive, non-Nepal, or incompatible with the issuing legal entity.");
+            }
         }
 
         var ev = await _connectors.EnqueueCbmsQueueEntryAsync(cbmsQueueEntryId, request, ct);
@@ -133,16 +148,30 @@ public sealed class ExternalConnectorsController : ControllerBase
             connectionClientId: conn.ClientId,
             connectionFacilityId: conn.FacilityId);
 
-        if (shipment.IssuingLegalEntityId.HasValue)
+        // F05-R01: Fail-closed mandatory active Nepal legal entity & facility compatibility for VCTS
+        if (!shipment.IssuingLegalEntityId.HasValue)
+            throw new ForbiddenException("Shipment lacks a mandatory authoritative Nepal issuing legal entity.");
+
+        var leOk = await _db.LegalEntities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .AnyAsync(le => le.Id == shipment.IssuingLegalEntityId.Value &&
+                            !le.IsDeleted && le.IsActive &&
+                            le.CountryCode == "NP" &&
+                            !string.IsNullOrWhiteSpace(le.TaxRegistrationNumber), ct);
+        if (!leOk)
+            throw new ForbiddenException("Shipment issuing legal entity is missing, inactive, non-Nepal, or lacks a registered PAN.");
+
+        var facCompat = await _db.Facilities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(f => f.Id == shipment.FacilityId && !f.IsDeleted && f.IsActive)
+            .Select(f => new { f.CountryCode, f.DefaultLegalEntityId })
+            .FirstOrDefaultAsync(ct);
+        if (facCompat == null || !string.Equals(facCompat.CountryCode, "NP", StringComparison.OrdinalIgnoreCase) ||
+            (facCompat.DefaultLegalEntityId.HasValue && facCompat.DefaultLegalEntityId.Value != shipment.IssuingLegalEntityId.Value))
         {
-            var leOk = await _db.LegalEntities
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .AnyAsync(le => le.Id == shipment.IssuingLegalEntityId.Value &&
-                                !le.IsDeleted && le.IsActive &&
-                                le.CountryCode == "NP", ct);
-            if (!leOk)
-                throw new ForbiddenException("Shipment issuing legal entity is not an active Nepal legal entity.");
+            throw new ForbiddenException("Shipment facility is inactive, non-Nepal, or incompatible with the issuing legal entity.");
         }
 
         var ev = await _connectors.EnqueueVctsShipmentAsync(shipmentId, request, ct);

@@ -55,48 +55,58 @@ public sealed class ExternalConnectorService : IExternalConnectorService
             : all.Where(d => !IntegrationConnection.IsPlatformRestrictedCategory(d.Category)).ToList();
     }
 
-    public async Task<IntegrationOutboxEventDto> EnqueueCbmsQueueEntryAsync(
+    public Task<IntegrationOutboxEventDto> EnqueueCbmsQueueEntryAsync(
         Guid cbmsQueueEntryId,
         EnqueueCbmsSubmissionRequest request,
         CancellationToken cancellationToken = default)
     {
-        var conn = await _db.IntegrationConnections
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
+        // F03-R02: Serialize cross-connection reservation on the single authoritative statutory obligation key!
+        var reservationKey = StatutoryDispatchValidator.BuildCbmsReservationKey(cbmsQueueEntryId);
+        return _db.ExecuteWithNamedAdvisoryLockAsync(reservationKey, async () =>
+        {
+            var conn = await _db.IntegrationConnections
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
 
-        var validated = await _statutoryValidator.ValidateCbmsForEnqueueAsync(
-            conn, cbmsQueueEntryId, request.CorrelationId, cancellationToken);
+            var validated = await _statutoryValidator.ValidateCbmsForEnqueueAsync(
+                conn, cbmsQueueEntryId, request.CorrelationId, cancellationToken);
 
-        return await _hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
-            IntegrationConnectionId: conn.Id,
-            EventType: StatutoryDispatchValidator.CbmsEventType,
-            IdempotencyKey: validated.IdempotencyKey,
-            PayloadJson: validated.AuthoritativePayloadJson,
-            PayloadVersion: 1), cancellationToken);
+            return await _hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
+                IntegrationConnectionId: conn.Id,
+                EventType: StatutoryDispatchValidator.CbmsEventType,
+                IdempotencyKey: validated.IdempotencyKey,
+                PayloadJson: validated.AuthoritativePayloadJson,
+                PayloadVersion: 1), cancellationToken);
+        }, cancellationToken);
     }
 
-    public async Task<IntegrationOutboxEventDto> EnqueueVctsShipmentAsync(
+    public Task<IntegrationOutboxEventDto> EnqueueVctsShipmentAsync(
         Guid shipmentId,
         EnqueueVctsSubmissionRequest request,
         CancellationToken cancellationToken = default)
     {
-        var conn = await _db.IntegrationConnections
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
-            ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
+        // F03-R02: Serialize cross-connection reservation on the single authoritative statutory obligation key!
+        var reservationKey = StatutoryDispatchValidator.BuildVctsReservationKey(shipmentId);
+        return _db.ExecuteWithNamedAdvisoryLockAsync(reservationKey, async () =>
+        {
+            var conn = await _db.IntegrationConnections
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == request.IntegrationConnectionId && !c.IsDeleted, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(IntegrationConnection), request.IntegrationConnectionId);
 
-        var validated = await _statutoryValidator.ValidateVctsForEnqueueAsync(
-            conn, shipmentId, request.CorrelationId, cancellationToken);
+            var validated = await _statutoryValidator.ValidateVctsForEnqueueAsync(
+                conn, shipmentId, request.CorrelationId, cancellationToken);
 
-        return await _hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
-            IntegrationConnectionId: conn.Id,
-            EventType: StatutoryDispatchValidator.VctsEventType,
-            IdempotencyKey: validated.IdempotencyKey,
-            PayloadJson: validated.AuthoritativePayloadJson,
-            PayloadVersion: 1), cancellationToken);
+            return await _hub.EnqueueOutboxEventAsync(new EnqueueIntegrationOutboxRequest(
+                IntegrationConnectionId: conn.Id,
+                EventType: StatutoryDispatchValidator.VctsEventType,
+                IdempotencyKey: validated.IdempotencyKey,
+                PayloadJson: validated.AuthoritativePayloadJson,
+                PayloadVersion: 1), cancellationToken);
+        }, cancellationToken);
     }
 
     public async Task<PollNrbFxRatesResultDto> PollNrbFxRatesAsync(
@@ -162,11 +172,12 @@ public sealed class ExternalConnectorService : IExternalConnectorService
                 SummaryMessage: $"Contract-test dry-run validated {bulletin.Quotes.Count} NRB FX quote(s) ({bulletin.BulletinVersion}, sha256={bulletin.IntegrityHashSha256[..12]}...); zero simulated rows written to authoritative fx_rates.");
         }
 
-        // Authoritative Production NRB ingestion: serialize under connection lock for atomic
-        // concurrency-safe duplicate handling + SHA-256 bulletin integrity conflict detection (F04).
-        return await _db.ExecuteWithIntegrationConnectionLockAsync(conn.Id, async () =>
+        // F04-R01: Serialize authoritative Production NRB ingestion on a GLOBAL NRB bulletin advisory lock
+        // across ALL NRB connections, and validate ALL quotes for hash conflicts BEFORE inserting any row!
+        var globalBulletinLockKey = $"NRB_FX_BULLETIN:{bulletin.BulletinVersion}";
+        return await _db.ExecuteWithNamedAdvisoryLockAsync(globalBulletinLockKey, async () =>
         {
-            var createdIds = new List<Guid>();
+            var toCreate = new List<NrbFxPollingConnector.ParsedNrbFxQuote>();
             int skipped = 0;
 
             foreach (var q in bulletin.Quotes)
@@ -193,6 +204,12 @@ public sealed class ExternalConnectorService : IExternalConnectorService
                     continue;
                 }
 
+                toCreate.Add(q);
+            }
+
+            var createdIds = new List<Guid>(toCreate.Count);
+            foreach (var q in toCreate)
+            {
                 var mid = Math.Round((q.BuyRate + q.SellRate) / 2m, 6, MidpointRounding.AwayFromZero);
                 var draft = FxRateRecord.CreateDraft(
                     baseCurrencyCode: q.BaseCurrencyCode,

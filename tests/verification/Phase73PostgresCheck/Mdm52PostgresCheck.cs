@@ -137,7 +137,24 @@ public static class Mdm52PostgresCheck
             await db.Database.MigrateAsync();
             await ReferenceCatalogSeeder.SeedAsync(db);
 
-            var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-PG52", Name = "Kathmandu PG52", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true };
+            var lePg52 = new LegalEntity
+            {
+                Id = Guid.NewGuid(),
+                LegalCode = "LE-PG52-NP",
+                LegalName = "PG52 Nepal Logistics Pvt Ltd",
+                CountryCode = "NP",
+                TaxIdentifierType = TaxIdentifierType.PAN,
+                TaxRegistrationNumber = "601112223",
+                RegisteredAddressLine1 = "Durbar Marg",
+                RegisteredCity = "Kathmandu",
+                IsCbmsMandated = true,
+                IroSoftwarePermitRef = "IRD-PERMIT-52",
+                DefaultCurrencyCode = "NPR",
+                IsActive = true
+            };
+            db.LegalEntities.Add(lePg52);
+
+            var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-PG52", Name = "Kathmandu PG52", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = lePg52.Id, IsActive = true };
             var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLI-PG52", CompanyName = "PG52 Client", Currency = "NPR", Status = ClientStatus.Active };
             db.Facilities.Add(fac);
             db.Clients.Add(cli);
@@ -177,7 +194,7 @@ public static class Mdm52PostgresCheck
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson))).ToLowerInvariant();
             var actorId = Guid.NewGuid();
             var cbmsEntry = CbmsStatutoryQueueEntry.Create(
-                clientId: cli.Id, facilityId: fac.Id, legalEntityId: Guid.NewGuid(),
+                clientId: cli.Id, facilityId: fac.Id, legalEntityId: lePg52.Id,
                 documentType: CbmsDocumentType.Invoice, documentId: invPg52.Id,
                 documentNumber: "INV-PG52-1", fiscalYearLabel: "2082/83",
                 sellerPanSnapshot: "601112223", iroSoftwarePermitRefSnapshot: "IRD-PERMIT-52",
@@ -289,7 +306,75 @@ public static class Mdm52PostgresCheck
             if (auditReads < 1)
                 throw new InvalidOperationException("PG-132 failed: vaulted secret read during webhook dispatch was not audited.");
 
-            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS Contract HTTP + D2 Gate, NRB Multi-Unit FX Draft Polling, HMAC-SHA256 Webhook + Vault Audit) verified on PostgreSQL.");
+            // 6. F03-R02: Concurrent cross-connection CBMS reservation across two independent PostgreSQL DbContexts!
+            var invConc = new Invoice
+            {
+                Id = Guid.NewGuid(),
+                ClientId = cli.Id,
+                FacilityId = fac.Id,
+                BillingPeriodId = bpPg52.Id,
+                InvoiceNumber = "INV-PG52-CONC",
+                InvoiceDate = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc),
+                DueDate = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(30), DateTimeKind.Utc),
+                Currency = "NPR",
+                SubtotalAmount = 1000m,
+                TaxAmount = 130m,
+                TotalAmount = 1130m,
+                Status = InvoiceStatus.Issued
+            };
+            db.Invoices.Add(invConc);
+            var concJson = "{\"invoice\":\"INV-PG52-CONC\",\"total\":1130.00}";
+            var concHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(concJson))).ToLowerInvariant();
+            var cbmsConc = CbmsStatutoryQueueEntry.Create(
+                clientId: cli.Id, facilityId: fac.Id, legalEntityId: lePg52.Id,
+                documentType: CbmsDocumentType.Invoice, documentId: invConc.Id,
+                documentNumber: "INV-PG52-CONC", fiscalYearLabel: "2082/83",
+                sellerPanSnapshot: "601112223", iroSoftwarePermitRefSnapshot: "IRD-PERMIT-52",
+                buyerNameSnapshot: "Buyer Corp", buyerTaxNumberSnapshot: "609998887",
+                currency: "NPR", subtotalAmount: 1000m, taxAmount: 130m, totalAmount: 1130m,
+                isTaxBreakdownResolved: true, taxBreakdownStatus: "RESOLVED_INVOICE",
+                payloadHashSha256: concHash, canonicalPayloadJson: concJson,
+                actorUserId: actorId, nowUtc: DateTime.UtcNow);
+            cbmsConc.MarkReadyForDispatch(actorId, "PG-132 conc ready", DateTime.UtcNow);
+            db.CbmsStatutoryQueueEntries.Add(cbmsConc);
+            await db.SaveChangesAsync();
+
+            var cbmsConnA = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+                "CBMS-PG52-CA", "CBMS Conc A", IntegrationCategory.StatutoryCbms, "IRD-NP",
+                IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+                BaseEndpointUrl: $"{baseUrl}cbms"));
+            var cbmsConnB = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+                "CBMS-PG52-CB", "CBMS Conc B", IntegrationCategory.StatutoryCbms, "IRD-NP",
+                IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+                BaseEndpointUrl: $"{baseUrl}cbms"));
+            await hub.ActivateConnectionAsync(cbmsConnA.Id);
+            await hub.ActivateConnectionAsync(cbmsConnB.Id);
+
+            var concGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<bool> TryReserveAsync(Guid connId)
+            {
+                using var s = app.Services.CreateScope();
+                var svcScoped = s.ServiceProvider.GetRequiredService<IExternalConnectorService>();
+                await concGate.Task;
+                try
+                {
+                    await svcScoped.EnqueueCbmsQueueEntryAsync(cbmsConc.Id, new EnqueueCbmsSubmissionRequest(connId));
+                    return true;
+                }
+                catch (DomainException ex) when (ex.Code == "STATUTORY_DUPLICATE_SUBMISSION_BLOCKED")
+                {
+                    return false;
+                }
+            }
+
+            var tA = Task.Run(() => TryReserveAsync(cbmsConnA.Id));
+            var tB = Task.Run(() => TryReserveAsync(cbmsConnB.Id));
+            concGate.SetResult();
+            var resArr = await Task.WhenAll(tA, tB);
+            if (resArr.Count(x => x) != 1)
+                throw new InvalidOperationException($"PG-132 failed: concurrent cross-connection CBMS reservation expected exactly 1 winner (got {resArr.Count(x => x)}).");
+
+            Console.WriteLine("  [PASS] PG-132: MDM-5.2 External Connectors (CBMS F01/F05 + D2 Gate, NRB DryRun, F02 Pre-Vault SSRF Block, HMAC Webhook, F03-R02 Concurrent Cross-Conn Reservation) verified on PostgreSQL.");
         }
         finally
         {

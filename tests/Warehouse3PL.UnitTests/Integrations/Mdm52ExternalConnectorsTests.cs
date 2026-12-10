@@ -74,6 +74,22 @@ public sealed class Mdm52ExternalConnectorsTests
         return (registry, nrb);
     }
 
+    private static LegalEntity CreateNepalLegalEntity(string pan = "601234567") => new()
+    {
+        Id = Guid.NewGuid(),
+        LegalCode = $"LE-NP-{Guid.NewGuid():N}"[..16],
+        LegalName = "Nepal Logistics Pvt Ltd",
+        CountryCode = "NP",
+        TaxIdentifierType = TaxIdentifierType.PAN,
+        TaxRegistrationNumber = pan,
+        RegisteredAddressLine1 = "Durbar Marg",
+        RegisteredCity = "Kathmandu",
+        IsCbmsMandated = true,
+        IroSoftwarePermitRef = "IRD-SW-2026",
+        DefaultCurrencyCode = "NPR",
+        IsActive = true
+    };
+
     private static Invoice CreateIssuedInvoice(Guid clientId, string invoiceNumber, decimal total)
     {
         var inv = new Invoice
@@ -100,8 +116,10 @@ public sealed class Mdm52ExternalConnectorsTests
         var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
         await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_Cbms_{Guid.NewGuid():N}");
 
-        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NP1", Name = "Kathmandu Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true };
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NP1", Name = "Kathmandu Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
         var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLINP1", CompanyName = "Nepal Retail", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
         db.Facilities.Add(fac);
         db.Clients.Add(cli);
         db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
@@ -113,7 +131,7 @@ public sealed class Mdm52ExternalConnectorsTests
         var canonicalJson1 = "{\"invoiceNumber\":\"INV-NP-001\",\"total\":1130.00}";
         var hash1 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson1))).ToLowerInvariant();
         var cbmsEntry = CbmsStatutoryQueueEntry.Create(
-            clientId: cli.Id, facilityId: fac.Id, legalEntityId: Guid.NewGuid(),
+            clientId: cli.Id, facilityId: fac.Id, legalEntityId: le.Id,
             documentType: CbmsDocumentType.Invoice, documentId: inv1.Id,
             documentNumber: "INV-NP-001", fiscalYearLabel: "2082/83",
             sellerPanSnapshot: "601234567", iroSoftwarePermitRefSnapshot: "IRD-SW-2026",
@@ -126,7 +144,7 @@ public sealed class Mdm52ExternalConnectorsTests
         var canonicalJson2 = "{\"invoiceNumber\":\"INV-NP-002\",\"total\":2260.00}";
         var hash2 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson2))).ToLowerInvariant();
         var cbmsEntry2 = CbmsStatutoryQueueEntry.Create(
-            clientId: cli.Id, facilityId: fac.Id, legalEntityId: Guid.NewGuid(),
+            clientId: cli.Id, facilityId: fac.Id, legalEntityId: le.Id,
             documentType: CbmsDocumentType.Invoice, documentId: inv2.Id,
             documentNumber: "INV-NP-002", fiscalYearLabel: "2082/83",
             sellerPanSnapshot: "601234567", iroSoftwarePermitRefSnapshot: "IRD-SW-2026",
@@ -218,8 +236,10 @@ public sealed class Mdm52ExternalConnectorsTests
         var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
         await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_F01_{Guid.NewGuid():N}");
 
-        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F01", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true };
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F01", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
         var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLIF01", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
         db.Facilities.Add(fac);
         db.Clients.Add(cli);
         db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
@@ -231,14 +251,14 @@ public sealed class Mdm52ExternalConnectorsTests
 
         var jsonDraft = "{\"invoice\":\"INV-DRAFT-1\"}";
         var entryDraft = CbmsStatutoryQueueEntry.Create(
-            cli.Id, fac.Id, Guid.NewGuid(), CbmsDocumentType.Invoice, draftInv.Id, "INV-DRAFT-1", "2082/83",
+            cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, draftInv.Id, "INV-DRAFT-1", "2082/83",
             "601234567", "IRD-PERMIT", "Buyer", "609999999", "NPR", 500m, 0m, 500m,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(jsonDraft))).ToLowerInvariant(), jsonDraft, user.UserId!.Value);
         entryDraft.MarkReadyForDispatch(user.UserId!.Value);
 
         var jsonIssued = "{\"invoice\":\"INV-VOID-AFTER\"}";
         var entryIssued = CbmsStatutoryQueueEntry.Create(
-            cli.Id, fac.Id, Guid.NewGuid(), CbmsDocumentType.Invoice, issuedInv.Id, "INV-VOID-AFTER", "2082/83",
+            cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, issuedInv.Id, "INV-VOID-AFTER", "2082/83",
             "601234567", "IRD-PERMIT", "Buyer", "609999999", "NPR", 1000m, 0m, 1000m,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(jsonIssued))).ToLowerInvariant(), jsonIssued, user.UserId!.Value);
         entryIssued.MarkReadyForDispatch(user.UserId!.Value);
@@ -376,8 +396,10 @@ public sealed class Mdm52ExternalConnectorsTests
         var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
         await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_F03_{Guid.NewGuid():N}");
 
-        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F03", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true };
+        var le = CreateNepalLegalEntity("601234567");
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F03", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = le.Id, IsActive = true };
         var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLIF03", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.Add(le);
         db.Facilities.Add(fac);
         db.Clients.Add(cli);
         db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
@@ -386,7 +408,7 @@ public sealed class Mdm52ExternalConnectorsTests
 
         var cJson = "{\"invoice\":\"INV-F03-1\"}";
         var entry = CbmsStatutoryQueueEntry.Create(
-            cli.Id, fac.Id, Guid.NewGuid(), CbmsDocumentType.Invoice, inv.Id, "INV-F03-1", "2082/83",
+            cli.Id, fac.Id, le.Id, CbmsDocumentType.Invoice, inv.Id, "INV-F03-1", "2082/83",
             "601234567", "IRD-PERMIT", "Buyer", "609999999", "NPR", 1000m, 130m, 1130m,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cJson))).ToLowerInvariant(), cJson, user.UserId!.Value);
         entry.MarkReadyForDispatch(user.UserId!.Value);
@@ -432,14 +454,24 @@ public sealed class Mdm52ExternalConnectorsTests
         var afterAmbig = await hub.GetOutboxEventByIdAsync(ev.Id);
         Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, afterAmbig!.LastErrorCode);
 
-        // 2. Blind replay without explicit reconciliation reason -> REJECTED!
+        // 2. F03-R01: Free-text "reconciled:" string WITHOUT structured Reconciliation evidence -> REJECTED!
         var blindEx = await Assert.ThrowsAsync<DomainException>(() =>
-            hub.ReplayOutboxEventAsync(ev.Id, new ReplayOutboxEventRequest("rep-1", Reason: "Just retry it")));
-        Assert.Equal("STATUTORY_RECONCILIATION_REQUIRED", blindEx.Code);
+            hub.ReplayOutboxEventAsync(ev.Id, new ReplayOutboxEventRequest("rep-1", Reason: "reconciled: misleading free text")));
+        Assert.Equal("STATUTORY_STRUCTURED_RECONCILIATION_REQUIRED", blindEx.Code);
 
-        // 3. Explicit reconciliation replay -> succeeds & records durable ExternalAcknowledgementRecorded in CbmsStatutoryQueueAuditLogs!
+        // 2b. Unresolved decision -> REJECTED!
+        var unresEx = await Assert.ThrowsAsync<DomainException>(() =>
+            hub.ReplayOutboxEventAsync(ev.Id, new ReplayOutboxEventRequest("rep-unres",
+                Reconciliation: new StatutoryReconciliationEvidence(StatutoryReconciliationDecision.Unresolved, EvidenceSummary: "Still checking"))));
+        Assert.Equal("STATUTORY_RECONCILIATION_UNRESOLVED", unresEx.Code);
+
+        // 3. Structured ConfirmedNotAccepted reconciliation -> succeeds & records durable ExternalAcknowledgementRecorded!
         simulateTimeout = false;
-        await hub.ReplayOutboxEventAsync(ev.Id, new ReplayOutboxEventRequest("rep-2", Reason: "reconciled: confirmed absent in IRD portal"));
+        await hub.ReplayOutboxEventAsync(ev.Id, new ReplayOutboxEventRequest("rep-2",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedNotAccepted,
+                EvidenceSummary: "IRD portal inquiry verified invoice absent",
+                VerifiedAtUtc: DateTime.UtcNow)));
         var s2 = await hub.ProcessPendingBatchAsync("w-f03", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
         Assert.Equal(1, s2.SucceededCount);
 
@@ -661,5 +693,172 @@ public sealed class Mdm52ExternalConnectorsTests
         var drvCtx = new TestCurrentUserContext { UserId = drvUser.Id, UserType = UserType.Driver };
         var drvCtrl = new ExternalConnectorsController(svc, hub, new IntegrationHubAuthorization(db, drvCtx), db);
         await Assert.ThrowsAsync<ForbiddenException>(() => drvCtrl.GetCatalog(default));
+    }
+
+    [Fact]
+    public async Task Residuals_F01R01_F02R01_F03R01_F03R02_F04R01_F05R01_ComprehensiveVerification()
+    {
+        var tenant = new TestTenantProvider { BypassTenantFilter = true };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        await using var db = TestDbContextFactory.Create(tenant, user, $"Mdm52_Res_{Guid.NewGuid():N}");
+
+        var leActive = CreateNepalLegalEntity("601234567");
+        var leInactive = CreateNepalLegalEntity("609876543");
+        leInactive.IsActive = false;
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-RES", Name = "NP Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultLegalEntityId = leActive.Id, IsActive = true };
+        var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLIRES", CompanyName = "NP Client", Currency = "NPR", Status = ClientStatus.Active };
+        db.LegalEntities.AddRange(leActive, leInactive);
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = cli.Id, FacilityId = fac.Id, Status = FacilityAccessStatus.Active });
+
+        var invOk = CreateIssuedInvoice(cli.Id, "INV-RES-1", 1130m);
+        var invInactiveLe = CreateIssuedInvoice(cli.Id, "INV-RES-2", 1130m);
+        db.Invoices.AddRange(invOk, invInactiveLe);
+
+        var cJson1 = "{\"invoice\":\"INV-RES-1\"}";
+        var h1 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cJson1))).ToLowerInvariant();
+        var entryOk = CbmsStatutoryQueueEntry.Create(
+            cli.Id, fac.Id, leActive.Id, CbmsDocumentType.Invoice, invOk.Id, "INV-RES-1", "2082/83",
+            "601234567", "IRD-SW-2026", "Buyer Corp", "609999999", "NPR", 1000m, 130m, 1130m,
+            h1, cJson1, user.UserId!.Value);
+        entryOk.MarkReadyForDispatch(user.UserId!.Value);
+
+        var cJson2 = "{\"invoice\":\"INV-RES-2\"}";
+        var h2 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cJson2))).ToLowerInvariant();
+        var entryInactiveLe = CbmsStatutoryQueueEntry.Create(
+            cli.Id, fac.Id, leInactive.Id, CbmsDocumentType.Invoice, invInactiveLe.Id, "INV-RES-2", "2082/83",
+            "609876543", "IRD-SW-2026", "Buyer Corp", "609999999", "NPR", 1000m, 130m, 1130m,
+            h2, cJson2, user.UserId!.Value);
+        entryInactiveLe.MarkReadyForDispatch(user.UserId!.Value);
+
+        db.CbmsStatutoryQueueEntries.AddRange(entryOk, entryInactiveLe);
+        await db.SaveChangesAsync();
+
+        var validator = new StatutoryDispatchValidator(db);
+        var extOpts = Options.Create(new ExternalConnectorOptions { EnableLiveStatutoryCbms = true, EnableLiveNrbFxPolling = true, AllowLoopbackTestEndpoints = true });
+        var vaultOpts = Options.Create(new CredentialVaultOptions { Provider = CredentialVaultProvider.LocalEncryptedDev, UseEphemeralTestStore = true });
+        var devEnv = new FakeHostEnv("Development");
+        var vault = new CredentialVaultService(db, new LocalEncryptedCredentialVaultBackend(vaultOpts, devEnv), user, vaultOpts, devEnv);
+
+        // 1. F01-R01: Complete payload binding (non-canonical idempotency key, tampered buyerName, duplicate/unauthorized property, missing validator)
+        var sbxConn = IntegrationConnection.Create("CBMS-R1", "CBMS R1", IntegrationCategory.StatutoryCbms, "IRD-NP", IntegrationEnvironment.Sandbox, IntegrationAuthType.None, "NP", fac.Id, cli.Id, "https://cbms-sandbox.ird.gov.np/api");
+        sbxConn.Activate();
+        var canonicalPayload = StatutoryDispatchValidator.BuildCbmsAuthoritativePayload(entryOk, "corr-1");
+        var canonicalKey = StatutoryDispatchValidator.BuildCbmsIdempotencyKey(entryOk);
+
+        var badKeyRes = await validator.ValidateStatutoryOutboxEventAsync(sbxConn, StatutoryDispatchValidator.CbmsEventType, $"cbms:{entryOk.Id:N}:wrong", canonicalPayload, null, default);
+        Assert.False(badKeyRes.IsValid);
+        Assert.Equal("CBMS_IDEMPOTENCY_KEY_MISMATCH", badKeyRes.ErrorCode);
+
+        var tamperedBuyer = canonicalPayload.Replace("Buyer Corp", "Tampered Corp");
+        var tamperedRes = await validator.ValidateStatutoryOutboxEventAsync(sbxConn, StatutoryDispatchValidator.CbmsEventType, canonicalKey, tamperedBuyer, null, default);
+        Assert.False(tamperedRes.IsValid);
+        Assert.Equal("CBMS_PAYLOAD_SOURCE_MISMATCH", tamperedRes.ErrorCode);
+
+        var dupPropPayload = "{\"queueEntryId\":\"" + entryOk.Id + "\",\"queueEntryId\":\"" + entryOk.Id + "\"}";
+        var dupPropRes = await validator.ValidateStatutoryOutboxEventAsync(sbxConn, StatutoryDispatchValidator.CbmsEventType, canonicalKey, dupPropPayload, null, default);
+        Assert.False(dupPropRes.IsValid);
+        Assert.Equal("STATUTORY_PAYLOAD_DUPLICATE_PROPERTY", dupPropRes.ErrorCode);
+
+        var extraPropPayload = canonicalPayload[..^1] + ",\"injectedField\":\"evil\"}";
+        var extraPropRes = await validator.ValidateStatutoryOutboxEventAsync(sbxConn, StatutoryDispatchValidator.CbmsEventType, canonicalKey, extraPropPayload, null, default);
+        Assert.False(extraPropRes.IsValid);
+        Assert.Equal("STATUTORY_PAYLOAD_UNAUTHORIZED_PROPERTY", extraPropRes.ErrorCode);
+
+        // Missing mandatory StatutoryDispatchValidator -> fails closed (STATUTORY_VALIDATOR_REQUIRED)
+        var dummyHandler = new ContractHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK));
+        var (regNoVal, _) = BuildRegistry(new HttpClient(dummyHandler), extOpts);
+        var dispNoVal = new ExternalConnectorEventDispatcher(regNoVal, vault, new SandboxIntegrationEventDispatcher(), extOpts, statutoryValidator: null);
+        var fakeEv = IntegrationOutboxEvent.Create(sbxConn.Id, cli.Id, fac.Id, StatutoryDispatchValidator.CbmsEventType, canonicalKey, canonicalPayload);
+        var missingValRes = await dispNoVal.DispatchAsync(sbxConn, fakeEv);
+        Assert.False(missingValRes.IsSuccess);
+        Assert.Equal("STATUTORY_VALIDATOR_REQUIRED", missingValRes.ErrorCode);
+
+        // 2. F02-R01: Environment-isolated socket factory blocks loopback in Production even when AllowLoopbackTestEndpoints=true!
+        using var envFactory = new ExternalConnectorHttpClientFactory(new ExternalConnectorOptions { AllowLoopbackTestEndpoints = true });
+        var prodHttp = envFactory.GetClient(IntegrationEnvironment.Production);
+        var sbxHttp = envFactory.GetClient(IntegrationEnvironment.Sandbox);
+        Assert.NotSame(prodHttp, sbxHttp);
+        var sockEx = await Assert.ThrowsAsync<HttpRequestException>(() => prodHttp.GetAsync("http://127.0.0.1:1/rebind-test"));
+        Assert.Contains("IP security policy", sockEx.Message);
+
+        // 3. F05-R01: Inactive legal entity rejected fail-closed!
+        var inactiveLeEx = await Assert.ThrowsAsync<DomainException>(() =>
+            validator.ValidateCbmsForEnqueueAsync(sbxConn, entryInactiveLe.Id, null, default));
+        Assert.Equal("CBMS_LEGAL_ENTITY_INELIGIBLE", inactiveLeEx.Code);
+
+        // 4. F03-R01: Abandoned statutory lease halts auto-retransmission; ConfirmedAcceptedExternally resolves without retransmission!
+        var okHandler = new ContractHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"acknowledgementCode\":\"IRD-ACK-NEVER-CALLED\"}", Encoding.UTF8, "application/json")
+        });
+        var (regLive, nrbLive) = BuildRegistry(new HttpClient(okHandler), extOpts);
+        var dispLive = new ExternalConnectorEventDispatcher(regLive, vault, new SandboxIntegrationEventDispatcher(), extOpts, validator);
+        var hub = new IntegrationHubService(db, user, dispLive, statutoryValidator: validator);
+        var svc = new ExternalConnectorService(db, hub, vault, regLive, nrbLive, extOpts, validator);
+
+        var prodCbms = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "CBMS-R3-PROD", "CBMS Prod", IntegrationCategory.StatutoryCbms, "IRD-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP", fac.Id, cli.Id,
+            BaseEndpointUrl: "https://cbms.ird.gov.np/api/submit"));
+        await hub.ActivateConnectionAsync(prodCbms.Id);
+
+        var evDto = await svc.EnqueueCbmsQueueEntryAsync(entryOk.Id, new EnqueueCbmsSubmissionRequest(prodCbms.Id));
+        // Simulate worker crash after claiming lease (expired Processing lease)
+        var trackedEv = await db.IntegrationOutboxEvents.SingleAsync(e => e.Id == evDto.Id);
+        trackedEv.Claim("crashed-worker", DateTime.UtcNow.AddMinutes(-10), TimeSpan.FromMinutes(1), Guid.NewGuid());
+        await db.SaveChangesAsync();
+
+        var recoverySweep = await hub.ProcessPendingBatchAsync("recovery-worker", executionScope: IntegrationExecutionScope.TrustedSystemWorker());
+        Assert.Equal(0, recoverySweep.SucceededCount);
+        Assert.Equal(1, recoverySweep.DeadLetteredCount);
+        Assert.Empty(okHandler.CapturedRequests); // Zero automatic retransmission!
+        var afterHalt = await hub.GetOutboxEventByIdAsync(evDto.Id);
+        Assert.Equal(StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, afterHalt!.LastErrorCode);
+
+        // Reconcile as ConfirmedAcceptedExternally -> marks Succeeded + records live CBMS ack with ZERO HTTP retransmission!
+        var reconciled = await hub.ReplayOutboxEventAsync(evDto.Id, new ReplayOutboxEventRequest(
+            "recon-ext-ack-1",
+            Reconciliation: new StatutoryReconciliationEvidence(
+                StatutoryReconciliationDecision.ConfirmedAcceptedExternally,
+                ExternalReference: "IRD-PORTAL-ACK-777",
+                EvidenceSummary: "Verified accepted in IRD portal")));
+        Assert.Equal(IntegrationOutboxStatus.Succeeded, reconciled.Status);
+        Assert.Empty(okHandler.CapturedRequests);
+        Assert.Equal(1, await db.CbmsStatutoryQueueAuditLogs.CountAsync(a => a.QueueEntryId == entryOk.Id && a.Action == "ExternalAcknowledgementRecorded"));
+
+        // 5. F04-R01: Duplicate currency in one NRB bulletin rejected atomically (0 rows written!)
+        var dupNrbJson = """
+        {
+          "data": {
+            "payload": [
+              {
+                "date": "2026-12-09",
+                "rates": [
+                  { "currency": { "iso3": "USD", "unit": 1 }, "buy": "134.10", "sell": "134.70" },
+                  { "currency": { "iso3": "USD", "unit": 1 }, "buy": "134.20", "sell": "134.80" }
+                ]
+              }
+            ]
+          }
+        }
+        """;
+        var dupNrbHandler = new ContractHttpHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(dupNrbJson, Encoding.UTF8, "application/json")
+        });
+        var (dupReg, dupNrb) = BuildRegistry(new HttpClient(dupNrbHandler), extOpts);
+        var dupSvc = new ExternalConnectorService(db, hub, vault, dupReg, dupNrb, extOpts, validator);
+        var nrbProd = await hub.CreateConnectionAsync(new CreateIntegrationConnectionRequest(
+            "NRB-R4-PROD", "NRB Prod", IntegrationCategory.StatutoryFx, "NRB-NP",
+            IntegrationEnvironment.Production, IntegrationAuthType.None, "NP",
+            BaseEndpointUrl: "https://www.nrb.org.np/api/forex/v1/rates"));
+        await hub.ActivateConnectionAsync(nrbProd.Id);
+
+        var dupCurrEx = await Assert.ThrowsAsync<DomainException>(() =>
+            dupSvc.PollNrbFxRatesAsync(new PollNrbFxRatesRequest(nrbProd.Id, new DateOnly(2026, 12, 9))));
+        Assert.Equal("NRB_FX_DUPLICATE_CURRENCY_IN_BULLETIN", dupCurrEx.Code);
+        Assert.Equal(0, await db.FxRateRecords.CountAsync());
     }
 }

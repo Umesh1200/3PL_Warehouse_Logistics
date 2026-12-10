@@ -180,10 +180,10 @@ public static class DependencyInjection
         services.Configure<ExternalConnectorOptions>(
             configuration.GetSection(ExternalConnectorOptions.SectionName));
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.SandboxIntegrationEventDispatcher>();
-        services.AddSingleton<HttpClient>(sp =>
+        services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.IExternalConnectorHttpClientFactory>(sp =>
         {
-            var allowLoopback = configuration.GetValue<bool>("ExternalConnectors:AllowLoopbackTestEndpoints", false);
-            return new HttpClient(Warehouse3PL.Infrastructure.Services.Integrations.ExternalEndpointSecurityPolicy.CreateHardenedHandler(allowLoopback));
+            var extOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ExternalConnectorOptions>>().Value;
+            return new Warehouse3PL.Infrastructure.Services.Integrations.ExternalConnectorHttpClientFactory(extOpts);
         });
         services.AddScoped<Warehouse3PL.Infrastructure.Services.Integrations.StatutoryDispatchValidator>();
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.IrdCbmsConnector>();
@@ -191,18 +191,18 @@ public static class DependencyInjection
         services.AddSingleton<Warehouse3PL.Infrastructure.Services.Integrations.NrbFxPollingConnector>();
         services.AddSingleton<IExternalConnectorRegistry>(sp =>
         {
-            var http = sp.GetRequiredService<HttpClient>();
+            var httpFactory = sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.IExternalConnectorHttpClientFactory>();
             var extOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ExternalConnectorOptions>>();
             var connectors = new IExternalIntegrationConnector[]
             {
                 sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.IrdCbmsConnector>(),
                 sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.DriVctsConnector>(),
                 sp.GetRequiredService<Warehouse3PL.Infrastructure.Services.Integrations.NrbFxPollingConnector>(),
-                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Carrier),
-                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Erp),
-                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Ecommerce),
-                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Webhook),
-                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(http, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Custom),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(httpFactory, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Carrier),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(httpFactory, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Erp),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(httpFactory, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Ecommerce),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(httpFactory, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Webhook),
+                new Warehouse3PL.Infrastructure.Services.Integrations.GenericHttpExternalConnector(httpFactory, extOpts, Warehouse3PL.Domain.Enums.IntegrationCategory.Custom),
             };
             return new Warehouse3PL.Infrastructure.Services.Integrations.ExternalConnectorRegistry(connectors);
         });

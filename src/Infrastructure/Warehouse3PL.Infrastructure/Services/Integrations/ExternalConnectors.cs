@@ -20,14 +20,17 @@ namespace Warehouse3PL.Infrastructure.Services.Integrations;
 /// </summary>
 public sealed class IrdCbmsConnector : IExternalIntegrationConnector
 {
-    private readonly HttpClient _httpClient;
+    private readonly IExternalConnectorHttpClientFactory _httpFactory;
     private readonly ExternalConnectorOptions _options;
 
-    public IrdCbmsConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+    public IrdCbmsConnector(IExternalConnectorHttpClientFactory httpFactory, IOptions<ExternalConnectorOptions> options)
     {
-        _httpClient = httpClient;
+        _httpFactory = httpFactory;
         _options = options.Value;
     }
+
+    public IrdCbmsConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+        : this(new ExternalConnectorHttpClientFactory(httpClient), options) { }
 
     public IntegrationCategory Category => IntegrationCategory.StatutoryCbms;
     public string ProviderCode => "IRD-NP";
@@ -78,7 +81,7 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
         }
 
         return await SendJsonAndRequireAckFieldAsync(
-            _httpClient, _options, connection, outboxEvent, activeSecrets,
+            _httpFactory.GetClient(connection.Environment), _options, connection, outboxEvent, activeSecrets,
             requiredAckField: "acknowledgementCode",
             missingAckErrorCode: "CBMS_MISSING_AUTHORITY_ACK",
             isStatutory: true,
@@ -288,14 +291,17 @@ public sealed class IrdCbmsConnector : IExternalIntegrationConnector
 /// </summary>
 public sealed class DriVctsConnector : IExternalIntegrationConnector
 {
-    private readonly HttpClient _httpClient;
+    private readonly IExternalConnectorHttpClientFactory _httpFactory;
     private readonly ExternalConnectorOptions _options;
 
-    public DriVctsConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+    public DriVctsConnector(IExternalConnectorHttpClientFactory httpFactory, IOptions<ExternalConnectorOptions> options)
     {
-        _httpClient = httpClient;
+        _httpFactory = httpFactory;
         _options = options.Value;
     }
+
+    public DriVctsConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+        : this(new ExternalConnectorHttpClientFactory(httpClient), options) { }
 
     public IntegrationCategory Category => IntegrationCategory.StatutoryVcts;
     public string ProviderCode => "DRI-NP";
@@ -348,7 +354,7 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
         }
 
         return await IrdCbmsConnector.SendJsonAndRequireAckFieldAsync(
-            _httpClient, _options, connection, outboxEvent, activeSecrets,
+            _httpFactory.GetClient(connection.Environment), _options, connection, outboxEvent, activeSecrets,
             requiredAckField: "vctsManifestId",
             missingAckErrorCode: "VCTS_MISSING_AUTHORITY_ACK",
             isStatutory: true,
@@ -363,14 +369,17 @@ public sealed class DriVctsConnector : IExternalIntegrationConnector
 /// </summary>
 public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
 {
-    private readonly HttpClient _httpClient;
+    private readonly IExternalConnectorHttpClientFactory _httpFactory;
     private readonly ExternalConnectorOptions _options;
 
-    public NrbFxPollingConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+    public NrbFxPollingConnector(IExternalConnectorHttpClientFactory httpFactory, IOptions<ExternalConnectorOptions> options)
     {
-        _httpClient = httpClient;
+        _httpFactory = httpFactory;
         _options = options.Value;
     }
+
+    public NrbFxPollingConnector(HttpClient httpClient, IOptions<ExternalConnectorOptions> options)
+        : this(new ExternalConnectorHttpClientFactory(httpClient), options) { }
 
     public sealed record ParsedNrbFxQuote(
         string BaseCurrencyCode,
@@ -446,7 +455,8 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
         HttpResponseMessage resp;
         try
         {
-            resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            var client = _httpFactory.GetClient(connection.Environment);
+            resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
@@ -487,12 +497,20 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
 
                 if (firstDay.TryGetProperty("rates", out var ratesEl) && ratesEl.ValueKind == JsonValueKind.Array)
                 {
+                    var seenCurrencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var r in ratesEl.EnumerateArray())
                     {
                         if (!r.TryGetProperty("currency", out var curEl)) continue;
                         var iso3 = curEl.TryGetProperty("iso3", out var isoEl) ? isoEl.GetString()?.Trim().ToUpperInvariant() : null;
                         var unit = curEl.TryGetProperty("unit", out var unitEl) && unitEl.TryGetInt32(out var u) ? u : 1;
                         if (string.IsNullOrWhiteSpace(iso3) || iso3.Length != 3 || unit < 1) continue;
+
+                        if (!seenCurrencies.Add(iso3))
+                        {
+                            throw new DomainException(
+                                $"NRB FX bulletin contains duplicate quotations for currency '{iso3}'.",
+                                "NRB_FX_DUPLICATE_CURRENCY_IN_BULLETIN");
+                        }
 
                         if (!TryParseDecimal(r, "buy", out var buy) || !TryParseDecimal(r, "sell", out var sell)) continue;
                         if (buy <= 0 || sell < buy) continue;
@@ -552,19 +570,25 @@ public sealed class NrbFxPollingConnector : IExternalIntegrationConnector
 /// </summary>
 public sealed class GenericHttpExternalConnector : IExternalIntegrationConnector
 {
-    private readonly HttpClient _httpClient;
+    private readonly IExternalConnectorHttpClientFactory _httpFactory;
     private readonly ExternalConnectorOptions _options;
     private readonly IntegrationCategory _category;
+
+    public GenericHttpExternalConnector(
+        IExternalConnectorHttpClientFactory httpFactory,
+        IOptions<ExternalConnectorOptions> options,
+        IntegrationCategory category)
+    {
+        _httpFactory = httpFactory;
+        _options = options.Value;
+        _category = category;
+    }
 
     public GenericHttpExternalConnector(
         HttpClient httpClient,
         IOptions<ExternalConnectorOptions> options,
         IntegrationCategory category)
-    {
-        _httpClient = httpClient;
-        _options = options.Value;
-        _category = category;
-    }
+        : this(new ExternalConnectorHttpClientFactory(httpClient), options, category) { }
 
     public IntegrationCategory Category => _category;
     public string ProviderCode => "*";
@@ -590,7 +614,7 @@ public sealed class GenericHttpExternalConnector : IExternalIntegrationConnector
         var isLiveProd = connection.Environment == IntegrationEnvironment.Production;
         var mode = isLiveProd ? "LiveExternal" : "ContractTestHttp";
         return IrdCbmsConnector.SendJsonAndRequireAckFieldAsync(
-            _httpClient, _options, connection, outboxEvent, activeSecrets,
+            _httpFactory.GetClient(connection.Environment), _options, connection, outboxEvent, activeSecrets,
             requiredAckField: null,
             missingAckErrorCode: string.Empty,
             isStatutory: false,

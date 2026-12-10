@@ -232,10 +232,24 @@ public sealed record EnqueueIntegrationOutboxRequest(
     int? MaxAttempts = null,
     string? EventKey = null);
 
+public enum StatutoryReconciliationDecision
+{
+    Unresolved = 0,
+    ConfirmedNotAccepted = 1,
+    ConfirmedAcceptedExternally = 2
+}
+
+public sealed record StatutoryReconciliationEvidence(
+    StatutoryReconciliationDecision Decision,
+    string? ExternalReference = null,
+    string? EvidenceSummary = null,
+    DateTime? VerifiedAtUtc = null);
+
 public sealed record ReplayOutboxEventRequest(
     string ReplayIdempotencyKey,
     int AdditionalAttempts = 3,
-    string? Reason = null);
+    string? Reason = null,
+    StatutoryReconciliationEvidence? Reconciliation = null);
 
 public sealed record IntegrationOutboxMetricsDto(
     int PendingCount,

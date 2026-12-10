@@ -513,7 +513,32 @@ public sealed class IntegrationHubService : IIntegrationHubService
         var trimmedPayload = request.PayloadJson.Trim();
         var incomingHash = IntegrationOutboxEvent.ComputePayloadSha256(trimmedPayload);
 
-        // R05: Serialize concurrent identical enqueue requests under connection lock
+        // R05 + F03-R02: Serialize concurrent identical enqueue requests under connection lock
+        // (for statutory obligations, acquire global STATUTORY_OBLIGATION lock FIRST for canonical cross-connection lock ordering!)
+        if (_statutoryValidator != null && StatutoryDispatchValidator.IsStatutoryEventType(normEventType))
+        {
+            var cat = string.Equals(normEventType, StatutoryDispatchValidator.CbmsEventType, StringComparison.Ordinal)
+                ? IntegrationCategory.StatutoryCbms
+                : IntegrationCategory.StatutoryVcts;
+            if (StatutoryDispatchValidator.TryExtractObligationReservationKey(cat, trimmedPayload, out var obligationKey))
+            {
+                return _db.ExecuteWithNamedAdvisoryLockAsync(obligationKey, () =>
+                    EnqueueOutboxEventCoreAsync(request, normIdemp, normEventType, trimmedPayload, incomingHash, cancellationToken),
+                    cancellationToken);
+            }
+        }
+
+        return EnqueueOutboxEventCoreAsync(request, normIdemp, normEventType, trimmedPayload, incomingHash, cancellationToken);
+    }
+
+    private Task<IntegrationOutboxEventDto> EnqueueOutboxEventCoreAsync(
+        EnqueueIntegrationOutboxRequest request,
+        string normIdemp,
+        string normEventType,
+        string trimmedPayload,
+        string incomingHash,
+        CancellationToken cancellationToken)
+    {
         return _db.ExecuteWithIntegrationConnectionLockAsync(request.IntegrationConnectionId, async () =>
         {
             await RevalidateCallerInLockIfApplicableAsync(
@@ -692,21 +717,80 @@ public sealed class IntegrationHubService : IIntegrationHubService
             if (!ev.VerifyPayloadIntegrity())
                 throw new DomainException("Cannot replay outbox event: SHA-256 payload integrity verification failed.", "PAYLOAD_INTEGRITY_MISMATCH");
 
-            // MDM-5.2 (F01 + F03): Guard statutory replay against stale/ineligible source documents,
-            // already-acknowledged obligations, and blind replay of ambiguous statutory outcomes!
+            // MDM-5.2 (F01-R01 + F03-R01 + F03-R02): Structured reconciliation & authoritative statutory replay guard
+            string? structuredReconciliationAudit = null;
             if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(ev.IntegrationConnection.Category))
             {
                 if (string.Equals(ev.LastErrorCode, StatutoryDispatchValidator.AmbiguousOutcomeErrorCode, StringComparison.Ordinal))
                 {
-                    var reasonText = request.Reason?.Trim() ?? string.Empty;
-                    var hasExplicitReconciliation =
-                        reasonText.Contains("reconciled:", StringComparison.OrdinalIgnoreCase) ||
-                        reasonText.Contains("verified-not-accepted:", StringComparison.OrdinalIgnoreCase);
-                    if (!hasExplicitReconciliation)
+                    var recon = request.Reconciliation;
+                    if (recon == null)
                     {
                         throw new DomainException(
-                            "Blind replay of an ambiguous statutory submission is prohibited; operator reason must confirm remote non-acceptance ('reconciled:' or 'verified-not-accepted:').",
-                            "STATUTORY_RECONCILIATION_REQUIRED");
+                            "Structured StatutoryReconciliationEvidence is required to reconcile an ambiguous statutory submission; free-text reasons are not sufficient.",
+                            "STATUTORY_STRUCTURED_RECONCILIATION_REQUIRED");
+                    }
+
+                    if (recon.Decision == StatutoryReconciliationDecision.Unresolved)
+                    {
+                        throw new DomainException(
+                            "Ambiguous statutory submission remains Unresolved; retransmission is prohibited until remote non-acceptance is confirmed.",
+                            "STATUTORY_RECONCILIATION_UNRESOLVED");
+                    }
+
+                    if (recon.Decision == StatutoryReconciliationDecision.ConfirmedAcceptedExternally)
+                    {
+                        if (string.IsNullOrWhiteSpace(recon.ExternalReference))
+                        {
+                            throw new ValidationException(nameof(request.Reconciliation), "ExternalReference is required when Decision is ConfirmedAcceptedExternally.");
+                        }
+
+                        var ackNow = DateTime.UtcNow;
+                        var safeAckRef = IntegrationSecretRedactor.Redact(recon.ExternalReference.Trim(), maxLength: 100);
+                        var safeSummary = IntegrationSecretRedactor.Redact(recon.EvidenceSummary ?? request.Reason, maxLength: 300);
+                        var isSim = ev.IntegrationConnection.Environment != IntegrationEnvironment.Production;
+                        var ackJson = JsonSerializer.Serialize(new
+                        {
+                            providerAckId = safeAckRef,
+                            environment = ev.IntegrationConnection.Environment.ToString(),
+                            providerCode = ev.IntegrationConnection.ProviderCode,
+                            outcomeMode = isSim ? "ContractTestReconciledExternalAck" : "LiveExternalReconciledAck",
+                            isSimulated = isSim,
+                            reconciledExternally = true,
+                            evidenceSummary = safeSummary,
+                            idempotencyKey = ev.IdempotencyKey,
+                            eventKey = ev.EventKey
+                        });
+
+                        ev.MarkSucceeded(ackNow);
+                        _db.IntegrationOutboxReplayLedgers.Add(IntegrationOutboxReplayLedger.Create(
+                            ev.Id, ev.IntegrationConnectionId, normReplayKey, ev.ReplayCount + 1,
+                            _currentUser.UserId, $"ConfirmedAcceptedExternally:{safeAckRef}", ackNow));
+                        _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                            ev.Id, ev.IntegrationConnectionId, IntegrationOutboxAuditAction.Succeeded,
+                            ev.AttemptCount, actorUserId: _currentUser.UserId, details: ackJson, occurredAtUtc: ackNow));
+
+                        if (!isSim && ev.IntegrationConnection.Category == IntegrationCategory.StatutoryCbms)
+                        {
+                            await AppendLiveCbmsExternalAckAuditAsync(ev, safeAckRef, ackNow, cancellationToken);
+                        }
+
+                        await _db.SaveChangesAsync(cancellationToken);
+                        return ToDto(ev, ev.IntegrationConnection.ConnectionCode);
+                    }
+
+                    if (recon.Decision == StatutoryReconciliationDecision.ConfirmedNotAccepted)
+                    {
+                        if (string.IsNullOrWhiteSpace(recon.EvidenceSummary))
+                        {
+                            throw new ValidationException(nameof(request.Reconciliation), "EvidenceSummary is required when Decision is ConfirmedNotAccepted.");
+                        }
+                        structuredReconciliationAudit = JsonSerializer.Serialize(new
+                        {
+                            decision = recon.Decision.ToString(),
+                            evidenceSummary = IntegrationSecretRedactor.Redact(recon.EvidenceSummary.Trim(), maxLength: 300),
+                            verifiedAtUtc = recon.VerifiedAtUtc ?? DateTime.UtcNow
+                        });
                     }
                 }
 
@@ -724,7 +808,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
             }
 
             var now = DateTime.UtcNow;
-            var safeReason = IntegrationSecretRedactor.Redact(request.Reason, maxLength: 300);
+            var safeReason = structuredReconciliationAudit ?? IntegrationSecretRedactor.Redact(request.Reason, maxLength: 300);
             ev.PrepareManualReplay(now, normReplayKey, request.AdditionalAttempts);
 
             _db.IntegrationOutboxReplayLedgers.Add(IntegrationOutboxReplayLedger.Create(
@@ -910,6 +994,29 @@ public sealed class IntegrationHubService : IIntegrationHubService
             {
                 var wasLeaseExpired = row.Status == IntegrationOutboxStatus.Processing;
 
+                // F03-R01: Conservative abandoned-lease handling for statutory obligations!
+                // If a previous worker crashed, timed out, or failed completion persistence while holding a lease
+                // on a statutory submission, NEVER automatically retransmit — mark ambiguous pending structured reconciliation!
+                if (wasLeaseExpired && StatutoryDispatchValidator.IsStatutoryEventType(row.EventType))
+                {
+                    row.MarkDeadLettered(
+                        now,
+                        StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                        "Abandoned statutory processing lease detected; remote acceptance is ambiguous and automatic retransmission is halted pending structured reconciliation.");
+                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                        row.Id,
+                        row.IntegrationConnectionId,
+                        IntegrationOutboxAuditAction.DeadLettered,
+                        row.AttemptCount,
+                        workerId: workerId,
+                        errorCode: StatutoryDispatchValidator.AmbiguousOutcomeErrorCode,
+                        details: "Abandoned statutory lease halted automatic retransmission; structured operator reconciliation required.",
+                        occurredAtUtc: now));
+                    abandonedExhaustedDeadLettered++;
+                    claimedList.Add((row.Id, Guid.Empty, true));
+                    continue;
+                }
+
                 // R04: Respect bounded retry budget during abandoned-lease recovery (prevent infinite poison-pill loops)
                 if (row.AttemptCount >= row.MaxAttempts)
                 {
@@ -1043,8 +1150,30 @@ public sealed class IntegrationHubService : IIntegrationHubService
             }
             else
             {
-                // R04: External dispatch executes OUTSIDE any DB transaction/lock so execution-strategy retries
+                // R04 + F03-R01: Persist durable pre-send transmission boundary for statutory obligations BEFORE external I/O,
+                // then execute external dispatch OUTSIDE any DB transaction/lock so execution-strategy retries
                 // NEVER repeat externally visible side effects and DB locks are never held across network I/O!
+                if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(snapshot.IntegrationConnection.Category))
+                {
+                    var attemptBoundary = JsonSerializer.Serialize(new
+                    {
+                        phase = "TransmissionAttemptStarted",
+                        environment = snapshot.IntegrationConnection.Environment.ToString(),
+                        providerCode = snapshot.IntegrationConnection.ProviderCode,
+                        fencingToken = fencingToken.ToString("N"),
+                        idempotencyKey = snapshot.IdempotencyKey
+                    });
+                    _db.IntegrationOutboxAuditLogs.Add(IntegrationOutboxAuditLog.Create(
+                        snapshot.Id,
+                        snapshot.IntegrationConnectionId,
+                        IntegrationOutboxAuditAction.Claimed,
+                        snapshot.AttemptCount,
+                        workerId: workerId,
+                        details: attemptBoundary,
+                        occurredAtUtc: DateTime.UtcNow));
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+
                 try
                 {
                     dispatchResult = await _dispatcher.DispatchAsync(snapshot.IntegrationConnection, snapshot, cancellationToken);
@@ -1140,10 +1269,13 @@ public sealed class IntegrationHubService : IIntegrationHubService
                     string auditDetails;
                     if (!string.IsNullOrWhiteSpace(dispatchResult.ProviderAcknowledgementId))
                     {
-                        // F03: Persist structured provider acknowledgement evidence linked to the event & idempotency identity
+                        // F03 + F03-R02: Persist immutable structured provider acknowledgement evidence
+                        // including environment & providerCode so historical live acks never depend on mutable connection config!
                         auditDetails = JsonSerializer.Serialize(new
                         {
                             providerAckId = dispatchResult.ProviderAcknowledgementId,
+                            environment = ev.IntegrationConnection.Environment.ToString(),
+                            providerCode = ev.IntegrationConnection.ProviderCode,
                             outcomeMode = dispatchResult.OutcomeMode,
                             isSimulated = dispatchResult.IsSimulated,
                             idempotencyKey = ev.IdempotencyKey,
@@ -1156,32 +1288,7 @@ public sealed class IntegrationHubService : IIntegrationHubService
                             ev.IntegrationConnection.Environment == IntegrationEnvironment.Production &&
                             ev.IntegrationConnection.Category == IntegrationCategory.StatutoryCbms)
                         {
-                            try
-                            {
-                                using var pDoc = JsonDocument.Parse(ev.PayloadJson);
-                                if (pDoc.RootElement.TryGetProperty("queueEntryId", out var qEl) &&
-                                    Guid.TryParse(qEl.GetString(), out var cbmsEntryId))
-                                {
-                                    var cbmsEntry = await _db.CbmsStatutoryQueueEntries
-                                        .IgnoreQueryFilters()
-                                        .AsNoTracking()
-                                        .FirstOrDefaultAsync(e => e.Id == cbmsEntryId, cancellationToken);
-                                    if (cbmsEntry != null)
-                                    {
-                                        _db.CbmsStatutoryQueueAuditLogs.Add(
-                                            Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueAuditLog.Create(
-                                                cbmsEntry.Id,
-                                                cbmsEntry.ClientId,
-                                                cbmsEntry.Status,
-                                                cbmsEntry.Status,
-                                                action: "ExternalAcknowledgementRecorded",
-                                                reason: $"ProviderAck={dispatchResult.ProviderAcknowledgementId}; OutboxEvent={ev.Id:N}; Idempotency={ev.IdempotencyKey}",
-                                                actorUserId: Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry.SystemBillingActorId,
-                                                occurredAtUtc: stepNow));
-                                    }
-                                }
-                            }
-                            catch (JsonException) { }
+                            await AppendLiveCbmsExternalAckAuditAsync(ev, dispatchResult.ProviderAcknowledgementId, stepNow, cancellationToken);
                         }
                     }
                     else
@@ -1459,6 +1566,40 @@ public sealed class IntegrationHubService : IIntegrationHubService
                     "EXTERNAL_MAPPING_AMBIGUOUS");
             }
         }
+    }
+
+    private async Task AppendLiveCbmsExternalAckAuditAsync(
+        IntegrationOutboxEvent ev,
+        string providerAckId,
+        DateTime occurredAtUtc,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var pDoc = JsonDocument.Parse(ev.PayloadJson);
+            if (pDoc.RootElement.TryGetProperty("queueEntryId", out var qEl) &&
+                Guid.TryParse(qEl.GetString(), out var cbmsEntryId))
+            {
+                var cbmsEntry = await _db.CbmsStatutoryQueueEntries
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == cbmsEntryId, cancellationToken);
+                if (cbmsEntry != null)
+                {
+                    _db.CbmsStatutoryQueueAuditLogs.Add(
+                        Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueAuditLog.Create(
+                            cbmsEntry.Id,
+                            cbmsEntry.ClientId,
+                            cbmsEntry.Status,
+                            cbmsEntry.Status,
+                            action: "ExternalAcknowledgementRecorded",
+                            reason: $"ProviderAck={providerAckId}; OutboxEvent={ev.Id:N}; Idempotency={ev.IdempotencyKey}",
+                            actorUserId: Warehouse3PL.Domain.Entities.Billing.CbmsStatutoryQueueEntry.SystemBillingActorId,
+                            occurredAtUtc: occurredAtUtc));
+                }
+            }
+        }
+        catch (JsonException) { }
     }
 
     private static IntegrationConnectionDto ToDto(IntegrationConnection c) => new(

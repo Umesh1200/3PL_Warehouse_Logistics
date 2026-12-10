@@ -2190,6 +2190,78 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
         });
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> InMemoryNamedAdvisoryLocks = new(StringComparer.Ordinal);
+    private static readonly AsyncLocal<HashSet<string>?> HeldInMemoryNamedLocks = new();
+
+    public async Task<TResult> ExecuteWithNamedAdvisoryLockAsync<TResult>(
+        string lockKey,
+        Func<Task<TResult>> action,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(lockKey))
+            throw new ArgumentException("Named advisory lock key is required.", nameof(lockKey));
+
+        var normalizedKey = lockKey.Trim();
+        if (!Database.IsRelational())
+        {
+            var held = HeldInMemoryNamedLocks.Value;
+            if (held != null && held.Contains(normalizedKey))
+            {
+                // Reentrant within the same async flow (mirrors PostgreSQL pg_advisory_xact_lock session reentrancy)
+                return await action();
+            }
+
+            var gate = InMemoryNamedAdvisoryLocks.GetOrAdd(normalizedKey, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            var nextHeld = held != null ? new HashSet<string>(held, StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+            nextHeld.Add(normalizedKey);
+            var prevHeld = HeldInMemoryNamedLocks.Value;
+            HeldInMemoryNamedLocks.Value = nextHeld;
+            try { return await action(); }
+            finally
+            {
+                HeldInMemoryNamedLocks.Value = prevHeld;
+                gate.Release();
+            }
+        }
+
+        async Task AcquireAsync()
+        {
+            if (Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                await Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({normalizedKey}, 0::bigint))",
+                    cancellationToken);
+            }
+        }
+
+        if (Database.CurrentTransaction != null || _currentTransaction != null)
+        {
+            await AcquireAsync();
+            return await action();
+        }
+
+        bool firstAttempt = true;
+        return await Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            if (!firstAttempt) ClearChangeTracker();
+            firstAttempt = false;
+            await BeginTransactionAsync(cancellationToken);
+            try
+            {
+                await AcquireAsync();
+                var res = await action();
+                await CommitTransactionAsync(cancellationToken);
+                return res;
+            }
+            catch
+            {
+                await RollbackTransactionAsync(cancellationToken);
+                throw;
+            }
+        });
+    }
+
     public Task<TResult> ExecuteWithInvoiceSequenceLockAsync<TResult>(
         Guid clientId,
         int fiscalYear,

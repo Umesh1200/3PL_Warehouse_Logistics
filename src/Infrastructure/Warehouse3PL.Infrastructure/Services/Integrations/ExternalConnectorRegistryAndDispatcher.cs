@@ -105,9 +105,20 @@ public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatch
                     OutcomeMode: "GatedProduction");
             }
 
-            // F01: Authoritative pre-transmission statutory validation BEFORE vault resolution or network I/O
-            if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category) && _statutoryValidator != null)
+            // F01-R01: Authoritative pre-transmission statutory validation is MANDATORY (fail-closed if validator missing!)
+            if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category))
             {
+                if (_statutoryValidator == null)
+                {
+                    return new IntegrationDispatchResult(
+                        IsSuccess: false,
+                        IsTransientFailure: false,
+                        ErrorCode: "STATUTORY_VALIDATOR_REQUIRED",
+                        RedactedMessage: "Mandatory authoritative statutory validator is not configured; refusing external statutory transmission.",
+                        IsSimulated: false,
+                        OutcomeMode: "RejectedStatutoryValidation");
+                }
+
                 var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
                     connection, outboxEvent.EventType, outboxEvent.IdempotencyKey, outboxEvent.PayloadJson, outboxEvent.Id, cancellationToken);
                 if (!statCheck.IsValid)
@@ -150,23 +161,31 @@ public sealed class ExternalConnectorEventDispatcher : IIntegrationEventDispatch
             return await _sandboxFallback.DispatchAsync(connection, outboxEvent, cancellationToken);
         }
 
-        // F01: Authoritative pre-transmission statutory validation for Sandbox contract-test CBMS/VCTS too
+        // F01-R01: Authoritative pre-transmission statutory validation is MANDATORY for Sandbox contract-test CBMS/VCTS too
         if (StatutoryDispatchValidator.IsStatutoryOutboundCategory(connection.Category))
         {
-            if (_statutoryValidator != null)
+            if (_statutoryValidator == null)
             {
-                var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
-                    connection, outboxEvent.EventType, outboxEvent.IdempotencyKey, outboxEvent.PayloadJson, outboxEvent.Id, cancellationToken);
-                if (!statCheck.IsValid)
-                {
-                    return new IntegrationDispatchResult(
-                        IsSuccess: false,
-                        IsTransientFailure: false,
-                        ErrorCode: statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED",
-                        RedactedMessage: statCheck.ErrorMessage ?? "Authoritative statutory pre-dispatch validation failed.",
-                        IsSimulated: true,
-                        OutcomeMode: "RejectedStatutoryValidation");
-                }
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: "STATUTORY_VALIDATOR_REQUIRED",
+                    RedactedMessage: "Mandatory authoritative statutory validator is not configured; refusing statutory transmission.",
+                    IsSimulated: true,
+                    OutcomeMode: "RejectedStatutoryValidation");
+            }
+
+            var statCheck = await _statutoryValidator.ValidateStatutoryOutboxEventAsync(
+                connection, outboxEvent.EventType, outboxEvent.IdempotencyKey, outboxEvent.PayloadJson, outboxEvent.Id, cancellationToken);
+            if (!statCheck.IsValid)
+            {
+                return new IntegrationDispatchResult(
+                    IsSuccess: false,
+                    IsTransientFailure: false,
+                    ErrorCode: statCheck.ErrorCode ?? "STATUTORY_VALIDATION_FAILED",
+                    RedactedMessage: statCheck.ErrorMessage ?? "Authoritative statutory pre-dispatch validation failed.",
+                    IsSimulated: true,
+                    OutcomeMode: "RejectedStatutoryValidation");
             }
 
             if (HasSimulationDirective(outboxEvent.PayloadJson) ||

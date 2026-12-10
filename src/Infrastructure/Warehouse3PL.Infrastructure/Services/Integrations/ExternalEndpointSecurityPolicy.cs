@@ -207,6 +207,12 @@ public static class ExternalEndpointSecurityPolicy
         };
     }
 
+    public static SocketsHttpHandler CreateProductionHardenedHandler()
+        => CreateHardenedHandler(allowLoopbackForNonProd: false);
+
+    public static SocketsHttpHandler CreateNonProductionHardenedHandler(ExternalConnectorOptions options)
+        => CreateHardenedHandler(allowLoopbackForNonProd: options.AllowLoopbackTestEndpoints);
+
     public static async Task<string> ReadBoundedResponseBodyAsync(
         HttpContent content,
         int maxBytes,
@@ -287,5 +293,46 @@ public static class ExternalEndpointSecurityPolicy
         }
 
         return true;
+    }
+}
+
+/// <summary>
+/// MDM-5.2 (F02-R01): Environment-isolated HTTP client factory guaranteeing that Production
+/// and Non-Production contract-test socket pools never share loopback permissions.
+/// Production clients ALWAYS reject loopback at the socket ConnectCallback layer, even if
+/// ExternalConnectors:AllowLoopbackTestEndpoints=true for non-Production contract testing.
+/// </summary>
+public interface IExternalConnectorHttpClientFactory
+{
+    HttpClient GetClient(IntegrationEnvironment environment);
+}
+
+public sealed class ExternalConnectorHttpClientFactory : IExternalConnectorHttpClientFactory, IDisposable
+{
+    private readonly HttpClient _productionClient;
+    private readonly HttpClient _nonProductionClient;
+
+    public ExternalConnectorHttpClientFactory(ExternalConnectorOptions options)
+    {
+        _productionClient = new HttpClient(ExternalEndpointSecurityPolicy.CreateProductionHardenedHandler());
+        _nonProductionClient = new HttpClient(ExternalEndpointSecurityPolicy.CreateNonProductionHardenedHandler(options));
+    }
+
+    public ExternalConnectorHttpClientFactory(HttpClient sharedTestClient)
+    {
+        _productionClient = sharedTestClient;
+        _nonProductionClient = sharedTestClient;
+    }
+
+    public HttpClient GetClient(IntegrationEnvironment environment)
+        => environment == IntegrationEnvironment.Production ? _productionClient : _nonProductionClient;
+
+    public void Dispose()
+    {
+        _productionClient.Dispose();
+        if (!ReferenceEquals(_nonProductionClient, _productionClient))
+        {
+            _nonProductionClient.Dispose();
+        }
     }
 }
