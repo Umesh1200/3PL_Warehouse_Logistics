@@ -594,14 +594,14 @@ public class PickExecutionService : IPickExecutionService
 
         var destLocId = tote.CurrentLocationId ?? task.DestinationLocationId ?? task.SourceLocationId;
         var destLockKey = StockOnHand.BuildIdentityLockKey(
-            task.ClientId, task.FacilityId, task.ItemId, destLocId, task.LotId, tote.Id);
+            task.ClientId, task.FacilityId, task.ItemId, Guid.Empty, task.LotId, tote.Id);
         var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
         {
+            // A movable HandlingUnit (tote/cart) carries one authoritative stock balance per (Client, Facility, Item, Lot, HandlingUnit)
             var existing = await _context.StockOnHand
                 .FirstOrDefaultAsync(s => s.ClientId == task.ClientId &&
                                           s.FacilityId == task.FacilityId &&
                                           s.ItemId == task.ItemId &&
-                                          s.LocationId == destLocId &&
                                           s.LotId == task.LotId &&
                                           s.HandlingUnitId == tote.Id, cancellationToken);
 

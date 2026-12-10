@@ -612,16 +612,15 @@ public class PackingExecutionService : IPackingExecutionService
             toteStock.QtyAllocated -= request.Quantity;
             toteStock.Version++;
 
-            // b. Add to carton under TD-01 6-tuple identity lock
+            // b. Add to carton under TD-01 HU identity lock
             var cartonLockKey = StockOnHand.BuildIdentityLockKey(
-                order.ClientId, session.FacilityId, item.Id, session.PackingStationLocationId, toteStock.LotId, package.HandlingUnitId);
+                order.ClientId, session.FacilityId, item.Id, Guid.Empty, toteStock.LotId, package.HandlingUnitId);
             var cartonStock = await _context.ExecuteWithNamedAdvisoryLockAsync(cartonLockKey, async () =>
             {
                 var existing = await _context.StockOnHand
                     .FirstOrDefaultAsync(s => s.ClientId == order.ClientId &&
                                               s.FacilityId == session.FacilityId &&
                                               s.ItemId == item.Id &&
-                                              s.LocationId == session.PackingStationLocationId &&
                                               s.LotId == toteStock.LotId &&
                                               s.HandlingUnitId == package.HandlingUnitId, cancellationToken);
 
