@@ -16,6 +16,8 @@ bld/
 ## Visual Studio / Code
 .vs/
 .vscode/
+!src/UI/Nexus3PLFrontend/.vscode/
+!src/UI/Nexus3PLFrontend/.vscode/launch.json
 .idea/
 *.user
 *.suo

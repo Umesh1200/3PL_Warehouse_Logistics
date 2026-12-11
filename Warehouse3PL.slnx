@@ -10,6 +10,9 @@
   <Folder Name="/src/Presentation/">
     <Project Path="src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj" />
   </Folder>
+  <Folder Name="/src/UI/">
+    <Project Path="src/UI/Nexus3PLFrontend/Nexus3PLFrontend.esproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Warehouse3PL.UnitTests/Warehouse3PL.UnitTests.csproj" />
   </Folder>

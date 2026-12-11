@@ -1,6 +1,37 @@
 {
   "$schema": "https://json.schemastore.org/launchsettings.json",
   "profiles": {
+    "Nexus 3PL — Full Stack (API)": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": false,
+      "applicationUrl": "http://127.0.0.1:5000",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "NEXUS_VS_BOOTSTRAP": "true",
+        "ConnectionStrings__DefaultConnection": "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword",
+        "Redis__EnableRedis": "true",
+        "Redis__ConnectionString": "127.0.0.1:6379,abortConnect=false",
+        "Cors__AllowedOrigins__0": "http://127.0.0.1:3001",
+        "Cors__AllowedOrigins__1": "http://localhost:3001"
+      }
+    },
+    "Nexus 3PL — Backend Only (API + Swagger)": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": true,
+      "launchUrl": "",
+      "applicationUrl": "http://127.0.0.1:5000",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "NEXUS_VS_BOOTSTRAP": "true",
+        "ConnectionStrings__DefaultConnection": "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword",
+        "Redis__EnableRedis": "true",
+        "Redis__ConnectionString": "127.0.0.1:6379,abortConnect=false",
+        "Cors__AllowedOrigins__0": "http://127.0.0.1:3001",
+        "Cors__AllowedOrigins__1": "http://localhost:3001"
+      }
+    },
     "http": {
       "commandName": "Project",
       "dotnetRunMessages": true,

@@ -1,0 +1,29 @@
+{
+  "Version": "1.0",
+  "Profiles": [
+    {
+      "Name": "Nexus 3PL — Full Stack",
+      "Projects": [
+        {
+          "Path": "src\\Presentation\\Warehouse3PL.WebApi\\Warehouse3PL.WebApi.csproj",
+          "Action": "Start",
+          "DebugTarget": "Nexus 3PL — Full Stack (API)"
+        },
+        {
+          "Path": "src\\UI\\Nexus3PLFrontend\\Nexus3PLFrontend.esproj",
+          "Action": "Start"
+        }
+      ]
+    },
+    {
+      "Name": "Nexus 3PL — Backend Only",
+      "Projects": [
+        {
+          "Path": "src\\Presentation\\Warehouse3PL.WebApi\\Warehouse3PL.WebApi.csproj",
+          "Action": "Start",
+          "DebugTarget": "Nexus 3PL — Backend Only (API + Swagger)"
+        }
+      ]
+    }
+  ]
+}

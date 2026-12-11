@@ -10,6 +10,7 @@ public static class SwaggerExtensions
         services.AddEndpointsApiExplorer();
         services.AddSwaggerGen(options =>
         {
+            options.CustomSchemaIds(type => (type.FullName ?? type.Name).Replace('+', '.'));
             options.SwaggerDoc("v1", new OpenApiInfo
             {
                 Title = "3PL Warehouse, Logistics, Courier & Algorithm Engine API",

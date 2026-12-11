@@ -80,6 +80,54 @@ if (args.Any(a => string.Equals(a, "--migrate-db", StringComparison.OrdinalIgnor
     }
 }
 
+var isVsDevBootstrap =
+    string.Equals(Environment.GetEnvironmentVariable("NEXUS_VS_BOOTSTRAP"), "true", StringComparison.OrdinalIgnoreCase) &&
+    string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
+
+if (isVsDevBootstrap)
+{
+    static string? FindBootstrapScript()
+    {
+        foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var dir = new DirectoryInfo(start);
+            while (dir != null)
+            {
+                var candidate = Path.Combine(dir.FullName, "scripts", "dev", "bootstrap-local-stack.ps1");
+                if (File.Exists(candidate)) return candidate;
+                dir = dir.Parent;
+            }
+        }
+        return null;
+    }
+
+    var bootstrapScript = FindBootstrapScript();
+    if (bootstrapScript == null)
+    {
+        Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Could not locate scripts/dev/bootstrap-local-stack.ps1.");
+        Environment.Exit(1);
+    }
+
+    var psi = new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh",
+        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{bootstrapScript}\" -SkipMigrate",
+        UseShellExecute = false
+    };
+    using var proc = System.Diagnostics.Process.Start(psi);
+    if (proc == null)
+    {
+        Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Failed to launch PowerShell bootstrap process.");
+        Environment.Exit(1);
+    }
+    proc.WaitForExit();
+    if (proc.ExitCode != 0)
+    {
+        Console.Error.WriteLine($"[Nexus 3PL Dev Bootstrap] Local infrastructure bootstrap failed (exit code {proc.ExitCode}). Startup halted.");
+        Environment.Exit(proc.ExitCode);
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 // 1. Serilog Structured Logging
@@ -142,6 +190,21 @@ using (var scope = app.Services.CreateScope())
     schemaEngine.ValidateAllShippedSchemasAndOverlays();
 
     var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    if (isVsDevBootstrap && app.Environment.IsDevelopment())
+    {
+        try
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            await Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync(db, null, false);
+            logger.LogInformation("[Nexus 3PL Dev Bootstrap] Pending EF Core migrations verified and applied cleanly via --migrate-db engine.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "[Nexus 3PL Dev Bootstrap] Database migration failed. Halting startup to protect data integrity.");
+            throw;
+        }
+    }
+
     try
     {
         var dbInitializer = scope.ServiceProvider.GetRequiredService<DbInitializer>();

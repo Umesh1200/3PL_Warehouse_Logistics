@@ -1,48 +1,71 @@
 # Local Application Run Guide — Nexus 3PL Warehouse & Logistics
 
-This guide provides verified instructions for running the complete 3PL Warehouse & Logistics web application locally (PostgreSQL 16, Redis 7, ASP.NET Core WebApi, and React/Vite frontend) without requiring any external government (IRD CBMS, VCTS, NRB) or commercial courier credentials.
+This guide provides verified instructions for running the complete 3PL Warehouse & Logistics web application locally — either **one-click directly from Microsoft Visual Studio 2026 (`F5` / `Ctrl+F5`)** or via the command line — without requiring any external government (IRD CBMS, VCTS, NRB) or commercial courier credentials.
 
-All commands, ports, URLs, and default development accounts below are verified directly against the repository configuration (`docker-compose.yml`, `src/Presentation/Warehouse3PL.WebApi/appsettings.json`, `launchSettings.json`, `Program.cs`, `DbInitializer.cs`, and `src/UI/Nexus3PLFrontend/vite.config.ts`).
-
----
-
-## 1. Required Development Software
-
-- **.NET SDK 10.0** (`dotnet --version`)
-- **Node.js 20+** and **npm** (`node --version`, `npm --version`)
-- **Docker Desktop** (or Docker Engine with `docker compose`) for PostgreSQL 16 and Redis 7
-- **Git**
+All commands, ports, URLs, launch profiles, and default development accounts below are verified directly against the repository configuration (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `Nexus3PLFrontend.esproj`, `scripts/dev/bootstrap-local-stack.ps1`, `docker-compose.yml`, `launchSettings.json`, `Program.cs`, `DbInitializer.cs`, and `vite.config.ts`).
 
 ---
 
-## 2. Start PostgreSQL 16 and Redis 7
+## 1. One-Click Startup in Microsoft Visual Studio 2026 (Recommended)
 
-From the repository root (`C:\Code\3PL_Warehouse_Logistics`):
+### Required Visual Studio 2026 Workloads & Prerequisites
+1. **Microsoft Visual Studio 2026** (or Visual Studio 2022 17.13+) with the following workloads installed via Visual Studio Installer:
+   - **ASP.NET and web development** (includes .NET 10 SDK support)
+   - **Node.js development** (or JavaScript and TypeScript language support for `.esproj` projects)
+2. **.NET SDK 10.0**
+3. **Node.js 20+** and **npm**
+4. **Docker Desktop** (must be running before pressing `F5` / `Ctrl+F5`)
 
+### First-Time Setup
+1. Start **Docker Desktop** and wait until the Docker Engine reports running.
+2. Open **`Warehouse3PL.slnx`** in Visual Studio 2026.
+3. In the Visual Studio startup profile dropdown on the main toolbar, select **`Nexus 3PL — Full Stack`** (loaded automatically from the shared [Warehouse3PL.slnLaunch](../Warehouse3PL.slnLaunch) file).
+4. Press **`F5`** (Start Debugging) or **`Ctrl+F5`** (Start Without Debugging).
+
+### What Happens Automatically on `F5` / `Ctrl+F5`
+1. **Infrastructure Bootstrap (`scripts/dev/bootstrap-local-stack.ps1`):**
+   - Verifies Docker Desktop is installed and running.
+   - Checks port `5000` for conflicts before starting.
+   - Runs `docker compose up -d postgres redis` idempotently (pulls `postgres:16-alpine` and `redis:7-alpine` on first run; reuses existing containers and volumes on repeat runs without deleting or duplicating data).
+   - Waits for PostgreSQL 16 (`pg_isready`) and Redis 7 (`redis-cli ping` → `PONG`) readiness.
+2. **Database Migration & Seeding:**
+   - Applies any pending EF Core migrations using the supported `--migrate-db` engine (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`).
+   - Runs idempotent `DbInitializer.SeedAsync()` (seeds countries, currencies, roles, `FAC-ORD1`, `APEX-001`, and dev accounts).
+3. **Backend API (`http://127.0.0.1:5000`):**
+   - Launches `Warehouse3PL.WebApi` with native C# debugging and breakpoint support.
+4. **Frontend Vite Dev Server (`http://127.0.0.1:3001`):**
+   - `Nexus3PLFrontend.esproj` automatically runs `npm install` if `node_modules` is missing (`ShouldRunNpmInstall=true`).
+   - Starts `npm run dev` (Vite with instant Hot Module Replacement / HMR and built-in `/api` proxy to `http://127.0.0.1:5000`).
+   - Opens **`http://127.0.0.1:3001/login`** automatically in Edge or Chrome via `src/UI/Nexus3PLFrontend/.vscode/launch.json`.
+
+### Backend-Only API & Swagger Debugging
+To debug only the ASP.NET Core backend without starting the React frontend:
+1. Select **`Nexus 3PL — Backend Only`** in the Visual Studio startup profile dropdown.
+2. Press **`F5`** or **`Ctrl+F5`**.
+3. Visual Studio bootstraps PostgreSQL 16 + Redis 7, applies pending migrations, starts the API on `http://127.0.0.1:5000`, and automatically opens **Swagger UI** at **`http://127.0.0.1:5000/`**.
+
+### Safe Shutdown & Restart Procedures
+- **Stop Debugging (`Shift+F5` or Stop button):** Cleanly stops both the ASP.NET Core backend (`:5000`) and Vite dev server (`:3001`). PostgreSQL 16 and Redis 7 containers remain running in Docker so the next `F5` starts in a few seconds with all database state preserved.
+- **Restart (`Ctrl+Shift+F5`):** Rebuilds changed C# files and restarts cleanly; migrations and seeding are idempotent and will never reset or duplicate existing data.
+- **Full Infrastructure Shutdown (Optional, End of Day):**
+  ```bash
+  docker compose stop postgres redis
+  ```
+  *(Use `docker compose down` to remove containers while preserving named volumes `postgres_data` and `redis_data`. Avoid `-v` unless you intentionally want to wipe your local database.)*
+
+---
+
+## 2. Manual CLI Startup (Preserved Workflow)
+
+If you prefer running from the terminal outside Visual Studio, the original CLI workflow remains fully supported:
+
+### Start PostgreSQL 16 and Redis 7
 ```bash
 docker compose up -d postgres redis
 ```
+*(Optional: you can also run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/bootstrap-local-stack.ps1` to start Docker services, wait for readiness, and run `--migrate-db` in one command.)*
 
-> **Note:** `docker-compose.yml` also defines an optional `keycloak` service on port `8080`, which is **disabled by default** (`Jwt:UseKeycloak = false` in `appsettings.json`). You only need `postgres` and `redis` for local operation.
-
-Verify both containers are healthy:
-
-```bash
-docker compose ps
-```
-
-Verified `docker-compose.yml` service parameters:
-- **PostgreSQL 16:** `localhost:5432`, Database `warehouse3pl_db`, Username `postgres`, Password **`postgrespassword`**
-- **Redis 7:** `localhost:6379`
-
----
-
-## 3. Configure & Apply Backend Database Migrations
-
-> **Important Password Note:** `appsettings.json` defaults to `Password=postgres`, whereas `docker-compose.yml` sets `POSTGRES_PASSWORD=postgrespassword`. Pass the matching connection string via environment variable (or User Secrets) when running locally against `docker-compose.yml`.
-
-### PowerShell (Windows)
-
+### Configure Environment & Apply Migrations (PowerShell)
 ```powershell
 $env:ASPNETCORE_ENVIRONMENT = "Development"
 $env:ConnectionStrings__DefaultConnection = "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword"
@@ -50,61 +73,34 @@ $env:Redis__EnableRedis = "true"
 $env:Redis__ConnectionString = "127.0.0.1:6379,abortConnect=false"
 $env:Cors__AllowedOrigins__0 = "http://127.0.0.1:3001"
 $env:Cors__AllowedOrigins__1 = "http://localhost:3001"
-```
 
-### Bash (Linux / macOS)
-
-```bash
-export ASPNETCORE_ENVIRONMENT=Development
-export ConnectionStrings__DefaultConnection="Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword"
-export Redis__EnableRedis=true
-export Redis__ConnectionString="127.0.0.1:6379,abortConnect=false"
-export Cors__AllowedOrigins__0="http://127.0.0.1:3001"
-export Cors__AllowedOrigins__1="http://localhost:3001"
-```
-
-### Apply EF Core Migrations (Safe Pre-Flight Upgrade)
-
-```bash
 dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj -- --migrate-db
-```
-
----
-
-## 4. Start the Backend API
-
-In the same terminal (with the environment variables above set):
-
-```bash
 dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --launch-profile http
 ```
 
-Verified Backend URLs (`launchSettings.json` & `Program.cs`):
-- **Backend API Base URL:** `http://localhost:5000` (or `http://127.0.0.1:5000`)
-- **Swagger UI (enabled in `Development`, served at root):** `http://localhost:5000/`
-- **OpenAPI JSON:** `http://localhost:5000/swagger/v1/swagger.json`
-
-On first startup in `Development`, `DbInitializer.SeedAsync()` automatically seeds reference countries (`US`, `NP`, etc.), currencies (`USD`, `NPR`, etc.), roles/permissions, `FAC-ORD1` (Chicago US Hub), `APEX-001` (Apex Retail client), and safe development accounts.
-
----
-
-## 5. Start the Frontend Application
-
-Open a second terminal and navigate to `src/UI/Nexus3PLFrontend`:
-
+### Start Frontend (Second Terminal)
 ```bash
 cd src/UI/Nexus3PLFrontend
 npm ci
 npm run dev
 ```
 
-Verified Frontend URL (`vite.config.ts`):
-- **Local Website URL:** **`http://127.0.0.1:3001`**
-- Vite automatically proxies all `/api/*` requests from `http://127.0.0.1:3001/api/...` to `http://127.0.0.1:5000/api/...`, avoiding CORS issues during local development.
+---
+
+## 3. Verified Local URLs
+
+| Service | URL | Notes |
+| :--- | :--- | :--- |
+| **Frontend Website (Login)** | `http://127.0.0.1:3001/login` | Vite dev server with HMR; proxies `/api/*` → `http://127.0.0.1:5000` |
+| **Backend API Base URL** | `http://127.0.0.1:5000` | Kestrel Development server |
+| **Swagger UI** | `http://127.0.0.1:5000/` | Enabled in `Development`, served at root |
+| **OpenAPI JSON** | `http://127.0.0.1:5000/swagger/v1/swagger.json` | Full v1 OpenAPI specification |
+| **PostgreSQL 16** | `127.0.0.1:5432` | DB `warehouse3pl_db`, User `postgres`, Password `postgrespassword` |
+| **Redis 7** | `127.0.0.1:6379` | Configuration invalidation & caching |
 
 ---
 
-## 6. Safe Development Accounts
+## 4. Safe Development Accounts
 
 Seeded by `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbInitializer.cs` for local development only:
 
@@ -113,39 +109,29 @@ Seeded by `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbIni
 | **SuperAdmin (`Staff`)** | `admin@3pllogistics.com` | `Admin123!` | Full warehouse, master-data, multi-country, billing, fleet, and integration hub administration |
 | **ClientAdmin (`Client` — Apex Retail)** | `client.admin@apexretail.com` | `Client123!` | Demonstrating tenant-scoped client portal access and RBAC boundaries |
 
-> **Security Reminder:** Never use these seeded development credentials in staging or production environments. All external production integration gates (`ExternalConnectors:EnableLive*`) are **disabled (`false`) by default**.
+> **Security Reminder:** Never use these seeded development credentials in staging or production environments. Development connection settings in `launchSettings.json` are never used in production builds. All external production integration gates (`ExternalConnectors:EnableLive*`) remain **disabled (`false`) by default**.
 
 ---
 
-## 7. Recommended Demonstration Data & Example Operational Workflow
+## 5. Recommended Demonstration Workflow
 
 After signing in at `http://127.0.0.1:3001/login` as `admin@3pllogistics.com`:
-
-1. **Explore Multi-Country Master Data:**
-   - Open **Global & Platform → Countries** (`/app/admin/countries`) and **Currencies** (`/app/admin/currencies`) to inspect `NP` (`NPR`, `Asia/Kathmandu`) and `US` (`USD`, `America/Chicago`).
-   - Open **Warehouse Master → Facilities** (`/app/admin/facilities`) to inspect `FAC-ORD1` (US) or create a Nepal facility (`countryCode = NP`, `timezone = Asia/Kathmandu`, `defaultCurrencyCode = NPR`).
-2. **Inbound Receiving & Putaway:**
-   - Create a receiving session under **Operational Workflows → Inbound & Receiving** (`/app/inbound/receiving`), receive units, and complete the session.
-   - Execute directed putaway under **Directed Putaway** (`/app/inbound/putaway`) and verify available stock under **Inventory Balances** (`/app/inventory/stock`).
-3. **Outbound Order → Pick → Pack → Shipment & BOL:**
-   - Create and allocate an order under **Outbound Orders** (`/app/outbound/orders`).
-   - Generate and release a wave under **Pick Waves** (`/app/outbound/waves`), pick into a tote under **Directed Picking** (`/app/outbound/picking`), pack and generate a simulated shipping label under **Packing & Cartonization** (`/app/outbound/packing`), and consolidate + issue BOL under **Shipment Consolidation** (`/app/outbound/shipping`).
-4. **Fleet, Conditional VCTS & Dispatch:**
-   - Configure drivers, vehicles, and dispatch policies under **Global & Platform → Fleet & Dispatch Policies** (`/app/admin/fleet`).
-   - Assign fleet, evaluate conditional Nepal VCTS readiness (for `NP` facilities; automatically not applicable for `US`), dispatch, and generate a revocable public tracking share (`/track/<token>`) under **Transportation & Carriers** (`/app/transportation/dispatch`).
-5. **Commercial Billing, Taxation & CBMS Readiness:**
-   - Open **Billing & Invoicing** (`/app/billing`) to configure a Rate Card (`USD` or `NPR`), run a Billing Period, issue an invoice (with 13% VAT + CBMS readiness for `NP` legal entities), and record payment.
-6. **Verify Client RBAC Boundary:**
-   - Sign out and sign back in as `client.admin@apexretail.com` (`Client123!`) to observe restricted client navigation and tenant-scoped inventory/orders/billing views.
+1. **Multi-Country Master Data:** Inspect **Countries** (`/app/admin/countries`), **Currencies** (`/app/admin/currencies`), and **Facilities** (`/app/admin/facilities`) for `FAC-ORD1` (`US` / `USD`) and create or switch to a Nepal facility (`NP` / `NPR` / `Asia/Kathmandu`).
+2. **Inbound & Putaway:** Run a receiving session (`/app/inbound/receiving`), execute directed putaway (`/app/inbound/putaway`), and verify stock balances (`/app/inventory/stock`).
+3. **Outbound & Shipping:** Create/allocate an order (`/app/outbound/orders`), release a wave (`/app/outbound/waves`), pick into a tote (`/app/outbound/picking`), pack & label (`/app/outbound/packing`), and consolidate + issue BOL (`/app/outbound/shipping`).
+4. **Fleet, Conditional VCTS & Tracking:** Configure drivers/vehicles/policies (`/app/admin/fleet`), assign fleet & evaluate VCTS readiness (`/app/transportation/dispatch`), and test revocable public tracking (`/track/<token>`).
+5. **Billing & Tax:** Configure a Rate Card, run a Billing Period, issue an invoice (13% VAT + CBMS readiness for `NP`), and record payment (`/app/billing`).
+6. **Client RBAC:** Sign out and log in as `client.admin@apexretail.com` (`Client123!`) to verify tenant isolation and restricted navigation.
 
 ---
 
-## 8. Troubleshooting Common Startup Issues
+## 6. Troubleshooting
 
 | Symptom | Cause | Resolution |
 | :--- | :--- | :--- |
-| `28P01: password authentication failed for user "postgres"` | `appsettings.json` uses `Password=postgres` while `docker-compose.yml` uses `postgrespassword` | Set `ConnectionStrings__DefaultConnection` with `Password=postgrespassword` as shown in Section 3 |
-| `Port 3001 is already in use` | `vite.config.ts` sets `strictPort: true` on `3001` | Stop the existing process using port `3001` before running `npm run dev` |
-| Frontend `/api/*` returns `502` / `ECONNREFUSED` | Backend API is not running on `http://127.0.0.1:5000` | Start `Warehouse3PL.WebApi` with `--launch-profile http` and verify `http://localhost:5000/` loads Swagger |
-| `RedisConnectionException` on startup | `Redis__EnableRedis=true` set while Redis container is stopped | Run `docker compose up -d redis` or set `Redis__EnableRedis=false` |
-| `TD-01 migration aborted` during `--migrate-db` | Pre-existing duplicate `stock_on_hand` rows detected | Reconcile duplicate inventory rows before re-running `--migrate-db` (migration intentionally refuses to delete or merge stock) |
+| `STARTUP FAILED: Docker Desktop is not running` | Docker Desktop is stopped or still initializing | Start Docker Desktop, wait until the engine icon is green/running, and press `F5` again |
+| `STARTUP FAILED: Port 5000 ... is already in use` | A previous API session or another service is listening on `:5000` | Stop the existing debug session (`Shift+F5`) or terminate the listed PID and press `F5` again |
+| `Port 3001 is already in use` | `vite.config.ts` enforces `strictPort: true` on `3001` | Stop the previous Vite/Node process listening on `3001` and restart |
+| `28P01: password authentication failed for user "postgres"` | Manual CLI run used `appsettings.json` (`Password=postgres`) instead of `docker-compose.yml` (`postgrespassword`) | Use the Visual Studio `Nexus 3PL — Full Stack` profile or export `ConnectionStrings__DefaultConnection` with `Password=postgrespassword` |
+| `TD-01 migration aborted` during startup | Pre-existing duplicate `stock_on_hand` rows detected | Reconcile duplicate inventory rows before restarting (migration refuses to silently delete or merge stock) |
+| `.esproj` fails to load in Visual Studio | Missing JavaScript/TypeScript / Node.js workload | Open Visual Studio Installer → Modify Visual Studio 2026 → install **Node.js development** (or **ASP.NET and web development** with JavaScript/TypeScript support) |
