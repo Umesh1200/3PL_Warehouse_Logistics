@@ -1007,6 +1007,7 @@ try
     webBuilder.Services.AddScoped<WarehouseOperationalAuthorization>();
     webBuilder.Services.AddScoped<IPutawayLocationSelector, PutawayLocationSelector>();
     webBuilder.Services.AddScoped<IAnalyticsQueryService, Warehouse3PL.Infrastructure.Services.Analytics.AnalyticsQueryService>();
+    webBuilder.Services.AddScoped<AnalyticsAuthorization>();
 
     using var app = webBuilder.Build();
     app.UseMiddleware<ExceptionHandlingMiddleware>();
