@@ -103,7 +103,10 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
         try
         {
             var testBuilder = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = testDbName };
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development
+            });
             builder.WebHost.UseTestServer();
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
