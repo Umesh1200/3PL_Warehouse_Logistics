@@ -33,12 +33,12 @@ All commands, ports, URLs, launch profiles, and default development accounts bel
    - Applies any pending EF Core migrations using the supported `--migrate-db` engine (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`).
    - Runs idempotent `DbInitializer.SeedAsync()` (seeds countries, currencies, roles, `FAC-ORD1`, `APEX-001`, and dev accounts).
 3. **Backend API (`http://127.0.0.1:5000`):**
-   - Launches `Warehouse3PL.WebApi` with native C# debugging and breakpoint support, exposing `GET /api/v1/health/ready` once migrations and seeding are complete.
+   - Launches `Warehouse3PL.WebApi` with native C# debugging and breakpoint support, exposing `GET /api/v1/health/ready` (`HTTP 200 {"status":"ready"}` only after migrations and `DbInitializer.SeedAsync()` succeed; `HTTP 503` with a sanitized reason otherwise).
 4. **Frontend Vite Dev Server (`http://127.0.0.1:3001` via `scripts/dev/start-frontend.mjs`):**
    - `Nexus3PLFrontend.esproj` automatically runs `npm install` if `node_modules` is missing (`ShouldRunNpmInstall=true`).
-   - Runs `npm run dev:vs` (`scripts/dev/start-frontend.mjs`), which checks port `3001` for conflicts **before** Vite binds (avoiding false-positive races with a legitimate Vite process) and then starts Vite with instant HMR and built-in `/api` proxy to `http://127.0.0.1:5000`.
+   - Runs `npm run dev:vs` (`scripts/dev/start-frontend.mjs`), which checks port `3001` for conflicts **before** spawning Vite's JS CLI (`node_modules/vite/bin/vite.js`) directly via `process.execPath` (Windows-safe, avoids `npm.cmd` `EINVAL`, propagates exit codes, and terminates Vite cleanly on shutdown with zero orphans).
    - Opens **`http://127.0.0.1:3001/login`** automatically in Edge or Chrome via `src/UI/Nexus3PLFrontend/.vscode/launch.json`.
-   - **Cold-Startup Readiness Recovery:** If the browser opens `/login` while Docker, migrations, or seeding are still finishing, the login page probes `GET /api/v1/health/ready`, displays a recoverable **Backend Initializing** banner, retries automatically every 2.5 seconds (plus a **Retry Now** button), and clears the banner as soon as the API is ready — no manual restart required.
+   - **Cold-Startup Readiness Recovery:** If `/login` loads while startup is in progress (or if a subsequent sign-in hits a transient `502`/`503`/`504` or network failure), the login page validates `GET /api/v1/health/ready` strictly (requiring `HTTP 200` with `{"status":"ready"}`), displays a recoverable status banner, resumes automatic polling every 2.5 seconds (plus **Retry Now**), and clears both the banner and any stale startup error once readiness is restored.
 
 ### Backend-Only API & Swagger Debugging
 To debug only the ASP.NET Core backend without starting the React frontend:
@@ -142,11 +142,11 @@ After signing in at `http://127.0.0.1:3001/login` as `admin@3pllogistics.com`:
 
 ## 7. Verification Status & Pending Interactive IDE Validation
 
-- **Directly Verified (Automated & Local Execution):**
+- **Directly Verified (Automated & Local Execution on Windows):**
   - `dotnet build Warehouse3PL.slnx` and Visual Studio 2026 `MSBuild 18.11.1` build (including `Nexus3PLFrontend.esproj`).
   - Idempotent `scripts/dev/bootstrap-local-stack.ps1` execution (cold start + repeat run with zero data loss).
-  - Race-free port `3001` conflict check in `scripts/dev/start-frontend.mjs` and port `5000` conflict check in `bootstrap-local-stack.ps1`.
-  - Effective-environment guard unit tests (`VsDevBootstrapGuardTests`) and cold-startup frontend readiness recovery tests (`login-readiness.test.tsx`).
+  - Direct Windows execution of `npm run dev:vs` (`scripts/dev/start-frontend.mjs` via `process.execPath` -> `vite.js`): two full startup → HTTP `200` on `http://127.0.0.1:3001/login` → clean shutdown (port `3001` free, zero orphan processes) cycles, plus live port `3001` conflict detection reporting `node (PID ...)` with exit code `1`.
+  - Authoritative `StartupReadinessState` (`503` vs `200 {"status":"ready"}`) and `VsDevBootstrapGuard` unit tests (`VsDevBootstrapGuardTests`), plus strict readiness payload validation (`401`/`403`/`404`/`503`/malformed JSON) and resumable polling recovery tests (`login-readiness.test.tsx`).
   - Live Full Stack launch (`:5000` Swagger + `/api/v1/health/ready`, `:3001` Vite `/login`, proxied JWT login & `/api/v1/facilities`).
 - **Pending Manual Interactive Visual Studio 2026 GUI Verification:**
   - Opening `Warehouse3PL.slnx` interactively in `devenv.exe`, selecting `Nexus 3PL — Full Stack` / `Nexus 3PL — Backend Only`, pressing `F5` and `Ctrl+F5`, observing automatic browser launch, hitting C# breakpoints under the VS debugger, editing a `.tsx` file to observe live React HMR, and using IDE Stop (`Shift+F5`) / Restart (`Ctrl+Shift+F5`).

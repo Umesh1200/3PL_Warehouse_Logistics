@@ -21,9 +21,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorIsTransientStartup, setErrorIsTransientStartup] = useState(false);
   const [backendStatus, setBackendStatus] = useState<'ready' | 'initializing'>('ready');
   const [retryCount, setRetryCount] = useState(0);
 
+  const isDevMode = Boolean(import.meta.env.DEV);
   const isExpired = queryParams.get('expired') === 'true';
   const redirectTarget = queryParams.get('redirect') || '/app/dashboard';
   const showDemoCredentials = Boolean(import.meta.env.DEV || import.meta.env.VITE_APP_MODE === 'demo');
@@ -31,12 +33,26 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     enableReadinessProbe !== undefined
       ? enableReadinessProbe
       : Boolean(import.meta.env.DEV && import.meta.env.MODE !== 'test');
+  const [isPollingReadiness, setIsPollingReadiness] = useState<boolean>(shouldProbeReadiness);
 
   const checkBackendReadiness = React.useCallback(async (signal?: AbortSignal): Promise<boolean> => {
     try {
       const resp = await fetch('/api/v1/health/ready', { method: 'GET', cache: 'no-store', signal });
-      if (resp.ok || (resp.status >= 200 && resp.status < 500)) {
+      if (resp.status !== 200) {
+        setBackendStatus('initializing');
+        return false;
+      }
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data === 'object' && typeof data.status === 'string' && data.status.toLowerCase() === 'ready') {
         setBackendStatus('ready');
+        setIsPollingReadiness(false);
+        setRetryCount(0);
+        setErrorIsTransientStartup((wasTransient) => {
+          if (wasTransient) {
+            setErrorMessage(null);
+          }
+          return false;
+        });
         return true;
       }
       setBackendStatus('initializing');
@@ -50,7 +66,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   }, []);
 
   React.useEffect(() => {
-    if (!shouldProbeReadiness) return;
+    if (!isPollingReadiness) return;
     const controller = new AbortController();
     let timerId: ReturnType<typeof setTimeout> | null = null;
     let active = true;
@@ -69,7 +85,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       controller.abort();
       if (timerId) clearTimeout(timerId);
     };
-  }, [shouldProbeReadiness, readinessPollIntervalMs, checkBackendReadiness]);
+  }, [isPollingReadiness, readinessPollIntervalMs, checkBackendReadiness]);
 
   // If already authenticated, redirect
   React.useEffect(() => {
@@ -87,10 +103,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     setIsSubmitting(true);
     setErrorMessage(null);
+    setErrorIsTransientStartup(false);
 
     try {
       await login({ email: email.trim(), password });
       setBackendStatus('ready');
+      setIsPollingReadiness(false);
       navigate(redirectTarget, { replace: true });
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 0;
@@ -101,11 +119,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         (status === 0 && /fetch|network|refused|unavailable/i.test(String(err?.message || '')));
       if (isTransientStartup) {
         setBackendStatus('initializing');
+        setErrorIsTransientStartup(true);
         setErrorMessage(
-          'Backend API is still initializing (starting Docker services, migrations, and seed data). Wait for the ready status above and click Sign In again.'
+          isDevMode
+            ? 'Backend API is still initializing (starting local services, migrations, and seed data). Wait for the ready status above and click Sign In again.'
+            : 'The authentication service is temporarily unavailable. Please wait a moment and try again.'
         );
-        void checkBackendReadiness();
+        setIsPollingReadiness(true);
       } else {
+        setErrorIsTransientStartup(false);
         setErrorMessage(
           err?.data?.detail || err?.message || 'Invalid enterprise credentials. Please check your credentials.'
         );
@@ -142,8 +164,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               data-testid="backend-initializing-banner"
             >
               <div>
-                <strong>Backend Initializing:</strong> Starting PostgreSQL/Redis, applying pending migrations, and
-                seeding data. Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}...
+                <strong>{isDevMode ? 'Backend Initializing:' : 'Service Initializing:'}</strong>{' '}
+                {isDevMode
+                  ? 'Starting local PostgreSQL/Redis, applying pending migrations, and seeding data.'
+                  : 'The platform is completing startup.'}{' '}
+                Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}...
               </div>
               <button
                 type="button"

@@ -182,6 +182,7 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+var startupReadiness = new StartupReadinessState();
 
 // 7. Validate Shipped ADR-007 v2 Schemas & Automatic Database Seeding on Startup
 using (var scope = app.Services.CreateScope())
@@ -200,6 +201,7 @@ using (var scope = app.Services.CreateScope())
         }
         catch (Exception ex)
         {
+            startupReadiness.MarkFailed("DATABASE_MIGRATION_FAILED");
             logger.LogError(ex, "[Nexus 3PL Dev Bootstrap] Database migration failed. Halting startup to protect data integrity.");
             throw;
         }
@@ -209,9 +211,16 @@ using (var scope = app.Services.CreateScope())
     {
         var dbInitializer = scope.ServiceProvider.GetRequiredService<DbInitializer>();
         await dbInitializer.SeedAsync();
+        startupReadiness.MarkReady();
     }
     catch (Exception ex)
     {
+        startupReadiness.MarkFailed("DATABASE_INITIALIZATION_FAILED");
+        if (isVsDevBootstrap && app.Environment.IsDevelopment())
+        {
+            logger.LogError(ex, "[Nexus 3PL Dev Bootstrap] Database initialization/seeding failed. Halting startup.");
+            throw;
+        }
         logger.LogWarning(ex, "Database initialization/seeding could not connect to PostgreSQL. Ensure PostgreSQL service is started.");
     }
 }
@@ -248,7 +257,7 @@ app.UseAuthorization();
 
 app.UseWarehouseHangfireDashboard(app.Configuration);
 
-app.MapGet("/api/v1/health/ready", () => Results.Ok(new { status = "ready" })).AllowAnonymous();
+app.MapGet("/api/v1/health/ready", () => startupReadiness.ToHttpResult()).AllowAnonymous();
 app.MapControllers();
 
 try
