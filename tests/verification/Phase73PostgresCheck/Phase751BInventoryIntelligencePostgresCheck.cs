@@ -8,10 +8,12 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Warehouse3PL.Application;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
@@ -22,12 +24,10 @@ using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Infrastructure;
 using Warehouse3PL.Infrastructure.Authentication;
 using Warehouse3PL.Infrastructure.Authorization;
 using Warehouse3PL.Infrastructure.Persistence;
-using Warehouse3PL.Infrastructure.Persistence.Interceptors;
-using Warehouse3PL.Infrastructure.Services;
-using Warehouse3PL.Infrastructure.Services.Analytics;
 using Warehouse3PL.WebApi.Controllers;
 using Warehouse3PL.WebApi.Middleware;
 
@@ -104,29 +104,30 @@ public static class Phase751BInventoryIntelligencePostgresCheck
 
         try
         {
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development
+            });
             builder.WebHost.UseTestServer();
             builder.Logging.SetMinimumLevel(LogLevel.Warning);
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = testBuilder.ConnectionString,
+                ["Jwt:SecretKey"] = "PG136_Test_Secret_Key_Must_Be_At_Least_32_Bytes_Long!"
+            });
 
             builder.Services.AddHttpContextAccessor();
-            builder.Services.AddSingleton<IDateTimeProvider, DateTimeProvider>();
+            builder.Services.AddApplicationServices();
+            builder.Services.AddInfrastructureServices(builder.Configuration);
             builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
             builder.Services.AddScoped<ITenantProvider, Pg136TenantProvider>();
-            builder.Services.AddScoped<AuditableEntityInterceptor>();
-            builder.Services.AddDbContext<ApplicationDbContext>(o => o
-                .UseNpgsql(testBuilder.ConnectionString)
-                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
-            builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
 
-            builder.Services.AddScoped<PartnerMasterAuthorization>();
-            builder.Services.AddScoped<PolicyMasterAuthorization>();
-            builder.Services.AddScoped<AnalyticsAuthorization>();
-            builder.Services.AddScoped<IAnalyticsQueryService, AnalyticsQueryService>();
-            builder.Services.AddScoped<IAnalyticsProjectionService, AnalyticsProjectionService>();
-            builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
-            builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
-
-            builder.Services.AddAuthentication("Pg136")
+            builder.Services.AddAuthentication(opts =>
+                {
+                    opts.DefaultScheme = "Pg136";
+                    opts.DefaultAuthenticateScheme = "Pg136";
+                    opts.DefaultChallengeScheme = "Pg136";
+                })
                 .AddScheme<Pg136AuthOptions, Pg136AuthHandler>("Pg136", _ => { });
             builder.Services.AddAuthorization();
             builder.Services.AddControllers().AddApplicationPart(typeof(InventoryHealthAnalyticsController).Assembly);
