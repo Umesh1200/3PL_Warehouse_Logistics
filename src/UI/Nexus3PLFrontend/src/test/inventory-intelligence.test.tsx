@@ -101,7 +101,7 @@ function makeFetchMock(userObj: Record<string, unknown>) {
       return ok({ facilityId: 'fac-np-1', clientId: null, window: 'Days90', skusCalculated: 2, calculatedAtUtc: '2026-12-11T12:05:00Z' });
     }
     if (url.includes('/sku-velocity/facility/') && url.includes('/turnover')) {
-      return ok({ facilityId: 'fac-np-1', clientId: null, observationWindow: 'Days90', overallTurnoverRatio: 4.5, averageDaysOfSupply: 81.1, totalCogsConsumed: 10000, totalAverageInventoryValue: 2222 });
+      return ok({ facilityId: 'fac-np-1', clientId: null, observationWindow: 'Days90', overallAnnualizedTurnoverRatio: 4.5, averageDaysOfSupply: 81.1, totalCogsConsumed: 10000, totalAverageInventoryValuation: 2222 });
     }
     if (url.includes('/sku-velocity/facility/') && url.includes('/summary')) {
       return ok({ facilityId: 'fac-np-1', clientId: null, observationWindow: 'Days90', totalTrackedSkus: 1, fastMovingCount: 1, mediumMovingCount: 0, slowMovingCount: 0, nonMovingCount: 0, deadStockCount: 0, averageDailyDemandVelocity: 5.5, averageInventoryTurnoverRatio: 4.2, demandSpikeSkusCount: 0, seasonalPatternSkusCount: 0 });

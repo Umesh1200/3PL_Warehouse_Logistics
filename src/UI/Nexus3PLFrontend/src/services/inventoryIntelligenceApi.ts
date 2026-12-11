@@ -352,10 +352,10 @@ export interface InventoryTurnoverAnalysisDto {
   facilityId: string;
   clientId: string | null;
   observationWindow: string;
-  overallTurnoverRatio: number;
+  overallAnnualizedTurnoverRatio: number;
   averageDaysOfSupply: number;
   totalCogsConsumed: number;
-  totalAverageInventoryValue: number;
+  totalAverageInventoryValuation: number;
 }
 
 export interface FacilitySkuVelocityBatchResultDto {
@@ -445,16 +445,18 @@ export interface SkuVelocityMultiWindowComparisonDto {
 export interface ZoneVelocityProfileDto {
   zoneId: string;
   zoneCode: string;
-  zoneName: string;
-  totalTrackedSkus: number;
-  fastMovingCount: number;
-  mediumMovingCount: number;
-  slowMovingCount: number;
-  nonMovingCount: number;
-  totalDailyDemandUnits: number;
-  totalDailyPickTasks: number;
-  totalMovementEventsInPeriod: number;
-  overallTurnoverRatio: number;
+  zoneType: string;
+  totalLocations: number;
+  occupiedLocations: number;
+  classAPercent: number;
+  classBPercent: number;
+  classCPercent: number;
+  fastMovingSkuCount: number;
+  slowMovingSkuCount: number;
+  deadStockSkuCount: number;
+  dailyPickTasksTotal: number;
+  misallocatedFastMoverCount: number;
+  misallocatedSlowMoverCount: number;
 }
 
 // ─── Tab D: Inventory Aging & Dead Stock Contracts ───────────────────────────

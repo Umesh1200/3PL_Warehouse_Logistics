@@ -190,8 +190,8 @@ export const SkuVelocityTab: React.FC<Props> = ({
           value={(summary?.averageDailyDemandVelocity ?? 0).toFixed(2)}
           unit="units/day"
           subtitle={
-            turnover
-              ? `Portfolio Turnover: ${turnover.overallTurnoverRatio.toFixed(2)}x (${turnover.averageDaysOfSupply >= 9999 ? '∞' : `${turnover.averageDaysOfSupply.toFixed(1)}d`} avg DOS)`
+            turnover && typeof turnover.overallAnnualizedTurnoverRatio === 'number'
+              ? `Portfolio Turnover: ${turnover.overallAnnualizedTurnoverRatio.toFixed(2)}x (${(turnover.averageDaysOfSupply ?? 9999) >= 9999 ? '∞' : `${(turnover.averageDaysOfSupply ?? 0).toFixed(1)}d`} avg DOS)`
               : `Avg Turnover: ${(summary?.averageInventoryTurnoverRatio ?? 0).toFixed(2)}x`
           }
           testId="kpi-vel-avg"
@@ -309,20 +309,20 @@ export const SkuVelocityTab: React.FC<Props> = ({
               <thead>
                 <tr>
                   <th>Zone</th>
-                  <th>Tracked SKUs</th>
-                  <th>Fast / Med / Slow</th>
-                  <th>Daily Demand Units</th>
-                  <th>Overall Turnover</th>
+                  <th>Occupied / Total Locs</th>
+                  <th>Fast / Slow / Dead SKUs</th>
+                  <th>Daily Pick Tasks</th>
+                  <th>Class A / B / C %</th>
                 </tr>
               </thead>
               <tbody>
                 {zones.map((z) => (
                   <tr key={z.zoneId}>
-                    <td><strong>{z.zoneCode} — {z.zoneName}</strong></td>
-                    <td>{z.totalTrackedSkus}</td>
-                    <td>{z.fastMovingCount} / {z.mediumMovingCount} / {z.slowMovingCount}</td>
-                    <td>{z.totalDailyDemandUnits.toFixed(2)}</td>
-                    <td>{z.overallTurnoverRatio.toFixed(2)}x</td>
+                    <td><strong>{z.zoneCode}</strong> ({z.zoneType})</td>
+                    <td>{z.occupiedLocations ?? 0} / {z.totalLocations ?? 0}</td>
+                    <td>{z.fastMovingSkuCount ?? 0} / {z.slowMovingSkuCount ?? 0} / {z.deadStockSkuCount ?? 0}</td>
+                    <td>{(z.dailyPickTasksTotal ?? 0).toFixed(2)}</td>
+                    <td>{(z.classAPercent ?? 0).toFixed(0)}% / {(z.classBPercent ?? 0).toFixed(0)}% / {(z.classCPercent ?? 0).toFixed(0)}%</td>
                   </tr>
                 ))}
               </tbody>
