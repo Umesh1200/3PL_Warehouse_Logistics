@@ -333,7 +333,7 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
             Console.WriteLine("  [PG-135.3] Explicit Driver denial (403) across Tier-2 and Tier-3 PASSED.");
 
             // 4. Facility-scoped Staff positive & negative
-            var staffPerms = string.Join(",", Permissions.Analytics.ControlTowerView, Permissions.Analytics.WarehouseHeatmapView, Permissions.Analytics.AbcPolicyManage, Permissions.Analytics.SkuVelocityIngest, Permissions.Analytics.TransportationView);
+            var staffPerms = string.Join(",", Permissions.Analytics.ControlTowerView, Permissions.Analytics.InventoryHealthView, Permissions.Analytics.WarehouseHeatmapView, Permissions.Analytics.AbcPolicyManage, Permissions.Analytics.SkuVelocityIngest, Permissions.Analytics.TransportationView);
             AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/summary?facilityId={facAId}", staffFacAId, "Staff", null, staffPerms, facAId)), HttpStatusCode.OK, "StaffFacA own facility ControlTower");
             AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/summary?facilityId={facBId}", staffFacAId, "Staff", null, staffPerms, facAId)), HttpStatusCode.Forbidden, "StaffFacA foreign facility ControlTower");
             AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/summary?facilityId={facAId}", staffFacAId, "Staff", null, staffPerms, facAId, headerFac: facBId)), HttpStatusCode.Forbidden, "StaffFacA header/query conflict");
