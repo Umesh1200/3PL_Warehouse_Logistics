@@ -2,169 +2,156 @@
 
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
-**Baseline SHA:** `ea413f9c5b5fa7d76f2721c642d98642d366b127`  
+**Accepted Implementation Baseline SHA:** `ea413f9c5b5fa7d76f2721c642d98642d366b127`  
 **Companion Discovery Audit:** [Phase7_5_0_Advanced_Analytics_Discovery_And_Gap_Audit.md](Phase7_5_0_Advanced_Analytics_Discovery_And_Gap_Audit.md)  
-**Stage Type:** Pre-Implementation Specification only (Phase 7.5.1 implementation requires separate authorization)
+**Stage Type:** Consolidated Pre-Implementation Specification only (no production code, no migrations; Phase 7.5.1A requires separate authorization)
 
 ---
 
-## 1. Architectural Principles & Non-Negotiable Constraints
+## 1. Architectural Principles & Non-Negotiable Standards
 
 1. **Single Enterprise Frontend Shell (`src/UI/Nexus3PLFrontend`):**
-   All analytics dashboards must live inside `Nexus3PLFrontend` using the existing `AppShell`, `Sidebar`, `Header`, `FacilityContext`, `AuthContext`, `PermissionGuard`, `apiClient` (Bearer token + refresh + `X-Facility-Id`), and `tokens.css` / `dashboard.css` design tokens. Do **not** add Tailwind CSS or maintain parallel standalone micro-apps; migrate reusable domain logic/types from `src/UI/TransportationDashboard`, `src/UI/InventoryHealthDashboard`, and `src/UI/SlottingOptimizationDashboard` into `Nexus3PLFrontend` cleanly.
+   All analytics dashboards live inside `Nexus3PLFrontend` using `AppShell`, `Sidebar`, `Header`, `FacilityContext`, `AuthContext`, `PermissionGuard`, `apiClient`, and `tokens.css`/`dashboard.css`. Do not add Tailwind CSS or maintain parallel standalone micro-apps.
 2. **Zero Unnecessary Charting Dependencies:**
-   Build a compact, accessible, reusable pure-SVG/CSS analytics visualization kit (`src/components/analytics/`: `AnalyticsFilterBar`, `CurrencyPartitionCard`, `HorizontalBarChart`, `ParetoCurveSvg`, `PercentileBoxPlotSvg`, `SpatialGridHeatmapSvg`, `FreshnessBadge`, `AdvisoryNoticeBanner`) using `tokens.css` semantic variables. This keeps the bundle lean and WCAG 2.2 AA compliant without introducing heavy third-party charting libraries.
-3. **Truthful Analytical Labeling (No Fabricated AI/ML):**
-   - Never label deterministic calculations, historical throughput extrapolation, threshold rules, or multi-criteria heuristics as "AI", "Machine Learning", or "Trained Predictive Models".
-   - Display explicit methodology badges (e.g., *Descriptive Snapshot*, *Historical Throughput Extrapolation*, *Deterministic Heuristic*, *Threshold Rule Engine*, *Frequentist Statistical Mining*).
-   - Display null denominators and insufficient samples (`SampleSize < 30`) explicitly as `"Not available"` / `"Insufficient Evidence"` — never coerce nulls to `0` or `0%`.
-4. **Strict Multi-Currency & Multi-Country Discipline:**
-   - Never sum monetary values across currencies (`NPR` + `USD`). Render per-currency partition tabs/cards (`CurrencyPartitionCard`).
-   - Display `asOfUtc` formatted in the active facility's authoritative `Facility.Timezone` (`Asia/Kathmandu` for `NP`, `America/Chicago` for `US`, etc.), alongside UTC tooltip provenance.
-   - Explicitly annotate USD-normalized freight/slotting metrics with `"USD (normalized)"` until optional multi-currency normalization is implemented.
+   Build a compact, accessible pure-SVG/CSS visualization kit (`src/components/analytics/`: `AnalyticsFilterBar`, `CurrencyPartitionCard`, `HorizontalBarChart`, `ParetoCurveSvg`, `PercentileRangeChartSvg`, `SpatialGridHeatmapSvg`, `FreshnessBadge`, `AdvisoryNoticeBanner`) using `tokens.css` variables.
+3. **Truthful Analytical Labeling & Unavailable-State Discipline (`P750-F05`):**
+   - Zero trained ML/AI models exist; never represent deterministic math, threshold rules, frequentist tests, or heuristics as AI/ML.
+   - Display explicit `Unavailable`, `Incomplete`, `Stale`, or `Insufficient Evidence` states instead of fabricated zeros or misleading success banners.
+   - Never label partial percentile summaries (`P50/P75/P90/P95`) as conventional box plots (which require `Q1/P25`, min/max whiskers, and outlier fences).
+4. **Authoritative Multi-Country Monetary, Calendar & Timezone Semantics (`P750-F02`):**
+   - Never treat USD-normalized labels as sufficient remediation when underlying calculations assume invalid monetary units or Western-only weekends.
+   - Never sum across currencies (`NPR` + `USD`). Where an additive database migration is genuinely required for authoritative currency provenance (e.g., `DailyWorkerProductivitySummary.Currency`, `SlottingPolicy.CurrencyCode`, `CarrierFreightCostSummary` multi-currency reporting), introduce a targeted additive migration in the relevant implementation stage (zero migrations in Phase 7.5.0).
 5. **Advisory-Only Recommendations & Authoritative Backend Data:**
-   - Zero hardcoded/fabricated production metrics. Every card, chart, and table binds strictly to authoritative backend APIs.
-   - Slotting relocations, labor advice, and carrier rankings remain **advisory**; operational mutations occur only through existing authorized endpoints (e.g., `slotting:manage` batch submit/approve/cancel, `monitoring:manage` rule/alert transitions).
+   - Zero fabricated/hardcoded production metrics.
+   - Recommendations remain strictly advisory unless an existing authorized workflow explicitly supports execution (e.g., `slotting:manage` plan approval, `monitoring:manage` alert resolution).
 
 ---
 
-## 2. System & Navigation Architecture
+## 2. Phase 7.5.1A — Consolidated Analytics Security Foundation (`P750-F01`, Mandatory Prerequisite)
 
-```mermaid
-flowchart TD
-    Shell["Nexus3PLFrontend AppShell (AuthContext + FacilityContext + apiClient)"]
-    Shell --> CT["/app/dashboard — Control Tower (Preserved + Enhanced)"]
-    Shell --> INV["/app/analytics/inventory — Inventory Intelligence (7.5.1)"]
-    Shell --> SLOT["/app/analytics/slotting — Space & Slotting Optimization (7.5.2)"]
-    Shell --> WF["/app/analytics/workforce — Workforce Analytics (7.5.3)"]
-    Shell --> TR["/app/analytics/transportation — Transportation & Carrier Analytics (7.5.4)"]
-    Shell --> PROF["/app/analytics/profitability — Profitability & Cost-to-Serve (7.5.5)"]
-    Shell --> MON["/app/analytics/monitoring — Intelligent Monitoring & Alerts (7.5.6)"]
-    Shell --> DEC["/app/analytics/decisions — Decision Intelligence Advisory (7.5.7)"]
+No Phase 7.5 dashboard UI may ship before Phase 7.5.1A closes all backend analytics authorization gaps across all **13 analytics controllers (91 actions)**:
 
-    INV --> API1["/api/v1/analytics/{inventory-health,abc-classification,sku-velocity,inventory-aging}"]
-    SLOT --> API2["/api/v1/analytics/{space-utilization,slotting}"]
-    WF --> API3["/api/v1/analytics/workforce"]
-    TR --> API4["/api/v1/analytics/transportation"]
-    PROF --> API5["/api/v1/analytics/profitability"]
-    MON --> API6["/api/v1/analytics/monitoring"]
-    DEC --> API7["/api/v1/analytics/decisions"]
-```
+1. **Unified DB-Authoritative `AnalyticsAuthorization` Service:**
+   - Reuses `PartnerMasterAuthorization.VerifyAuthenticatedCallerAsync` to verify live DB user active/non-deleted status, live DB roles, and live DB permissions (closing JWT claim staleness on both Tier-3 and Tier-2 controllers).
+   - Explicitly rejects `UserType.Driver` (`403 Forbidden`) across all analytics endpoints.
+   - Enforces Staff (`AssignedFacilityId` + `MultiFacilityView` where applicable), Client (`ClientId` + active non-revoked `ClientFacilityAccesses`), and SuperAdmin scope rules consistently.
+   - Enforces `X-Facility-Id` and `X-Tenant-Id` header consistency with route/query/body payloads (`403` on mismatch).
+   - Enforces strict null-client scope validation: facility-wide (`clientId == null`) queries/writes are permitted only for authorized Staff/SuperAdmin (never Clients).
+   - Enforces consistent HTTP `401` (unauthenticated), `403` (forbidden/cross-scope), and `404` (non-existent within authorized scope) semantics.
+2. **All 8 Tier-3 Controllers Upgraded (55 actions):**
+   `ControlTowerController`, `WorkforceAnalyticsController`, `InventoryAgingAnalyticsController`, `SpaceUtilizationAnalyticsController`, `SkuVelocityAnalyticsController`, `AbcClassificationAnalyticsController`, `InventoryHealthAnalyticsController`, and the 12 non-policy actions of `SlottingOptimizationController`.
+3. **All 5 Unscoped `AnalyticsProjectionService` Write Endpoints Hardened:**
+   - `POST /api/v1/analytics/workforce/standards` (`analytics:workforce:manage-standards` + facility/zone scope check)
+   - `POST /api/v1/analytics/inventory-aging/policy` (`analytics:inventory-aging:manage` + facility/client scope check)
+   - `POST /api/v1/analytics/abc-classification/policy` (`analytics:abc-policy:manage` + facility/client scope check)
+   - `POST /api/v1/analytics/abc-classification/facility/{facilityId}/calculate-batch` (`analytics:abc-policy:manage` + facility/client scope check)
+   - `POST /api/v1/analytics/sku-velocity/movement-events` — **Dedicated Write Permission:** introduce `Permissions.Analytics.SkuVelocityIngest` (`analytics:sku-velocity:ingest`) rather than reusing read-only `inventory:view` or unrelated ABC/aging permissions. Preserve internal/background operational ingestion paths separately from user-facing HTTP ingestion mutations.
+4. **Tier-2 Hardening (23 actions across 4 controllers):**
+   Upgrade `TransportationAnalyticsAuthorization` (`TransportationAnalyticsController`, `ProfitabilityIntelligenceController`, `DecisionIntelligenceController`, `MonitoringController`) to verify live DB user status, role membership, and permission revocation rather than relying solely on JWT claims.
+5. **Relocation Recommendation Authorization & `WorkforceSelfView`:**
+   - Replace `UnauthorizedAccessException` with `ForbiddenException` in `RelocationRecommendationService` and enforce tenant scope even when `clientId == null`.
+   - Reconcile `Permissions.Analytics.WorkforceSelfView` (`analytics:workforce:self-view`) on `WorkforceAnalyticsController` so operators can query only their own `workerUserId` without granting facility-wide `analytics:workforce:view`.
+
+---
+
+## 3. Multi-Country Analytics Correctness Specification (`P750-F02`)
+
+| Analytics Domain | Source Currency | Effective Reporting Currency | FX Provenance & Missing-Rate Behavior | Facility-Local Date Boundaries | Calendar / Holiday & Cost Policy Reuse | Cross-Currency Restriction & Required Remediation |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Control Tower** | N/A (physical counts) | N/A | N/A | Replace hardcoded `"America/Chicago"` (`AnalyticsQueryService.cs:701`) with `Facility.Timezone`; support local-day window conversion | Reuse `Facility.Timezone` & `FacilityCalendar` | Fix timezone hardcode in Phase 7.5.1A/7.5.7; display local + UTC timestamps |
+| **Inventory Aging, Velocity & ABC** | `Item.UnitPriceCurrencyCode` / `Client.Currency` | Partitioned by `Currency` (facility default when single-currency) | No silent FX guessing; if multi-currency facility rollup requested without FX rate, partition by currency or return explicit `FX_RATE_UNAVAILABLE` | Bucket snapshots using facility-local business date | Reuse `InventoryAgingPolicy`, `AbcClassificationPolicy`, `Client.Currency` | **Mandatory (7.5.1B):** Remove hardcoded `10m` unit-cost fallback (mark unpriced SKUs as `CostUnavailable`); partition multi-currency values; remove `"USD"` default when client/facility currency exists |
+| **Space, Slotting & Product Affinity** | Facility / Client operating currency (`Facility.DefaultCurrencyCode` / `Client.Currency`) | Policy `CurrencyCode` (additive migration if needed on `SlottingPolicy` & `SlottingRecommendation`) | Same-currency calculation using configurable `SlottingPolicy` labor/handling/disruption rates; missing currency fails closed | Simulation `asOfDateUtc` mapped to facility timezone | Reuse `SlottingPolicy`, `ProductAffinityPolicy`, `Facility.DefaultCurrencyCode` | **Mandatory (7.5.2):** Parameterize slotting labor & cost rates by policy currency (additive migration for `CurrencyCode` provenance) instead of hardcoded `$25/hr` USD assumptions |
+| **Workforce Analytics** | Facility / HR wage currency (`Facility.DefaultCurrencyCode`) | `DailyWorkerProductivitySummary.Currency` (additive migration) | Single-facility currency; never sum multi-facility labor costs across currencies without explicit FX | Shift & daily summaries aligned to `Facility.Timezone` | Configurable shift/break minutes on `LaborStandardProfile` / `FacilityCalendar` (replacing fixed 480m/30m) | **Mandatory (7.5.3):** Add currency provenance to `DailyWorkerProductivitySummary` & `LaborStandardProfile`; display `"Not configured"` if wage rate is absent |
+| **Transportation, SLA & Freight** | `CarrierCostRecord.Currency`, `InvoiceLine.Currency`, `CarrierRateAgreement.Currency` | Partitioned by source currency OR explicitly requested `reportingCurrency` via `IFxRateProvider` (`FxRateRecord` / NRB / FRB / ECB) | Record FX rate date, source bulletin, and SHA-256 provenance; missing FX rate marks shipment `FxUnavailable` (never silently `0` or forced USD crash) | SLA cutoff evaluated in `CarrierContractualSlaPolicy.CutoffTimeZone` / `Facility.Timezone` | **Mandatory (7.5.4):** Wire `IWorkingCalendarService` + `HolidayCalendar` into `CarrierContractualSlaPolicy.CalculateCommittedDeliveryDate` (supporting Nepal Saturday-only weekend & country holidays) | **Mandatory (7.5.4):** Remove forced `"USD"`-only normalization in `FreightReconciliationService` & `FreightCostVarianceService`; allow facility/client reporting currency or per-currency partitions |
+| **Profitability & Cost-to-Serve** | `DailyClientProfitabilitySummary.Currency` | Strictly partitioned per currency (`NPR`, `USD`, etc.) | Never mixes currencies; prior-period delta computed strictly within same currency | Align daily summary bucketing to `Facility.Timezone` | Reuse MDM-3.x billing & currency masters | Preserve strict per-currency partitioning; replace `"USD"` default on creation with authoritative `Client.Currency` / `Facility.DefaultCurrencyCode` |
+| **Monitoring & Alerts** | Metric-specific (`FreightVariancePercent` is dimensionless ratio within same currency) | Dimensionless % or facility/client currency | Compute `FreightVariancePercent` within matching source currency (not USD-only projection) | Evaluate timestamps in UTC; display in `Facility.Timezone` | Reuse `MonitoringRule` + `Facility.Timezone` | **Mandatory (7.5.6):** Ensure `FreightVariancePercent` evaluates native-currency variance safely for NPR & USD tenants |
+| **Decision Intelligence** | N/A (physical units/hr & delivery days) | N/A | N/A | Window dates resolved against `Facility.Timezone` | Reuse `CarrierScorecardService` (with fixed SLA calendar) | Never mix currencies; preserve strict Staff-only Labor boundary |
+
+---
+
+## 4. Analytical Calculation & Freshness Lifecycle Matrix (`P750-F04`)
+
+| Capability | Execution Mode | Prerequisite Inputs | Idempotency & Concurrency Safeguards | Authorized Manual Refresh | Configurable Schedule (Local vs Phase 8) | Freshness Timestamp | Stale / Missing Snapshot Behavior | Failure & Retry Semantics | Local Dev Without External Creds |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Control Tower Projections** | Event-driven (operational ingestion) + query-time | Inbound, Putaway, Pick, Pack, Dispatch, Yard events | `AnalyticsIngestionJournal` + `pg_advisory_xact_lock(63880001)` + `AnalyticsEventDeduplicationRecord` | UI manual sync + SuperAdmin journal replay (`RestoreJournalAsync`) | Real-time on events; optional local/Phase 8 reconciliation job | `asOfUtc` / `LastUpdatedAtUtc` | Stale badge (`> 15 min`); empty-state banner if no snapshots | Durable journal allows deterministic replay; UI retry button | 100% local (PostgreSQL + Redis) |
+| **ABC Classification** | On-demand batch + optional scheduled | `InventoryMovementEventLog`, `Item`, `AbcClassificationPolicy` | `AbcClassificationScopeVersion` monotonic versioning + PG lock | `POST /abc-classification/facility/{id}/calculate-batch` (`analytics:abc-policy:manage`) | Configurable policy window; optional Hangfire recurring job (off by default locally; activated in Phase 8) | `CalculatedAtUtc` + `Version` | Empty state with "Run Classification Batch" CTA; stale warning if older than policy cadence | Transactional rollback on failure; safe idempotent re-run | 100% local |
+| **SKU Velocity & Aging** | Event-driven movement log + scheduled/on-demand snapshot | `StockOnHand`, `InventoryLot`, `InventoryMovementEventLog`, `InventoryAgingPolicy` | Journal deduplication + daily `(Facility, Client, Item, Date)` upsert | Authorized snapshot refresh endpoint (Phase 7.5.1B) | Daily local/Phase 8 Hangfire job (opt-in via `Hangfire:Enabled`) | `SnapshotDateUtc` / `CalculatedAtUtc` | Explicit `"No snapshot for date"` state + stale badge (`> 24h`) | Transactional retry via Npgsql execution strategy | 100% local |
+| **Space Utilization & Spatial Heatmap** | Scheduled/on-demand snapshot + query-time 3D projection | `Location` geometry, `StockOnHand`, `DailyLocationSpaceUtilizationRecord` | Daily `(Facility, Location, Date)` idempotent upsert | Authorized snapshot refresh (Phase 7.5.2) | Daily optional Hangfire job (Phase 8 production activation) | `SnapshotDateUtc` | Unmapped coordinates flagged explicitly; empty state if no snapshot | Safe re-run; UI retry | 100% local |
+| **Slotting & Relocation Plans** | On-demand simulation | `StockOnHand`, `Location`, `Item`, `SkuVelocity`, `ProductAffinityPair`, `SlottingPolicy` | Persisted `SlottingRecommendationBatch` (Draft → InReview → Approved/Cancelled) | `POST /slotting/simulate` & `/relocations/prioritize` (`analytics:slotting:manage`) | On-demand only (advisory) | `CreatedAtUtc` / `SimulatedAtUtc` | Stale-data warning if stock/velocity changed since simulation | Atomic batch creation; zero `StockOnHand` mutation | 100% local |
+| **Product Affinity Mining** | On-demand mining + optional scheduled | Non-draft/non-cancelled `OutboundOrder` + `OutboundOrderLine`, `ProductAffinityPolicy` | Transactional replace of `(FacilityId, ClientId)` pairs/clusters under scope lock | `POST /api/v1/analytics/affinity/facility/{id}/mine` (`analytics:slotting:manage`) | Optional weekly Hangfire job (Phase 8) | `MinedAtUtc` + `QualifyingOrderCount` | Explicit `"Insufficient Evidence"` if `orders < minOrderCount` | Transactional rollback preserves prior pairs on failure | 100% local |
+| **Workforce Productivity** | Event-driven task/idle ingestion | `WorkerTaskExecutionLog`, `WorkerIdleIntervalRecord`, `LaborStandardProfile` | High-water mark overlap clipping + journal deduplication | UI refresh + standards update | Event-driven; optional daily summary reconciliation | `DateUtc` / `LastTaskCompletedAtUtc` | Empty state when no logs; `"Standards Not Configured"` fallback badge | Journal replay + UI retry | 100% local |
+| **Transportation, Claims & Freight** | Event-driven projections + query-time reconciliation | Shipments, Tracking, Exceptions, `CarrierCostRecord`, `InvoiceLine`, `FxRateRecord` | Journal deduplication + as-of immutable timestamp queries | UI refresh + manual FX rate selection | Event-driven; optional daily reconciliation sweep | `AsOfUtc` / `LastReconciledAtUtc` | `SampleSize < 30` flagged `"Insufficient Sample"`; missing FX flagged `"FX Unavailable"` | Query-time safe; zero mutation of invoices/costs | 100% local (embedded FRB/ECB/BOE + local `FxRateRecord`, zero external API creds) |
+| **Profitability & Cost-to-Serve** | Event-driven billing/labor ingestion + query-time | `DailyClientProfitabilitySummary`, `ReconciledShipmentFinancialsDto` | Journal deduplication + per-currency partition aggregation | UI date-range refresh | Event-driven | `AsOfUtc` + `ObservationDays` | Missing cost components shown as `"Not available"`, never `0` | Query-time safe | 100% local |
+| **Monitoring & Alerts** | Scheduled background worker + on-demand | Persisted `MonitoringRule` + live operational/analytics tables | PostgreSQL `pg_advisory_xact_lock` per `RuleId` | `POST /monitoring/rules/{id}/evaluate` (`analytics:monitoring:manage`) | `MonitoringEvaluationWorker` (`PeriodicTimer` 5m; `Monitoring:Enabled=false` default locally; enabled in Phase 8) | `LastEvaluatedAtUtc` / `LastObservedAtUtc` | Stale/missing evidence explicitly flagged (absence of evidence is **not** recovery) | Per-rule isolation; failed rule logs error without blocking other rules | 100% local |
+| **Decision Intelligence** | Query-time | Open `PickTasks`, `WorkerTaskExecutionLogs`, `ICarrierScorecardService` | Read-only | UI refresh | Query-time only | `EvaluatedAtUtc` | Unranked/insufficient-evidence carriers listed separately; zero-rate labor shows `"Not available"` | Read-only safe | 100% local |
+
+---
+
+## 5. Truthful Analytical Outputs — Disposition of Stubbed & Incomplete Calculations (`P750-F05`)
+
+| # | Metric / Assumption | Current Defect | Mandatory Disposition | Target Phase |
+| :---: | :--- | :--- | :--- | :---: |
+| 1 | **`PackingDelays` & `DispatchDelays` (`GetFacilityBottlenecksAsync`)** | Hardcoded `BottleneckSeverity.Normal`, `QueueDepth = 0`, `MetricValue = 0m` | **Must Complete:** Compute from real open `PackingSessions`/`Packages` and `ReadyForDispatch` un-dispatched `Shipments` (or explicitly return `Status = Unavailable` with `MetricValue = null` until populated — never fabricate `Normal / 0`). | **7.5.7** |
+| 2 | **Claims Valuation Readiness (`ClaimsReadinessService`)** | `bool hasValuation = false` hardcoded | **Explicitly Unavailable (until Shipment Declared Value exists):** Surface valuation checklist item as `"Unavailable — Declared goods valuation not captured"` with clear explanation rather than silently blocking `ReadyForReview` with no reason. | **7.5.4** |
+| 3 | **Seasonal SKU Classification (`CalculateSkuVelocityAsyncCore`)** | Hardcoded `isSeasonal = false` in batch | **Must Complete:** Align batch calculation with `GetSkuVelocityMultiWindowComparisonAsync`'s deterministic 30/90/180d seasonal heuristic (and label as *Rule-Based Multi-Window Heuristic*, not ML). | **7.5.1B** |
+| 4 | **Workforce Shift & Break Assumptions** | Fixed `480m` shift / `30m` break | **Must Make Configurable:** Read shift/break duration from `LaborStandardProfile` / `FacilityCalendar` with explicit display of effective shift minutes used. | **7.5.3** |
+| 5 | **Inventory Unit-Cost Fallback (`10m`)** | Substitutes `10m` when `Item.UnitPrice` & movement `UnitCost` are `0` | **Must Remove Fabricated Fallback:** Never invent a `10m` cost; flag unpriced SKUs as `CostUnavailable` and exclude from monetary totals while keeping unit counts accurate. | **7.5.1B** |
+| 6 | **Fixed USD Slotting Labor & Disruption Costs** | Hardcoded `$25/hr`, `$0.10/unit`, `$15` USD | **Must Parameterize:** Read currency-scoped rates from `SlottingPolicy` (with additive `CurrencyCode` column) and display currency & rate assumptions transparently in the Recommendation Detail Modal. | **7.5.2** |
+| 7 | **Insufficient Statistical Samples** | Carrier `SampleSize < 30`, Affinity `orders < minOrderCount` | **Explicit Insufficient-Evidence State:** Separate unranked/insufficient-sample items into a dedicated UI section with sample count (`n = X / 30 required`); never render `0%` quality or `0` lift. | **7.5.2 / 7.5.4 / 7.5.7** |
+| 8 | **Missing Financial / Operational Evidence** | Null denominators, missing FX, missing `LastObservedAtUtc` | **Explicit Unavailable / Stale State:** Render `"Not available"` or `"Stale Evidence"` badges; never coerce nulls to `0`. | **All Stages** |
+
+---
+
+## 6. Product Affinity Integration Specification (`P750-F03` — Mandatory in Phase 7.5.2)
+
+- **Backend Endpoints (reusing `ProductAffinityMiningService`, zero trained ML models):**
+  - `GET /api/v1/analytics/affinity/facility/{facilityId}/pairs` (`[HasPermission("analytics:slotting:view")]` + DB-authoritative `AnalyticsAuthorization`, query: `clientId`, `minLift`, `onlySignificant`, `page`, `pageSize`).
+  - `GET /api/v1/analytics/affinity/facility/{facilityId}/clusters` (`[HasPermission("analytics:slotting:view")]` + DB-authoritative scope isolation).
+  - `POST /api/v1/analytics/affinity/facility/{facilityId}/mine` (`[HasPermission("analytics:slotting:manage")]` + DB-authoritative scope isolation, triggers `ProductAffinityMiningService.MineAffinityAsync`).
+- **UI Specification (Tab inside `/app/analytics/slotting` — *Space, Slotting & Product Affinity*):**
+  - **Methodology Disclosure Banner:** Explicitly states *"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square and Benjamini-Yekutieli FDR control (α = 0.05) — deterministic statistics, not trained ML."*
+  - **Pairs Table:** Item A / Item B SKUs, Co-Occurrence Count, Support %, Confidence (`A→B`, `B→A`), Lift, Kulczynski, Chi-Square, p-value, BY-FDR Significant badge, Qualifying Order Sample Size (`n`).
+  - **Clusters View:** Anchor SKU + co-located cluster members with explainable co-location rationale (within-cluster lift sum & pick frequency) linking directly to Slotting simulation.
+  - **Freshness & Insufficient-Evidence States:** Displays `MinedAtUtc`, qualifying order count, and clear `"Insufficient Order History"` state when `totalQualifyingOrders < minOrderCount`.
+
+---
+
+## 7. Navigation, Visualization & Revised 9-Stage Implementation Roadmap
 
 ### Sidebar Grouping (`INTELLIGENCE & OVERSIGHT` in `Sidebar.tsx`)
 | Order | Label | Route | Required Permission(s) | Allowed UserTypes |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | Control Tower *(existing)* | `/app/dashboard` | `analytics:control-tower:view` | `Staff`, `Client` |
+| 1 | Control Tower *(existing + completed)* | `/app/dashboard` | `analytics:control-tower:view` | `Staff`, `Client` |
 | 2 | Inventory Intelligence | `/app/analytics/inventory` | `analytics:inventory-health:view` | `Staff`, `Client` |
-| 3 | Space & Slotting | `/app/analytics/slotting` | `analytics:warehouse-heatmap:view` OR `analytics:slotting:view` | `Staff` |
-| 4 | Workforce Analytics | `/app/analytics/workforce` | `analytics:workforce:view` | `Staff` |
-| 5 | Transportation Analytics | `/app/analytics/transportation` | `analytics:transportation:view` OR `analytics:transportation:claims:view` OR `analytics:transportation:financial:view` | `Staff`, `Client` |
+| 3 | Space, Slotting & Affinity | `/app/analytics/slotting` | `analytics:warehouse-heatmap:view` OR `analytics:slotting:view` | `Staff` |
+| 4 | Workforce Analytics | `/app/analytics/workforce` | `analytics:workforce:view` OR `analytics:workforce:self-view` | `Staff` |
+| 5 | Transportation & Carrier Analytics | `/app/analytics/transportation` | `analytics:transportation:view` OR `analytics:transportation:claims:view` OR `analytics:transportation:financial:view` | `Staff`, `Client` |
 | 6 | Profitability & Cost-to-Serve | `/app/analytics/profitability` | `analytics:profitability:view` | `Staff`, `Client` |
 | 7 | Monitoring & Alerts | `/app/analytics/monitoring` | `analytics:monitoring:view` | `Staff`, `Client` |
 | 8 | Decision Intelligence | `/app/analytics/decisions` | `analytics:decisions:labor:view` OR `analytics:decisions:transportation:view` | `Staff`, `Client` *(Labor tab Staff-only)* |
 
-*(Drivers remain completely excluded from all `INTELLIGENCE & OVERSIGHT` analytics routes.)*
+*(Note: Transportation transit visualization uses a **Percentile Range Chart (`P50/P75/P90/P95`)** + 5-bucket histogram — not a conventional box plot.)*
 
----
+### Revised Implementation Sequence & Acceptance Criteria
 
-## 3. Mandatory Backend Pre-Flight Hardening (Prerequisites)
-
-Before exposing Tier-3 analytics endpoints in the enterprise UI, execute the following bounded backend hardening (zero schema migrations required):
-
-1. **Upgrade Tier-3 Analytics Authorization (in Phase 7.5.1 / 7.5.2 / 7.5.3 as each domain is wired):**
-   - Introduce a shared DB-authoritative `AnalyticsAuthorization` helper (reusing `PartnerMasterAuthorization.VerifyAuthenticatedCallerAsync` + active `ClientFacilityAccesses` + explicit `UserType.Driver` rejection + `X-Facility-Id`/`X-Tenant-Id` consistency).
-   - Enforce scope validation on all 5 currently unscoped `AnalyticsProjectionService` write endpoints (`POST workforce/standards`, `POST inventory-aging/policy`, `POST sku-velocity/movement-events`, `POST abc-classification/policy`, `POST abc-classification/facility/{id}/calculate-batch`).
-   - Change `POST /api/v1/analytics/sku-velocity/movement-events` from read-only `inventory:view` to an authorized write/analytics permission (`analytics:inventory-aging:manage` or `analytics:abc-policy:manage` / `inventory:adjust`).
-   - Fix `RelocationRecommendationService` to throw `ForbiddenException` (HTTP `403`) instead of `UnauthorizedAccessException` and enforce tenant scope when `clientId == null`.
-2. **Fix Hardcoded `FacilityTimezone`:**
-   - Update `AnalyticsQueryService.cs:701` (`GetExecutiveOverviewAsync`) to load `Facility.Timezone` from the database instead of `"America/Chicago"`.
-
----
-
-## 4. Enterprise Analytics UX Specifications
-
-All dashboards share a uniform shell contract:
-- **Header & Freshness:** Active facility badge, local timezone timestamp (`asOfUtc`), manual refresh button, and `AdvisoryNoticeBanner` where applicable.
-- **States:** Skeleton loading cards/tables, informative empty states ("No snapshots recorded for the selected window"), and inline error alert with one-click **Retry** (never blank pages).
-- **Responsiveness:** Zero horizontal overflow at `1440×900`, `1024×768`, `768×1024`, and `375×812` (`44×44px` touch targets, horizontally scrollable `.table-responsive` data tables).
-- **Accessibility:** Full keyboard `Tab`/arrow navigation on tabs, filters, and modals; `aria-live="polite"` status updates; WCAG 2.2 AA contrast.
-
-### 4.1 Phase 7.5.1 — Inventory Intelligence (`/app/analytics/inventory`)
-- **Tabs:** `Overview & Spatial Heatmap`, `ABC Pareto & Migration`, `SKU Velocity & Trends`, `Aging & Dead Stock`.
-- **Filters:** Active Facility (global header), Client selector (Staff), `asOfDateUtc`, Observation Window (`30d`/`90d`/`180d`/`365d`), ABC Criteria & Class (`A`/`B`/`C`), Aging Bucket, Dead-Stock toggle, Heatmap Layer (`CubeUtilization`/`PalletUtilization`/`Aging`/`Velocity`).
-- **KPI Cards:** Total On-Hand Units, Total Value (per currency), Dead Stock %, Expiring ≤30d Units, Fast-Moving SKU Count, Active Hotspots.
-- **Charts & Visualizations:** Interactive SVG Spatial Grid Heatmap (migrated from `src/UI/InventoryHealthDashboard/components/WarehouseSpatialViewer.tsx` into pure CSS tokens, wired to `/api/v1/analytics/inventory-health/facility/{id}/unified-dashboard`, `/spatial-projection`, `/hotspots`, `/zone-rollups`), ABC Pareto cumulative SVG curve, Velocity distribution bars.
-- **Tables & Drill-Downs:** Paginated Ranked ABC SKUs table, ABC Version Migration table (Promotions/Demotions), SKU Multi-Window comparison drawer (`30d/90d/180d/365d`), Lot-level Aging & Expiry modal (`/sku/{itemId}/lots`).
-- **Authorized Actions:** `analytics:abc-policy:manage` → Trigger ABC Batch Calculation & edit policy; `analytics:inventory-aging:manage` → edit Aging Policy.
-
-### 4.2 Phase 7.5.2 — Space Utilization & Slotting Optimization (`/app/analytics/slotting`)
-- **Tabs:** `Space Utilization & Over-Capacity`, `Slotting Simulation & Relocations`, `Active Policies` (links to `/app/admin/policies/slotting` & `/app/admin/policies/affinity`).
-- **Filters:** Active Facility, Zone filter, Client filter, Batch selector, Priority/Feasibility filter.
-- **KPI Cards:** Usable vs. Occupied CBM %, Pallet Position Occupancy %, Over-Capacity Location Count, Pending Relocation Batches, Estimated Monthly Net Savings (`USD (normalized)`), High-Urgency Moves.
-- **Charts & Visualizations:** Zone-level CBM & Weight Utilization horizontal bar chart; Priority Score breakdown bar (`Benefit 35% / Urgency 30% / Suitability 20% / Low Disruption 15%`).
-- **Tables & Drill-Downs:** Over-Capacity Alerts table, Location Utilization table, Prioritized Relocation Recommendations table (migrated from `src/UI/SlottingOptimizationDashboard` to `tokens.css` light theme + `apiClient`), Recommendation Detail Modal showing 2D geometric fit, ergonomics, travel savings, handling/movement/disruption costs, and 3-month amortization math.
-- **Authorized Actions (`analytics:slotting:manage`):** Run Simulation (`/simulate`), Prioritize Relocations (`/relocations/prioritize`), Submit for Review, Approve Plan, Cancel Batch (advisory plan approval — never mutates `StockOnHand`).
-
-### 4.3 Phase 7.5.3 — Workforce Analytics (`/app/analytics/workforce`)
-- **Tabs:** `Facility Productivity`, `Worker Breakdown & Logs`, `Labor Standards`, `Labor Cost Analysis` (guarded by `analytics:workforce:cost-view`).
-- **Filters:** Active Facility, Date / Date Range (`startDateUtc`–`endDateUtc`), Activity Type, Zone.
-- **KPI Cards:** Active Workers, Average Efficiency %, Utilization %, Units Per Hour (UPH), Productive vs. Idle Minutes, Direct Labor Cost / Unit (with explicit note when wage currency is unconfigured).
-- **Charts & Visualizations:** Efficiency vs. Utilization distribution bars by activity type; Idle-time breakdown chart.
-- **Tables & Drill-Downs:** Worker Productivity Summary table → click worker to inspect Task Execution Logs (`/worker/{id}/task-logs`) and Idle Intervals (`/worker/{id}/idle-intervals`); Labor Standards table.
-- **Authorized Actions (`analytics:workforce:manage-standards`):** Create/update `LaborStandardProfile` modal.
-
-### 4.4 Phase 7.5.4 — Transportation & Carrier Analytics (`/app/analytics/transportation`)
-- **Tabs:** `Carrier Scorecards & Transit`, `Delivery Exceptions`, `Claims Readiness` (`analytics:transportation:claims:view`), `Freight Cost, Variance & Margin` (`analytics:transportation:financial:view`).
-- **Reuse:** Migrate tested domain types, null-denominator `"Not available"` formatting, and 15-significant-digit numeric formatting from `src/UI/TransportationDashboard` into `Nexus3PLFrontend` using `apiClient` and `tokens.css`.
-- **Filters:** Active Facility, Carrier Code selector, Date Range, Service Level, Client (Staff).
-- **KPI Cards:** OTDR %, FADR %, Exception Rate %, P90 Transit Days, Statistical Reliability badge (`SampleSize >= 30`), Claims Ready vs. Blocked Count, Realized Freight Margin (`USD (normalized)`), Accessorial Leakage (`USD (normalized)`).
-- **Charts & Visualizations:** Transit Time Percentile SVG Box Plot (`P50/P75/P90/P95`) + 5-bucket histogram; Exception Fault Attribution bar chart; Quoted vs. Estimated vs. Billed vs. Reconciled freight waterfall.
-- **Tables & Drill-Downs:** Carrier Scorecard comparison, Facility Claims Readiness paged table → Shipment Evidence Checklist modal (explicitly noting missing valuation gate where applicable), Invoice Discrepancy Queue, Accessorial Leakage breakdown, Rate-Card Compliance table, Shipment Financial Reconciliation modal.
-
-### 4.5 Phase 7.5.5 — Profitability & Cost-to-Serve (`/app/analytics/profitability`)
-- **Filters:** Active Facility, Client (Staff), Date Range (`startDateUtc`–`endDateUtc`).
-- **Currency Partitioning:** Strictly separate `CurrencyPartitionCard` sections per currency (`NPR`, `USD`, etc.) — **never** sum across currencies.
-- **KPI Cards (per currency):** Projected Revenue (`Storage + Handling + Freight + VAS`), Direct Cost (`Freight + Direct Labor`), Projected Gross Contribution, Gross Margin %, Cost-to-Revenue %, Observation Days, Prior-Period Delta badges.
-- **Labeling:** Explicitly labeled *"Projected Commercial Contribution (excludes unallocated overhead)"*; unavailable cost components rendered as `"Not available"`, never `0`.
-- **Charts & Tables:** Revenue vs. Direct Cost stacked bar chart by client/facility; Client Contribution table → Shipment Financial Drill-Down modal (`/api/v1/analytics/profitability/shipments/{shipmentId}`).
-
-### 4.6 Phase 7.5.6 — Intelligent Monitoring & Alerts (`/app/analytics/monitoring`)
-- **Tabs:** `Active & Historical Alerts`, `Monitoring Rules`.
-- **Filters:** Active Facility, Client (Staff), Alert Status (`Open`/`Acknowledged`/`Resolved`), Metric Type (`StockAvailable`, `DamagedStockPercent`, `ShipmentTransitHours`, `SlaLateHours`, `FreightVariancePercent`).
-- **KPI Cards:** Open Critical/Warning Alerts, Acknowledged Alerts, Active Rules, Stale Evidence Count (highlighting rules with old/missing `LastObservedAtUtc` — explicitly noting absence of evidence is not recovery).
-- **Tables & Workflows:**
-  - Alerts paginated table with **Acknowledge** and **Resolve** (modal requiring non-empty resolution notes) actions (`analytics:monitoring:manage`), plus level-triggered reopen history.
-  - Rules table with Create/Edit modal, Enable/Disable toggle, and **Evaluate Now** button (`POST /rules/{id}/evaluate`).
-  - Explicit banner noting `MonitoringEvaluationWorker` schedule status and that `FreightVariancePercent` is indicative, not an invoice audit.
-
-### 4.7 Phase 7.5.7 — Decision Intelligence Advisory (`/app/analytics/decisions`)
-- **Tabs:** `Labor Clearance Advisory` (`analytics:decisions:labor:view`, **Staff-only** — hidden and API-denied for Clients), `Carrier Performance Advisory` (`analytics:decisions:transportation:view`).
-- **Mandatory Advisory Banner:** Clearly states recommendations are **advisory only** (zero automatic operational mutations), labor projections are **historical throughput extrapolation (not ML)**, and carrier rankings reflect **historical delivery performance (not live rate quotes or contractual SLA guarantees)**.
-- **Labor Tab:** Facility selector + historical window → Open Pick Units, Unassigned Tasks, Historical Pick Rate (units/hr), Linear Estimated Clearance Hours, and transparent advisory notes.
-- **Carrier Tab:** Multi-select 1–20 Carrier Codes + Service Level + Date Range → Ranked Eligible Carriers table (`SampleSize >= 30`, ordered by OTDR DESC → Avg Transit ASC) + separate **Unranked / Insufficient Evidence** section showing excluded carriers and sample counts explicitly (never `0%` quality).
-
----
-
-## 5. Refined Phase 7.5 Execution Sequence & Acceptance Criteria
-
-| Stage | Scope & Deliverables | Backend Prerequisites | Acceptance Criteria |
+| Stage | Scope & Domain Remediation | Calculation Lifecycle & Schema Notes | Acceptance Gate Criteria |
 | :--- | :--- | :--- | :--- |
-| **Phase 7.5.0** *(Current — Complete)* | Discovery, gap audit & pre-implementation specification | None (read-only) | Both docs committed; zero code/migration changes; independent acceptance gate cleared |
-| **Phase 7.5.1** | Shared analytics UI kit (`src/components/analytics/`) + **Inventory Intelligence** (`/app/analytics/inventory`) + Control Tower `FacilityTimezone` fix | Upgrade Inventory Health/ABC/Velocity/Aging auth to DB-authoritative; fix `POST movement-events` permission; fix `AnalyticsQueryService.cs:701` timezone | All 4 tabs live against PostgreSQL 16; SVG spatial heatmap migrated; Tier-1 auth unit & PG checks; Vitest + Live Playwright passing |
-| **Phase 7.5.2** | **Space Utilization & Slotting Optimization** (`/app/analytics/slotting`) | Upgrade non-policy Slotting endpoints & `RelocationRecommendationService` to DB-authoritative `ForbiddenException` | Space utilization, over-capacity alerts, simulation, relocation prioritization & review/approve/cancel lifecycle live; advisory-only invariant verified |
-| **Phase 7.5.3** | **Workforce Analytics** (`/app/analytics/workforce`) | Upgrade Workforce endpoints & `POST standards` to DB-authoritative; reconcile `WorkforceSelfView` | Facility/worker KPIs, task logs, idle intervals, standards CRUD, and `cost-view`-gated cost analysis live & RBAC-verified |
-| **Phase 7.5.4** | **Transportation & Carrier Analytics** (`/app/analytics/transportation`) | Retire/supersede standalone `TransportationDashboard` micro-app wiring; confirm `TransportationAnalyticsAuthorization` DB checks | All 11 endpoints integrated into `Nexus3PLFrontend`; null-denominator `"Not available"`, 15-sig-digit formatting, USD-normalized badges, and RBAC verified |
-| **Phase 7.5.5** | **Profitability & Cost-to-Serve** (`/app/analytics/profitability`) | None beyond existing `ProfitabilityIntelligenceController` | Strict per-currency partitions (`NPR` & `USD` separate), prior-period deltas, shipment drill-down, non-zero null handling |
-| **Phase 7.5.6** | **Intelligent Monitoring & Alerts** (`/app/analytics/monitoring`) | None beyond existing `MonitoringController` | Rule CRUD, toggle, manual evaluate, alert acknowledge/resolve with mandatory notes, stale-evidence display |
-| **Phase 7.5.7** | **Decision Intelligence Advisory** (`/app/analytics/decisions`) + Control Tower optional `hourly-pacing` / `sla` / `multi-facility` panels | None beyond existing `DecisionIntelligenceController` | Staff-only Labor extrapolation, Carrier ranking + unranked/insufficient-evidence section, truthful non-ML advisory banners |
-| **Phase 7.5.8** | **Consolidated Analytics Acceptance** | Optional `TD-06` polish if selected | Full `.NET` suite, PostgreSQL `PG-1`–`PG-135+` (including analytics RBAC & multi-country checks), Vitest, 4-viewport Live Playwright (`NP` + `US`), 3/3 CI green, final Phase 7.5 acceptance report |
+| **Phase 7.5.0** *(Current)* | Consolidated discovery, gap audit & pre-implementation specification | Zero code/migrations | All `P750-F01`–`P750-F06` resolved in docs; independent gate cleared |
+| **Phase 7.5.1A** | **Consolidated Analytics Security Foundation** (all 13 controllers / 91 actions: Tier-3 upgrade, 5 unscoped writes, Tier-2 live DB checks, dedicated `analytics:sku-velocity:ingest`, Driver `403`, `RelocationRecommendationService` `ForbiddenException`, `WorkforceSelfView`) | Preserves internal operational ingestion vs HTTP writes; zero migrations | Dedicated `.NET` + PostgreSQL `PG-135` security regression suite covering SuperAdmin, Staff, Client (active/revoked), Driver `403`, null-client scope & header tampering; 3/3 CI green |
+| **Phase 7.5.1B** | **Shared Analytics UI Kit & Inventory Intelligence** (`/app/analytics/inventory`: Spatial Heatmap, ABC Pareto & Migration, SKU Velocity, Aging & Dead Stock) | Remove `10m` cost fallback; align batch `isSeasonal`; fix `Facility.Timezone`; authorized snapshot/batch refresh | All 4 tabs live against PostgreSQL 16; SVG spatial heatmap migrated; Vitest + Live Playwright (`NP` & `US`) passing |
+| **Phase 7.5.2** | **Space Utilization, Slotting Optimization & Product Affinity** (`/app/analytics/slotting`) | Additive `CurrencyCode` provenance migration on `SlottingPolicy`/`SlottingRecommendation` if required; new Affinity pairs/clusters/mine endpoints; advisory-only invariant | Space utilization, over-capacity, 2D slotting simulation, relocation review/approve/cancel, and BY-FDR Product Affinity pairs/clusters live & tested |
+| **Phase 7.5.3** | **Workforce Analytics** (`/app/analytics/workforce`) | Additive `Currency` provenance on `DailyWorkerProductivitySummary` + configurable shift/break minutes | Facility/worker productivity, `WorkforceSelfView` self-scoping, task logs, idle intervals, standards CRUD, `cost-view`-gated cost analysis live & tested |
+| **Phase 7.5.4** | **Transportation & Carrier Analytics** (`/app/analytics/transportation`, consolidating standalone `TransportationDashboard`) | Wire `IWorkingCalendarService` + `HolidayCalendar` into `CarrierContractualSlaPolicy`; remove forced USD-only freight normalization; explicit unavailable valuation state in Claims; **Percentile Range Chart (`P50/P75/P90/P95`)** | All 11 endpoints live inside `Nexus3PLFrontend`; Nepal Saturday-only weekend SLA verified; `"Not available"` & 15-sig-digit formatting verified |
+| **Phase 7.5.5** | **Profitability & Cost-to-Serve** (`/app/analytics/profitability`) | Facility-local date alignment; authoritative default currency; strict per-currency partitions | Separate `NPR` & `USD` cards, prior-period deltas, shipment drill-down, non-zero null handling verified |
+| **Phase 7.5.6** | **Monitoring & Alerts** (`/app/analytics/monitoring`) | Native-currency `FreightVariancePercent`; local/Phase 8 `MonitoringEvaluationWorker` schedule clarity | Rule CRUD, toggle, manual evaluate, alert acknowledge/resolve with mandatory notes, stale-evidence display verified |
+| **Phase 7.5.7** | **Decision Intelligence & Control Tower Completion** (`/app/analytics/decisions` + `/app/dashboard` Hourly Pacing, SLA, Multi-Facility & real/honest Packing/Dispatch bottlenecks) | Truthful non-ML banners; real Packing/Dispatch bottleneck metrics (or explicit `Unavailable`) | Staff-only Labor extrapolation, Carrier ranking + unranked evidence, completed Control Tower panels verified |
+| **Phase 7.5.8** | **Consolidated Multi-Country Analytics Acceptance** | Optional Hangfire local scheduling verification (production activation deferred to Phase 8); optional `TD-06` | Full `.NET` (1,627+), PostgreSQL (`PG-1`–`PG-135+`), Vitest (141+), 4-viewport multi-country (`NP` + `US`) Live Playwright, 3/3 CI green, final Phase 7.5 acceptance report |
 
 ---
 
-## 6. Consolidated Verification Strategy (for Phases 7.5.1–7.5.8)
+## 8. Preservation Guarantees
 
-1. **Backend Regression (`.NET`):** Preserve all 1,627 baseline tests + add DB-authoritative authorization tests (SuperAdmin, facility Staff, Client with/without `ClientFacilityAccess`, Driver `403`, cross-tenant/cross-facility tampering) for every hardened analytics endpoint.
-2. **PostgreSQL 16 Verification (`Phase73PostgresCheck`):** Preserve `PG-1`–`PG-134` + add `PG-135+` verifying live PostgreSQL analytics authorization, multi-currency partitioning (`NPR` vs `USD`), and facility timezone resolution.
-3. **Frontend Unit & Component Tests (`Vitest`):** Preserve all 141 baseline tests + add dedicated Vitest suites for each new analytics dashboard covering KPI rendering, null-denominator handling, multi-currency separation, RBAC guards, loading/empty/error/retry states, and advisory notices.
-4. **Live Backend Playwright E2E:** Preserve all 13 baseline live scenarios + add multi-country (`NP`/`NPR` + `US`/`USD`) analytics navigation, permission boundary, and 4-viewport (`1440`/`1024`/`768`/`375`) responsive overflow tests.
-5. **Preservation Guarantees:** Zero unnecessary migrations; D2/D5 production external integration gates remain disabled; `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`.
+- Zero production code changes or migrations during Phase 7.5.0.
+- `main` and `origin/main` remain untouched at `a198f02090194ce4d59dec2941c89d519757f4b4`.
+- All D2/D5 production external integration gates remain disabled.
+- User-owned local/untracked files (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `Warehouse3PL.slnLaunch.user`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`) remain preserved untouched.
