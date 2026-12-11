@@ -16,8 +16,8 @@ public sealed class DecisionIntelligenceController(IDecisionIntelligenceService 
     {
         if(query.ClientId.HasValue || query.FacilityId.HasValue && query.FacilityId!=facilityId)
             throw new ValidationException("scope","Labor advice is facility-wide and staff-only; omit clientId and use a matching facility filter.");
-        await authorization.ResolveAsync(null, facilityId, ct, Permissions.Analytics.DecisionLaborView);
-        return Ok(await decisions.GetLaborAdviceAsync(facilityId,query.Start,query.End,ct));
+        var scope = await authorization.ResolveAsync(null, facilityId, ct, Permissions.Analytics.DecisionLaborView, allowClient: false);
+        return Ok(await decisions.GetLaborAdviceAsync(scope.FacilityId ?? facilityId,query.Start,query.End,ct));
     }
     [HttpGet("carriers"),HasPermission(Permissions.Analytics.DecisionTransportationView)]
     public async Task<IActionResult> Carriers([FromQuery] CarrierDecisionQuery query,CancellationToken ct)

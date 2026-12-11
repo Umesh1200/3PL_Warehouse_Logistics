@@ -711,10 +711,11 @@ public class UnifiedInventoryHealthDashboardTests
     {
         var fix = await SeedEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var queryService = new AnalyticsQueryService(context, currentUser, NullLogger<AnalyticsQueryService>.Instance);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, currentUser);
 
-        var controller = new InventoryHealthAnalyticsController(queryService, currentUser);
+        var controller = new InventoryHealthAnalyticsController(queryService, auth);
 
         var actionResult = await controller.GetUnifiedInventoryHealthDashboard(
             fix.FacilityId, null, null, CancellationToken.None);

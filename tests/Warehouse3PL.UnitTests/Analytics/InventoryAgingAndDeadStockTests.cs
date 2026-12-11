@@ -688,11 +688,14 @@ public class InventoryAgingAndDeadStockTests
         {
             UserId = Guid.NewGuid(),
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
+            RolesList = ["SuperAdmin"],
             PermissionsList = ["analytics:inventory-health:view", "analytics:inventory-aging:manage"]
         };
 
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
-        var controller = new InventoryAgingAnalyticsController(queryService, projService, userContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new InventoryAgingAnalyticsController(queryService, projService, auth);
 
         // 1. Get Inventory Health Summary
         var summaryRes = await controller.GetInventoryHealthSummary(fix.FacilityId, asOfDate, fix.Client1Id, CancellationToken.None);

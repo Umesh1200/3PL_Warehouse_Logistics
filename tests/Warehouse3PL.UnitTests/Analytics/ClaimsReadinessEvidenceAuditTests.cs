@@ -13,11 +13,11 @@ public class ClaimsReadinessEvidenceAuditTests
 {
     private static (ApplicationDbContext Db, ClaimsReadinessService Service, Shipment Shipment) Fixture()
     {
-        var user = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, user, Guid.NewGuid().ToString());
         var shipment = new Shipment { ClientId = Guid.NewGuid(), FacilityId = Guid.NewGuid(), ShipmentNumber = "AUDIT", CarrierCode = "UPS" };
         db.Shipments.Add(shipment);
-        return (db, new ClaimsReadinessService(db, NullLogger<ClaimsReadinessService>.Instance, new(db, user)), shipment);
+        return (db, new ClaimsReadinessService(db, NullLogger<ClaimsReadinessService>.Instance, AnalyticsTestAuthHelper.CreateTransportAuth(db, user)), shipment);
     }
 
     [Theory]

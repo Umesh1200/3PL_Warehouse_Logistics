@@ -17,29 +17,16 @@ public class WorkforceAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
-    private readonly ICurrentUserContext? _currentUser;
-    private readonly AnalyticsAuthorization? _auth;
+    private readonly AnalyticsAuthorization _auth;
 
-    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public WorkforceAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
         AnalyticsAuthorization auth)
     {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _auth = auth;
-    }
-
-    public WorkforceAnalyticsController(
-        IAnalyticsQueryService analyticsQueryService,
-        IAnalyticsProjectionService analyticsProjectionService,
-        ICurrentUserContext currentUser)
-    {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _currentUser = currentUser;
-        _auth = null;
+        _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
+        _analyticsProjectionService = analyticsProjectionService ?? throw new ArgumentNullException(nameof(analyticsProjectionService));
+        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
     }
 
     [HttpGet("worker/{workerUserId}")]
@@ -51,24 +38,13 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] DateTime? endDateUtc,
         CancellationToken ct)
     {
+        var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
         var start = startDateUtc ?? DateTime.UtcNow.Date.AddDays(-7);
         var end = endDateUtc ?? DateTime.UtcNow;
-        Guid? requesterId;
-        bool hasElevated;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
-            requesterId = scope.UserId;
-            hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
-        }
-        else
-        {
-            requesterId = _currentUser?.UserId;
-            hasElevated = _currentUser != null && (_currentUser.IsSuperAdmin || _currentUser.HasPermission(Permissions.Analytics.WorkforceView));
-        }
+        var hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
 
         var result = await _analyticsQueryService.GetWorkerProductivityAsync(
-            workerUserId, start, end, requesterId, hasElevated, ct);
+            workerUserId, start, end, scope.UserId, hasElevated, ct, authorizedScope: scope);
         return Ok(result);
     }
 
@@ -80,16 +56,12 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] DateTime? dateUtc,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WorkforceView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
-            effectiveFacility = scope.FacilityId ?? facilityId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WorkforceView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
         var date = dateUtc ?? DateTime.UtcNow;
-        var result = await _analyticsQueryService.GetFacilityWorkforceSummaryAsync(effectiveFacility, date, ct);
+        var result = await _analyticsQueryService.GetFacilityWorkforceSummaryAsync(
+            scope.FacilityId ?? facilityId, date, ct, authorizedScope: scope);
         return Ok(result);
     }
 
@@ -102,24 +74,13 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] DateTime? endDateUtc,
         CancellationToken ct)
     {
+        var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
         var start = startDateUtc ?? DateTime.UtcNow.Date;
         var end = endDateUtc ?? DateTime.UtcNow;
-        Guid? requesterId;
-        bool hasElevated;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
-            requesterId = scope.UserId;
-            hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
-        }
-        else
-        {
-            requesterId = _currentUser?.UserId;
-            hasElevated = _currentUser != null && (_currentUser.IsSuperAdmin || _currentUser.HasPermission(Permissions.Analytics.WorkforceView));
-        }
+        var hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
 
         var result = await _analyticsQueryService.GetWorkerTaskExecutionLogsAsync(
-            workerUserId, start, end, requesterId, hasElevated, ct);
+            workerUserId, start, end, scope.UserId, hasElevated, ct, authorizedScope: scope);
         return Ok(result);
     }
 
@@ -132,24 +93,13 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] DateTime? endDateUtc,
         CancellationToken ct)
     {
+        var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
         var start = startDateUtc ?? DateTime.UtcNow.Date;
         var end = endDateUtc ?? DateTime.UtcNow;
-        Guid? requesterId;
-        bool hasElevated;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeWorkforceWorkerReadAsync(workerUserId, ct);
-            requesterId = scope.UserId;
-            hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
-        }
-        else
-        {
-            requesterId = _currentUser?.UserId;
-            hasElevated = _currentUser != null && (_currentUser.IsSuperAdmin || _currentUser.HasPermission(Permissions.Analytics.WorkforceView));
-        }
+        var hasElevated = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceView);
 
         var result = await _analyticsQueryService.GetWorkerIdleIntervalsAsync(
-            workerUserId, start, end, requesterId, hasElevated, ct);
+            workerUserId, start, end, scope.UserId, hasElevated, ct, authorizedScope: scope);
         return Ok(result);
     }
 
@@ -162,15 +112,16 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] Guid? zoneId,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WorkforceView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: true, ct: ct);
+
+        if (zoneId.HasValue)
         {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WorkforceView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: true, ct: ct);
-            effectiveFacility = scope.FacilityId;
+            await _auth.ValidateZoneOwnershipAsync(zoneId, scope.FacilityId, ct);
         }
-        var result = await _analyticsQueryService.GetLaborStandardProfilesAsync(effectiveFacility, activityType, zoneId, ct);
+
+        var result = await _analyticsQueryService.GetLaborStandardProfilesAsync(scope.FacilityId, activityType, zoneId, ct);
         return Ok(result);
     }
 
@@ -181,14 +132,11 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromBody] CreateLaborStandardProfileRequest request,
         CancellationToken ct)
     {
-        var effectiveFacility = request.FacilityId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeMutationAsync(
-                [Permissions.Analytics.WorkforceManageStandards], request.FacilityId, null,
-                allowClient: false, allowGlobalScope: true, ct: ct);
-            effectiveFacility = scope.FacilityId;
-        }
+        var scope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.WorkforceManageStandards], request.FacilityId, null,
+            allowClient: false, allowGlobalScope: true, ct: ct);
+
+        await _auth.ValidateZoneOwnershipAsync(request.ZoneId, scope.FacilityId, ct);
 
         var profile = LaborStandardProfile.Create(
             request.ActivityType,
@@ -199,7 +147,7 @@ public class WorkforceAnalyticsController : BaseApiController
             request.SecondsPerCarton,
             request.SecondsPerPallet,
             request.SecondsPerTravelMeter,
-            effectiveFacility,
+            scope.FacilityId,
             request.ZoneId,
             request.ZoneType,
             request.EquipmentFactor,
@@ -243,17 +191,13 @@ public class WorkforceAnalyticsController : BaseApiController
         [FromQuery] DateTime? endDateUtc,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WorkforceCostView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
-            effectiveFacility = scope.FacilityId ?? facilityId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WorkforceCostView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
         var start = startDateUtc ?? DateTime.UtcNow.Date.AddDays(-30);
         var end = endDateUtc ?? DateTime.UtcNow;
-        var result = await _analyticsQueryService.GetLaborCostAnalysisAsync(effectiveFacility, start, end, ct);
+        var result = await _analyticsQueryService.GetLaborCostAnalysisAsync(
+            scope.FacilityId ?? facilityId, start, end, ct, authorizedScope: scope);
         return Ok(result);
     }
 }

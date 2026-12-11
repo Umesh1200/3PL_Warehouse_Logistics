@@ -10,7 +10,7 @@ public class Phase68MonitoringResilienceTests
     [Fact]
     public async Task FailedRuleDoesNotStarveLaterScopedRules()
     {
-        var user=new TestCurrentUserContext{RolesList=["SuperAdmin"]};
+        var user=new TestCurrentUserContext{UserId=Guid.NewGuid(),UserType=Warehouse3PL.Domain.Enums.UserType.Staff,RolesList=["SuperAdmin"]};
         var badClient=Guid.NewGuid();var goodClient=Guid.NewGuid();var facility=Guid.NewGuid();
         var failure=new RejectSource(badClient);
         using var db=TestDbContextFactory.Create(new(){BypassTenantFilter=true},user,queryInterceptor:failure);
@@ -18,7 +18,7 @@ public class Phase68MonitoringResilienceTests
         var good=new MonitoringRule{Id=Guid.Parse("00000000-0000-0000-0000-000000000002"),ClientId=goodClient,FacilityId=facility,Metric=MonitoringMetric.StockAvailable,Comparison=MonitoringComparison.LessThan,Threshold=5};
         db.AddRange(bad,good,new StockOnHand{ClientId=badClient,FacilityId=facility,QtyAvailable=0},new StockOnHand{ClientId=goodClient,FacilityId=facility,QtyAvailable=0});
         await db.SaveChangesAsync();db.ChangeTracker.Clear();
-        var service=new MonitoringService(db,new(db,user),user);
+        var service=new MonitoringService(db,AnalyticsTestAuthHelper.CreateTransportAuth(db,user),user);
         // Internal worker entry, invoked directly to exercise one cycle without timers.
         var method=typeof(MonitoringService).GetMethod("EvaluateScheduledAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
         await (Task)method.Invoke(service,[CancellationToken.None])!;

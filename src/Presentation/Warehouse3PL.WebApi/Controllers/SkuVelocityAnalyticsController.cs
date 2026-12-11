@@ -16,20 +16,16 @@ public class SkuVelocityAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
-    private readonly ICurrentUserContext _currentUser;
-    private readonly AnalyticsAuthorization? _analyticsAuth;
+    private readonly AnalyticsAuthorization _analyticsAuth;
 
-    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public SkuVelocityAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
-        ICurrentUserContext currentUser,
-        AnalyticsAuthorization? analyticsAuth = null)
+        AnalyticsAuthorization analyticsAuth)
     {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _currentUser = currentUser;
-        _analyticsAuth = analyticsAuth;
+        _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
+        _analyticsProjectionService = analyticsProjectionService ?? throw new ArgumentNullException(nameof(analyticsProjectionService));
+        _analyticsAuth = analyticsAuth ?? throw new ArgumentNullException(nameof(analyticsAuth));
     }
 
     [HttpGet("facility/{facilityId}")]
@@ -45,22 +41,17 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromQuery] Guid? itemId,
         CancellationToken ct)
     {
-        var effClient = clientId;
-        if (_analyticsAuth != null)
-        {
-            var scope = await _analyticsAuth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
-            effClient = scope.ClientId;
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
-            if (itemId.HasValue && scope.UserType == UserType.Client)
-            {
-                await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId.Value, scope.ClientId, ct);
-            }
+        if (itemId.HasValue && scope.UserType == UserType.Client)
+        {
+            await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId.Value, scope.ClientId, ct);
         }
 
         var result = await _analyticsQueryService.GetSkuVelocityClassificationsAsync(
-            facilityId, effClient, criteria, abcClass, window, velocityCategory, itemId, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, criteria, abcClass, window, velocityCategory, itemId, ct);
         return Ok(result);
     }
 
@@ -73,17 +64,12 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromQuery] VelocityObservationWindow window = VelocityObservationWindow.Days90,
         CancellationToken ct = default)
     {
-        var effClient = clientId;
-        if (_analyticsAuth != null)
-        {
-            var scope = await _analyticsAuth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
-            effClient = scope.ClientId;
-        }
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
         var result = await _analyticsQueryService.GetSkuVelocitySummaryAsync(
-            facilityId, effClient, window, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, window, ct);
         return Ok(result);
     }
 
@@ -97,20 +83,17 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfUtc,
         CancellationToken ct)
     {
-        if (_analyticsAuth != null)
-        {
-            var scope = await _analyticsAuth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, null,
-                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, null,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
-            if (scope.UserType == UserType.Client)
-            {
-                await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
-            }
+        if (scope.UserType == UserType.Client)
+        {
+            await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
         }
 
         var result = await _analyticsQueryService.GetSkuVelocityMultiWindowComparisonAsync(
-            facilityId, itemId, asOfUtc, ct);
+            scope.FacilityId ?? facilityId, itemId, asOfUtc, ct);
 
         if (result == null)
             return NotFound(new { message = $"No velocity records or movement history found for item {itemId} at facility {facilityId}." });
@@ -128,17 +111,12 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfUtc = null,
         CancellationToken ct = default)
     {
-        var effClient = clientId;
-        if (_analyticsAuth != null)
-        {
-            var scope = await _analyticsAuth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
-            effClient = scope.ClientId;
-        }
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
         var result = await _analyticsQueryService.GetInventoryTurnoverAnalysisAsync(
-            facilityId, effClient, window, asOfUtc, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, window, asOfUtc, ct);
         return Ok(result);
     }
 
@@ -150,15 +128,18 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromQuery] Guid? zoneId,
         CancellationToken ct)
     {
-        if (_analyticsAuth != null)
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
+        var effFacility = scope.FacilityId ?? facilityId;
+        if (zoneId.HasValue)
         {
-            await _analyticsAuth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+            await _analyticsAuth.ValidateZoneOwnershipAsync(zoneId, effFacility, ct);
         }
 
         var result = await _analyticsQueryService.GetZoneVelocityProfilesAsync(
-            facilityId, zoneId, ct);
+            effFacility, zoneId, ct);
         return Ok(result);
     }
 
@@ -169,24 +150,19 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromBody] ProcessInventoryMovementEventRequest request,
         CancellationToken ct)
     {
-        if (_analyticsAuth != null)
-        {
-            await _analyticsAuth.AuthorizeMutationAsync(
-                [Permissions.Analytics.SkuVelocityIngest], request.FacilityId, request.ClientId,
-                allowClient: false, allowGlobalScope: false, ct: ct);
+        var scope = await _analyticsAuth.AuthorizeMutationAsync(
+            [Permissions.Analytics.SkuVelocityIngest], request.FacilityId, request.ClientId,
+            allowClient: false, allowGlobalScope: false, ct: ct);
 
-            await _analyticsAuth.ValidateMovementEventResourcesAsync(
-                request.FacilityId, request.ClientId, request.ItemId,
-                request.SourceLocationId, request.DestinationLocationId, ct);
-        }
+        await _analyticsAuth.ValidateMovementEventResourcesAsync(request, ct);
 
         await _analyticsProjectionService.ProcessInventoryMovementEventAsync(
             request.EventId,
             request.SequenceNumber,
-            request.FacilityId,
-            request.ClientId,
+            scope.FacilityId ?? request.FacilityId,
+            scope.ClientId ?? request.ClientId,
             request.ItemId,
-            request.Sku,
+            request.Sku.Trim(),
             request.EventType,
             request.Quantity,
             request.TimestampUtc,
@@ -201,4 +177,3 @@ public class SkuVelocityAnalyticsController : BaseApiController
         return Accepted(new { message = "Inventory movement event accepted for asynchronous velocity projection.", eventId = request.EventId });
     }
 }
-

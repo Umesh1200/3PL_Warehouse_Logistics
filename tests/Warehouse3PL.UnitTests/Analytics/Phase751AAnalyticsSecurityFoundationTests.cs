@@ -166,6 +166,7 @@ public sealed class Phase751AAnalyticsSecurityFoundationTests
             builder.Services.AddScoped<IMonitoringService>(sp => sp.GetRequiredService<MonitoringService>());
             builder.Services.AddScoped<ISlottingOptimizationService, SlottingOptimizationService>();
             builder.Services.AddScoped<IRelocationRecommendationService, RelocationRecommendationService>();
+            builder.Services.AddScoped<IPolicyMasterService, Warehouse3PL.Application.Common.Services.PolicyMasterService>();
             builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
             builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 

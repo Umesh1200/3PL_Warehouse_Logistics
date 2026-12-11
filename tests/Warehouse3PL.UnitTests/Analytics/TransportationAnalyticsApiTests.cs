@@ -337,6 +337,8 @@ public sealed class TransportationApiFixture : IAsyncLifetime
         services.AddDbContext<ApplicationDbContext>((sp, options) => options.UseInMemoryDatabase(dbName)
             .AddInterceptors(sp.GetRequiredService<TransportationReadOnlyGuard>()));
         services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+        services.AddScoped<Warehouse3PL.Application.Common.Security.PartnerMasterAuthorization>();
+        services.AddScoped<Warehouse3PL.Application.Common.Security.AnalyticsAuthorization>();
         services.AddScoped<TransportationAnalyticsAuthorization>();
         services.AddScoped<ICarrierScorecardService, CarrierScorecardService>();
         services.AddScoped<IClaimsReadinessService, ClaimsReadinessService>();
@@ -357,11 +359,12 @@ public sealed class TransportationApiFixture : IAsyncLifetime
         _http = _app.GetTestClient();
         using var scope = _app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        foreach (var id in new[] { ClientA, ClientB }) db.Clients.Add(new Client { Id = id, AccountCode = id.ToString(), CompanyName = id.ToString() });
-        foreach (var id in new[] { Facility1, Facility2, Facility3 }) db.Facilities.Add(new Facility { Id = id, FacilityCode = id.ToString(), Name = id.ToString() });
+        foreach (var id in new[] { ClientA, ClientB }) db.Clients.Add(new Client { Id = id, AccountCode = id.ToString(), CompanyName = id.ToString(), Status = ClientStatus.Active });
+        foreach (var id in new[] { Facility1, Facility2, Facility3 }) db.Facilities.Add(new Facility { Id = id, FacilityCode = id.ToString(), Name = id.ToString(), IsActive = true });
         db.ClientFacilityAccesses.AddRange(new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility1, Status = FacilityAccessStatus.Active },
             new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility2, Status = FacilityAccessStatus.Active },
             new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility3, Status = FacilityAccessStatus.Revoked });
+        TransportationTestAuthentication.SeedAllActors(db);
         var date = DateTime.UtcNow.AddDays(-1);
         foreach (var (id, client, facility, cost) in new[] { (ShipmentA, ClientA, Facility1, 11m), (ShipmentB, ClientB, Facility1, 99m),
             (Guid.NewGuid(), ClientA, Facility2, 22m), (ShipmentInactive, ClientA, Facility3, 33m) })
@@ -497,12 +500,79 @@ public sealed class TransportationReadOnlyGuard(IHttpContextAccessor accessor) :
 public sealed class TransportationTestAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
+    private static readonly Dictionary<string, Guid> ActorIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["admin"] = Guid.Parse("10000000-0000-0000-0000-000000000001"),
+        ["staff"] = Guid.Parse("10000000-0000-0000-0000-000000000002"),
+        ["staff-decisions"] = Guid.Parse("10000000-0000-0000-0000-000000000003"),
+        ["staff-cross"] = Guid.Parse("10000000-0000-0000-0000-000000000004"),
+        ["staff-unassigned"] = Guid.Parse("10000000-0000-0000-0000-000000000005"),
+        ["client"] = Guid.Parse("10000000-0000-0000-0000-000000000006"),
+        ["client-assigned"] = Guid.Parse("10000000-0000-0000-0000-000000000007"),
+        ["client-decisions"] = Guid.Parse("10000000-0000-0000-0000-000000000008"),
+        ["client-monitor"] = Guid.Parse("10000000-0000-0000-0000-000000000009"),
+        ["client-profit"] = Guid.Parse("10000000-0000-0000-0000-000000000010"),
+        ["client-finance"] = Guid.Parse("10000000-0000-0000-0000-000000000011"),
+        ["client-view"] = Guid.Parse("10000000-0000-0000-0000-000000000012"),
+        ["missingtenant"] = Guid.Parse("10000000-0000-0000-0000-000000000013"),
+        ["nopermission"] = Guid.Parse("10000000-0000-0000-0000-000000000014")
+    };
+
+    private static Guid GetActorId(string actor) =>
+        ActorIds.TryGetValue(actor, out var id) ? id : Guid.NewGuid();
+
+    public static void SeedAllActors(ApplicationDbContext db)
+    {
+        foreach (var (actor, id) in ActorIds)
+        {
+            bool staff = actor.StartsWith("staff") || actor == "admin";
+            var perms = new List<string>();
+            if (actor is "client-decisions" or "staff-decisions")
+            {
+                perms.Add(Permissions.Analytics.DecisionLaborView);
+                perms.Add(Permissions.Analytics.DecisionTransportationView);
+            }
+            if (actor == "client-monitor")
+            {
+                perms.Add(Permissions.Analytics.MonitoringView);
+                perms.Add(Permissions.Analytics.MonitoringManage);
+            }
+            if (actor == "client-profit")
+            {
+                perms.Add(Permissions.Analytics.ProfitabilityView);
+            }
+            if (actor != "nopermission")
+            {
+                perms.Add(Permissions.Facilities.View);
+                if (actor != "client-finance") perms.Add(Permissions.Analytics.TransportationView);
+                if (actor != "client-view")
+                {
+                    perms.Add(Permissions.Analytics.TransportationFinancialView);
+                    perms.Add(Permissions.Analytics.TransportationClaimsView);
+                }
+            }
+            if (actor == "staff-cross") perms.Add(Permissions.Analytics.MultiFacilityView);
+
+            var ctx = new TestCurrentUserContext
+            {
+                UserId = id,
+                Email = $"{actor}@transport-test.local",
+                UserType = staff ? UserType.Staff : UserType.Client,
+                TenantId = (!staff && actor != "missingtenant") ? TransportationApiFixture.ClientA : null,
+                FacilityId = actor is "staff" or "staff-decisions" or "client-assigned" ? TransportationApiFixture.Facility1 : null,
+                RolesList = actor == "admin" ? [SystemRoles.SuperAdmin] : [],
+                PermissionsList = perms
+            };
+            AnalyticsTestAuthHelper.SeedUserFromContext(db, ctx);
+        }
+    }
+
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var actor = Request.Headers["X-Test-Actor"].ToString();
         if (actor.Length == 0) return Task.FromResult(AuthenticateResult.NoResult());
         bool staff = actor.StartsWith("staff") || actor == "admin";
-        var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()), new("user_type", staff ? "Staff" : "Client") };
+        var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, GetActorId(actor).ToString()), new("user_type", staff ? "Staff" : "Client") };
         if (!staff && actor != "missingtenant") claims.Add(new("tenant_id", TransportationApiFixture.ClientA.ToString()));
         if (actor is "staff" or "staff-decisions" or "client-assigned") claims.Add(new("facility_id", TransportationApiFixture.Facility1.ToString()));
         if (actor == "admin") claims.Add(new(ClaimTypes.Role, "SuperAdmin"));

@@ -79,12 +79,14 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<FacilityWorkforceSummaryDto> GetFacilityWorkforceSummaryAsync(
         Guid facilityId,
         DateTime dateUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<WorkerTaskExecutionLogDto>> GetWorkerTaskExecutionLogsAsync(
         Guid workerUserId,
@@ -92,7 +94,8 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<WorkerIdleIntervalDto>> GetWorkerIdleIntervalsAsync(
         Guid workerUserId,
@@ -100,7 +103,8 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<LaborStandardProfileDto>> GetLaborStandardProfilesAsync(
         Guid? facilityId = null,
@@ -112,7 +116,8 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     // Phase 6.3 Inventory Health & Space Utilization Queries
     Task<InventoryAgingPolicyDto> GetInventoryAgingPolicyAsync(

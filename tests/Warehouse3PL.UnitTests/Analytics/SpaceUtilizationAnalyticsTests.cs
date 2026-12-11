@@ -561,11 +561,13 @@ public class SpaceUtilizationAnalyticsTests
         {
             UserId = Guid.NewGuid(),
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
             PermissionsList = ["analytics:warehouse-heatmap:view"]
         };
 
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
-        var controller = new SpaceUtilizationAnalyticsController(queryService, projService, userContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new SpaceUtilizationAnalyticsController(queryService, auth);
 
         // 1. Get Summary
         var summaryRes = await controller.GetFacilitySpaceUtilizationSummary(fix.FacilityId, snapshotDate, CancellationToken.None);

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -16,6 +17,7 @@ using Warehouse3PL.Application;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
@@ -136,8 +138,9 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
             app.MapControllers();
             await app.StartAsync();
 
-            Guid facAId, facBId, client1Id, client2Id, itemC1Id, itemC2Id, locAId, locBId;
+            Guid facAId, facBId, client1Id, client2Id, itemC1Id, itemC2Id, locAId, locBId, zoneAId, zoneBId;
             Guid superAdminId, staffFacAId, staffMultiFacId, staffSelfOnlyId, staffInvOnlyId, client1UserId, driverUserId;
+            Guid ruleFacBId;
             int staffRoleId;
 
             using (var scope = app.Services.CreateScope())
@@ -180,8 +183,8 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
                     new Item { Id = itemC1Id, ClientId = client1Id, Sku = "PG135-SKU-1", Description = "PG135 Item 1", Status = ItemStatus.Active, WeightKg = 1m },
                     new Item { Id = itemC2Id, ClientId = client2Id, Sku = "PG135-SKU-2", Description = "PG135 Item 2", Status = ItemStatus.Active, WeightKg = 1m });
 
-                var zoneAId = Guid.NewGuid();
-                var zoneBId = Guid.NewGuid();
+                zoneAId = Guid.NewGuid();
+                zoneBId = Guid.NewGuid();
                 db.WarehouseZones.AddRange(
                     new WarehouseZone { Id = zoneAId, FacilityId = facAId, ZoneCode = "Z-A", Name = "Zone A", ZoneType = WarehouseZoneType.BulkStorage, IsActive = true },
                     new WarehouseZone { Id = zoneBId, FacilityId = facBId, ZoneCode = "Z-B", Name = "Zone B", ZoneType = WarehouseZoneType.BulkStorage, IsActive = true });
@@ -264,6 +267,21 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
                 client1UserId = CreateUser("pg135.client1@test.local", UserType.Client, facAId, client1Id, clientRole.Id).Id;
                 driverUserId = CreateUser("pg135.driver@test.local", UserType.Driver, null, null, staffRole.Id).Id;
 
+                // Seed multi-facility workforce history for staffSelfOnlyId (FacA & FacB) + FacB monitoring rule for F01/F02/F06
+                var sumA = DailyWorkerProductivitySummary.Create(staffSelfOnlyId, facAId, "Picking", DateTime.UtcNow.Date.AddDays(-2), hourlyWageRate: 28.50m);
+                sumA.RecordTaskExecution(30, 5, 1, 0, 1800m, 1800m);
+                var sumB = DailyWorkerProductivitySummary.Create(staffSelfOnlyId, facBId, "Picking", DateTime.UtcNow.Date.AddDays(-1), hourlyWageRate: 35.00m);
+                sumB.RecordTaskExecution(50, 8, 2, 0, 1800m, 1800m);
+                db.DailyWorkerProductivitySummaries.AddRange(sumA, sumB);
+
+                ruleFacBId = Guid.NewGuid();
+                db.MonitoringRules.Add(new MonitoringRule
+                {
+                    Id = ruleFacBId, ClientId = client2Id, FacilityId = facBId, Name = "PG135-RuleB",
+                    Metric = MonitoringMetric.StockAvailable, Comparison = MonitoringComparison.LessThan,
+                    Threshold = 5m, Severity = MonitoringSeverity.High, Enabled = true
+                });
+
                 await db.SaveChangesAsync();
             }
 
@@ -330,12 +348,24 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
                 body: new ExecuteAbcClassificationBatchRequest { FacilityId = facBId })), HttpStatusCode.Forbidden, "MultiFac foreign-facility mutation rejected");
             Console.WriteLine("  [PG-135.5] MultiFacilityView read-only enforcement (200 read, 403 mutation) PASSED.");
 
-            // 6. WorkforceSelfView isolation
+            // 6. WorkforceSelfView isolation + F01 SQL facility isolation + F02 wage/cost redaction on real PostgreSQL
             AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/workforce/worker/{staffFacAId}", staffSelfOnlyId, "Staff", null, Permissions.Analytics.WorkforceSelfView, facAId)), HttpStatusCode.Forbidden, "WorkforceSelfView other worker rejected");
-            var selfResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/workforce/worker/{staffSelfOnlyId}", staffSelfOnlyId, "Staff", null, Permissions.Analytics.WorkforceSelfView, facAId));
-            if (selfResp.StatusCode != HttpStatusCode.OK && selfResp.StatusCode != HttpStatusCode.NotFound)
-                throw new InvalidOperationException($"PG-135 FAIL [WorkforceSelfView own]: unexpected {(int)selfResp.StatusCode}");
-            Console.WriteLine("  [PG-135.6] WorkforceSelfView self-only isolation PASSED.");
+            var wfStart = Uri.EscapeDataString(DateTime.UtcNow.Date.AddDays(-5).ToString("O"));
+            var wfEnd = Uri.EscapeDataString(DateTime.UtcNow.Date.AddDays(1).ToString("O"));
+            var selfResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/workforce/worker/{staffSelfOnlyId}?startDateUtc={wfStart}&endDateUtc={wfEnd}", staffSelfOnlyId, "Staff", null, Permissions.Analytics.WorkforceSelfView, facBId));
+            AssertStatus(selfResp, HttpStatusCode.OK, "WorkforceSelfView own worker 200");
+            var selfRows = JsonDocument.Parse(await selfResp.Content.ReadAsStringAsync()).RootElement.EnumerateArray().ToList();
+            if (selfRows.Count != 1 || selfRows[0].GetProperty("facilityId").GetGuid() != facAId)
+                throw new InvalidOperationException($"PG-135 FAIL [F01 SQL facility isolation]: expected 1 FacA row, got {selfRows.Count}.");
+            if (selfRows[0].GetProperty("hourlyWageRate").ValueKind != JsonValueKind.Null ||
+                selfRows[0].GetProperty("totalLaborCost").ValueKind != JsonValueKind.Null)
+                throw new InvalidOperationException("PG-135 FAIL [F02 wage/cost confidentiality]: restricted cost fields must be JSON null.");
+            Console.WriteLine("  [PG-135.6] WorkforceSelfView isolation, F01 SQL facility scoping & F02 cost redaction PASSED.");
+
+            // 6b. F03 Foreign ZoneId on labor standards rejected on PostgreSQL
+            var badZoneStd = new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Picking, "Picking", 10m, FacilityId: facAId, ZoneId: zoneBId);
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/workforce/standards", staffFacAId, "Staff", null, Permissions.Analytics.WorkforceManageStandards, facAId, body: badZoneStd)), HttpStatusCode.Forbidden, "F03 foreign ZoneId rejected");
+            Console.WriteLine("  [PG-135.6b] F03 Labor standard foreign ZoneId rejection PASSED.");
 
             // 7. Dedicated analytics:sku-velocity:ingest & resource ownership
             var moveReqValid = new ProcessInventoryMovementEventRequest
@@ -362,8 +392,22 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
             var moveReqCrossLoc = moveReqValid with { EventId = Guid.NewGuid(), SourceLocationId = locBId };
             AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", staffFacAId, "Staff", null, staffPerms, facAId, body: moveReqCrossLoc)), HttpStatusCode.Forbidden, "Cross-facility Location rejected on movement ingest");
 
+            var moveReqBadSku = moveReqValid with { EventId = Guid.NewGuid(), Sku = "FORGED-SKU" };
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", staffFacAId, "Staff", null, staffPerms, facAId, body: moveReqBadSku)), HttpStatusCode.Forbidden, "F04 conflicting SKU rejected");
+
+            var moveReqBadZone = moveReqValid with { EventId = Guid.NewGuid(), ZoneId = zoneBId };
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", staffFacAId, "Staff", null, staffPerms, facAId, body: moveReqBadZone)), HttpStatusCode.Forbidden, "F04 foreign ZoneId rejected");
+
             AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", staffFacAId, "Staff", null, staffPerms, facAId, body: moveReqValid)), HttpStatusCode.Accepted, "Authorized Staff movement ingest 202");
-            Console.WriteLine("  [PG-135.7] Dedicated analytics:sku-velocity:ingest & resource ownership validation PASSED.");
+            Console.WriteLine("  [PG-135.7] Dedicated analytics:sku-velocity:ingest & F04 resource integrity (SKU/Zone/Location) PASSED.");
+
+            // 7b. F06 Conflicting X-Tenant-Id / X-Client-Id with omitted clientId & cross-facility Monitoring mutation
+            var conflictReq = Req(HttpMethod.Get, $"/api/v1/analytics/inventory-health/facility/{facAId}/unified-dashboard", superAdminId, "Staff", SystemRoles.SuperAdmin, Permissions.Analytics.InventoryHealthView);
+            conflictReq.Headers.Add("X-Tenant-Id", client1Id.ToString());
+            conflictReq.Headers.Add("X-Client-Id", client2Id.ToString());
+            AssertStatus(await client.SendAsync(conflictReq), HttpStatusCode.Forbidden, "F06 conflicting X-Tenant-Id/X-Client-Id with omitted clientId");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Put, $"/api/v1/analytics/monitoring/rules/{ruleFacBId}/enabled", staffFacAId, "Staff", null, Permissions.Analytics.MonitoringManage, facAId, body: false)), HttpStatusCode.Forbidden, "F06 cross-facility monitoring rule toggle rejected");
+            Console.WriteLine("  [PG-135.7b] F06 Header conflict reconciliation & cross-facility monitoring mutation rejection PASSED.");
 
             // 8. Client scope, cross-tenant rejection & live ClientFacilityAccess revocation
             var clientPerms = string.Join(",", Permissions.Analytics.ControlTowerView, Permissions.Analytics.InventoryHealthView, Permissions.Analytics.TransportationView);

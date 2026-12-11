@@ -12,9 +12,11 @@ public sealed class MonitoringService(IApplicationDbContext db,TransportationAna
     {
         if(r.ClientId==Guid.Empty||r.FacilityId==Guid.Empty||string.IsNullOrWhiteSpace(r.Name)||r.Name.Length>150||!Enum.IsDefined(r.Metric)||!Enum.IsDefined(r.Comparison)||!Enum.IsDefined(r.Severity)||r.Threshold<0||r.Threshold>1000000000m)
             throw new ValidationException("rule","Provide exact scope, valid metric/comparison/severity, name up to 150 characters and threshold 0..1,000,000,000.");
-        await authorization.ResolveAsync(r.ClientId,r.FacilityId,ct);
-        if(!await db.Clients.AnyAsync(x=>x.Id==r.ClientId,ct)||!await db.Facilities.AnyAsync(x=>x.Id==r.FacilityId,ct)) throw new ValidationException("scope","Client and facility must exist.");
-        var rule=new MonitoringRule {ClientId=r.ClientId,FacilityId=r.FacilityId,Name=r.Name.Trim(),Metric=r.Metric,Comparison=r.Comparison,Threshold=r.Threshold,Severity=r.Severity,Enabled=r.Enabled};
+        var scope=await authorization.ResolveAsync(r.ClientId,r.FacilityId,ct,isMutation:true);
+        var effClientId=scope.ClientId??r.ClientId;
+        var effFacilityId=scope.FacilityId??r.FacilityId;
+        if(!await db.Clients.AnyAsync(x=>x.Id==effClientId,ct)||!await db.Facilities.AnyAsync(x=>x.Id==effFacilityId,ct)) throw new ValidationException("scope","Client and facility must exist.");
+        var rule=new MonitoringRule {ClientId=effClientId,FacilityId=effFacilityId,Name=r.Name.Trim(),Metric=r.Metric,Comparison=r.Comparison,Threshold=r.Threshold,Severity=r.Severity,Enabled=r.Enabled};
         db.MonitoringRules.Add(rule); await db.SaveChangesAsync(ct); return rule;
     }
     public async Task<IReadOnlyList<MonitoringRule>> GetRulesAsync(Guid? clientId,Guid? facilityId,CancellationToken ct=default)
@@ -24,8 +26,7 @@ public sealed class MonitoringService(IApplicationDbContext db,TransportationAna
     }
     private async Task<MonitoringRule> Rule(Guid id,CancellationToken ct)
     {
-        var scope=await authorization.ResolveAsync(null,null,ct);
-        return await scope.Apply(db.MonitoringRules).SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new EntityNotFoundException(nameof(MonitoringRule),id);
+        return await authorization.RequireMonitoringRuleAsync(id,ct,isMutation:true);
     }
     public async Task<MonitoringRule> SetEnabledAsync(Guid id,bool enabled,CancellationToken ct=default)
     {var r=await Rule(id,ct);return await WithRuleLock(r,async()=>{r.Enabled=enabled;await db.SaveChangesAsync(ct);return r;},ct);}
@@ -112,7 +113,7 @@ public sealed class MonitoringService(IApplicationDbContext db,TransportationAna
     {
         notes??="";
         if(notes.Length>1000||(resolve&&string.IsNullOrWhiteSpace(notes)))throw new ValidationException("notes","Resolution requires notes up to 1000 characters.");
-        var scope=await authorization.ResolveAsync(null,null,ct);var alert=await scope.Apply(db.MonitoringAlerts).SingleOrDefaultAsync(x=>x.Id==id,ct)??throw new EntityNotFoundException(nameof(MonitoringAlert),id);
+        var alert=await authorization.RequireMonitoringAlertAsync(id,ct,isMutation:true);
         var rule=await Rule(alert.RuleId,ct);
         return await WithRuleLock(rule,async()=>{
         if(db is Warehouse3PL.Infrastructure.Persistence.ApplicationDbContext context&&context.Database.IsRelational()){if(context.Entry(alert).State==EntityState.Detached)context.Attach(alert);await context.Entry(alert).ReloadAsync(ct);}

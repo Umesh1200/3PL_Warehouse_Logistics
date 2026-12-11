@@ -833,35 +833,70 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     #region Phase 6.2 Workforce, Labor & Productivity Queries
 
+    private bool CanViewWorkforceCosts(Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope)
+    {
+        if (authorizedScope != null)
+        {
+            return authorizedScope.IsSuperAdmin ||
+                   authorizedScope.Permissions.Contains(Permissions.Analytics.WorkforceCostView);
+        }
+
+        return _currentUser.IsSuperAdmin || _currentUser.HasPermission(Permissions.Analytics.WorkforceCostView);
+    }
+
+    private (Guid? SingleFacilityId, IReadOnlyList<Guid>? AllowedFacilities) ResolveWorkforceFacilityFilter(
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope)
+    {
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.AuthorizedFacilities != null)
+                return (null, authorizedScope.AuthorizedFacilities);
+            if (authorizedScope.FacilityId.HasValue)
+                return (authorizedScope.FacilityId.Value, null);
+            return (null, null);
+        }
+
+        if (_currentUser.IsSuperAdmin ||
+            (_currentUser.IsStaff && (_currentUser.HasPermission(Permissions.Analytics.MultiFacilityView) || _currentUser.HasPermission("Analytics:CrossFacility"))))
+        {
+            return (null, null);
+        }
+
+        return (_currentUser.FacilityId, null);
+    }
+
     public async Task<IReadOnlyList<WorkerProductivityDto>> GetWorkerProductivityAsync(
         Guid workerUserId,
         DateTime startDateUtc,
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
+        ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, authorizedScope: authorizedScope);
+
         var start = startDateUtc.Date;
         var end = endDateUtc.Date;
+        var (singleFacilityId, allowedFacilities) = ResolveWorkforceFacilityFilter(authorizedScope);
 
-        var records = await _dbContext.DailyWorkerProductivitySummaries
+        var query = _dbContext.DailyWorkerProductivitySummaries
             .AsNoTracking()
-            .Where(s => s.WorkerUserId == workerUserId && s.DateUtc >= start && s.DateUtc <= end)
+            .Where(s => s.WorkerUserId == workerUserId && s.DateUtc >= start && s.DateUtc <= end);
+
+        if (allowedFacilities != null)
+            query = query.Where(s => allowedFacilities.Contains(s.FacilityId));
+        else if (singleFacilityId.HasValue)
+            query = query.Where(s => s.FacilityId == singleFacilityId.Value);
+
+        var records = await query
             .OrderBy(s => s.DateUtc)
             .ToListAsync(cancellationToken);
-
-        if (records.Count > 0)
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, records[0].FacilityId);
-        }
-        else
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, null);
-        }
 
         var user = await _dbContext.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == workerUserId, cancellationToken);
         var workerName = user != null ? $"{user.FirstName} {user.LastName}".Trim() : $"Worker {workerUserId.ToString()[..8]}";
+        var includeCosts = CanViewWorkforceCosts(authorizedScope);
 
         return records.Select(r => new WorkerProductivityDto
         {
@@ -889,20 +924,31 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CartonsPerHour = r.CartonsPerHour,
             TasksPerHour = r.TasksPerHour,
             PerformanceTier = r.PerformanceTier,
-            HourlyWageRate = r.HourlyWageRate,
-            TotalLaborCost = r.TotalLaborCost,
-            LaborCostPerUnit = r.LaborCostPerUnit,
-            LaborCostPerTask = r.LaborCostPerTask
+            HourlyWageRate = includeCosts ? r.HourlyWageRate : null,
+            TotalLaborCost = includeCosts ? r.TotalLaborCost : null,
+            LaborCostPerUnit = includeCosts ? r.LaborCostPerUnit : null,
+            LaborCostPerTask = includeCosts ? r.LaborCostPerTask : null
         }).ToList();
     }
 
     public async Task<FacilityWorkforceSummaryDto> GetFacilityWorkforceSummaryAsync(
         Guid facilityId,
         DateTime dateUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        ValidateFacilityAccess(facilityId);
-        ValidateInternalStaffOnly();
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType != UserType.Staff)
+                throw new ForbiddenException("Only warehouse Staff may access facility workforce analytics.");
+            if (authorizedScope.AuthorizedFacilities != null && !authorizedScope.AuthorizedFacilities.Contains(facilityId))
+                throw new ForbiddenException($"Caller is not authorized to access workforce summary for facility {facilityId}.");
+        }
+        else
+        {
+            ValidateFacilityAccess(facilityId);
+            ValidateInternalStaffOnly();
+        }
 
         var date = dateUtc.Date;
         var summaries = await _dbContext.DailyWorkerProductivitySummaries
@@ -910,6 +956,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .Where(s => s.FacilityId == facilityId && s.DateUtc == date)
             .ToListAsync(cancellationToken);
 
+        var includeCosts = CanViewWorkforceCosts(authorizedScope);
         var activeWorkers = summaries.Select(s => s.WorkerUserId).Distinct().Count();
         var totalProdHours = summaries.Sum(s => s.ActualLaborHours);
         var totalStdHours = summaries.Sum(s => s.StandardLaborHours);
@@ -955,7 +1002,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                     UnitsPerHour = dProdHours > 0m ? Math.Round(dUnits / dProdHours, 2) : 0m,
                     LinesPerHour = dProdHours > 0m ? Math.Round(dLines / dProdHours, 2) : 0m,
                     CartonsPerHour = dProdHours > 0m ? Math.Round(dCartons / dProdHours, 2) : 0m,
-                    TotalLaborCost = g.Sum(s => s.TotalLaborCost)
+                    TotalLaborCost = includeCosts ? g.Sum(s => s.TotalLaborCost) : null
                 };
             })
             .OrderBy(d => d.Department)
@@ -978,8 +1025,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             BlendedUnitsPerHour = blendedUph,
             BlendedLinesPerHour = blendedLph,
             BlendedCartonsPerHour = blendedCph,
-            TotalLaborCost = totalCost,
-            AverageCostPerUnit = avgCostPerUnit,
+            TotalLaborCost = includeCosts ? totalCost : null,
+            AverageCostPerUnit = includeCosts ? avgCostPerUnit : null,
             DepartmentBreakdowns = deptBreakdowns
         };
     }
@@ -990,22 +1037,26 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        var logs = await _dbContext.WorkerTaskExecutionLogs
+        ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, authorizedScope: authorizedScope);
+
+        var (singleFacilityId, allowedFacilities) = ResolveWorkforceFacilityFilter(authorizedScope);
+        var query = _dbContext.WorkerTaskExecutionLogs
             .AsNoTracking()
-            .Where(l => l.WorkerUserId == workerUserId && l.CompletedAtUtc >= startDateUtc && l.CompletedAtUtc <= endDateUtc)
+            .Where(l => l.WorkerUserId == workerUserId && l.CompletedAtUtc >= startDateUtc && l.CompletedAtUtc <= endDateUtc);
+
+        if (allowedFacilities != null)
+            query = query.Where(l => allowedFacilities.Contains(l.FacilityId));
+        else if (singleFacilityId.HasValue)
+            query = query.Where(l => l.FacilityId == singleFacilityId.Value);
+
+        var logs = await query
             .OrderByDescending(l => l.CompletedAtUtc)
             .ToListAsync(cancellationToken);
 
-        if (logs.Count > 0)
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, logs[0].FacilityId);
-        }
-        else
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, null);
-        }
+        var includeCosts = CanViewWorkforceCosts(authorizedScope);
 
         return logs.Select(l => new WorkerTaskExecutionLogDto
         {
@@ -1031,8 +1082,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             EfficiencyPercent = l.EfficiencyPercent,
             Complexity = l.Complexity,
             Equipment = l.Equipment,
-            HourlyWageRate = l.HourlyWageRate,
-            CalculatedLaborCost = l.CalculatedLaborCost
+            HourlyWageRate = includeCosts ? l.HourlyWageRate : null,
+            CalculatedLaborCost = includeCosts ? l.CalculatedLaborCost : null
         }).ToList();
     }
 
@@ -1042,22 +1093,24 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        var idles = await _dbContext.WorkerIdleIntervalRecords
+        ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, authorizedScope: authorizedScope);
+
+        var (singleFacilityId, allowedFacilities) = ResolveWorkforceFacilityFilter(authorizedScope);
+        var query = _dbContext.WorkerIdleIntervalRecords
             .AsNoTracking()
-            .Where(i => i.WorkerUserId == workerUserId && i.StartedAtUtc >= startDateUtc && i.StartedAtUtc <= endDateUtc)
+            .Where(i => i.WorkerUserId == workerUserId && i.StartedAtUtc >= startDateUtc && i.StartedAtUtc <= endDateUtc);
+
+        if (allowedFacilities != null)
+            query = query.Where(i => allowedFacilities.Contains(i.FacilityId));
+        else if (singleFacilityId.HasValue)
+            query = query.Where(i => i.FacilityId == singleFacilityId.Value);
+
+        var idles = await query
             .OrderByDescending(i => i.StartedAtUtc)
             .ToListAsync(cancellationToken);
-
-        if (idles.Count > 0)
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, idles[0].FacilityId);
-        }
-        else
-        {
-            ValidateWorkforcePrivacy(workerUserId, requestingUserId, hasElevatedWorkforceAccess, null);
-        }
 
         return idles.Select(i => new WorkerIdleIntervalDto
         {
@@ -1133,10 +1186,23 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        ValidateFacilityAccess(facilityId);
-        ValidateLaborCostAccess(facilityId);
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType != UserType.Staff)
+                throw new ForbiddenException("Only warehouse Staff may access labor cost analytics.");
+            if (!CanViewWorkforceCosts(authorizedScope))
+                throw new ForbiddenException("Caller does not hold analytics:workforce:cost:view permission.");
+            if (authorizedScope.AuthorizedFacilities != null && !authorizedScope.AuthorizedFacilities.Contains(facilityId))
+                throw new ForbiddenException($"Caller is not authorized to access labor cost analytics for facility {facilityId}.");
+        }
+        else
+        {
+            ValidateFacilityAccess(facilityId);
+            ValidateLaborCostAccess(facilityId);
+        }
 
         var logs = await _dbContext.WorkerTaskExecutionLogs
             .AsNoTracking()
@@ -2402,8 +2468,34 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     #endregion
 
-    private void ValidateWorkforcePrivacy(Guid workerUserId, Guid? requestingUserId, bool hasElevatedWorkforceAccess, Guid? targetFacilityId = null)
+    private void ValidateWorkforcePrivacy(
+        Guid workerUserId,
+        Guid? requestingUserId,
+        bool hasElevatedWorkforceAccess,
+        Guid? targetFacilityId = null,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType == UserType.Driver)
+                throw new ForbiddenException("Driver accounts are forbidden from accessing warehouse workforce analytics.");
+            if (authorizedScope.UserType != UserType.Staff)
+                throw new ForbiddenException("Only warehouse Staff may access internal warehouse workforce analytics.");
+
+            if (targetFacilityId.HasValue && authorizedScope.AuthorizedFacilities != null &&
+                !authorizedScope.AuthorizedFacilities.Contains(targetFacilityId.Value))
+            {
+                throw new ForbiddenException($"Caller is not authorized to access workforce data for facility {targetFacilityId.Value}.");
+            }
+
+            bool dbElevated = authorizedScope.IsSuperAdmin || authorizedScope.Permissions.Contains(Permissions.Analytics.WorkforceView);
+            if (!dbElevated && authorizedScope.UserId != workerUserId)
+            {
+                throw new ForbiddenException($"User {authorizedScope.UserId} is not authorized to view worker productivity for {workerUserId}.");
+            }
+            return;
+        }
+
         if (_currentUser.UserType == UserType.Driver)
         {
             throw new ForbiddenException("Driver accounts are forbidden from accessing warehouse workforce analytics.");
@@ -2414,7 +2506,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             throw new UnauthorizedException("Client portal users are not authorized to view internal warehouse workforce analytics.");
         }
 
-        if (_currentUser.FacilityId.HasValue && targetFacilityId.HasValue && _currentUser.FacilityId.Value != targetFacilityId.Value)
+        if (_currentUser.FacilityId.HasValue && targetFacilityId.HasValue && _currentUser.FacilityId.Value != targetFacilityId.Value &&
+            !_currentUser.IsSuperAdmin && !_currentUser.HasPermission(Permissions.Analytics.MultiFacilityView))
         {
             throw new UnauthorizedException($"User is restricted to facility {_currentUser.FacilityId.Value} and cannot access workforce data for facility {targetFacilityId.Value}.");
         }

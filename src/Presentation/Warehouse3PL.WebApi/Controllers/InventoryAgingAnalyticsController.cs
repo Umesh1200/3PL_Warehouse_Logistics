@@ -17,27 +17,16 @@ public class InventoryAgingAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
-    private readonly AnalyticsAuthorization? _auth;
+    private readonly AnalyticsAuthorization _auth;
 
-    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public InventoryAgingAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
         AnalyticsAuthorization auth)
     {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _auth = auth;
-    }
-
-    public InventoryAgingAnalyticsController(
-        IAnalyticsQueryService analyticsQueryService,
-        IAnalyticsProjectionService analyticsProjectionService,
-        ICurrentUserContext _)
-    {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _auth = null;
+        _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
+        _analyticsProjectionService = analyticsProjectionService ?? throw new ArgumentNullException(nameof(analyticsProjectionService));
+        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
     }
 
     [HttpGet("facility/{facilityId}/summary")]
@@ -49,18 +38,11 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
-        var effFac = facilityId;
-        var effClient = clientId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-            effFac = scope.FacilityId ?? facilityId;
-            effClient = scope.ClientId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
         var result = await _analyticsQueryService.GetInventoryHealthSummaryAsync(
-            effFac, asOfDateUtc, effClient, ct);
+            scope.FacilityId ?? facilityId, asOfDateUtc, scope.ClientId, ct);
         return Ok(result);
     }
 
@@ -75,18 +57,11 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] bool? isDeadStock,
         CancellationToken ct)
     {
-        var effFac = facilityId;
-        var effClient = clientId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-            effFac = scope.FacilityId ?? facilityId;
-            effClient = scope.ClientId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
         var result = await _analyticsQueryService.GetDailyInventoryAgingRecordsAsync(
-            effFac, asOfDateUtc, effClient, bucket, isDeadStock, ct);
+            scope.FacilityId ?? facilityId, asOfDateUtc, scope.ClientId, bucket, isDeadStock, ct);
         return Ok(result);
     }
 
@@ -99,20 +74,15 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
-        var effFac = facilityId;
-        if (_auth != null)
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, null,
+            allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
+        if (scope.UserType == UserType.Client)
         {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, null,
-                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-            effFac = scope.FacilityId ?? facilityId;
-            if (scope.UserType == UserType.Client)
-            {
-                await _auth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
-            }
+            await _auth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
         }
         var result = await _analyticsQueryService.GetLotAgingBreakdownAsync(
-            effFac, itemId, asOfDateUtc, ct);
+            scope.FacilityId ?? facilityId, itemId, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -125,18 +95,11 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
-        var effFac = facilityId;
-        var effClient = clientId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-            effFac = scope.FacilityId ?? facilityId;
-            effClient = scope.ClientId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
         var result = await _analyticsQueryService.GetDeadStockAnalysisAsync(
-            effFac, effClient, asOfDateUtc, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -148,18 +111,11 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
-        var effFac = facilityId;
-        var effClient = clientId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
-                allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
-            effFac = scope.FacilityId;
-            effClient = scope.ClientId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
         var result = await _analyticsQueryService.GetInventoryAgingPolicyAsync(
-            effFac, effClient, ct);
+            scope.FacilityId, scope.ClientId, ct);
         return Ok(result);
     }
 
@@ -170,21 +126,14 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromBody] UpsertInventoryAgingPolicyRequest request,
         CancellationToken ct)
     {
-        var effFac = request.FacilityId;
-        var effClient = request.ClientId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeMutationAsync(
-                [Permissions.Analytics.InventoryAgingManage], request.FacilityId, request.ClientId,
-                allowClient: false, allowGlobalScope: true, ct: ct);
-            effFac = scope.FacilityId;
-            effClient = scope.ClientId;
-        }
+        var scope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.InventoryAgingManage], request.FacilityId, request.ClientId,
+            allowClient: false, allowGlobalScope: true, ct: ct);
 
         var policy = InventoryAgingPolicy.Create(
             name: request.Name,
-            facilityId: effFac,
-            clientId: effClient,
+            facilityId: scope.FacilityId,
+            clientId: scope.ClientId,
             slowMovingDays: request.SlowMovingThresholdDays,
             dormantDays: request.DormantThresholdDays,
             deadStockDays: request.DeadStockThresholdDays,
@@ -208,8 +157,7 @@ public class InventoryAgingAnalyticsController : BaseApiController
         await _analyticsProjectionService.UpsertInventoryAgingPolicyAsync(policy, ct);
 
         var result = await _analyticsQueryService.GetInventoryAgingPolicyAsync(
-            effFac, effClient, ct);
+            scope.FacilityId, scope.ClientId, ct);
         return Ok(result);
     }
 }
-

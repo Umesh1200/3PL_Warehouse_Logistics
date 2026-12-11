@@ -413,11 +413,11 @@ public class SlottingOptimizationApiAndIntegrationTests
     {
         var fix = await SeedEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var slottingService = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
         var relocationService = new RelocationRecommendationService(context, currentUser, NullLogger<RelocationRecommendationService>.Instance);
 
-        var controller = new SlottingOptimizationController(slottingService, relocationService, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, slottingService, relocationService);
 
         var policy = SlottingPolicy.Create("ControllerBatchPolicy", fix.FacilityId);
         context.SlottingPolicies.Add(policy);
@@ -436,11 +436,11 @@ public class SlottingOptimizationApiAndIntegrationTests
     {
         var fix = await SeedEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var slottingService = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
         var relocationService = new RelocationRecommendationService(context, currentUser, NullLogger<RelocationRecommendationService>.Instance);
 
-        var controller = new SlottingOptimizationController(slottingService, relocationService, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, slottingService, relocationService);
 
         var policy = SlottingPolicy.Create("ControllerInspectPolicy", fix.FacilityId);
         context.SlottingPolicies.Add(policy);

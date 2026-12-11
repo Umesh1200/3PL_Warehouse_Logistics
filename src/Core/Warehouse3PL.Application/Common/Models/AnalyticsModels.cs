@@ -341,10 +341,10 @@ public record WorkerProductivityDto
     public decimal TasksPerHour { get; init; }
     public LaborPerformanceTier PerformanceTier { get; init; }
 
-    public decimal HourlyWageRate { get; init; }
-    public decimal TotalLaborCost { get; init; }
-    public decimal LaborCostPerUnit { get; init; }
-    public decimal LaborCostPerTask { get; init; }
+    public decimal? HourlyWageRate { get; init; }
+    public decimal? TotalLaborCost { get; init; }
+    public decimal? LaborCostPerUnit { get; init; }
+    public decimal? LaborCostPerTask { get; init; }
 }
 
 public record WorkerTaskExecutionLogDto
@@ -376,8 +376,8 @@ public record WorkerTaskExecutionLogDto
     public LaborComplexityFactor Complexity { get; init; }
     public WarehouseEquipmentType Equipment { get; init; }
 
-    public decimal HourlyWageRate { get; init; }
-    public decimal CalculatedLaborCost { get; init; }
+    public decimal? HourlyWageRate { get; init; }
+    public decimal? CalculatedLaborCost { get; init; }
 }
 
 public record WorkerIdleIntervalDto
@@ -434,7 +434,7 @@ public record DepartmentWorkforceDto
     public decimal UnitsPerHour { get; init; }
     public decimal LinesPerHour { get; init; }
     public decimal CartonsPerHour { get; init; }
-    public decimal TotalLaborCost { get; init; }
+    public decimal? TotalLaborCost { get; init; }
 }
 
 public record FacilityWorkforceSummaryDto
@@ -457,8 +457,8 @@ public record FacilityWorkforceSummaryDto
     public decimal BlendedLinesPerHour { get; init; }
     public decimal BlendedCartonsPerHour { get; init; }
 
-    public decimal TotalLaborCost { get; init; }
-    public decimal AverageCostPerUnit { get; init; }
+    public decimal? TotalLaborCost { get; init; }
+    public decimal? AverageCostPerUnit { get; init; }
 
     public IReadOnlyList<DepartmentWorkforceDto> DepartmentBreakdowns { get; init; } = [];
 }

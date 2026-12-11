@@ -670,12 +670,15 @@ public class WorkforceProductivityAnalyticsTests
         var staffContext = new TestCurrentUserContext
         {
             UserId = fix.Worker1Id,
-            UserType = UserType.Staff
+            UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
+            PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceSelfView, Permissions.Analytics.WorkforceCostView]
         };
 
         var queryService = new AnalyticsQueryService(context, staffContext, NullLogger<AnalyticsQueryService>.Instance);
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
-        var controller = new WorkforceAnalyticsController(queryService, projService, staffContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, staffContext);
+        var controller = new WorkforceAnalyticsController(queryService, projService, auth);
 
         // Act
         var result = await controller.GetWorkerProductivity(fix.Worker1Id, today, today, CancellationToken.None);
@@ -787,12 +790,14 @@ public class WorkforceProductivityAnalyticsTests
         {
             UserId = fix.Worker1Id,
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
             PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards, Permissions.Analytics.WorkforceCostView]
         };
 
         var queryService = new AnalyticsQueryService(context, staffContext, NullLogger<AnalyticsQueryService>.Instance);
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
-        var controller = new WorkforceAnalyticsController(queryService, projService, staffContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, staffContext);
+        var controller = new WorkforceAnalyticsController(queryService, projService, auth);
 
         // Act 1: POST standards
         var createRequest = new CreateLaborStandardProfileRequest(
@@ -1129,8 +1134,9 @@ public class WorkforceProductivityAnalyticsTests
         await context.WorkerTaskExecutionLogs.AddAsync(logOther);
         await context.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<UnauthorizedException>(() =>
-            queryService.GetWorkerTaskExecutionLogsAsync(workerOtherFacId, today, today.AddDays(1), hasElevatedWorkforceAccess: true));
+        // P751A-F01: SQL-level facility scope filtering ensures zero records from otherFacilityId are ever returned
+        var otherFacLogs = await queryService.GetWorkerTaskExecutionLogsAsync(workerOtherFacId, today, today.AddDays(1), hasElevatedWorkforceAccess: true);
+        Assert.Empty(otherFacLogs);
     }
 
     [Fact]

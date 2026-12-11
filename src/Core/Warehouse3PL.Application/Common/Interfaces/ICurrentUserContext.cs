@@ -11,6 +11,9 @@ public interface ICurrentUserContext
     Guid? RequestedClientId => null;
     Guid? FacilityId { get; }
     Guid? RequestedFacilityId { get; }
+    string? RawRequestedTenantIdHeader => null;
+    string? RawRequestedClientIdHeader => null;
+    string? RawRequestedFacilityIdHeader => null;
     UserType? UserType { get; }
     IReadOnlyList<string> Roles { get; }
     IReadOnlyList<string> Permissions { get; }

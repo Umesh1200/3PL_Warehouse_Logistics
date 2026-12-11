@@ -786,11 +786,12 @@ public class AbcInventoryClassificationTests
             new TestCurrentUserContext { UserType = UserType.Staff },
             fix.DbName);
 
-        var userContext = new TestCurrentUserContext { UserType = UserType.Staff };
+        var userContext = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, FacilityId = fix.FacilityId, RolesList = ["SuperAdmin"] };
         var projectionService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
 
-        var controller = new AbcClassificationAnalyticsController(queryService, projectionService, userContext);
+        var controller = new AbcClassificationAnalyticsController(queryService, projectionService, auth);
 
         // 1. Upsert Policy via Controller
         var upsertReq = new UpsertAbcClassificationPolicyRequest

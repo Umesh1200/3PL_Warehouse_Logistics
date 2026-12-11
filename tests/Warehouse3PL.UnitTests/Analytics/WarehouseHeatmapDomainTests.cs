@@ -804,9 +804,10 @@ public class WarehouseHeatmapDomainTests
     {
         var fix = await SeedHeatmapEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var queryService = new AnalyticsQueryService(context, currentUser, NullLogger<AnalyticsQueryService>.Instance);
-        var controller = new InventoryHealthAnalyticsController(queryService, currentUser);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, currentUser);
+        var controller = new InventoryHealthAnalyticsController(queryService, auth);
 
         // 1. Heatmap endpoint
         var heatmapResult = await controller.GetWarehouseHeatmap(fix.FacilityId, null, null, CancellationToken.None);

@@ -42,11 +42,20 @@ public class CurrentUserContext : ICurrentUserContext
         }
     }
 
+    public string? RawRequestedTenantIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Tenant-Id", out var v) == true ? v.FirstOrDefault() : null;
+
+    public string? RawRequestedClientIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Client-Id", out var v) == true ? v.FirstOrDefault() : null;
+
+    public string? RawRequestedFacilityIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Facility-Id", out var v) == true ? v.FirstOrDefault() : null;
+
     public Guid? RequestedTenantId
     {
         get
         {
-            var header = _httpContextAccessor.HttpContext?.Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            var header = RawRequestedTenantIdHeader;
             return Guid.TryParse(header, out var headerTenantId) ? headerTenantId : null;
         }
     }
@@ -55,7 +64,7 @@ public class CurrentUserContext : ICurrentUserContext
     {
         get
         {
-            var header = _httpContextAccessor.HttpContext?.Request.Headers["X-Client-Id"].FirstOrDefault();
+            var header = RawRequestedClientIdHeader;
             return Guid.TryParse(header, out var headerClientId) ? headerClientId : null;
         }
     }
@@ -73,7 +82,7 @@ public class CurrentUserContext : ICurrentUserContext
     {
         get
         {
-            var header = _httpContextAccessor.HttpContext?.Request.Headers["X-Facility-Id"].FirstOrDefault();
+            var header = RawRequestedFacilityIdHeader;
             return Guid.TryParse(header, out var headerFacilityId) ? headerFacilityId : null;
         }
     }

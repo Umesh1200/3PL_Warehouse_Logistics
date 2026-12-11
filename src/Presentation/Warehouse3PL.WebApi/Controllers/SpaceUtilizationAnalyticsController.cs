@@ -14,24 +14,14 @@ namespace Warehouse3PL.WebApi.Controllers;
 public class SpaceUtilizationAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
-    private readonly AnalyticsAuthorization? _auth;
+    private readonly AnalyticsAuthorization _auth;
 
-    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public SpaceUtilizationAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         AnalyticsAuthorization auth)
     {
-        _analyticsQueryService = analyticsQueryService;
-        _auth = auth;
-    }
-
-    public SpaceUtilizationAnalyticsController(
-        IAnalyticsQueryService analyticsQueryService,
-        IAnalyticsProjectionService _,
-        ICurrentUserContext __)
-    {
-        _analyticsQueryService = analyticsQueryService;
-        _auth = null;
+        _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
+        _auth = auth ?? throw new ArgumentNullException(nameof(auth));
     }
 
     [HttpGet("facility/{facilityId}/summary")]
@@ -42,16 +32,11 @@ public class SpaceUtilizationAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
-            effectiveFacility = scope.FacilityId ?? facilityId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
         var result = await _analyticsQueryService.GetFacilitySpaceUtilizationSummaryAsync(
-            effectiveFacility, asOfDateUtc, ct);
+            scope.FacilityId ?? facilityId, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -64,16 +49,16 @@ public class SpaceUtilizationAnalyticsController : BaseApiController
         [FromQuery] Guid? zoneId,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
+        var effFacility = scope.FacilityId ?? facilityId;
+        if (zoneId.HasValue)
         {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
-            effectiveFacility = scope.FacilityId ?? facilityId;
+            await _auth.ValidateZoneOwnershipAsync(zoneId, effFacility, ct);
         }
         var result = await _analyticsQueryService.GetLocationSpaceUtilizationAsync(
-            effectiveFacility, asOfDateUtc, zoneId, ct);
+            effFacility, asOfDateUtc, zoneId, ct);
         return Ok(result);
     }
 
@@ -85,17 +70,11 @@ public class SpaceUtilizationAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
-        var effectiveFacility = facilityId;
-        if (_auth != null)
-        {
-            var scope = await _auth.AuthorizeReadAsync(
-                [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
-                allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
-            effectiveFacility = scope.FacilityId ?? facilityId;
-        }
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WarehouseHeatmapView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
         var result = await _analyticsQueryService.GetOverCapacityAlertsAsync(
-            effectiveFacility, asOfDateUtc, ct);
+            scope.FacilityId ?? facilityId, asOfDateUtc, ct);
         return Ok(result);
     }
 }
-

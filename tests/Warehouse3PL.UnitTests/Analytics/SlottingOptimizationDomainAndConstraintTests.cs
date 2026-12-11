@@ -691,9 +691,9 @@ public class SlottingOptimizationDomainAndConstraintTests
     {
         var fix = await SeedSlottingEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var service = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
-        var controller = new SlottingOptimizationController(service, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, service);
 
         // 1. Evaluate Compatibility Endpoint
         var compResult = await controller.EvaluateCompatibility(fix.FastMoverItemId, fix.GoldenZonePickLocationId, null, null, null, CancellationToken.None);

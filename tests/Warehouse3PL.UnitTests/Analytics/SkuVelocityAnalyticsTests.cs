@@ -769,8 +769,9 @@ public class SkuVelocityAnalyticsTests
             new TestCurrentUserContext { UserType = UserType.Staff },
             NullLogger<AnalyticsQueryService>.Instance);
 
-        var userContext = new TestCurrentUserContext { UserType = UserType.Staff };
-        var controller = new SkuVelocityAnalyticsController(queryService, projectionService, userContext);
+        var userContext = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, FacilityId = fix.FacilityId, RolesList = ["SuperAdmin"] };
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new SkuVelocityAnalyticsController(queryService, projectionService, auth);
         var now = DateTime.UtcNow;
 
         // Seed record

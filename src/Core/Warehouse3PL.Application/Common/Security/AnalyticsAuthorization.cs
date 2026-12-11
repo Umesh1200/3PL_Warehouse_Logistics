@@ -60,34 +60,73 @@ public sealed class AnalyticsAuthorization
             $"Caller does not hold any required analytics permission ({string.Join(", ", requiredPermissions)}).");
     }
 
-    public void EnsureHeaderConsistency(Guid? facilityId, Guid? clientId)
+    private static Guid? ParseStrictHeaderGuid(string? rawHeader, Guid? parsedHeader, string headerName)
     {
-        var headerFacility = _currentUser.RequestedFacilityId;
-        if (headerFacility.HasValue && headerFacility.Value != Guid.Empty &&
-            facilityId.HasValue && facilityId.Value != Guid.Empty &&
-            headerFacility.Value != facilityId.Value)
+        if (rawHeader != null)
+        {
+            if (string.IsNullOrWhiteSpace(rawHeader) || !Guid.TryParse(rawHeader.Trim(), out var parsed) || parsed == Guid.Empty)
+            {
+                throw new ForbiddenException($"Invalid or empty scope header '{headerName}'.");
+            }
+            return parsed;
+        }
+
+        if (parsedHeader.HasValue)
+        {
+            if (parsedHeader.Value == Guid.Empty)
+            {
+                throw new ForbiddenException($"Invalid empty scope header '{headerName}'.");
+            }
+            return parsedHeader.Value;
+        }
+
+        return null;
+    }
+
+    public (Guid? EffectiveFacilityId, Guid? EffectiveClientId) ReconcileScopeHeaders(Guid? facilityId, Guid? clientId)
+    {
+        if (facilityId.HasValue && facilityId.Value == Guid.Empty)
+            throw new ForbiddenException("Invalid empty FacilityId scope.");
+        if (clientId.HasValue && clientId.Value == Guid.Empty)
+            throw new ForbiddenException("Invalid empty ClientId scope.");
+
+        var headerFacility = ParseStrictHeaderGuid(_currentUser.RawRequestedFacilityIdHeader, _currentUser.RequestedFacilityId, "X-Facility-Id");
+        var headerTenant = ParseStrictHeaderGuid(_currentUser.RawRequestedTenantIdHeader, _currentUser.RequestedTenantId, "X-Tenant-Id");
+        var headerClient = ParseStrictHeaderGuid(_currentUser.RawRequestedClientIdHeader, _currentUser.RequestedClientId, "X-Client-Id");
+
+        // Reject conflicting X-Tenant-Id and X-Client-Id headers even when request omits explicit ClientId
+        if (headerTenant.HasValue && headerClient.HasValue && headerTenant.Value != headerClient.Value)
+        {
+            throw new ForbiddenException(
+                $"Conflicting tenant/client headers: X-Tenant-Id '{headerTenant.Value}' does not match X-Client-Id '{headerClient.Value}'.");
+        }
+
+        if (headerFacility.HasValue && facilityId.HasValue && headerFacility.Value != facilityId.Value)
         {
             throw new ForbiddenException(
                 $"Conflicting facility scope: X-Facility-Id header '{headerFacility.Value}' does not match request facility '{facilityId.Value}'.");
         }
 
-        var headerTenant = _currentUser.RequestedTenantId;
-        if (headerTenant.HasValue && headerTenant.Value != Guid.Empty &&
-            clientId.HasValue && clientId.Value != Guid.Empty &&
-            headerTenant.Value != clientId.Value)
+        if (headerTenant.HasValue && clientId.HasValue && headerTenant.Value != clientId.Value)
         {
             throw new ForbiddenException(
                 $"Conflicting tenant scope: X-Tenant-Id header '{headerTenant.Value}' does not match request client '{clientId.Value}'.");
         }
 
-        var headerClient = _currentUser.RequestedClientId;
-        if (headerClient.HasValue && headerClient.Value != Guid.Empty &&
-            clientId.HasValue && clientId.Value != Guid.Empty &&
-            headerClient.Value != clientId.Value)
+        if (headerClient.HasValue && clientId.HasValue && headerClient.Value != clientId.Value)
         {
             throw new ForbiddenException(
                 $"Conflicting client scope: X-Client-Id header '{headerClient.Value}' does not match request client '{clientId.Value}'.");
         }
+
+        var effectiveFacility = facilityId ?? headerFacility;
+        var effectiveClient = clientId ?? headerTenant ?? headerClient;
+        return (effectiveFacility, effectiveClient);
+    }
+
+    public void EnsureHeaderConsistency(Guid? facilityId, Guid? clientId)
+    {
+        _ = ReconcileScopeHeaders(facilityId, clientId);
     }
 
     private static bool HasMultiFacilityReadPermission(PartnerMasterAuthorization.VerifiedCaller caller)
@@ -156,10 +195,7 @@ public sealed class AnalyticsAuthorization
 
         var caller = await VerifyCallerAsync(ct);
         EnsureAnyPermission(caller, requiredPermissions);
-        EnsureHeaderConsistency(facilityId, clientId);
-
-        var requestedFacility = facilityId ?? (_currentUser.RequestedFacilityId is Guid hf && hf != Guid.Empty ? hf : (Guid?)null);
-        var requestedClient = clientId ?? (_currentUser.RequestedTenantId is Guid ht && ht != Guid.Empty ? ht : (Guid?)null);
+        var (requestedFacility, requestedClient) = ReconcileScopeHeaders(facilityId, clientId);
 
         if (caller.IsSuperAdmin)
         {
@@ -258,10 +294,7 @@ public sealed class AnalyticsAuthorization
 
         var caller = await VerifyCallerAsync(ct);
         EnsureAnyPermission(caller, requiredPermissions);
-        EnsureHeaderConsistency(facilityId, clientId);
-
-        var requestedFacility = facilityId ?? (_currentUser.RequestedFacilityId is Guid hf && hf != Guid.Empty ? hf : (Guid?)null);
-        var requestedClient = clientId ?? (_currentUser.RequestedTenantId is Guid ht && ht != Guid.Empty ? ht : (Guid?)null);
+        var (requestedFacility, requestedClient) = ReconcileScopeHeaders(facilityId, clientId);
 
         if (caller.IsSuperAdmin)
         {
@@ -369,7 +402,7 @@ public sealed class AnalyticsAuthorization
 
         if (caller.IsSuperAdmin || HasMultiFacilityReadPermission(caller))
         {
-            var reqFac = _currentUser.RequestedFacilityId is Guid hf && hf != Guid.Empty ? hf : (Guid?)null;
+            var (reqFac, _) = ReconcileScopeHeaders(null, null);
             return new AuthorizedAnalyticsScope(
                 caller.UserId, caller.UserType, caller.IsSuperAdmin, reqFac, null, null, true, caller.Permissions);
         }
@@ -399,53 +432,193 @@ public sealed class AnalyticsAuthorization
             new[] { caller.AssignedFacilityId.Value }, false, caller.Permissions);
     }
 
-    public async Task ValidateMovementEventResourcesAsync(
-        Guid facilityId,
-        Guid clientId,
-        Guid itemId,
-        Guid? sourceLocationId,
-        Guid? destinationLocationId = null,
+    public async Task ValidateZoneOwnershipAsync(
+        Guid? zoneId,
+        Guid? effectiveFacilityId,
         CancellationToken ct = default)
     {
-        var facExists = await _db.Facilities
+        if (!zoneId.HasValue)
+            return;
+
+        if (zoneId.Value == Guid.Empty)
+            throw new ForbiddenException("Invalid empty ZoneId scope.");
+
+        if (!effectiveFacilityId.HasValue || effectiveFacilityId.Value == Guid.Empty)
+        {
+            throw new ForbiddenException(
+                "Zone-specific analytics configuration cannot use global (null) facility scope.");
+        }
+
+        var zone = await _db.WarehouseZones
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .AnyAsync(f => f.Id == facilityId && !f.IsDeleted, ct);
-        if (!facExists)
+            .Where(z => z.Id == zoneId.Value && !z.IsDeleted)
+            .Select(z => new { z.Id, z.FacilityId, z.IsActive })
+            .FirstOrDefaultAsync(ct);
+
+        if (zone == null)
         {
-            throw new EntityNotFoundException("Facility", facilityId);
+            throw new EntityNotFoundException("WarehouseZone", zoneId.Value);
         }
+
+        if (!zone.IsActive)
+        {
+            throw new ForbiddenException($"WarehouseZone '{zoneId.Value}' is inactive.");
+        }
+
+        if (zone.FacilityId != effectiveFacilityId.Value)
+        {
+            throw new ForbiddenException(
+                $"WarehouseZone '{zoneId.Value}' does not belong to authorized facility '{effectiveFacilityId.Value}'.");
+        }
+    }
+
+    public async Task ValidateAbcPolicyScopeAsync(
+        Guid? policyId,
+        Guid effectiveFacilityId,
+        Guid? effectiveClientId,
+        CancellationToken ct = default)
+    {
+        if (!policyId.HasValue)
+            return;
+
+        if (policyId.Value == Guid.Empty)
+            throw new ForbiddenException("Invalid empty PolicyId scope.");
+
+        var policy = await _db.AbcClassificationPolicies
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(p => p.Id == policyId.Value)
+            .Select(p => new { p.Id, p.FacilityId, p.ClientId, p.IsActive })
+            .FirstOrDefaultAsync(ct);
+
+        if (policy == null)
+            throw new EntityNotFoundException("AbcClassificationPolicy", policyId.Value);
+
+        if (!policy.IsActive)
+            throw new ForbiddenException($"AbcClassificationPolicy '{policyId.Value}' is inactive.");
+
+        if (policy.FacilityId.HasValue && policy.FacilityId.Value != effectiveFacilityId)
+        {
+            throw new ForbiddenException(
+                $"AbcClassificationPolicy '{policyId.Value}' belongs to a different facility.");
+        }
+
+        if (policy.ClientId.HasValue && effectiveClientId.HasValue && policy.ClientId.Value != effectiveClientId.Value)
+        {
+            throw new ForbiddenException(
+                $"AbcClassificationPolicy '{policyId.Value}' belongs to a different client.");
+        }
+    }
+
+    public async Task ValidateMovementEventResourcesAsync(
+        Warehouse3PL.Application.Common.Models.ProcessInventoryMovementEventRequest request,
+        CancellationToken ct = default)
+    {
+        if (request == null)
+            throw new ValidationException("request", "Movement event request is required.");
+
+        if (request.EventId == Guid.Empty)
+            throw new ForbiddenException("EventId must be a non-empty UUID.");
+        if (request.FacilityId == Guid.Empty)
+            throw new ForbiddenException("FacilityId must be a non-empty UUID.");
+        if (request.ClientId == Guid.Empty)
+            throw new ForbiddenException("ClientId must be a non-empty UUID.");
+        if (request.ItemId == Guid.Empty)
+            throw new ForbiddenException("ItemId must be a non-empty UUID.");
+
+        if (request.Quantity <= 0m)
+            throw new ValidationException(nameof(request.Quantity), "Movement event quantity must be positive.");
+
+        if (!Enum.IsDefined(typeof(InventoryMovementEventType), request.EventType))
+            throw new ValidationException(nameof(request.EventType), "Invalid inventory movement event type.");
+
+        if (!string.IsNullOrEmpty(request.ReferenceNumber) && string.IsNullOrWhiteSpace(request.ReferenceNumber))
+            throw new ValidationException(nameof(request.ReferenceNumber), "ReferenceNumber cannot be blank whitespace when supplied.");
+
+        if (request.IsCanonicalDemand == true &&
+            request.EventType is not (InventoryMovementEventType.OutboundPick
+                or InventoryMovementEventType.OutboundAllocation
+                or InventoryMovementEventType.ShipmentDispatch))
+        {
+            throw new ValidationException(
+                nameof(request.IsCanonicalDemand),
+                $"EventType '{request.EventType}' cannot be flagged as canonical outbound demand.");
+        }
+
+        var facility = await _db.Facilities
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(f => f.Id == request.FacilityId && !f.IsDeleted)
+            .Select(f => new { f.Id, f.IsActive })
+            .FirstOrDefaultAsync(ct);
+        if (facility == null)
+            throw new EntityNotFoundException("Facility", request.FacilityId);
+        if (!facility.IsActive)
+            throw new ForbiddenException($"Facility '{request.FacilityId}' is inactive.");
 
         var item = await _db.Items
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(i => i.Id == itemId && !i.IsDeleted)
-            .Select(i => new { i.Id, i.ClientId })
+            .Where(i => i.Id == request.ItemId && !i.IsDeleted)
+            .Select(i => new { i.Id, i.ClientId, i.Sku })
             .FirstOrDefaultAsync(ct);
         if (item == null)
-        {
-            throw new EntityNotFoundException("Item", itemId);
-        }
-        if (item.ClientId != clientId)
+            throw new EntityNotFoundException("Item", request.ItemId);
+        if (item.ClientId != request.ClientId)
+            throw new ForbiddenException($"Item '{request.ItemId}' does not belong to client '{request.ClientId}'.");
+
+        if (string.IsNullOrWhiteSpace(request.Sku) ||
+            !string.Equals(request.Sku.Trim(), item.Sku.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             throw new ForbiddenException(
-                $"Item '{itemId}' does not belong to client '{clientId}'.");
+                $"Supplied SKU '{request.Sku}' does not match authoritative SKU for item '{request.ItemId}'.");
         }
 
-        await ValidateOptionalLocationFacilityAsync(sourceLocationId, facilityId, ct);
-        await ValidateOptionalLocationFacilityAsync(destinationLocationId, facilityId, ct);
+        if (request.ZoneId.HasValue)
+        {
+            await ValidateZoneOwnershipAsync(request.ZoneId, request.FacilityId, ct);
+        }
+
+        var srcZoneId = await ValidateOptionalLocationFacilityAsync(request.SourceLocationId, request.FacilityId, ct);
+        var dstZoneId = await ValidateOptionalLocationFacilityAsync(request.DestinationLocationId, request.FacilityId, ct);
+
+        if (request.ZoneId.HasValue)
+        {
+            if (srcZoneId.HasValue && dstZoneId.HasValue)
+            {
+                if (srcZoneId.Value != request.ZoneId.Value && dstZoneId.Value != request.ZoneId.Value)
+                {
+                    throw new ForbiddenException(
+                        $"ZoneId '{request.ZoneId.Value}' does not match either source or destination location zone.");
+                }
+            }
+            else if (srcZoneId.HasValue && srcZoneId.Value != request.ZoneId.Value)
+            {
+                throw new ForbiddenException(
+                    $"ZoneId '{request.ZoneId.Value}' does not match source location zone '{srcZoneId.Value}'.");
+            }
+            else if (dstZoneId.HasValue && dstZoneId.Value != request.ZoneId.Value)
+            {
+                throw new ForbiddenException(
+                    $"ZoneId '{request.ZoneId.Value}' does not match destination location zone '{dstZoneId.Value}'.");
+            }
+        }
     }
 
-    private async Task ValidateOptionalLocationFacilityAsync(Guid? locationId, Guid facilityId, CancellationToken ct)
+    private async Task<Guid?> ValidateOptionalLocationFacilityAsync(Guid? locationId, Guid facilityId, CancellationToken ct)
     {
-        if (!locationId.HasValue || locationId.Value == Guid.Empty)
-            return;
+        if (!locationId.HasValue)
+            return null;
+
+        if (locationId.Value == Guid.Empty)
+            throw new ForbiddenException("LocationId must be a non-empty UUID when supplied.");
 
         var loc = await _db.Locations
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(l => l.Id == locationId.Value && !l.IsDeleted)
-            .Select(l => new { l.Id, l.FacilityId })
+            .Select(l => new { l.Id, l.FacilityId, l.ZoneId })
             .FirstOrDefaultAsync(ct);
         if (loc == null)
         {
@@ -456,6 +629,8 @@ public sealed class AnalyticsAuthorization
             throw new ForbiddenException(
                 $"Location '{locationId.Value}' does not belong to facility '{facilityId}'.");
         }
+
+        return loc.ZoneId;
     }
 
     public async Task ValidateItemOwnershipForClientAsync(Guid itemId, Guid? authorizedClientId, CancellationToken ct = default)

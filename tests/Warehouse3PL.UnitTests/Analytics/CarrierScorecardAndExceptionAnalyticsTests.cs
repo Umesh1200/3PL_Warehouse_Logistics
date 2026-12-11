@@ -20,7 +20,9 @@ namespace Warehouse3PL.UnitTests.Analytics;
 public class CarrierScorecardAndExceptionAnalyticsTests
 {
     private static TransportationAnalyticsAuthorization PlatformReader(Warehouse3PL.Application.Common.Interfaces.IApplicationDbContext db) =>
-        new(db, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] });
+        AnalyticsTestAuthHelper.CreateTransportAuth(
+            (Warehouse3PL.Infrastructure.Persistence.ApplicationDbContext)db,
+            new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] });
 
     private static async Task SeedClaimShipmentsAsync(Warehouse3PL.Infrastructure.Persistence.ApplicationDbContext db)
     {
