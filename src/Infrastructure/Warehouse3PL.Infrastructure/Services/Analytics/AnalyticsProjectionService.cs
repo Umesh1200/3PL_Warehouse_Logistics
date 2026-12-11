@@ -2355,16 +2355,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         await facilityLock.WaitAsync(cancellationToken);
         try
         {
-            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? tx = null;
-            if (_dbContext is DbContext efCtx && efCtx.Database.IsRelational() && efCtx.Database.CurrentTransaction == null)
-            {
-                tx = await efCtx.Database.BeginTransactionAsync(cancellationToken);
-                var lockKey = $"aging_snapshot_{facilityId:N}";
-                await efCtx.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", cancellationToken);
-            }
-
-            try
+            async Task<InventoryAgingSnapshotRefreshResultDto> ExecuteCoreAsync()
             {
                 var stockQuery = _dbContext.StockOnHand
                     .AsNoTracking()
@@ -2536,10 +2527,6 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 }
 
                 await _dbContext.SaveChangesAsync(cancellationToken);
-                if (tx != null)
-                {
-                    await tx.CommitAsync(cancellationToken);
-                }
 
                 var policySummary = policiesByClient.Count > 1
                     ? $"Per-Client Effective Policies ({policiesByClient.Count} clients)"
@@ -2559,15 +2546,22 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     RefreshedAtUtc = DateTime.UtcNow
                 };
             }
-            catch
+
+            if (_dbContext is DbContext efCtx && efCtx.Database.IsRelational() && efCtx.Database.CurrentTransaction == null)
             {
-                if (tx != null) await tx.RollbackAsync(cancellationToken);
-                throw;
+                return await efCtx.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+                {
+                    await using var tx = await efCtx.Database.BeginTransactionAsync(cancellationToken);
+                    var lockKey = $"aging_snapshot_{facilityId:N}";
+                    await efCtx.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", cancellationToken);
+                    var result = await ExecuteCoreAsync();
+                    await tx.CommitAsync(cancellationToken);
+                    return result;
+                });
             }
-            finally
-            {
-                if (tx != null) await tx.DisposeAsync();
-            }
+
+            return await ExecuteCoreAsync();
         }
         finally
         {
