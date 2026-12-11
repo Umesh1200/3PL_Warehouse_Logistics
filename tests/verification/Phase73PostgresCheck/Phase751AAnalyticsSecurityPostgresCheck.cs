@@ -118,7 +118,12 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
             builder.Services.AddApplicationServices();
             builder.Services.AddInfrastructureServices(builder.Configuration);
             builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
-            builder.Services.AddAuthentication("PgTest")
+            builder.Services.AddAuthentication(opts =>
+                {
+                    opts.DefaultScheme = "PgTest";
+                    opts.DefaultAuthenticateScheme = "PgTest";
+                    opts.DefaultChallengeScheme = "PgTest";
+                })
                 .AddScheme<PgHeaderAuthOptions, PgHeaderAuthHandler>("PgTest", _ => { });
             builder.Services.AddAuthorization();
             builder.Services.AddControllers()
