@@ -15,6 +15,9 @@ export interface CurrencyValuationPartitionDto {
   classAValue: number | null;
   classBValue: number | null;
   classCValue: number | null;
+  classACount?: number;
+  classBCount?: number;
+  classCCount?: number;
   costUnavailableSkuCount: number;
   isValuationComplete: boolean;
 }
@@ -312,19 +315,20 @@ export interface AbcRankedSkuDto {
   authoritativeAnnualizedValue: number | null;
   currency: string | null;
   isCostUnavailable: boolean;
+  isUnrankedMonetary?: boolean;
   valuationStatus: string;
 }
 
 export interface AbcMigrationItemDto {
   itemId: string;
   sku: string;
-  previousClass: string;
-  currentClass: string;
-  direction: string;
-  previousRank: number;
-  currentRank: number;
+  baseClass: string;
+  targetClass: string;
+  migrationType: string;
+  baseRank: number;
+  targetRank: number;
   rankDelta: number;
-  valueDeltaPercent: number;
+  changeReason?: string;
 }
 
 export interface AbcMigrationAnalysisDto {
@@ -332,12 +336,34 @@ export interface AbcMigrationAnalysisDto {
   clientId: string | null;
   baseVersion: number;
   targetVersion: number;
-  totalComparedSkus: number;
-  promotedCount: number;
-  demotedCount: number;
+  isCompatible?: boolean;
+  incompatibilityReason?: string | null;
+  criteriaUsed?: string | null;
+  observationWindow?: string | null;
+  currency?: string | null;
+  totalEvaluatedSkus: number;
+  promotionsCount: number;
+  demotionsCount: number;
   unchangedCount: number;
-  newlyClassifiedCount: number;
   migrations: AbcMigrationItemDto[];
+}
+
+export interface InventoryTurnoverAnalysisDto {
+  facilityId: string;
+  clientId: string | null;
+  observationWindow: string;
+  overallTurnoverRatio: number;
+  averageDaysOfSupply: number;
+  totalCogsConsumed: number;
+  totalAverageInventoryValue: number;
+}
+
+export interface FacilitySkuVelocityBatchResultDto {
+  facilityId: string;
+  clientId: string | null;
+  window: string;
+  skusCalculated: number;
+  calculatedAtUtc: string;
 }
 
 export interface AbcClassificationBatchResultDto {
@@ -636,24 +662,26 @@ function qs(params: Record<string, string | number | boolean | null | undefined>
 
 export const inventoryIntelligenceApi = {
   // Client selector options (Staff / SuperAdmin)
-  async getClients(): Promise<AnalyticsClientOption[]> {
+  async getClients(signal?: AbortSignal): Promise<AnalyticsClientOption[]> {
     const res = await apiClient<AnalyticsClientOption[] | { items?: AnalyticsClientOption[]; data?: AnalyticsClientOption[] }>(
       '/api/v1/clients?pageSize=200',
+      { signal },
     );
     if (Array.isArray(res)) return res;
     return res.items ?? res.data ?? [];
   },
 
   // Tab A — Inventory Health & Spatial Heatmap (uses authoritative /unified-dashboard)
-  getUnifiedDashboard(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null) {
+  getUnifiedDashboard(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<UnifiedInventoryHealthDashboardDto>(
       `/api/v1/analytics/inventory-health/facility/${facilityId}/unified-dashboard${qs({ clientId, asOfDateUtc })}`,
+      { signal },
     );
   },
 
   getWarehouseHeatmap(
     facilityId: string,
-    opts?: { clientId?: string | null; zoneId?: string | null; activeLayers?: number; asOfDateUtc?: string | null },
+    opts?: { clientId?: string | null; zoneId?: string | null; activeLayers?: number; asOfDateUtc?: string | null; signal?: AbortSignal },
   ) {
     return apiClient<WarehouseHeatmapResponseDto>(
       `/api/v1/analytics/inventory-health/facility/${facilityId}/heatmap${qs({
@@ -662,12 +690,13 @@ export const inventoryIntelligenceApi = {
         ActiveLayers: opts?.activeLayers,
         asOfDateUtc: opts?.asOfDateUtc,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
   getSpatialProjection(
     facilityId: string,
-    opts?: { clientId?: string | null; zoneId?: string | null; activeLayers?: number; asOfDateUtc?: string | null },
+    opts?: { clientId?: string | null; zoneId?: string | null; activeLayers?: number; asOfDateUtc?: string | null; signal?: AbortSignal },
   ) {
     return apiClient<SpatialHeatmapProjectionDto>(
       `/api/v1/analytics/inventory-health/facility/${facilityId}/spatial-projection${qs({
@@ -676,32 +705,38 @@ export const inventoryIntelligenceApi = {
         ActiveLayers: opts?.activeLayers,
         asOfDateUtc: opts?.asOfDateUtc,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
-  getSpatialHotspots(facilityId: string, asOfDateUtc?: string | null) {
+  getSpatialHotspots(facilityId: string, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<SpatialHotspotDto[]>(
       `/api/v1/analytics/inventory-health/facility/${facilityId}/hotspots${qs({ asOfDateUtc })}`,
+      { signal },
     );
   },
 
-  getZoneSpatialRollups(facilityId: string, asOfDateUtc?: string | null) {
+  getZoneSpatialRollups(facilityId: string, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<ZoneSpatialRollupDto[]>(
       `/api/v1/analytics/inventory-health/facility/${facilityId}/zone-rollups${qs({ asOfDateUtc })}`,
+      { signal },
     );
   },
 
   // Tab B — ABC Classification & Migration
   getAbcSummary(
     facilityId: string,
-    opts?: { clientId?: string | null; criteria?: AbcCriteriaValue; version?: number },
+    opts?: { clientId?: string | null; criteria?: AbcCriteriaValue; version?: number; window?: ObservationWindowValue; currency?: string | null; signal?: AbortSignal },
   ) {
     return apiClient<AbcClassificationSummaryDto>(
       `/api/v1/analytics/abc-classification/facility/${facilityId}/summary${qs({
         clientId: opts?.clientId,
         criteria: opts?.criteria,
         version: opts?.version,
+        window: opts?.window,
+        currency: opts?.currency,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
@@ -712,8 +747,11 @@ export const inventoryIntelligenceApi = {
       abcClass?: string;
       criteria?: AbcCriteriaValue;
       version?: number;
+      window?: ObservationWindowValue;
+      currency?: string | null;
       page?: number;
       pageSize?: number;
+      signal?: AbortSignal;
     },
   ) {
     return apiClient<AbcRankedSkuDto[]>(
@@ -722,25 +760,38 @@ export const inventoryIntelligenceApi = {
         abcClass: opts?.abcClass,
         criteria: opts?.criteria,
         version: opts?.version,
+        window: opts?.window,
+        currency: opts?.currency,
         page: opts?.page ?? 1,
         pageSize: opts?.pageSize ?? 25,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
-  getAbcMigration(facilityId: string, baseVersion: number, targetVersion: number, clientId?: string | null) {
+  getAbcMigration(
+    facilityId: string,
+    baseVersion: number,
+    targetVersion: number,
+    opts?: { clientId?: string | null; criteria?: AbcCriteriaValue; window?: ObservationWindowValue; currency?: string | null; signal?: AbortSignal },
+  ) {
     return apiClient<AbcMigrationAnalysisDto>(
       `/api/v1/analytics/abc-classification/facility/${facilityId}/migration${qs({
-        clientId,
+        clientId: opts?.clientId,
         baseVersion,
         targetVersion,
+        criteria: opts?.criteria,
+        window: opts?.window,
+        currency: opts?.currency,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
-  getAbcPolicy(facilityId?: string | null, clientId?: string | null) {
+  getAbcPolicy(facilityId?: string | null, clientId?: string | null, signal?: AbortSignal) {
     return apiClient<AbcClassificationPolicyDto>(
       `/api/v1/analytics/abc-classification/policy${qs({ facilityId, clientId })}`,
+      { signal },
     );
   },
 
@@ -784,7 +835,7 @@ export const inventoryIntelligenceApi = {
   // Tab C — SKU Velocity & Multi-Window Trends
   getSkuVelocityClassifications(
     facilityId: string,
-    opts?: { clientId?: string | null; window?: ObservationWindowValue; velocityCategory?: string },
+    opts?: { clientId?: string | null; window?: ObservationWindowValue; velocityCategory?: string; signal?: AbortSignal },
   ) {
     return apiClient<SkuVelocityClassificationDto[]>(
       `/api/v1/analytics/sku-velocity/facility/${facilityId}${qs({
@@ -792,37 +843,62 @@ export const inventoryIntelligenceApi = {
         window: opts?.window,
         velocityCategory: opts?.velocityCategory,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
-  getSkuVelocitySummary(facilityId: string, clientId?: string | null, window: ObservationWindowValue = 'Days90') {
+  getSkuVelocitySummary(facilityId: string, clientId?: string | null, window: ObservationWindowValue = 'Days90', signal?: AbortSignal) {
     return apiClient<SkuVelocitySummaryDto>(
       `/api/v1/analytics/sku-velocity/facility/${facilityId}/summary${qs({ clientId, window })}`,
+      { signal },
     );
   },
 
-  getSkuVelocityMultiWindow(facilityId: string, itemId: string, clientId?: string | null, asOfUtc?: string | null) {
+  getSkuVelocityMultiWindow(facilityId: string, itemId: string, clientId?: string | null, asOfUtc?: string | null, signal?: AbortSignal) {
     return apiClient<SkuVelocityMultiWindowComparisonDto>(
       `/api/v1/analytics/sku-velocity/facility/${facilityId}/sku/${itemId}/multi-window${qs({ clientId, asOfUtc })}`,
+      { signal },
     );
   },
 
-  getZoneVelocityProfiles(facilityId: string, zoneId?: string | null) {
+  getInventoryTurnover(facilityId: string, clientId?: string | null, window: ObservationWindowValue = 'Days90', signal?: AbortSignal) {
+    return apiClient<InventoryTurnoverAnalysisDto>(
+      `/api/v1/analytics/sku-velocity/facility/${facilityId}/turnover${qs({ clientId, window })}`,
+      { signal },
+    );
+  },
+
+  getZoneVelocityProfiles(facilityId: string, zoneId?: string | null, signal?: AbortSignal) {
     return apiClient<ZoneVelocityProfileDto[]>(
       `/api/v1/analytics/sku-velocity/facility/${facilityId}/zones${qs({ zoneId })}`,
+      { signal },
+    );
+  },
+
+  calculateFacilitySkuVelocity(
+    facilityId: string,
+    payload: { clientId?: string | null; window: ObservationWindowValue; asOfUtc?: string | null },
+  ) {
+    return apiClient<FacilitySkuVelocityBatchResultDto>(
+      `/api/v1/analytics/sku-velocity/facility/${facilityId}/calculate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
     );
   },
 
   // Tab D — Inventory Aging & Dead Stock
-  getAgingSummary(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null) {
+  getAgingSummary(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<InventoryHealthSummaryDto>(
       `/api/v1/analytics/inventory-aging/facility/${facilityId}/summary${qs({ clientId, asOfDateUtc })}`,
+      { signal },
     );
   },
 
   getAgingRecords(
     facilityId: string,
-    opts?: { clientId?: string | null; asOfDateUtc?: string | null; bucket?: string; isDeadStock?: boolean },
+    opts?: { clientId?: string | null; asOfDateUtc?: string | null; bucket?: string; isDeadStock?: boolean; signal?: AbortSignal },
   ) {
     return apiClient<DailyInventoryAgingRecordDto[]>(
       `/api/v1/analytics/inventory-aging/facility/${facilityId}/records${qs({
@@ -831,24 +907,28 @@ export const inventoryIntelligenceApi = {
         bucket: opts?.bucket,
         isDeadStock: opts?.isDeadStock,
       })}`,
+      { signal: opts?.signal },
     );
   },
 
-  getLotAgingBreakdown(facilityId: string, itemId: string, clientId?: string | null, asOfDateUtc?: string | null) {
+  getLotAgingBreakdown(facilityId: string, itemId: string, clientId?: string | null, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<LotAgingRecordDto[]>(
       `/api/v1/analytics/inventory-aging/facility/${facilityId}/sku/${itemId}/lots${qs({ clientId, asOfDateUtc })}`,
+      { signal },
     );
   },
 
-  getDeadStockAnalysis(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null) {
+  getDeadStockAnalysis(facilityId: string, clientId?: string | null, asOfDateUtc?: string | null, signal?: AbortSignal) {
     return apiClient<DeadStockAnalysisDto>(
       `/api/v1/analytics/inventory-aging/facility/${facilityId}/dead-stock${qs({ clientId, asOfDateUtc })}`,
+      { signal },
     );
   },
 
-  getAgingPolicy(facilityId?: string | null, clientId?: string | null) {
+  getAgingPolicy(facilityId?: string | null, clientId?: string | null, signal?: AbortSignal) {
     return apiClient<InventoryAgingPolicyDto>(
       `/api/v1/analytics/inventory-aging/policy${qs({ facilityId, clientId })}`,
+      { signal },
     );
   },
 

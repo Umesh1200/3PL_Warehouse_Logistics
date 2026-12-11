@@ -98,6 +98,8 @@ public class SkuVelocityClassificationRecordConfiguration : IEntityTypeConfigura
 
         builder.Property(r => r.Version).HasColumnName("version").IsRequired();
         builder.Property(r => r.CalculatedAtUtc).HasColumnName("calculated_at_utc").IsRequired();
+        builder.Property(r => r.CurrencyCode).HasColumnName("currency_code").HasMaxLength(16).IsRequired(false);
+        builder.Property(r => r.ValuationStatus).HasColumnName("valuation_status").HasMaxLength(32).IsRequired(false);
 
         builder.Property(r => r.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(r => r.CreatedBy).HasColumnName("created_by").IsRequired(false);

@@ -81,7 +81,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
 
       {showDateFilter && onAsOfDateChange && (
         <div className="analytics-filter-field">
-          <label htmlFor="analytics-asof-date">As-Of Date (UTC)</label>
+          <label htmlFor="analytics-asof-date">Reporting Date ({facilityTimezone || 'UTC'})</label>
           <input
             id="analytics-asof-date"
             data-testid="analytics-asof-date"

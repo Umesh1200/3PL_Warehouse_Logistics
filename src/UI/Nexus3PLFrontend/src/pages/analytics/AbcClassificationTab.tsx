@@ -37,6 +37,12 @@ const CRITERIA_OPTIONS: { value: AbcCriteriaValue; label: string; kind: 'Monetar
   { value: 'WeightedComposite', label: 'Weighted Composite (Multi-Factor)', kind: 'Monetary' },
 ];
 
+function getHttpStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { response?: { status?: number }; status?: number };
+  return e.response?.status ?? e.status ?? null;
+}
+
 export const AbcClassificationTab: React.FC<Props> = ({
   facilityId,
   countryCode,
@@ -46,8 +52,10 @@ export const AbcClassificationTab: React.FC<Props> = ({
   refreshTick,
 }) => {
   const [criteria, setCriteria] = useState<AbcCriteriaValue>('AnnualConsumptionValue');
+  const [selectedCurrency, setSelectedCurrency] = useState<string>('');
   const [summary, setSummary] = useState<AbcClassificationSummaryDto | null>(null);
   const [rankedSkus, setRankedSkus] = useState<AbcRankedSkuDto[]>([]);
+  const [paretoSkus, setParetoSkus] = useState<AbcRankedSkuDto[]>([]);
   const [policy, setPolicy] = useState<AbcClassificationPolicyDto | null>(null);
   const [migration, setMigration] = useState<AbcMigrationAnalysisDto | null>(null);
   const [page, setPage] = useState(1);
@@ -61,23 +69,87 @@ export const AbcClassificationTab: React.FC<Props> = ({
   const [classBPct, setClassBPct] = useState(95);
   const [localRefresh, setLocalRefresh] = useState(0);
   const reqSeq = useRef(0);
+  const activeScopeRef = useRef(`${facilityId}::${clientId ?? 'all'}::${observationWindow}`);
+  activeScopeRef.current = `${facilityId}::${clientId ?? 'all'}::${observationWindow}`;
 
   useEffect(() => {
     const seq = ++reqSeq.current;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setSummary(null);
+    setRankedSkus([]);
+    setParetoSkus([]);
+    setMigration(null);
 
     const load = async () => {
       try {
-        const [sumRes, skuRes, polRes] = await Promise.all([
-          inventoryIntelligenceApi.getAbcSummary(facilityId, { clientId, criteria }).catch(() => null),
-          inventoryIntelligenceApi.getAbcRankedSkus(facilityId, { clientId, criteria, page, pageSize: 20 }).catch(() => []),
-          inventoryIntelligenceApi.getAbcPolicy(facilityId, clientId).catch(() => null),
-        ]);
+        // Primary summary query: only 404 is treated as empty; 401/403/5xx/network errors surface explicitly.
+        let sumRes: AbcClassificationSummaryDto | null = null;
+        try {
+          sumRes = await inventoryIntelligenceApi.getAbcSummary(facilityId, {
+            clientId,
+            criteria,
+            window: observationWindow,
+            currency: selectedCurrency || null,
+            signal: controller.signal,
+          });
+        } catch (sumErr: unknown) {
+          if (controller.signal.aborted || seq !== reqSeq.current) return;
+          const status = getHttpStatus(sumErr);
+          if (status === 404) {
+            sumRes = null;
+          } else {
+            throw sumErr;
+          }
+        }
 
-        if (seq !== reqSeq.current) return;
+        const polRes = await inventoryIntelligenceApi
+          .getAbcPolicy(facilityId, clientId, controller.signal)
+          .catch((polErr: unknown) => {
+            if (getHttpStatus(polErr) === 404) return null;
+            return null;
+          });
+
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
+
+        let skuRes: AbcRankedSkuDto[] = [];
+        let paretoRes: AbcRankedSkuDto[] = [];
+        if (sumRes && sumRes.totalSkus > 0) {
+          const paretoCurrency =
+            selectedCurrency ||
+            (sumRes.isMixedCurrency && sumRes.currencyPartitions.length > 0
+              ? sumRes.currencyPartitions[0].currency
+              : null);
+
+          const [pageRows, fullParetoRows] = await Promise.all([
+            inventoryIntelligenceApi.getAbcRankedSkus(facilityId, {
+              clientId,
+              criteria,
+              window: observationWindow,
+              currency: selectedCurrency || null,
+              page,
+              pageSize: 20,
+              signal: controller.signal,
+            }),
+            inventoryIntelligenceApi.getAbcRankedSkus(facilityId, {
+              clientId,
+              criteria,
+              window: observationWindow,
+              currency: paretoCurrency,
+              page: 1,
+              pageSize: 100,
+              signal: controller.signal,
+            }),
+          ]);
+          skuRes = pageRows;
+          paretoRes = fullParetoRows;
+        }
+
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setSummary(sumRes);
         setRankedSkus(skuRes);
+        setParetoSkus(paretoRes);
         setPolicy(polRes);
         if (polRes) {
           setPolicyName(polRes.name);
@@ -87,24 +159,39 @@ export const AbcClassificationTab: React.FC<Props> = ({
 
         if (sumRes && sumRes.version > 1) {
           const mig = await inventoryIntelligenceApi
-            .getAbcMigration(facilityId, sumRes.version - 1, sumRes.version, clientId)
+            .getAbcMigration(facilityId, sumRes.version - 1, sumRes.version, {
+              clientId,
+              criteria,
+              window: observationWindow,
+              currency: selectedCurrency || null,
+              signal: controller.signal,
+            })
             .catch(() => null);
-          if (seq === reqSeq.current) setMigration(mig);
+          if (!controller.signal.aborted && seq === reqSeq.current) {
+            setMigration(mig);
+          }
         } else {
           setMigration(null);
         }
       } catch (err: unknown) {
-        if (seq !== reqSeq.current) return;
-        setError(err instanceof Error ? err.message : 'Failed to load ABC Classification data.');
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
+        const status = getHttpStatus(err);
+        if (status === 401 || status === 403) {
+          setError(`Access denied (HTTP ${status}): You are not authorized to view ABC Classification for this scope.`);
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to load ABC Classification data.');
+        }
       } finally {
-        if (seq === reqSeq.current) setLoading(false);
+        if (!controller.signal.aborted && seq === reqSeq.current) setLoading(false);
       }
     };
 
     void load();
-  }, [facilityId, clientId, criteria, page, refreshTick, localRefresh]);
+    return () => controller.abort();
+  }, [facilityId, clientId, criteria, observationWindow, selectedCurrency, page, refreshTick, localRefresh]);
 
   const handleRunBatch = async () => {
+    const scopeAtStart = activeScopeRef.current;
     setActionBusy(true);
     setActionBanner(null);
     try {
@@ -118,19 +205,23 @@ export const AbcClassificationTab: React.FC<Props> = ({
         criteriaOverride: criteria,
         windowOverride: observationWindow,
       });
+      if (activeScopeRef.current !== scopeAtStart) return;
       setSummary(result.summary);
       setRankedSkus(result.rankedSkus.slice(0, 20));
+      setParetoSkus(result.rankedSkus.slice(0, 100));
       setActionBanner(`ABC batch v${result.summary.version} completed (${result.summary.totalSkus} SKUs classified).`);
       setLocalRefresh((n) => n + 1);
     } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart) return;
       setActionBanner(err instanceof Error ? `Batch failed: ${err.message}` : 'Batch calculation failed.');
     } finally {
-      setActionBusy(false);
+      if (activeScopeRef.current === scopeAtStart) setActionBusy(false);
     }
   };
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
+    const scopeAtStart = activeScopeRef.current;
     setActionBusy(true);
     setActionBanner(null);
     try {
@@ -145,13 +236,15 @@ export const AbcClassificationTab: React.FC<Props> = ({
         observationWindow,
         isActive: true,
       });
+      if (activeScopeRef.current !== scopeAtStart) return;
       setPolicy(saved);
       setShowPolicyForm(false);
       setActionBanner(`Saved ABC policy "${saved.name}" (v${saved.version}).`);
     } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart) return;
       setActionBanner(err instanceof Error ? `Policy save failed: ${err.message}` : 'Failed to save ABC policy.');
     } finally {
-      setActionBusy(false);
+      if (activeScopeRef.current === scopeAtStart) setActionBusy(false);
     }
   };
 
@@ -161,6 +254,16 @@ export const AbcClassificationTab: React.FC<Props> = ({
   if (error) return <AnalyticsErrorState message={error} onRetry={() => setLocalRefresh((n) => n + 1)} />;
 
   const selectedCriteriaMeta = CRITERIA_OPTIONS.find((c) => c.value === criteria);
+  const availableCurrencies = (summary?.currencyPartitions ?? []).map((p) => p.currency);
+  const paretoCurrencyLabel =
+    selectedCurrency ||
+    (summary?.isMixedCurrency && availableCurrencies.length > 0
+      ? availableCurrencies[0]
+      : summary?.effectiveCurrency ?? null);
+  const paretoTotalSkusInScope =
+    paretoCurrencyLabel && summary?.currencyPartitions
+      ? summary.currencyPartitions.find((p) => p.currency === paretoCurrencyLabel)?.skuCount ?? paretoSkus.length
+      : summary?.totalSkus ?? paretoSkus.length;
 
   return (
     <div className="analytics-page" data-testid="tab-panel-abc">
@@ -174,6 +277,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
               value={criteria}
               onChange={(e) => {
                 setCriteria(e.target.value as AbcCriteriaValue);
+                setSelectedCurrency('');
                 setPage(1);
               }}
             >
@@ -184,6 +288,27 @@ export const AbcClassificationTab: React.FC<Props> = ({
               ))}
             </select>
           </div>
+          {availableCurrencies.length > 1 && (
+            <div className="analytics-filter-field" style={{ minWidth: 180 }}>
+              <label htmlFor="abc-currency-select">Currency Partition</label>
+              <select
+                id="abc-currency-select"
+                data-testid="abc-currency-select"
+                value={selectedCurrency}
+                onChange={(e) => {
+                  setSelectedCurrency(e.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="">All Partitions ({availableCurrencies.join(' / ')})</option>
+                {availableCurrencies.map((c) => (
+                  <option key={c} value={c}>
+                    {c} Partition Only
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {summary && (
             <FreshnessBadge
               calculatedAtUtc={summary.calculatedAtUtc}
@@ -251,7 +376,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
       {!summary || typeof summary.totalSkus !== 'number' || summary.totalSkus <= 0 ? (
         <AnalyticsEmptyState
           title="No ABC Classification Snapshot Yet"
-          description="No ABC Pareto classification batch has been calculated for this facility and client scope."
+          description={`No ABC Pareto classification batch has been calculated for this scope (${criteria}, ${observationWindow}).`}
           action={
             canManageAbc ? (
               <button type="button" className="btn btn-primary" onClick={handleRunBatch} disabled={actionBusy}>
@@ -291,8 +416,14 @@ export const AbcClassificationTab: React.FC<Props> = ({
                     ? formatCurrency(summary.authoritativeTotalPortfolioValue, summary.effectiveCurrency, { countryCode: countryCode ?? undefined })
                     : null
               }
-              unavailableLabel={summary.isMixedCurrency ? 'Mixed Currencies (Partitioned)' : 'Cost Unavailable'}
-              subtitle={`Version v${summary.version} • Policy: ${summary.policyName} • ${selectedCriteriaMeta?.kind ?? 'Monetary'} basis`}
+              unavailableLabel={
+                summary.isMixedCurrency
+                  ? 'Mixed Currencies (Partitioned)'
+                  : summary.valuationStatus === 'HistoricalProvenanceUnavailable'
+                    ? 'Historical Provenance Unavailable'
+                    : 'Cost Unavailable'
+              }
+              subtitle={`Version v${summary.version} • Window: ${observationWindow} • ${selectedCriteriaMeta?.kind ?? 'Monetary'} basis`}
               tone={summary.isMixedCurrency || !summary.hasCompleteValuation ? 'warning' : 'success'}
               testId="kpi-abc-portfolio"
             />
@@ -308,7 +439,9 @@ export const AbcClassificationTab: React.FC<Props> = ({
           />
 
           <ParetoCurveSvg
-            skus={rankedSkus}
+            skus={paretoSkus}
+            totalSkusInScope={paretoTotalSkusInScope}
+            currencyLabel={paretoCurrencyLabel}
             classAThresholdPercent={summary.classAThresholdPercent}
             classBThresholdPercent={summary.classBThresholdPercent}
           />
@@ -317,7 +450,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
             <div className="analytics-panel-header">
               <h3>Ranked SKUs (v{summary.version})</h3>
               <div className="analytics-panel-subtitle">
-                Basis: {summary.criteriaUsed} ({selectedCriteriaMeta?.kind === 'Physical' ? 'Physical volume/frequency' : 'Consumption value'})
+                Basis: {summary.criteriaUsed} ({selectedCriteriaMeta?.kind === 'Physical' ? 'Physical volume/frequency' : 'Currency-partitioned consumption value'}) • Window: {observationWindow}
               </div>
             </div>
             <div className="analytics-table-wrap">
@@ -337,8 +470,8 @@ export const AbcClassificationTab: React.FC<Props> = ({
                 </thead>
                 <tbody>
                   {rankedSkus.map((sku) => (
-                    <tr key={sku.itemId}>
-                      <td>#{sku.rank}</td>
+                    <tr key={`${sku.itemId}-${sku.currency ?? 'none'}`}>
+                      <td>{sku.isUnrankedMonetary || sku.rank <= 0 ? 'Unranked' : `#${sku.rank}`}</td>
                       <td>
                         <strong>{sku.sku}</strong>
                         <div className="analytics-panel-subtitle">{sku.description}</div>
@@ -360,7 +493,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
                             ? formatCurrency(sku.authoritativeAnnualizedValue, sku.currency, { countryCode: countryCode ?? undefined })
                             : sku.authoritativeAnnualizedValue.toFixed(2)}
                       </td>
-                      <td>{sku.cumulativeContributionPercent.toFixed(2)}%</td>
+                      <td>{sku.isUnrankedMonetary ? '—' : `${sku.cumulativeContributionPercent.toFixed(2)}%`}</td>
                       <td>{sku.valuationStatus}</td>
                     </tr>
                   ))}
@@ -384,35 +517,43 @@ export const AbcClassificationTab: React.FC<Props> = ({
             <div className="analytics-panel" data-testid="abc-migration-panel">
               <div className="analytics-panel-header">
                 <h3>Historical Class Migration (v{migration.baseVersion} → v{migration.targetVersion})</h3>
-                <div className="analytics-panel-subtitle">
-                  Promoted: {migration.promotedCount} • Demoted: {migration.demotedCount} • Unchanged: {migration.unchangedCount}
-                </div>
+                {migration.isCompatible && (
+                  <div className="analytics-panel-subtitle">
+                    Promoted: {migration.promotionsCount} • Demoted: {migration.demotionsCount} • Unchanged: {migration.unchangedCount}
+                  </div>
+                )}
               </div>
-              {migration.migrations.length > 0 && (
-                <div className="analytics-table-wrap">
-                  <table className="analytics-table">
-                    <thead>
-                      <tr>
-                        <th>SKU</th>
-                        <th>Previous</th>
-                        <th>Current</th>
-                        <th>Direction</th>
-                        <th>Rank Delta</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {migration.migrations.slice(0, 15).map((m) => (
-                        <tr key={m.itemId}>
-                          <td><strong>{m.sku}</strong></td>
-                          <td>{m.previousClass}</td>
-                          <td>{m.currentClass}</td>
-                          <td>{m.direction}</td>
-                          <td>{m.rankDelta > 0 ? `+${m.rankDelta}` : m.rankDelta}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              {!migration.isCompatible ? (
+                <div className="analytics-notice warning" data-testid="abc-migration-incompatible">
+                  <span>{migration.incompatibilityReason || 'Selected ABC versions have incompatible criteria, observation window, or currency partitions.'}</span>
                 </div>
+              ) : (
+                migration.migrations.length > 0 && (
+                  <div className="analytics-table-wrap">
+                    <table className="analytics-table">
+                      <thead>
+                        <tr>
+                          <th>SKU</th>
+                          <th>Previous</th>
+                          <th>Current</th>
+                          <th>Direction</th>
+                          <th>Rank Delta</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {migration.migrations.slice(0, 15).map((m) => (
+                          <tr key={m.itemId}>
+                            <td><strong>{m.sku}</strong></td>
+                            <td>{m.baseClass ?? 'New'}</td>
+                            <td>{m.targetClass}</td>
+                            <td>{m.migrationType}</td>
+                            <td>{m.rankDelta > 0 ? `+${m.rankDelta}` : m.rankDelta}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
               )}
             </div>
           )}
@@ -420,7 +561,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
       )}
 
       <AnalyticsMethodologyNotice
-        methodology="ABC stratification uses deterministic Pareto cumulative ranking. Monetary criteria require authoritative item/movement unit costs without fabricated fallbacks and partition mixed currencies cleanly; physical criteria (Unit Velocity, Pick Frequency, Order Lines) rank solely by operational volume."
+        methodology="ABC stratification uses deterministic Pareto cumulative ranking inside independent currency partitions for monetary criteria (never comparing raw values across currencies) and volume/frequency ranking for physical criteria. SKUs lacking valuation evidence remain unranked for monetary classification."
         provenance={policy ? `Effective Policy: ${policy.name} (v${policy.version}, Window: ${policy.observationWindow})` : 'Default Global ABC Policy'}
       />
     </div>

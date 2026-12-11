@@ -177,4 +177,25 @@ public class SkuVelocityAnalyticsController : BaseApiController
 
         return Accepted(new { message = "Inventory movement event accepted for asynchronous velocity projection.", eventId = request.EventId });
     }
+
+    [HttpPost("facility/{facilityId}/calculate")]
+    [HasPermission(Permissions.Analytics.AbcPolicyManage)]
+    [ProducesResponseType(typeof(FacilitySkuVelocityBatchResultDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> CalculateFacilitySkuVelocity(
+        [FromRoute] Guid facilityId,
+        [FromBody] CalculateFacilitySkuVelocityRequest? request,
+        CancellationToken ct = default)
+    {
+        var scope = await _analyticsAuth.AuthorizeMutationAsync(
+            [Permissions.Analytics.AbcPolicyManage], facilityId, request?.ClientId,
+            allowClient: false, allowGlobalScope: false, ct: ct);
+
+        var result = await _analyticsProjectionService.CalculateFacilitySkuVelocityBatchAsync(
+            scope.FacilityId ?? facilityId,
+            scope.ClientId,
+            request?.Window ?? VelocityObservationWindow.Days90,
+            request?.AsOfUtc,
+            ct);
+        return Ok(result);
+    }
 }

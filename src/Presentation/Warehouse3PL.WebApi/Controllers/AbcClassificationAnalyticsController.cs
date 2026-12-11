@@ -127,14 +127,16 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         [FromQuery] AbcClassificationCriteria? criteria,
         [FromQuery] int? version,
-        CancellationToken ct)
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
+        CancellationToken ct = default)
     {
         var scope = await _analyticsAuth.AuthorizeReadAsync(
             [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
         var result = await _analyticsQueryService.GetAbcClassificationSummaryAsync(
-            scope.FacilityId ?? facilityId, scope.ClientId, criteria, version, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, criteria, version, ct, window, currency);
 
         return Ok(result);
     }
@@ -150,6 +152,8 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] int? version,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
         CancellationToken ct = default)
     {
         var scope = await _analyticsAuth.AuthorizeReadAsync(
@@ -157,7 +161,7 @@ public class AbcClassificationAnalyticsController : BaseApiController
             allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
         var result = await _analyticsQueryService.GetAbcRankedSkusAsync(
-            scope.FacilityId ?? facilityId, scope.ClientId, abcClass, criteria, version, page, pageSize, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, abcClass, criteria, version, page, pageSize, ct, window, currency);
 
         return Ok(result);
     }
@@ -170,14 +174,17 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         [FromQuery] int baseVersion,
         [FromQuery] int targetVersion,
-        CancellationToken ct)
+        [FromQuery] AbcClassificationCriteria? criteria = null,
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
+        CancellationToken ct = default)
     {
         var scope = await _analyticsAuth.AuthorizeReadAsync(
             [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
         var result = await _analyticsQueryService.GetAbcMigrationAnalysisAsync(
-            scope.FacilityId ?? facilityId, scope.ClientId, baseVersion, targetVersion, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, baseVersion, targetVersion, ct, criteria, window, currency);
 
         return Ok(result);
     }

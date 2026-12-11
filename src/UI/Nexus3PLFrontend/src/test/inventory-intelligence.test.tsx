@@ -13,6 +13,17 @@ const mockFacility = {
   name: 'Kathmandu Logistics Hub',
   countryCode: 'NP',
   timezone: 'Asia/Kathmandu',
+  defaultCurrencyCode: 'NPR',
+  isActive: true,
+};
+
+const mockDeFacility = {
+  id: 'fac-de-1',
+  facilityCode: 'FAC-BER1',
+  name: 'Berlin Logistics Hub',
+  countryCode: 'DE',
+  timezone: 'Europe/Berlin',
+  defaultCurrencyCode: 'EUR',
   isActive: true,
 };
 
@@ -82,7 +93,16 @@ function makeFetchMock(userObj: Record<string, unknown>) {
         rankedSkus: [{ itemId: 'item-1', sku: 'NP-TEA-01', description: 'Tea', rank: 1, abcClass: 'ClassA', annualConsumptionValue: 50000, periodDemandValue: 12000, annualizedConsumptionValue: 50000, totalUnitsDemanded: 100, totalPickTasksCount: 10, orderLinesCount: 10, compositeScore: 100, primaryMetricValue: 50000, cumulativeContributionPercent: 100, inventoryTurnoverRatio: 4, daysOfSupply: 30, currentOnHandUnits: 100, unitCost: 500, authoritativeUnitCost: 500, authoritativeAnnualizedValue: 50000, currency: 'NPR', isCostUnavailable: false, valuationStatus: 'Complete' }],
       });
     }
+    if (url.includes('/abc-classification/facility/') && url.includes('/summary')) {
+      return new Response(JSON.stringify({ message: 'Not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
     if (url.includes('/abc-classification/')) return ok([]);
+    if (url.includes('/sku-velocity/facility/') && url.includes('/calculate') && method === 'POST') {
+      return ok({ facilityId: 'fac-np-1', clientId: null, window: 'Days90', skusCalculated: 2, calculatedAtUtc: '2026-12-11T12:05:00Z' });
+    }
+    if (url.includes('/sku-velocity/facility/') && url.includes('/turnover')) {
+      return ok({ facilityId: 'fac-np-1', clientId: null, observationWindow: 'Days90', overallTurnoverRatio: 4.5, averageDaysOfSupply: 81.1, totalCogsConsumed: 10000, totalAverageInventoryValue: 2222 });
+    }
     if (url.includes('/sku-velocity/facility/') && url.includes('/summary')) {
       return ok({ facilityId: 'fac-np-1', clientId: null, observationWindow: 'Days90', totalTrackedSkus: 1, fastMovingCount: 1, mediumMovingCount: 0, slowMovingCount: 0, nonMovingCount: 0, deadStockCount: 0, averageDailyDemandVelocity: 5.5, averageInventoryTurnoverRatio: 4.2, demandSpikeSkusCount: 0, seasonalPatternSkusCount: 0 });
     }
@@ -213,5 +233,256 @@ describe('Phase 7.5.1B: Shared Analytics UI Kit & Inventory Intelligence', () =>
     fireEvent.click(screen.getByTestId('analytics-tab-abc'));
     await waitFor(() => expect(screen.getByTestId('tab-panel-abc')).toBeTruthy());
     expect(screen.queryByTestId('abc-run-batch-btn')).toBeNull();
+  });
+
+  it('P751B-F03 & F07: surfaces ABC HTTP 500 error (not empty state), recovers via Retry, propagates observationWindow, and supports Health Retry + Velocity recalculation', async () => {
+    let healthAttempts = 0;
+    let abcSummaryAttempts = 0;
+    const staffUser = {
+      userId: 'u-staff',
+      email: 'staff@3pl.local',
+      fullName: 'Staff Analyst',
+      userType: UserType.Staff,
+      roles: ['WarehouseManager'],
+      permissions: ['analytics:inventory-health:view', 'analytics:abc-policy:manage', 'analytics:inventory-aging:manage'],
+    };
+    const baseMock = makeFetchMock(staffUser);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/inventory-health/facility/') && url.includes('/unified-dashboard')) {
+        healthAttempts++;
+        if (healthAttempts === 1) {
+          return new Response(JSON.stringify({ message: 'Backend temporarily unavailable' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      if (url.includes('/abc-classification/facility/') && url.includes('/summary')) {
+        abcSummaryAttempts++;
+        if (abcSummaryAttempts === 1) {
+          return new Response(JSON.stringify({ message: 'ABC database failure' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            facilityId: 'fac-np-1',
+            clientId: null,
+            classificationRunId: 'run-1',
+            policyUsedId: 'pol-1',
+            policyName: 'Standard',
+            criteriaUsed: 'AnnualConsumptionValue',
+            costValuationBasis: 'UnitCost',
+            classAThresholdPercent: 80,
+            classBThresholdPercent: 95,
+            observationWindowDays: 90,
+            totalSkus: 1,
+            classACount: 1,
+            classBCount: 0,
+            classCCount: 0,
+            classAPercentOfSkus: 100,
+            classBPercentOfSkus: 0,
+            classCPercentOfSkus: 0,
+            classAValue: 50000,
+            classBValue: 0,
+            classCValue: 0,
+            totalPortfolioValue: 50000,
+            authoritativeTotalPortfolioValue: 50000,
+            periodPortfolioValue: 12000,
+            annualizedPortfolioValue: 50000,
+            classAValuePercent: 100,
+            classBValuePercent: 0,
+            classCValuePercent: 0,
+            hasPositiveConsumptionValue: true,
+            portfolioConsumptionStatus: 'PositiveConsumption',
+            effectiveCurrency: 'NPR',
+            isMixedCurrency: false,
+            costUnavailableSkuCount: 0,
+            hasCompleteValuation: true,
+            valuationStatus: 'Complete',
+            currencyPartitions: [],
+            facilityTimezone: 'Asia/Kathmandu',
+            facilityLocalDate: '2026-12-11',
+            calculatedAtUtc: '2026-12-11T12:00:00Z',
+            version: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return baseMock(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <RouterProvider>
+        <AuthProvider>
+          <FacilityProvider>
+            <InventoryIntelligencePage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>,
+    );
+
+    // Health error state -> Retry actually reloads and succeeds
+    await waitFor(() => expect(screen.getByTestId('analytics-error-state')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    await waitFor(() => expect(screen.getByTestId('tab-panel-health')).toBeTruthy());
+    expect(healthAttempts).toBe(2);
+
+    // ABC tab: HTTP 500 must render error state (NOT empty state), then Retry recovers
+    fireEvent.click(screen.getByTestId('analytics-tab-abc'));
+    await waitFor(() => expect(screen.getByTestId('analytics-error-state')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    await waitFor(() => expect(screen.getByTestId('kpi-abc-class-a')).toBeTruthy());
+
+    // Observation window must be propagated to ABC summary endpoint
+    const abcUrls = fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/abc-classification/facility/') && u.includes('/summary'));
+    expect(abcUrls.some((u) => u.includes('window=Days90'))).toBe(true);
+
+    // Velocity tab: authorized Staff can trigger dedicated Recalculate SKU Velocity endpoint
+    fireEvent.click(screen.getByTestId('analytics-tab-velocity'));
+    await waitFor(() => expect(screen.getByTestId('velocity-recalculate-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('velocity-recalculate-btn'));
+    await waitFor(() => expect(screen.getByTestId('velocity-action-banner').textContent).toContain('2 SKU(s)'));
+  });
+
+  it('P751B-F04: resolves EUR currency from third-country facility without hardcoded NP/USD country branches', async () => {
+    const staffUser = {
+      userId: 'u-staff-de',
+      email: 'de@3pl.local',
+      fullName: 'Berlin Analyst',
+      userType: UserType.Staff,
+      roles: ['WarehouseManager'],
+      permissions: ['analytics:inventory-health:view', 'analytics:inventory-aging:manage'],
+    };
+    const baseMock = makeFetchMock(staffUser);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/v1/facilities')) {
+        return new Response(JSON.stringify([mockDeFacility]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/inventory-aging/policy')) {
+        return new Response(JSON.stringify({ message: 'Not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/inventory-aging/facility/') && url.includes('/summary')) {
+        return new Response(
+          JSON.stringify({
+            facilityId: 'fac-de-1',
+            clientId: null,
+            asOfDateUtc: '2026-12-11T00:00:00Z',
+            facilityTimezone: 'Europe/Berlin',
+            facilityLocalDate: '2026-12-11',
+            lastCalculatedAtUtc: '2026-12-11T12:00:00Z',
+            isStale: false,
+            totalActiveSkus: 0,
+            totalUnitsOnHand: 0,
+            totalInventoryValue: 0,
+            authoritativeTotalInventoryValue: null,
+            effectiveCurrency: null,
+            isMixedCurrency: false,
+            costUnavailableSkuCount: 0,
+            hasCompleteValuation: true,
+            valuationStatus: 'NoInventory',
+            currencyPartitions: [],
+            totalOccupiedCbm: 0,
+            totalPalletFootprint: 0,
+            deadStockValue: 0,
+            deadStockRatioPercent: 0,
+            deadStockSkuCount: 0,
+            deadStockUnitsCount: 0,
+            slowMovingValue: 0,
+            slowMovingSkuCount: 0,
+            expiredStockValue: 0,
+            expiredLotCount: 0,
+            nearExpiryStockValue: 0,
+            nearExpiryLotCount: 0,
+            agingBuckets: [],
+            holdingStatusBreakdown: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return baseMock(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <RouterProvider>
+        <AuthProvider>
+          <FacilityProvider>
+            <InventoryIntelligencePage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('analytics-tab-aging')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('analytics-tab-aging'));
+    await waitFor(() => expect(screen.getByTestId('aging-toggle-policy-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('aging-toggle-policy-btn'));
+    const currencyInput = screen.getByTestId('ag-pol-currency') as HTMLInputElement;
+    expect(currencyInput.value).toBe('EUR');
+  });
+
+  it('P751B-F02: discards delayed previous-scope responses after client scope switch', async () => {
+    const delayedHolder: { resolve?: (resp: Response) => void } = {};
+    const staffUser = {
+      userId: 'u-staff-race',
+      email: 'race@3pl.local',
+      fullName: 'Race Analyst',
+      userType: UserType.Staff,
+      roles: ['WarehouseManager'],
+      permissions: ['analytics:inventory-health:view'],
+    };
+    const baseMock = makeFetchMock(staffUser);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/inventory-health/facility/') && url.includes('/unified-dashboard')) {
+        if (!url.includes('clientId=cli-np-1')) {
+          return new Promise<Response>((resolve) => {
+            delayedHolder.resolve = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ...mockUnifiedDashboard,
+            clientId: 'cli-np-1',
+            overallHealthScore: 95.5,
+            isMixedCurrency: false,
+            effectiveCurrency: 'NPR',
+            authoritativeTotalInventoryValuation: 60000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return baseMock(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <RouterProvider>
+        <AuthProvider>
+          <FacilityProvider>
+            <InventoryIntelligencePage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>,
+    );
+
+    // Wait for client dropdown to populate, then immediately switch to cli-np-1 while All-Clients request is still in-flight
+    await waitFor(() => expect(screen.getByTestId('analytics-client-filter')).toBeTruthy());
+    await waitFor(() => expect((screen.getByTestId('analytics-client-filter') as HTMLSelectElement).options.length).toBeGreaterThan(1));
+    fireEvent.change(screen.getByTestId('analytics-client-filter'), { target: { value: 'cli-np-1' } });
+
+    await waitFor(() => expect(screen.getByTestId('kpi-health-score').textContent).toContain('95.5'));
+
+    // Now resolve the delayed All-Clients response (88.5) — it MUST be discarded and never overwrite 95.5!
+    delayedHolder.resolve?.(
+      new Response(JSON.stringify(mockUnifiedDashboard), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByTestId('kpi-health-score').textContent).toContain('95.5');
   });
 });

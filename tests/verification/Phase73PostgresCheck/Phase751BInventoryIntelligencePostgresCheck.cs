@@ -264,7 +264,65 @@ public static class Phase751BInventoryIntelligencePostgresCheck
             if (!abcMixedJson.GetProperty("summary").GetProperty("isMixedCurrency").GetBoolean() ||
                 abcMixedJson.GetProperty("summary").GetProperty("authoritativeTotalPortfolioValue").ValueKind != JsonValueKind.Null)
                 throw new InvalidOperationException($"PG-136.3 ABC mixed-currency failed: {abcMixedJson.GetProperty("summary")}");
-            Console.WriteLine("  [PG-136.3] ABC no-10m-fallback & mixed-currency partitioning on PostgreSQL 16 PASSED.");
+
+            // Verify independent NPR and USD ranks (both get Rank #1 in their own partition, unpriced gets Rank 0 / isUnrankedMonetary=true)
+            var mixedRanked = abcMixedJson.GetProperty("rankedSkus").EnumerateArray().ToList();
+            var npPricedRank = mixedRanked.First(r => r.GetProperty("sku").GetString() == "NP-TEA-01");
+            var usPricedRank = mixedRanked.First(r => r.GetProperty("sku").GetString() == "US-GADGET-01");
+            var npUnpricedRank = mixedRanked.First(r => r.GetProperty("sku").GetString() == "NP-FREE-02");
+            if (npPricedRank.GetProperty("rank").GetInt32() != 1 || usPricedRank.GetProperty("rank").GetInt32() != 1 ||
+                npUnpricedRank.GetProperty("rank").GetInt32() != 0 || !npUnpricedRank.GetProperty("isUnrankedMonetary").GetBoolean())
+                throw new InvalidOperationException($"PG-136.3 independent currency partition ranking failed.");
+
+            // Verify currency-filtered summary & ranked-skus endpoints
+            var usdAbcResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/abc-classification/facility/{npFacId}/summary?currency=USD", npStaffId, "Staff", null, allPerms, npFacId));
+            var usdAbcJson = JsonDocument.Parse(await usdAbcResp.Content.ReadAsStringAsync()).RootElement;
+            if (usdAbcJson.GetProperty("effectiveCurrency").GetString() != "USD" || usdAbcJson.GetProperty("isMixedCurrency").GetBoolean())
+                throw new InvalidOperationException($"PG-136.3 USD currency filter failed: {usdAbcJson}");
+
+            // Verify migration compatibility flags mismatched criteria
+            var abcPhysResp = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/abc-classification/facility/{npFacId}/calculate-batch", npStaffId, "Staff", null, allPerms, npFacId,
+                body: new ExecuteAbcClassificationBatchRequest { FacilityId = npFacId, ClientId = npClientId, CriteriaOverride = AbcClassificationCriteria.UnitVelocity }));
+            if (abcPhysResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-136.3 ABC physical failed: {abcPhysResp.StatusCode}");
+            var v1Num = abcNpJson.GetProperty("summary").GetProperty("version").GetInt32();
+            var v2Num = JsonDocument.Parse(await abcPhysResp.Content.ReadAsStringAsync()).RootElement.GetProperty("summary").GetProperty("version").GetInt32();
+            var migResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/abc-classification/facility/{npFacId}/migration?clientId={npClientId}&baseVersion={v1Num}&targetVersion={v2Num}", npStaffId, "Staff", null, allPerms, npFacId));
+            var migJson = JsonDocument.Parse(await migResp.Content.ReadAsStringAsync()).RootElement;
+            if (migJson.GetProperty("isCompatible").GetBoolean())
+                throw new InvalidOperationException($"PG-136.3 expected incompatible migration for mismatched criteria, got: {migJson}");
+            Console.WriteLine("  [PG-136.3] ABC independent currency partitioning, provenance & migration compatibility on PostgreSQL 16 PASSED.");
+
+            // 4. P751B-F05: Historical aging snapshot preservation, past/future rejection, and concurrent overlapping refresh safety
+            var histDate = DateTime.UtcNow.Date.AddDays(-3);
+            var futDate = DateTime.UtcNow.Date.AddDays(2);
+            var histReject = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId,
+                body: new RefreshInventoryAgingSnapshotRequest { AsOfDateUtc = histDate }));
+            if (histReject.StatusCode != HttpStatusCode.BadRequest)
+                throw new InvalidOperationException($"PG-136.4 expected 400 for historical refresh, got {histReject.StatusCode}");
+
+            var futReject = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId,
+                body: new RefreshInventoryAgingSnapshotRequest { AsOfDateUtc = futDate }));
+            if (futReject.StatusCode != HttpStatusCode.BadRequest)
+                throw new InvalidOperationException($"PG-136.4 expected 400 for future refresh, got {futReject.StatusCode}");
+
+            // Concurrent overlapping aging snapshot refreshes via PostgreSQL advisory lock
+            var concurrentResults = await Task.WhenAll(
+                client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId, body: new RefreshInventoryAgingSnapshotRequest())),
+                client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId, body: new RefreshInventoryAgingSnapshotRequest())));
+            if (concurrentResults.Any(r => r.StatusCode != HttpStatusCode.OK))
+                throw new InvalidOperationException($"PG-136.4 concurrent aging refresh failed: {string.Join(", ", concurrentResults.Select(r => r.StatusCode))}");
+
+            // 5. P751B-F07: Authorized SKU Velocity batch endpoint (200 Staff, 403 Client)
+            var clientVelDeny = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/sku-velocity/facility/{npFacId}/calculate", npClientUserId, "Client", null, allPerms, npFacId, npClientId,
+                body: new CalculateFacilitySkuVelocityRequest { ClientId = npClientId, Window = VelocityObservationWindow.Days90 }));
+            if (clientVelDeny.StatusCode != HttpStatusCode.Forbidden)
+                throw new InvalidOperationException($"PG-136.5 expected Client 403 on velocity calculate, got {clientVelDeny.StatusCode}");
+
+            var staffVelOk = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/sku-velocity/facility/{npFacId}/calculate", npStaffId, "Staff", null, allPerms, npFacId,
+                body: new CalculateFacilitySkuVelocityRequest { Window = VelocityObservationWindow.Days90 }));
+            if (staffVelOk.StatusCode != HttpStatusCode.OK)
+                throw new InvalidOperationException($"PG-136.5 expected Staff 200 on velocity calculate, got {staffVelOk.StatusCode}");
+            Console.WriteLine("  [PG-136.4-5] Aging historical guard, concurrent advisory-lock refresh & velocity batch RBAC PASSED.");
 
             Console.WriteLine("  [PG-136] ALL Phase 7.5.1B Inventory Intelligence PostgreSQL Checks PASSED!");
         }

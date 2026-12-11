@@ -272,5 +272,16 @@ public interface IAnalyticsProjectionService
         Guid? clientId = null,
         DateTime? asOfDateUtc = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F07): Authorized operational SKU velocity calculation batch across active items
+    /// in the authorized facility/client scope for the selected observation window.
+    /// </summary>
+    Task<FacilitySkuVelocityBatchResultDto> CalculateFacilitySkuVelocityBatchAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        VelocityObservationWindow window = VelocityObservationWindow.Days90,
+        DateTime? asOfUtc = null,
+        CancellationToken cancellationToken = default);
 }
 

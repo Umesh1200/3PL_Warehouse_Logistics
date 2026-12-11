@@ -1902,181 +1902,237 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 ));
             }
 
-            // Step 2: Determine Primary Metric and Composite Score
-            decimal maxAcv = precalculatedList.Count > 0 ? precalculatedList.Max(x => x.AnnualizedAcv) : 0m;
-            decimal maxPicks = precalculatedList.Count > 0 ? precalculatedList.Max(x => (decimal)x.PickTasksCount) : 0m;
-            decimal maxUnits = precalculatedList.Count > 0 ? precalculatedList.Max(x => x.UnitsDemanded) : 0m;
-            decimal maxLines = precalculatedList.Count > 0 ? precalculatedList.Max(x => (decimal)x.OrderLinesCount) : 0m;
-
-            var rankedCandidateList = precalculatedList.Select(x =>
-            {
-                decimal compositeScore = 0m;
-                if (criteria == AbcClassificationCriteria.WeightedComposite)
-                {
-                    decimal acvScore = maxAcv > 0m ? (x.AnnualizedAcv / maxAcv) * 100m : 0m;
-                    decimal pickScore = maxPicks > 0m ? ((decimal)x.PickTasksCount / maxPicks) * 100m : 0m;
-                    decimal unitScore = maxUnits > 0m ? (x.UnitsDemanded / maxUnits) * 100m : 0m;
-                    decimal lineScore = maxLines > 0m ? ((decimal)x.OrderLinesCount / maxLines) * 100m : 0m;
-
-                    compositeScore = Math.Round(
-                        (acvScore * policy.WeightAcv) +
-                        (pickScore * policy.WeightPickFrequency) +
-                        (unitScore * policy.WeightUnitVelocity) +
-                        (lineScore * policy.WeightOrderLines),
-                        2);
-                }
-
-                decimal primaryMetric = criteria switch
-                {
-                    AbcClassificationCriteria.AnnualConsumptionValue => x.AnnualizedAcv,
-                    AbcClassificationCriteria.PickFrequency => x.PickTasksCount,
-                    AbcClassificationCriteria.UnitVelocity => x.UnitsDemanded,
-                    AbcClassificationCriteria.OrderLineContribution => x.OrderLinesCount,
-                    AbcClassificationCriteria.WeightedComposite => compositeScore,
-                    _ => x.AnnualizedAcv
-                };
-
-                return (
-                    Data: x,
-                    PrimaryMetric: primaryMetric,
-                    CompositeScore: compositeScore
-                );
-            })
-            // Step 3: Deterministic Sort (Primary metric desc, then Sku asc, then Id asc for tie-breaking)
-            .OrderByDescending(x => x.PrimaryMetric)
-            .ThenBy(x => x.Data.Item.Sku)
-            .ThenBy(x => x.Data.Item.Id)
-            .ToList();
-
-            // Step 4: Running Cumulative Percentage & Pareto Stratification
-            decimal totalMetricSum = rankedCandidateList.Sum(x => x.PrimaryMetric);
-            bool hasPositiveConsumption = totalMetricSum > 0m;
-            decimal runningSum = 0m;
+            // Step 2–4: Currency-Partitioned Monetary Ranking (P751B-F01) vs Currency-Independent Physical Ranking
+            bool isMonetaryCriteria =
+                criteria == AbcClassificationCriteria.AnnualConsumptionValue ||
+                (criteria == AbcClassificationCriteria.WeightedComposite && policy.WeightAcv > 0m);
 
             int nextVersionQuery = await AllocateScopeVersionWithRetryAsync(
                 facilityId, clientId, policy.Id, criteria, window, classificationRunId, cancellationToken);
 
             var rankedSkuDtos = new List<AbcRankedSkuDto>();
             var recordsToPersist = new List<SkuVelocityClassificationRecord>();
+            bool anyPositiveConsumption = false;
 
-            for (int i = 0; i < rankedCandidateList.Count; i++)
+            // Helper to rank a homogeneous group (either all SKUs for physical criteria, or one currency partition for monetary criteria)
+            void ClassifyPartition(
+                List<(
+                    Item Item,
+                    int PickTasksCount,
+                    decimal UnitsDemanded,
+                    decimal PeriodDemandValue,
+                    decimal AnnualizedAcv,
+                    int OrderLinesCount,
+                    int DemandEventsCount,
+                    int MovementEventsCount,
+                    decimal UnitsMoved,
+                    int ReplenishmentCount,
+                    int RelocationCount,
+                    decimal CurrentOnHand,
+                    decimal AvgInventoryValue,
+                    decimal UnitCost,
+                    decimal? AuthoritativeUnitCost,
+                    bool IsCostUnavailable,
+                    string Currency
+                )> partitionItems,
+                bool isUnrankedMonetaryBucket)
             {
-                int rank = i + 1;
-                var entry = rankedCandidateList[i];
+                if (partitionItems.Count == 0) return;
 
-                decimal cumulativePercent;
-                AbcClassificationCategory assignedClass;
+                decimal maxAcv = partitionItems.Max(x => x.AnnualizedAcv);
+                decimal maxPicks = partitionItems.Max(x => (decimal)x.PickTasksCount);
+                decimal maxUnits = partitionItems.Max(x => x.UnitsDemanded);
+                decimal maxLines = partitionItems.Max(x => (decimal)x.OrderLinesCount);
 
-                if (!hasPositiveConsumption)
+                var ranked = partitionItems.Select(x =>
                 {
-                    // Entirely zero-value portfolio handling:
-                    // Defined as 0.00% (not fabricated 100.00%) and classified as ClassC
-                    cumulativePercent = 0.00m;
-                    assignedClass = AbcClassificationCategory.ClassC;
-                }
-                else
-                {
-                    runningSum += entry.PrimaryMetric;
-                    cumulativePercent = Math.Round((runningSum / totalMetricSum) * 100.00m, 2);
-
-                    if (cumulativePercent <= policy.ClassACumulativeThresholdPercent || rank == 1)
+                    decimal compositeScore = 0m;
+                    if (!isUnrankedMonetaryBucket && criteria == AbcClassificationCriteria.WeightedComposite)
                     {
-                        assignedClass = AbcClassificationCategory.ClassA;
+                        decimal acvScore = maxAcv > 0m ? (x.AnnualizedAcv / maxAcv) * 100m : 0m;
+                        decimal pickScore = maxPicks > 0m ? ((decimal)x.PickTasksCount / maxPicks) * 100m : 0m;
+                        decimal unitScore = maxUnits > 0m ? (x.UnitsDemanded / maxUnits) * 100m : 0m;
+                        decimal lineScore = maxLines > 0m ? ((decimal)x.OrderLinesCount / maxLines) * 100m : 0m;
+
+                        compositeScore = Math.Round(
+                            (acvScore * policy.WeightAcv) +
+                            (pickScore * policy.WeightPickFrequency) +
+                            (unitScore * policy.WeightUnitVelocity) +
+                            (lineScore * policy.WeightOrderLines),
+                            2);
                     }
-                    else if (cumulativePercent <= policy.ClassBCumulativeThresholdPercent)
+
+                    decimal primaryMetric = isUnrankedMonetaryBucket
+                        ? 0m
+                        : criteria switch
+                        {
+                            AbcClassificationCriteria.AnnualConsumptionValue => x.AnnualizedAcv,
+                            AbcClassificationCriteria.PickFrequency => x.PickTasksCount,
+                            AbcClassificationCriteria.UnitVelocity => x.UnitsDemanded,
+                            AbcClassificationCriteria.OrderLineContribution => x.OrderLinesCount,
+                            AbcClassificationCriteria.WeightedComposite => compositeScore,
+                            _ => x.AnnualizedAcv
+                        };
+
+                    return (Data: x, PrimaryMetric: primaryMetric, CompositeScore: compositeScore);
+                })
+                .OrderByDescending(x => x.PrimaryMetric)
+                .ThenBy(x => x.Data.Item.Sku)
+                .ThenBy(x => x.Data.Item.Id)
+                .ToList();
+
+                decimal totalMetricSum = ranked.Sum(x => x.PrimaryMetric);
+                bool hasPositiveInPartition = !isUnrankedMonetaryBucket && totalMetricSum > 0m;
+                if (hasPositiveInPartition) anyPositiveConsumption = true;
+                decimal runningSum = 0m;
+
+                for (int i = 0; i < ranked.Count; i++)
+                {
+                    int rank = isUnrankedMonetaryBucket ? 0 : i + 1;
+                    var entry = ranked[i];
+
+                    decimal cumulativePercent;
+                    AbcClassificationCategory assignedClass;
+
+                    if (isUnrankedMonetaryBucket || !hasPositiveInPartition)
                     {
-                        assignedClass = AbcClassificationCategory.ClassB;
+                        cumulativePercent = 0.00m;
+                        assignedClass = AbcClassificationCategory.ClassC;
                     }
                     else
                     {
-                        assignedClass = AbcClassificationCategory.ClassC;
+                        runningSum += entry.PrimaryMetric;
+                        cumulativePercent = Math.Round((runningSum / totalMetricSum) * 100.00m, 2);
+
+                        if (cumulativePercent <= policy.ClassACumulativeThresholdPercent || rank == 1)
+                        {
+                            assignedClass = AbcClassificationCategory.ClassA;
+                        }
+                        else if (cumulativePercent <= policy.ClassBCumulativeThresholdPercent)
+                        {
+                            assignedClass = AbcClassificationCategory.ClassB;
+                        }
+                        else
+                        {
+                            assignedClass = AbcClassificationCategory.ClassC;
+                        }
                     }
+
+                    decimal dailyDemand = durationDays > 0 ? entry.Data.UnitsDemanded / durationDays : 0m;
+                    InventoryMovementVelocityCategory velocityCat;
+                    if (dailyDemand >= 10m || entry.Data.PickTasksCount >= 50)
+                        velocityCat = InventoryMovementVelocityCategory.FastMoving;
+                    else if (dailyDemand >= 2m || entry.Data.PickTasksCount >= 10)
+                        velocityCat = InventoryMovementVelocityCategory.MediumMoving;
+                    else if (dailyDemand > 0m || entry.Data.PickTasksCount > 0)
+                        velocityCat = InventoryMovementVelocityCategory.SlowMoving;
+                    else if (entry.Data.MovementEventsCount > 0)
+                        velocityCat = InventoryMovementVelocityCategory.NonMoving;
+                    else
+                        velocityCat = window == VelocityObservationWindow.Days365 ? InventoryMovementVelocityCategory.DeadStock : InventoryMovementVelocityCategory.NonMoving;
+
+                    string persistedValStatus = entry.Data.IsCostUnavailable
+                        ? "CostUnavailable"
+                        : (entry.Data.Currency == "UNSPECIFIED" ? "CurrencyUnspecified" : "Complete");
+                    string? persistedCurrency = entry.Data.Currency == "UNSPECIFIED" ? null : entry.Data.Currency;
+
+                    var record = SkuVelocityClassificationRecord.Create(
+                        clientId: entry.Data.Item.ClientId,
+                        facilityId: facilityId,
+                        itemId: entry.Data.Item.Id,
+                        sku: entry.Data.Item.Sku,
+                        abcClass: assignedClass,
+                        criteriaUsed: criteria,
+                        velocityCategory: velocityCat,
+                        periodStartUtc: startUtc,
+                        periodEndUtc: endUtc,
+                        pickTasksCount: entry.Data.PickTasksCount,
+                        unitsDemanded: entry.Data.UnitsDemanded,
+                        demandValue: entry.Data.PeriodDemandValue,
+                        orderLinesCount: entry.Data.OrderLinesCount,
+                        cumulativePercentage: cumulativePercent,
+                        version: nextVersionQuery,
+                        observationWindow: window,
+                        demandEventsCount: entry.Data.DemandEventsCount,
+                        movementEventsCount: entry.Data.MovementEventsCount,
+                        unitsMoved: entry.Data.UnitsMoved,
+                        replenishmentCount: entry.Data.ReplenishmentCount,
+                        relocationCount: entry.Data.RelocationCount,
+                        cogsConsumed: entry.Data.PeriodDemandValue,
+                        avgInventoryValue: entry.Data.AvgInventoryValue,
+                        currentOnHandUnits: entry.Data.CurrentOnHand,
+                        rankInPortfolio: rank,
+                        policyId: policy.Id,
+                        compositeScore: entry.CompositeScore,
+                        recordType: SkuClassificationRecordType.AbcParetoStratification,
+                        classificationRunId: classificationRunId,
+                        annualizedConsumptionValue: entry.Data.AnnualizedAcv,
+                        classAThresholdPercent: policy.ClassACumulativeThresholdPercent,
+                        classBThresholdPercent: policy.ClassBCumulativeThresholdPercent,
+                        valuationBasisUsed: policy.CostValuationBasis,
+                        currencyCode: persistedCurrency,
+                        valuationStatus: persistedValStatus);
+
+                    recordsToPersist.Add(record);
+
+                    rankedSkuDtos.Add(new AbcRankedSkuDto
+                    {
+                        ItemId = entry.Data.Item.Id,
+                        Sku = entry.Data.Item.Sku,
+                        Description = entry.Data.Item.Description,
+                        Rank = rank,
+                        AbcClass = assignedClass,
+                        AnnualConsumptionValue = entry.Data.AnnualizedAcv,
+                        PeriodDemandValue = entry.Data.PeriodDemandValue,
+                        AnnualizedConsumptionValue = entry.Data.AnnualizedAcv,
+                        TotalUnitsDemanded = entry.Data.UnitsDemanded,
+                        TotalPickTasksCount = entry.Data.PickTasksCount,
+                        OrderLinesCount = entry.Data.OrderLinesCount,
+                        CompositeScore = entry.CompositeScore,
+                        PrimaryMetricValue = entry.PrimaryMetric,
+                        CumulativeContributionPercent = cumulativePercent,
+                        InventoryTurnoverRatio = record.InventoryTurnoverRatio,
+                        DaysOfSupply = record.DaysOfSupply,
+                        CurrentOnHandUnits = entry.Data.CurrentOnHand,
+                        UnitCost = entry.Data.UnitCost,
+                        AuthoritativeUnitCost = entry.Data.AuthoritativeUnitCost,
+                        AuthoritativeAnnualizedValue = entry.Data.IsCostUnavailable ? (decimal?)null : entry.Data.AnnualizedAcv,
+                        Currency = persistedCurrency,
+                        IsCostUnavailable = entry.Data.IsCostUnavailable,
+                        IsUnrankedMonetary = isUnrankedMonetaryBucket,
+                        ValuationStatus = persistedValStatus
+                    });
                 }
-
-                // Velocity category
-                decimal dailyDemand = durationDays > 0 ? entry.Data.UnitsDemanded / durationDays : 0m;
-                InventoryMovementVelocityCategory velocityCat;
-                if (dailyDemand >= 10m || entry.Data.PickTasksCount >= 50)
-                    velocityCat = InventoryMovementVelocityCategory.FastMoving;
-                else if (dailyDemand >= 2m || entry.Data.PickTasksCount >= 10)
-                    velocityCat = InventoryMovementVelocityCategory.MediumMoving;
-                else if (dailyDemand > 0m || entry.Data.PickTasksCount > 0)
-                    velocityCat = InventoryMovementVelocityCategory.SlowMoving;
-                else if (entry.Data.MovementEventsCount > 0)
-                    velocityCat = InventoryMovementVelocityCategory.NonMoving;
-                else
-                    velocityCat = window == VelocityObservationWindow.Days365 ? InventoryMovementVelocityCategory.DeadStock : InventoryMovementVelocityCategory.NonMoving;
-
-                var record = SkuVelocityClassificationRecord.Create(
-                    clientId: entry.Data.Item.ClientId,
-                    facilityId: facilityId,
-                    itemId: entry.Data.Item.Id,
-                    sku: entry.Data.Item.Sku,
-                    abcClass: assignedClass,
-                    criteriaUsed: criteria,
-                    velocityCategory: velocityCat,
-                    periodStartUtc: startUtc,
-                    periodEndUtc: endUtc,
-                    pickTasksCount: entry.Data.PickTasksCount,
-                    unitsDemanded: entry.Data.UnitsDemanded,
-                    demandValue: entry.Data.PeriodDemandValue,
-                    orderLinesCount: entry.Data.OrderLinesCount,
-                    cumulativePercentage: cumulativePercent,
-                    version: nextVersionQuery,
-                    observationWindow: window,
-                    demandEventsCount: entry.Data.DemandEventsCount,
-                    movementEventsCount: entry.Data.MovementEventsCount,
-                    unitsMoved: entry.Data.UnitsMoved,
-                    replenishmentCount: entry.Data.ReplenishmentCount,
-                    relocationCount: entry.Data.RelocationCount,
-                    cogsConsumed: entry.Data.PeriodDemandValue,
-                    avgInventoryValue: entry.Data.AvgInventoryValue,
-                    currentOnHandUnits: entry.Data.CurrentOnHand,
-                    rankInPortfolio: rank,
-                    policyId: policy.Id,
-                    compositeScore: entry.CompositeScore,
-                    recordType: SkuClassificationRecordType.AbcParetoStratification,
-                    classificationRunId: classificationRunId,
-                    annualizedConsumptionValue: entry.Data.AnnualizedAcv,
-                    classAThresholdPercent: policy.ClassACumulativeThresholdPercent,
-                    classBThresholdPercent: policy.ClassBCumulativeThresholdPercent,
-                    valuationBasisUsed: policy.CostValuationBasis);
-
-                recordsToPersist.Add(record);
-
-                rankedSkuDtos.Add(new AbcRankedSkuDto
-                {
-                    ItemId = entry.Data.Item.Id,
-                    Sku = entry.Data.Item.Sku,
-                    Description = entry.Data.Item.Description,
-                    Rank = rank,
-                    AbcClass = assignedClass,
-                    AnnualConsumptionValue = entry.Data.AnnualizedAcv,
-                    PeriodDemandValue = entry.Data.PeriodDemandValue,
-                    AnnualizedConsumptionValue = entry.Data.AnnualizedAcv,
-                    TotalUnitsDemanded = entry.Data.UnitsDemanded,
-                    TotalPickTasksCount = entry.Data.PickTasksCount,
-                    OrderLinesCount = entry.Data.OrderLinesCount,
-                    CompositeScore = entry.CompositeScore,
-                    PrimaryMetricValue = entry.PrimaryMetric,
-                    CumulativeContributionPercent = cumulativePercent,
-                    InventoryTurnoverRatio = record.InventoryTurnoverRatio,
-                    DaysOfSupply = record.DaysOfSupply,
-                    CurrentOnHandUnits = entry.Data.CurrentOnHand,
-                    UnitCost = entry.Data.UnitCost,
-                    AuthoritativeUnitCost = entry.Data.AuthoritativeUnitCost,
-                    AuthoritativeAnnualizedValue = entry.Data.IsCostUnavailable ? (decimal?)null : entry.Data.AnnualizedAcv,
-                    Currency = entry.Data.Currency,
-                    IsCostUnavailable = entry.Data.IsCostUnavailable,
-                    ValuationStatus = entry.Data.IsCostUnavailable ? "CostUnavailable" : "Complete"
-                });
             }
 
+            if (!isMonetaryCriteria)
+            {
+                ClassifyPartition(precalculatedList, isUnrankedMonetaryBucket: false);
+            }
+            else
+            {
+                var comparableByCurrency = precalculatedList
+                    .Where(x => !x.IsCostUnavailable && x.Currency != "UNSPECIFIED")
+                    .GroupBy(x => x.Currency, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var currencyGroup in comparableByCurrency)
+                {
+                    ClassifyPartition(currencyGroup.ToList(), isUnrankedMonetaryBucket: false);
+                }
+
+                var insufficientValuationItems = precalculatedList
+                    .Where(x => x.IsCostUnavailable || x.Currency == "UNSPECIFIED")
+                    .ToList();
+                ClassifyPartition(insufficientValuationItems, isUnrankedMonetaryBucket: true);
+            }
+
+            bool hasPositiveConsumption = anyPositiveConsumption;
+            int totalSkus = rankedSkuDtos.Count;
             await _dbContext.SkuVelocityClassificationRecords.AddRangeAsync(recordsToPersist, cancellationToken);
             await _dbContext.SaveChangesAsync(cancellationToken);
 
             // Step 5: Summary Rollup with Multi-Currency Partitioning & Valuation Completeness
-            int totalSkus = rankedCandidateList.Count;
             int classACount = rankedSkuDtos.Count(s => s.AbcClass == AbcClassificationCategory.ClassA);
             int classBCount = rankedSkuDtos.Count(s => s.AbcClass == AbcClassificationCategory.ClassB);
             int classCCount = rankedSkuDtos.Count(s => s.AbcClass == AbcClassificationCategory.ClassC);
@@ -2107,6 +2163,9 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                         ClassAValue = pricedInGroup.Where(x => x.AbcClass == AbcClassificationCategory.ClassA).Sum(x => x.AnnualizedConsumptionValue),
                         ClassBValue = pricedInGroup.Where(x => x.AbcClass == AbcClassificationCategory.ClassB).Sum(x => x.AnnualizedConsumptionValue),
                         ClassCValue = pricedInGroup.Where(x => x.AbcClass == AbcClassificationCategory.ClassC).Sum(x => x.AnnualizedConsumptionValue),
+                        ClassACount = g.Count(x => x.AbcClass == AbcClassificationCategory.ClassA),
+                        ClassBCount = g.Count(x => x.AbcClass == AbcClassificationCategory.ClassB),
+                        ClassCCount = g.Count(x => x.AbcClass == AbcClassificationCategory.ClassC),
                         CostUnavailableSkuCount = unpricedInGroup
                     };
                 })
@@ -2255,6 +2314,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
     public Task<int> ReplayInventoryAgingFromEventStreamAsync(Guid facilityId,DateTime? asOfDateUtc=null,DateTime? fromDateUtc=null,DateTime? toDateUtc=null,CancellationToken cancellationToken=default)
         => RestoreJournalAsync(InventoryAgingProjection,ProjectionReplayMode.DateRange,fromDateUtc,toDateUtc,facilityId,cancellationToken);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> _agingRefreshLocks = new();
+
     public async Task<InventoryAgingSnapshotRefreshResultDto> RefreshDailyInventoryAgingSnapshotsAsync(
         Guid facilityId,
         Guid? clientId = null,
@@ -2270,182 +2331,316 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 
         var facilityTimezone = string.IsNullOrWhiteSpace(facility.Timezone) ? "UTC" : facility.Timezone.Trim();
         var nowUtc = DateTime.UtcNow;
-        var referenceUtc = asOfDateUtc.HasValue
-            ? (asOfDateUtc.Value.Kind == DateTimeKind.Utc ? asOfDateUtc.Value : DateTime.SpecifyKind(asOfDateUtc.Value, DateTimeKind.Utc))
-            : nowUtc;
-        var snapshotDateUtc = referenceUtc.Date;
+        var todayUtc = nowUtc.Date;
+        var todayLocalDate = DateTime.Parse(ConvertUtcToFacilityLocalDate(nowUtc, facilityTimezone), System.Globalization.CultureInfo.InvariantCulture).Date;
+
+        // P751B-F05: Restrict aging snapshot refresh to supported current reporting dates.
+        // Never reconstruct historical inventory from current StockOnHand or accept future dates.
+        if (asOfDateUtc.HasValue)
+        {
+            var requestedDate = asOfDateUtc.Value.Date;
+            if (requestedDate != todayUtc && requestedDate != todayLocalDate)
+            {
+                throw new ValidationException(
+                    nameof(asOfDateUtc),
+                    $"Aging snapshot refresh is restricted to the current reporting date ({todayLocalDate:yyyy-MM-dd} {facilityTimezone} / {todayUtc:yyyy-MM-dd} UTC). Historical inventory cannot be reconstructed from current StockOnHand, and future snapshot dates are prohibited.");
+            }
+        }
+
+        var referenceUtc = nowUtc;
+        var snapshotDateUtc = asOfDateUtc.HasValue ? asOfDateUtc.Value.Date : todayUtc;
         var facilityLocalDate = ConvertUtcToFacilityLocalDate(referenceUtc, facilityTimezone);
 
-        var policy = await GetEffectiveInventoryAgingPolicyAsync(facilityId, clientId ?? Guid.Empty, cancellationToken);
-
-        var stockQuery = _dbContext.StockOnHand
-            .AsNoTracking()
-            .Where(s => s.FacilityId == facilityId &&
-                        (s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold) > 0m);
-
-        if (clientId.HasValue && clientId.Value != Guid.Empty)
+        var facilityLock = _agingRefreshLocks.GetOrAdd(facilityId, _ => new SemaphoreSlim(1, 1));
+        await facilityLock.WaitAsync(cancellationToken);
+        try
         {
-            stockQuery = stockQuery.Where(s => s.ClientId == clientId.Value);
-        }
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? tx = null;
+            if (_dbContext is DbContext efCtx && efCtx.Database.IsRelational() && efCtx.Database.CurrentTransaction == null)
+            {
+                tx = await efCtx.Database.BeginTransactionAsync(cancellationToken);
+                var lockKey = $"aging_snapshot_{facilityId:N}";
+                await efCtx.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", cancellationToken);
+            }
 
-        var stockRows = await stockQuery.ToListAsync(cancellationToken);
+            try
+            {
+                var stockQuery = _dbContext.StockOnHand
+                    .AsNoTracking()
+                    .Where(s => s.FacilityId == facilityId &&
+                                (s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold) > 0m);
 
-        var itemIds = stockRows.Select(s => s.ItemId).Distinct().ToList();
-        var clientIds = stockRows.Select(s => s.ClientId).Distinct().ToList();
-        var locationIds = stockRows.Select(s => s.LocationId).Distinct().ToList();
-        var lotIds = stockRows.Where(s => s.LotId.HasValue).Select(s => s.LotId!.Value).Distinct().ToList();
-
-        var itemsById = await _dbContext.Items
-            .AsNoTracking()
-            .Where(i => itemIds.Contains(i.Id))
-            .ToDictionaryAsync(i => i.Id, cancellationToken);
-
-        var clientsById = await _dbContext.Clients
-            .AsNoTracking()
-            .Where(c => clientIds.Contains(c.Id))
-            .ToDictionaryAsync(c => c.Id, cancellationToken);
-
-        var locationsById = await _dbContext.Locations
-            .AsNoTracking()
-            .Where(l => locationIds.Contains(l.Id))
-            .ToDictionaryAsync(l => l.Id, cancellationToken);
-
-        var lotsById = lotIds.Count > 0
-            ? await _dbContext.InventoryLots
-                .AsNoTracking()
-                .Where(l => lotIds.Contains(l.Id))
-                .ToDictionaryAsync(l => l.Id, cancellationToken)
-            : new Dictionary<Guid, Warehouse3PL.Domain.Entities.Inventory.InventoryLot>();
-
-        var recentMovements = itemIds.Count > 0
-            ? await _dbContext.InventoryMovementEventLogs
-                .AsNoTracking()
-                .Where(m => m.FacilityId == facilityId && itemIds.Contains(m.ItemId))
-                .GroupBy(m => m.ItemId)
-                .Select(g => new
+                if (clientId.HasValue && clientId.Value != Guid.Empty)
                 {
-                    ItemId = g.Key,
-                    LastMovedAtUtc = (DateTime?)g.Max(x => x.TimestampUtc),
-                    LastDemandedAtUtc = g.Where(x => x.IsCanonicalDemand).Max(x => (DateTime?)x.TimestampUtc)
-                })
-                .ToDictionaryAsync(x => x.ItemId, cancellationToken)
-            : [];
+                    stockQuery = stockQuery.Where(s => s.ClientId == clientId.Value);
+                }
 
-        // Idempotently replace existing snapshots for this exact (facilityId, clientId, snapshotDateUtc) scope
-        var existingQuery = _dbContext.DailyInventoryAgingSnapshots
-            .Where(s => s.FacilityId == facilityId && s.SnapshotDateUtc == snapshotDateUtc);
+                var stockRows = await stockQuery.ToListAsync(cancellationToken);
+
+                var itemIds = stockRows.Select(s => s.ItemId).Distinct().ToList();
+                var clientIds = stockRows.Select(s => s.ClientId).Distinct().ToList();
+                var locationIds = stockRows.Select(s => s.LocationId).Distinct().ToList();
+                var lotIds = stockRows.Where(s => s.LotId.HasValue).Select(s => s.LotId!.Value).Distinct().ToList();
+
+                var itemsById = await _dbContext.Items
+                    .AsNoTracking()
+                    .Where(i => itemIds.Contains(i.Id) && !i.IsDeleted)
+                    .ToDictionaryAsync(i => i.Id, cancellationToken);
+
+                var clientsById = await _dbContext.Clients
+                    .AsNoTracking()
+                    .Where(c => clientIds.Contains(c.Id) && !c.IsDeleted && c.Status == ClientStatus.Active)
+                    .ToDictionaryAsync(c => c.Id, cancellationToken);
+
+                var locationsById = await _dbContext.Locations
+                    .AsNoTracking()
+                    .Where(l => locationIds.Contains(l.Id) && !l.IsDeleted && l.FacilityId == facilityId)
+                    .ToDictionaryAsync(l => l.Id, cancellationToken);
+
+                var lotsById = lotIds.Count > 0
+                    ? await _dbContext.InventoryLots
+                        .AsNoTracking()
+                        .Where(l => lotIds.Contains(l.Id))
+                        .ToDictionaryAsync(l => l.Id, cancellationToken)
+                    : new Dictionary<Guid, Warehouse3PL.Domain.Entities.Inventory.InventoryLot>();
+
+                // P751B-F05: Bound movement evidence by effective as-of timestamp
+                var recentMovements = itemIds.Count > 0
+                    ? await _dbContext.InventoryMovementEventLogs
+                        .AsNoTracking()
+                        .Where(m => m.FacilityId == facilityId &&
+                                    itemIds.Contains(m.ItemId) &&
+                                    m.TimestampUtc <= referenceUtc)
+                        .GroupBy(m => m.ItemId)
+                        .Select(g => new
+                        {
+                            ItemId = g.Key,
+                            LastMovedAtUtc = (DateTime?)g.Max(x => x.TimestampUtc),
+                            LastDemandedAtUtc = g.Where(x => x.IsCanonicalDemand).Max(x => (DateTime?)x.TimestampUtc)
+                        })
+                        .ToDictionaryAsync(x => x.ItemId, cancellationToken)
+                    : [];
+
+                // P751B-F05: Resolve effective aging policy independently for each applicable client
+                var policiesByClient = new Dictionary<Guid, InventoryAgingPolicy>();
+                foreach (var cid in clientIds)
+                {
+                    policiesByClient[cid] = await GetEffectiveInventoryAgingPolicyAsync(facilityId, cid, cancellationToken);
+                }
+                var fallbackPolicy = await GetEffectiveInventoryAgingPolicyAsync(facilityId, clientId ?? Guid.Empty, cancellationToken);
+
+                // Idempotently replace existing snapshots ONLY for this exact current (facilityId, clientId, snapshotDateUtc) scope
+                var existingQuery = _dbContext.DailyInventoryAgingSnapshots
+                    .Where(s => s.FacilityId == facilityId && s.SnapshotDateUtc == snapshotDateUtc);
+                if (clientId.HasValue && clientId.Value != Guid.Empty)
+                {
+                    existingQuery = existingQuery.Where(s => s.ClientId == clientId.Value);
+                }
+                var existingSnapshots = await existingQuery.ToListAsync(cancellationToken);
+                if (existingSnapshots.Count > 0)
+                {
+                    _dbContext.DailyInventoryAgingSnapshots.RemoveRange(existingSnapshots);
+                }
+
+                var newSnapshots = new List<DailyInventoryAgingSnapshot>(stockRows.Count);
+                var unpricedItemIds = new HashSet<Guid>();
+                var detectedCurrencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var stock in stockRows)
+                {
+                    // P751B-F05: Validate item/client/facility relationships
+                    if (!itemsById.TryGetValue(stock.ItemId, out var item) || item.ClientId != stock.ClientId)
+                        continue;
+                    if (!clientsById.TryGetValue(stock.ClientId, out var client))
+                        continue;
+                    if (!locationsById.TryGetValue(stock.LocationId, out var loc))
+                        continue;
+
+                    var policy = policiesByClient.TryGetValue(stock.ClientId, out var clientPolicy) ? clientPolicy : fallbackPolicy;
+                    var lot = stock.LotId.HasValue && lotsById.TryGetValue(stock.LotId.Value, out var foundLot) ? foundLot : null;
+                    var mov = recentMovements.TryGetValue(stock.ItemId, out var foundMov) ? foundMov : null;
+
+                    decimal totalQty = stock.QtyAvailable + stock.QtyAllocated + stock.QtyReserved + stock.QtyQuarantined + stock.QtyDamaged + stock.QtyOnHold;
+
+                    // Authoritative unit cost (NEVER fabricate 10m fallback)
+                    decimal unitCost = item.UnitPrice > 0m ? item.UnitPrice : 0m;
+                    if (unitCost <= 0m)
+                    {
+                        unpricedItemIds.Add(item.Id);
+                    }
+
+                    // Authoritative currency provenance: Item -> Client -> Facility -> UNSPECIFIED
+                    var currency = !string.IsNullOrWhiteSpace(item.UnitPriceCurrencyCode)
+                        ? item.UnitPriceCurrencyCode.Trim().ToUpperInvariant()
+                        : (!string.IsNullOrWhiteSpace(client.Currency)
+                            ? client.Currency.Trim().ToUpperInvariant()
+                            : (!string.IsNullOrWhiteSpace(facility.DefaultCurrencyCode)
+                                ? facility.DefaultCurrencyCode.Trim().ToUpperInvariant()
+                                : "UNSPECIFIED"));
+
+                    if (currency != "UNSPECIFIED")
+                    {
+                        detectedCurrencies.Add(currency);
+                    }
+
+                    decimal itemVolumeCbm = (item.LengthCm > 0m && item.WidthCm > 0m && item.HeightCm > 0m)
+                        ? (item.LengthCm * item.WidthCm * item.HeightCm) / 1_000_000m
+                        : 0m;
+                    bool missingDims = itemVolumeCbm <= 0m;
+                    decimal occupiedCbm = Math.Round(totalQty * itemVolumeCbm, 4);
+
+                    var holdingStatus = stock.QtyQuarantined > 0m ? InventoryHoldingStatus.Quarantined
+                        : stock.QtyDamaged > 0m ? InventoryHoldingStatus.Damaged
+                        : stock.QtyOnHold > 0m ? InventoryHoldingStatus.OnHold
+                        : (stock.QtyAllocated > 0m || stock.QtyReserved > 0m) ? InventoryHoldingStatus.Allocated
+                        : InventoryHoldingStatus.Available;
+
+                    var snap = DailyInventoryAgingSnapshot.Create(
+                        clientId: stock.ClientId,
+                        facilityId: facilityId,
+                        locationId: stock.LocationId,
+                        locationCode: loc.LocationCode,
+                        itemId: item.Id,
+                        sku: item.Sku,
+                        snapshotDateUtc: snapshotDateUtc,
+                        quantityOnHand: totalQty,
+                        receivedAtUtc: stock.ReceivedAtUtc,
+                        lastMovedAtUtc: mov?.LastMovedAtUtc ?? stock.UpdatedAt ?? stock.ReceivedAtUtc,
+                        lastDemandedAtUtc: mov?.LastDemandedAtUtc,
+                        expirationDateUtc: lot?.ExpirationDate,
+                        policy: policy,
+                        unitCost: unitCost,
+                        occupiedCbm: occupiedCbm,
+                        palletFootprint: 0m,
+                        hasMissingDimensions: missingDims,
+                        lotId: stock.LotId,
+                        lotNumber: lot?.LotNumber,
+                        lpnCode: null,
+                        sourceInventoryReference: stock.Id.ToString(),
+                        holdingStatus: holdingStatus,
+                        qtyAvailable: stock.QtyAvailable,
+                        qtyAllocated: stock.QtyAllocated,
+                        qtyReserved: stock.QtyReserved,
+                        qtyQuarantined: stock.QtyQuarantined,
+                        qtyDamaged: stock.QtyDamaged,
+                        qtyOnHold: stock.QtyOnHold,
+                        currency: currency);
+
+                    newSnapshots.Add(snap);
+                }
+
+                if (newSnapshots.Count > 0)
+                {
+                    await _dbContext.DailyInventoryAgingSnapshots.AddRangeAsync(newSnapshots, cancellationToken);
+                }
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+                if (tx != null)
+                {
+                    await tx.CommitAsync(cancellationToken);
+                }
+
+                var policySummary = policiesByClient.Count > 1
+                    ? $"Per-Client Effective Policies ({policiesByClient.Count} clients)"
+                    : (policiesByClient.Values.FirstOrDefault()?.Name ?? fallbackPolicy.Name);
+
+                return new InventoryAgingSnapshotRefreshResultDto
+                {
+                    FacilityId = facilityId,
+                    ClientId = clientId,
+                    SnapshotDateUtc = snapshotDateUtc,
+                    FacilityTimezone = facilityTimezone,
+                    FacilityLocalDate = facilityLocalDate,
+                    SnapshotsCreated = newSnapshots.Count,
+                    UnpricedSkuCount = unpricedItemIds.Count,
+                    CurrenciesDetected = detectedCurrencies.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList(),
+                    PolicyUsedName = policySummary,
+                    RefreshedAtUtc = DateTime.UtcNow
+                };
+            }
+            catch
+            {
+                if (tx != null) await tx.RollbackAsync(cancellationToken);
+                throw;
+            }
+            finally
+            {
+                if (tx != null) await tx.DisposeAsync();
+            }
+        }
+        finally
+        {
+            facilityLock.Release();
+        }
+    }
+
+    public async Task<FacilitySkuVelocityBatchResultDto> CalculateFacilitySkuVelocityBatchAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        VelocityObservationWindow window = VelocityObservationWindow.Days90,
+        DateTime? asOfUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        var itemsQuery = _dbContext.Items
+            .AsNoTracking()
+            .Where(i => !i.IsDeleted && i.Status == ItemStatus.Active);
+
         if (clientId.HasValue && clientId.Value != Guid.Empty)
         {
-            existingQuery = existingQuery.Where(s => s.ClientId == clientId.Value);
+            itemsQuery = itemsQuery.Where(i => i.ClientId == clientId.Value);
         }
-        var existingSnapshots = await existingQuery.ToListAsync(cancellationToken);
-        if (existingSnapshots.Count > 0)
+        else
         {
-            _dbContext.DailyInventoryAgingSnapshots.RemoveRange(existingSnapshots);
-        }
-
-        var newSnapshots = new List<DailyInventoryAgingSnapshot>(stockRows.Count);
-        var unpricedItemIds = new HashSet<Guid>();
-        var detectedCurrencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var stock in stockRows)
-        {
-            if (!itemsById.TryGetValue(stock.ItemId, out var item))
-                continue;
-
-            var locCode = locationsById.TryGetValue(stock.LocationId, out var loc) ? loc.LocationCode : "UNMAPPED";
-            var lot = stock.LotId.HasValue && lotsById.TryGetValue(stock.LotId.Value, out var foundLot) ? foundLot : null;
-            var mov = recentMovements.TryGetValue(stock.ItemId, out var foundMov) ? foundMov : null;
-
-            decimal totalQty = stock.QtyAvailable + stock.QtyAllocated + stock.QtyReserved + stock.QtyQuarantined + stock.QtyDamaged + stock.QtyOnHold;
-
-            // Authoritative unit cost (NEVER fabricate 10m fallback)
-            decimal unitCost = item.UnitPrice > 0m ? item.UnitPrice : 0m;
-            if (unitCost <= 0m)
+            var activeClientIds = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.FacilityId == facilityId && a.Status == FacilityAccessStatus.Active && !a.RevokedAtUtc.HasValue)
+                .Select(a => a.ClientId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (activeClientIds.Count > 0)
             {
-                unpricedItemIds.Add(item.Id);
+                itemsQuery = itemsQuery.Where(i => activeClientIds.Contains(i.ClientId));
             }
-
-            // Authoritative currency provenance: Item -> Client -> Facility -> UNSPECIFIED
-            var clientCurrency = clientsById.TryGetValue(stock.ClientId, out var client) ? client.Currency : null;
-            var currency = !string.IsNullOrWhiteSpace(item.UnitPriceCurrencyCode)
-                ? item.UnitPriceCurrencyCode.Trim().ToUpperInvariant()
-                : (!string.IsNullOrWhiteSpace(clientCurrency)
-                    ? clientCurrency.Trim().ToUpperInvariant()
-                    : (!string.IsNullOrWhiteSpace(facility.DefaultCurrencyCode)
-                        ? facility.DefaultCurrencyCode.Trim().ToUpperInvariant()
-                        : "UNSPECIFIED"));
-
-            if (currency != "UNSPECIFIED")
-            {
-                detectedCurrencies.Add(currency);
-            }
-
-            decimal itemVolumeCbm = (item.LengthCm > 0m && item.WidthCm > 0m && item.HeightCm > 0m)
-                ? (item.LengthCm * item.WidthCm * item.HeightCm) / 1_000_000m
-                : 0m;
-            bool missingDims = itemVolumeCbm <= 0m;
-            decimal occupiedCbm = Math.Round(totalQty * itemVolumeCbm, 4);
-
-            var holdingStatus = stock.QtyQuarantined > 0m ? InventoryHoldingStatus.Quarantined
-                : stock.QtyDamaged > 0m ? InventoryHoldingStatus.Damaged
-                : stock.QtyOnHold > 0m ? InventoryHoldingStatus.OnHold
-                : (stock.QtyAllocated > 0m || stock.QtyReserved > 0m) ? InventoryHoldingStatus.Allocated
-                : InventoryHoldingStatus.Available;
-
-            var snap = DailyInventoryAgingSnapshot.Create(
-                clientId: stock.ClientId,
-                facilityId: facilityId,
-                locationId: stock.LocationId,
-                locationCode: locCode,
-                itemId: item.Id,
-                sku: item.Sku,
-                snapshotDateUtc: snapshotDateUtc,
-                quantityOnHand: totalQty,
-                receivedAtUtc: stock.ReceivedAtUtc,
-                lastMovedAtUtc: mov?.LastMovedAtUtc ?? stock.UpdatedAt ?? stock.ReceivedAtUtc,
-                lastDemandedAtUtc: mov?.LastDemandedAtUtc,
-                expirationDateUtc: lot?.ExpirationDate,
-                policy: policy,
-                unitCost: unitCost,
-                occupiedCbm: occupiedCbm,
-                palletFootprint: 0m,
-                hasMissingDimensions: missingDims,
-                lotId: stock.LotId,
-                lotNumber: lot?.LotNumber,
-                lpnCode: null,
-                sourceInventoryReference: stock.Id.ToString(),
-                holdingStatus: holdingStatus,
-                qtyAvailable: stock.QtyAvailable,
-                qtyAllocated: stock.QtyAllocated,
-                qtyReserved: stock.QtyReserved,
-                qtyQuarantined: stock.QtyQuarantined,
-                qtyDamaged: stock.QtyDamaged,
-                qtyOnHold: stock.QtyOnHold,
-                currency: currency);
-
-            newSnapshots.Add(snap);
         }
 
-        if (newSnapshots.Count > 0)
+        var items = await itemsQuery
+            .Select(i => new { i.Id, i.ClientId, i.Sku })
+            .ToListAsync(cancellationToken);
+
+        int calculated = 0;
+        var calcTime = asOfUtc ?? DateTime.UtcNow;
+        foreach (var item in items)
         {
-            await _dbContext.DailyInventoryAgingSnapshots.AddRangeAsync(newSnapshots, cancellationToken);
+            var nextVer = (await _dbContext.SkuVelocityClassificationRecords
+                .AsNoTracking()
+                .Where(r => r.FacilityId == facilityId &&
+                            r.ClientId == item.ClientId &&
+                            r.ItemId == item.Id &&
+                            r.ObservationWindow == window &&
+                            r.RecordType == SkuClassificationRecordType.VelocityOperational)
+                .MaxAsync(r => (int?)r.Version, cancellationToken) ?? 0) + 1;
+
+            await CalculateSkuVelocityAsync(
+                facilityId,
+                item.ClientId,
+                item.Id,
+                item.Sku,
+                window,
+                AbcClassificationCriteria.PickFrequency,
+                calcTime,
+                nextVer,
+                cancellationToken);
+            calculated++;
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
-
-        return new InventoryAgingSnapshotRefreshResultDto
+        return new FacilitySkuVelocityBatchResultDto
         {
             FacilityId = facilityId,
             ClientId = clientId,
-            SnapshotDateUtc = snapshotDateUtc,
-            FacilityTimezone = facilityTimezone,
-            FacilityLocalDate = facilityLocalDate,
-            SnapshotsCreated = newSnapshots.Count,
-            UnpricedSkuCount = unpricedItemIds.Count,
-            CurrenciesDetected = detectedCurrencies.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList(),
-            PolicyUsedName = policy.Name,
-            RefreshedAtUtc = DateTime.UtcNow
+            Window = window,
+            SkusCalculated = calculated,
+            CalculatedAtUtc = DateTime.UtcNow
         };
     }
 

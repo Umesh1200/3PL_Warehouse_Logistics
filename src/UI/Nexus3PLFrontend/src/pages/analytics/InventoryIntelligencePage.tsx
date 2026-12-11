@@ -28,6 +28,26 @@ const TABS: { key: InventoryTabKey; label: string; icon: 'MapPin' | 'BarChart3' 
   { key: 'aging', label: 'Inventory Aging & Dead Stock', icon: 'Clock' },
 ];
 
+/**
+ * P751B-F04: Resolve the current civil reporting date (YYYY-MM-DD) in the selected facility's
+ * authoritative IANA timezone (handles Nepal UTC+05:45 and US DST without country-code hardcoding).
+ */
+export function getFacilityLocalDateIso(timeZone?: string | null): string {
+  try {
+    if (timeZone && timeZone.trim()) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: timeZone.trim(),
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+    }
+  } catch {
+    // Fallback to UTC if timezone identifier is unrecognized by runtime
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
 export const InventoryIntelligencePage: React.FC = () => {
   const { user, isClient, isDriver, isSuperAdmin, hasPermission } = useAuth();
   const { activeFacility, isLoadingFacilities } = useFacility();
@@ -35,30 +55,33 @@ export const InventoryIntelligencePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<InventoryTabKey>('health');
   const [clients, setClients] = useState<AnalyticsClientOption[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>('');
-  const [asOfDate, setAsOfDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [asOfDate, setAsOfDate] = useState<string>(() => getFacilityLocalDateIso(activeFacility?.timezone));
   const [observationWindow, setObservationWindow] = useState<ObservationWindowValue>('Days90');
   const [refreshTick, setRefreshTick] = useState(0);
 
+  // P751B-F02 & F04: Synchronously reset client selection, re-initialize facility-local date, and abort stale client list fetches on facility change
   useEffect(() => {
+    setAsOfDate(getFacilityLocalDateIso(activeFacility?.timezone));
+    setSelectedClientId('');
+
     if (isDriver || isClient || !activeFacility?.id) {
       setClients([]);
       return;
     }
-    // Reset client selection when switching facilities to prevent stale cross-facility filter leaks
-    setSelectedClientId('');
-    let cancelled = false;
+
+    const controller = new AbortController();
     inventoryIntelligenceApi
-      .getClients()
+      .getClients(controller.signal)
       .then((list) => {
-        if (!cancelled) setClients(list);
+        if (!controller.signal.aborted) setClients(list);
       })
       .catch(() => {
-        if (!cancelled) setClients([]);
+        if (!controller.signal.aborted) setClients([]);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [activeFacility?.id, isClient, isDriver]);
+  }, [activeFacility?.id, activeFacility?.timezone, isClient, isDriver]);
 
   // Explicit Driver exclusion complementing backend authorization
   if (isDriver) {
@@ -72,6 +95,8 @@ export const InventoryIntelligencePage: React.FC = () => {
   }
 
   const effectiveClientId = isClient ? user?.tenantId ?? null : selectedClientId || null;
+  const selectedClient = clients.find((c) => c.id === selectedClientId) ?? null;
+  const scopeKey = `${activeFacility?.id ?? 'NONE'}::${effectiveClientId ?? 'ALL'}`;
   const canManageAbc = !isClient && (isSuperAdmin || hasPermission('analytics:abc-policy:manage'));
   const canManageAging = !isClient && (isSuperAdmin || hasPermission('analytics:inventory-aging:manage'));
 
@@ -139,6 +164,7 @@ export const InventoryIntelligencePage: React.FC = () => {
 
             {activeTab === 'health' && (
               <InventoryHealthHeatmapTab
+                key={`health::${scopeKey}`}
                 facilityId={activeFacility.id}
                 countryCode={activeFacility.countryCode}
                 clientId={effectiveClientId}
@@ -149,6 +175,7 @@ export const InventoryIntelligencePage: React.FC = () => {
             )}
             {activeTab === 'abc' && (
               <AbcClassificationTab
+                key={`abc::${scopeKey}`}
                 facilityId={activeFacility.id}
                 countryCode={activeFacility.countryCode}
                 clientId={effectiveClientId}
@@ -159,17 +186,22 @@ export const InventoryIntelligencePage: React.FC = () => {
             )}
             {activeTab === 'velocity' && (
               <SkuVelocityTab
+                key={`velocity::${scopeKey}`}
                 facilityId={activeFacility.id}
                 clientId={effectiveClientId}
                 observationWindow={observationWindow}
                 isClientUser={isClient}
+                canCalculateVelocity={canManageAbc}
                 refreshTick={refreshTick}
               />
             )}
             {activeTab === 'aging' && (
               <InventoryAgingTab
+                key={`aging::${scopeKey}`}
                 facilityId={activeFacility.id}
                 countryCode={activeFacility.countryCode}
+                facilityDefaultCurrency={activeFacility.defaultCurrencyCode}
+                selectedClientCurrency={selectedClient?.currency ?? null}
                 clientId={effectiveClientId}
                 asOfDate={asOfDate}
                 canManageAging={canManageAging}

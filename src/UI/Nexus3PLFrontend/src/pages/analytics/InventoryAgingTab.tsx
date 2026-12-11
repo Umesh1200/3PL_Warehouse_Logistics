@@ -22,6 +22,8 @@ import { formatCurrency, formatNumber } from '../../utils/formatters';
 interface Props {
   facilityId: string;
   countryCode?: string | null;
+  facilityDefaultCurrency?: string | null;
+  selectedClientCurrency?: string | null;
   clientId: string | null;
   asOfDate: string;
   canManageAging: boolean;
@@ -31,6 +33,8 @@ interface Props {
 export const InventoryAgingTab: React.FC<Props> = ({
   facilityId,
   countryCode,
+  facilityDefaultCurrency,
+  selectedClientCurrency,
   clientId,
   asOfDate,
   canManageAging,
@@ -51,11 +55,21 @@ export const InventoryAgingTab: React.FC<Props> = ({
   const [dormantDays, setDormantDays] = useState(180);
   const [deadDays, setDeadDays] = useState(365);
   const [nearExpDays, setNearExpDays] = useState(60);
+  const [polCurrency, setPolCurrency] = useState<string>(
+    selectedClientCurrency || facilityDefaultCurrency || '',
+  );
   const [localRefresh, setLocalRefresh] = useState(0);
   const reqSeq = useRef(0);
+  const lotSeq = useRef(0);
+  const activeScopeRef = useRef(`${facilityId}::${clientId ?? 'all'}::${asOfDate}`);
+  activeScopeRef.current = `${facilityId}::${clientId ?? 'all'}::${asOfDate}`;
 
   useEffect(() => {
     const seq = ++reqSeq.current;
+    const controller = new AbortController();
+    setSummary(null);
+    setDeadStock(null);
+    setRecords([]);
     setLoading(true);
     setError(null);
     setSelectedLots(null);
@@ -65,12 +79,16 @@ export const InventoryAgingTab: React.FC<Props> = ({
     const load = async () => {
       try {
         const [sumRes, deadRes, recRes, polRes] = await Promise.all([
-          inventoryIntelligenceApi.getAgingSummary(facilityId, clientId, asOfIso),
-          inventoryIntelligenceApi.getDeadStockAnalysis(facilityId, clientId, asOfIso),
-          inventoryIntelligenceApi.getAgingRecords(facilityId, { clientId, asOfDateUtc: asOfIso }),
-          inventoryIntelligenceApi.getAgingPolicy(facilityId, clientId).catch(() => null),
+          inventoryIntelligenceApi.getAgingSummary(facilityId, clientId, asOfIso, controller.signal),
+          inventoryIntelligenceApi.getDeadStockAnalysis(facilityId, clientId, asOfIso, controller.signal),
+          inventoryIntelligenceApi.getAgingRecords(facilityId, {
+            clientId,
+            asOfDateUtc: asOfIso,
+            signal: controller.signal,
+          }),
+          inventoryIntelligenceApi.getAgingPolicy(facilityId, clientId, controller.signal).catch(() => null),
         ]);
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setSummary(sumRes);
         setDeadStock(deadRes);
         setRecords(recRes);
@@ -81,19 +99,24 @@ export const InventoryAgingTab: React.FC<Props> = ({
           setDormantDays(polRes.dormantThresholdDays);
           setDeadDays(polRes.deadStockThresholdDays);
           setNearExpDays(polRes.nearExpiryThresholdDays);
+          setPolCurrency(polRes.currency || sumRes.effectiveCurrency || selectedClientCurrency || facilityDefaultCurrency || '');
+        } else {
+          setPolCurrency(sumRes.effectiveCurrency || selectedClientCurrency || facilityDefaultCurrency || '');
         }
       } catch (err: unknown) {
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setError(err instanceof Error ? err.message : 'Failed to load Inventory Aging & Dead Stock analytics.');
       } finally {
-        if (seq === reqSeq.current) setLoading(false);
+        if (!controller.signal.aborted && seq === reqSeq.current) setLoading(false);
       }
     };
 
     void load();
-  }, [facilityId, clientId, asOfDate, refreshTick, localRefresh]);
+    return () => controller.abort();
+  }, [facilityId, clientId, asOfDate, facilityDefaultCurrency, selectedClientCurrency, refreshTick, localRefresh]);
 
   const handleRefreshSnapshot = async () => {
+    const scopeAtStart = activeScopeRef.current;
     setActionBusy(true);
     setActionBanner(null);
     try {
@@ -102,20 +125,29 @@ export const InventoryAgingTab: React.FC<Props> = ({
         clientId,
         asOfDateUtc: asOfIso,
       });
+      if (activeScopeRef.current !== scopeAtStart) return;
       setActionBanner(
         `Aging snapshot refreshed for ${res.facilityLocalDate} (${res.facilityTimezone}): ${res.snapshotsCreated} snapshot row(s) created` +
           (res.unpricedSkuCount > 0 ? `, ${res.unpricedSkuCount} unpriced SKU(s) marked CostUnavailable.` : '.'),
       );
       setLocalRefresh((n) => n + 1);
     } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart) return;
       setActionBanner(err instanceof Error ? `Snapshot refresh failed: ${err.message}` : 'Snapshot refresh failed.');
     } finally {
-      setActionBusy(false);
+      if (activeScopeRef.current === scopeAtStart) setActionBusy(false);
     }
   };
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
+    const scopeAtStart = activeScopeRef.current;
+    const normalizedCurrency = polCurrency.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(normalizedCurrency)) {
+      setActionBanner('Currency configuration required: enter a valid 3-letter ISO 4217 currency code (e.g. NPR, USD, EUR).');
+      return;
+    }
+
     setActionBusy(true);
     setActionBanner(null);
     try {
@@ -129,25 +161,31 @@ export const InventoryAgingTab: React.FC<Props> = ({
         deadStockThresholdDays: Number(deadDays),
         nearExpiryThresholdDays: Number(nearExpDays),
         criticalExpiryThresholdDays: Math.min(30, Number(nearExpDays)),
-        currency: policy?.currency ?? (countryCode === 'NP' ? 'NPR' : 'USD'),
+        currency: normalizedCurrency,
         isActive: true,
       });
+      if (activeScopeRef.current !== scopeAtStart) return;
       setPolicy(saved);
       setShowPolicyForm(false);
-      setActionBanner(`Saved aging policy "${saved.name}" (Slow: ${saved.slowMovingThresholdDays}d, Dead: ${saved.deadStockThresholdDays}d).`);
+      setActionBanner(`Saved aging policy "${saved.name}" (${saved.currency}, Slow: ${saved.slowMovingThresholdDays}d, Dead: ${saved.deadStockThresholdDays}d).`);
     } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart) return;
       setActionBanner(err instanceof Error ? `Policy save failed: ${err.message}` : 'Failed to save aging policy.');
     } finally {
-      setActionBusy(false);
+      if (activeScopeRef.current === scopeAtStart) setActionBusy(false);
     }
   };
 
   const handleInspectLots = async (itemId: string, sku: string) => {
+    const scopeAtStart = activeScopeRef.current;
+    const seq = ++lotSeq.current;
     const asOfIso = asOfDate ? `${asOfDate}T00:00:00Z` : undefined;
     try {
       const lots = await inventoryIntelligenceApi.getLotAgingBreakdown(facilityId, itemId, clientId, asOfIso);
+      if (activeScopeRef.current !== scopeAtStart || seq !== lotSeq.current) return;
       setSelectedLots({ sku, lots });
     } catch {
+      if (activeScopeRef.current !== scopeAtStart || seq !== lotSeq.current) return;
       setSelectedLots({ sku, lots: [] });
     }
   };
@@ -224,6 +262,18 @@ export const InventoryAgingTab: React.FC<Props> = ({
               <input id="ag-pol-name" value={polName} onChange={(e) => setPolName(e.target.value)} required />
             </div>
             <div className="analytics-form-field">
+              <label htmlFor="ag-pol-currency">Reporting Currency (ISO 4217)</label>
+              <input
+                id="ag-pol-currency"
+                data-testid="ag-pol-currency"
+                value={polCurrency}
+                onChange={(e) => setPolCurrency(e.target.value.toUpperCase())}
+                placeholder="e.g. NPR, USD, EUR"
+                maxLength={3}
+                required
+              />
+            </div>
+            <div className="analytics-form-field">
               <label htmlFor="ag-pol-slow">Slow-Moving (Days)</label>
               <input id="ag-pol-slow" type="number" min={15} value={slowDays} onChange={(e) => setSlowDays(Number(e.target.value))} required />
             </div>
@@ -240,6 +290,11 @@ export const InventoryAgingTab: React.FC<Props> = ({
               <input id="ag-pol-exp" type="number" min={7} value={nearExpDays} onChange={(e) => setNearExpDays(Number(e.target.value))} required />
             </div>
           </div>
+          {!polCurrency.trim() && (
+            <div className="analytics-notice warning" data-testid="aging-currency-required-notice">
+              <span>No default currency is configured on the facility or client; specify an authoritative ISO currency code before saving.</span>
+            </div>
+          )}
           <div className="analytics-filter-actions">
             <button type="submit" className="btn btn-primary" disabled={actionBusy}>
               Save Aging Policy
@@ -335,7 +390,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
                         <td>{formatNumber(item.quantityOnHand)}</td>
                         <td>{item.receiptAgeDays}d</td>
                         <td>
-                          {item.totalValue > 0
+                          {item.totalValue > 0 && item.currency
                             ? formatCurrency(item.totalValue, item.currency, { countryCode: countryCode ?? undefined })
                             : 'Cost Unavailable'}
                         </td>
@@ -376,7 +431,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
                         <td>{formatNumber(r.quantityOnHand)}</td>
                         <td>{r.receiptAgeDays}d</td>
                         <td>
-                          {r.unitCost > 0
+                          {r.unitCost > 0 && r.currency
                             ? formatCurrency(r.totalInventoryValue, r.currency, { countryCode: countryCode ?? undefined })
                             : 'Cost Unavailable'}
                         </td>
@@ -435,10 +490,10 @@ export const InventoryAgingTab: React.FC<Props> = ({
       )}
 
       <AnalyticsMethodologyNotice
-        methodology="Aging buckets and dead-stock classifications are governed strictly by the active configured InventoryAgingPolicy and authoritative StockOnHand/InventoryLot records without fabricated unit costs."
+        methodology="Aging buckets and dead-stock classifications are governed strictly by the active configured InventoryAgingPolicy per client and authoritative StockOnHand/InventoryLot records without fabricated unit costs. Snapshot refreshes apply only to the facility's current reporting date to preserve historical snapshots."
         provenance={
           policy
-            ? `Active Policy: ${policy.name} (Slow ≥ ${policy.slowMovingThresholdDays}d, Dormant ≥ ${policy.dormantThresholdDays}d, Dead ≥ ${policy.deadStockThresholdDays}d, Near-Expiry ≤ ${policy.nearExpiryThresholdDays}d)`
+            ? `Active Policy: ${policy.name} (${policy.currency}, Slow ≥ ${policy.slowMovingThresholdDays}d, Dormant ≥ ${policy.dormantThresholdDays}d, Dead ≥ ${policy.deadStockThresholdDays}d, Near-Expiry ≤ ${policy.nearExpiryThresholdDays}d)`
             : 'Default Facility Aging Policy'
         }
       />

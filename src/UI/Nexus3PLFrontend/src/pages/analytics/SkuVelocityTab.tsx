@@ -9,6 +9,7 @@ import {
 } from '../../components/analytics';
 import {
   inventoryIntelligenceApi,
+  type InventoryTurnoverAnalysisDto,
   type ObservationWindowValue,
   type SkuVelocityClassificationDto,
   type SkuVelocityMultiWindowComparisonDto,
@@ -22,6 +23,7 @@ interface Props {
   clientId: string | null;
   observationWindow: ObservationWindowValue;
   isClientUser: boolean;
+  canCalculateVelocity: boolean;
   refreshTick: number;
 }
 
@@ -30,20 +32,33 @@ export const SkuVelocityTab: React.FC<Props> = ({
   clientId,
   observationWindow,
   isClientUser,
+  canCalculateVelocity,
   refreshTick,
 }) => {
   const [summary, setSummary] = useState<SkuVelocitySummaryDto | null>(null);
   const [rows, setRows] = useState<SkuVelocityClassificationDto[]>([]);
   const [zones, setZones] = useState<ZoneVelocityProfileDto[]>([]);
+  const [turnover, setTurnover] = useState<InventoryTurnoverAnalysisDto | null>(null);
   const [selectedSku, setSelectedSku] = useState<SkuVelocityMultiWindowComparisonDto | null>(null);
   const [selectedSkuLoading, setSelectedSkuLoading] = useState(false);
   const [selectedSkuError, setSelectedSkuError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
+  const [localRefresh, setLocalRefresh] = useState(0);
   const reqSeq = useRef(0);
+  const skuDrillSeq = useRef(0);
+  const activeScopeRef = useRef(`${facilityId}::${clientId ?? 'all'}::${observationWindow}`);
+  activeScopeRef.current = `${facilityId}::${clientId ?? 'all'}::${observationWindow}`;
 
   useEffect(() => {
     const seq = ++reqSeq.current;
+    const controller = new AbortController();
+    setSummary(null);
+    setRows([]);
+    setZones([]);
+    setTurnover(null);
     setLoading(true);
     setError(null);
     setSelectedSku(null);
@@ -51,44 +66,83 @@ export const SkuVelocityTab: React.FC<Props> = ({
 
     const load = async () => {
       try {
-        const [sumRes, listRes, zoneRes] = await Promise.all([
-          inventoryIntelligenceApi.getSkuVelocitySummary(facilityId, clientId, observationWindow),
-          inventoryIntelligenceApi.getSkuVelocityClassifications(facilityId, { clientId, window: observationWindow }),
-          isClientUser ? Promise.resolve([]) : inventoryIntelligenceApi.getZoneVelocityProfiles(facilityId).catch(() => []),
+        const [sumRes, listRes, zoneRes, turnoverRes] = await Promise.all([
+          inventoryIntelligenceApi.getSkuVelocitySummary(facilityId, clientId, observationWindow, controller.signal),
+          inventoryIntelligenceApi.getSkuVelocityClassifications(facilityId, {
+            clientId,
+            window: observationWindow,
+            signal: controller.signal,
+          }),
+          isClientUser
+            ? Promise.resolve([])
+            : inventoryIntelligenceApi.getZoneVelocityProfiles(facilityId, null, controller.signal).catch(() => []),
+          inventoryIntelligenceApi
+            .getInventoryTurnover(facilityId, clientId, observationWindow, controller.signal)
+            .catch(() => null),
         ]);
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setSummary(sumRes);
         setRows(listRes);
         setZones(zoneRes);
+        setTurnover(turnoverRes);
       } catch (err: unknown) {
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setSummary(null);
         setRows([]);
         setError(err instanceof Error ? err.message : 'Failed to load SKU Velocity analytics.');
       } finally {
-        if (seq === reqSeq.current) setLoading(false);
+        if (!controller.signal.aborted && seq === reqSeq.current) setLoading(false);
       }
     };
 
     void load();
-  }, [facilityId, clientId, observationWindow, isClientUser, refreshTick]);
+    return () => controller.abort();
+  }, [facilityId, clientId, observationWindow, isClientUser, refreshTick, localRefresh]);
 
   const handleSelectSku = async (itemId: string) => {
+    const scopeAtStart = activeScopeRef.current;
+    const drillSeq = ++skuDrillSeq.current;
     setSelectedSkuLoading(true);
     setSelectedSkuError(null);
     try {
       const mw = await inventoryIntelligenceApi.getSkuVelocityMultiWindow(facilityId, itemId, clientId);
+      if (activeScopeRef.current !== scopeAtStart || drillSeq !== skuDrillSeq.current) return;
       setSelectedSku(mw);
     } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart || drillSeq !== skuDrillSeq.current) return;
       setSelectedSku(null);
       setSelectedSkuError(err instanceof Error ? err.message : 'No multi-window velocity history found for this SKU.');
     } finally {
-      setSelectedSkuLoading(false);
+      if (activeScopeRef.current === scopeAtStart && drillSeq === skuDrillSeq.current) {
+        setSelectedSkuLoading(false);
+      }
+    }
+  };
+
+  const handleRecalculateVelocity = async () => {
+    const scopeAtStart = activeScopeRef.current;
+    setActionBusy(true);
+    setActionBanner(null);
+    try {
+      const res = await inventoryIntelligenceApi.calculateFacilitySkuVelocity(facilityId, {
+        clientId,
+        window: observationWindow,
+      });
+      if (activeScopeRef.current !== scopeAtStart) return;
+      setActionBanner(
+        `SKU velocity recalculated for ${res.skusCalculated} SKU(s) (${res.window}).`,
+      );
+      setLocalRefresh((n) => n + 1);
+    } catch (err: unknown) {
+      if (activeScopeRef.current !== scopeAtStart) return;
+      setActionBanner(err instanceof Error ? `Velocity recalculation failed: ${err.message}` : 'Velocity recalculation failed.');
+    } finally {
+      if (activeScopeRef.current === scopeAtStart) setActionBusy(false);
     }
   };
 
   if (loading && !summary) return <AnalyticsLoadingState label="Loading SKU Velocity & Multi-Window Trends…" />;
-  if (error) return <AnalyticsErrorState message={error} />;
+  if (error) return <AnalyticsErrorState message={error} onRetry={() => setLocalRefresh((n) => n + 1)} />;
 
   const totalTracked = summary?.totalTrackedSkus ?? rows.length;
   const barItems = summary
@@ -102,10 +156,46 @@ export const SkuVelocityTab: React.FC<Props> = ({
 
   return (
     <div className="analytics-page" data-testid="tab-panel-velocity">
+      {canCalculateVelocity && (
+        <div className="analytics-header-row">
+          <div className="analytics-panel-subtitle">
+            Observation Window: <strong>{observationWindow}</strong>
+            {clientId ? ' • Client-Scoped' : ' • Facility-Wide'}
+          </div>
+          <div className="analytics-filter-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleRecalculateVelocity}
+              disabled={actionBusy}
+              data-testid="velocity-recalculate-btn"
+            >
+              {actionBusy ? 'Recalculating…' : 'Recalculate SKU Velocity'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionBanner && (
+        <div className="analytics-notice info" role="status" data-testid="velocity-action-banner">
+          <span>{actionBanner}</span>
+        </div>
+      )}
+
       <div className="analytics-kpi-grid">
         <AnalyticsKpiCard title="Tracked SKUs" value={formatNumber(totalTracked)} subtitle={`Window: ${observationWindow}`} tone="info" testId="kpi-vel-tracked" />
         <AnalyticsKpiCard title="Fast-Moving SKUs" value={formatNumber(summary?.fastMovingCount ?? 0)} subtitle={`Medium: ${summary?.mediumMovingCount ?? 0} • Slow: ${summary?.slowMovingCount ?? 0}`} tone="success" testId="kpi-vel-fast" />
-        <AnalyticsKpiCard title="Avg Daily Demand" value={(summary?.averageDailyDemandVelocity ?? 0).toFixed(2)} unit="units/day" subtitle={`Avg Turnover: ${(summary?.averageInventoryTurnoverRatio ?? 0).toFixed(2)}x`} testId="kpi-vel-avg" />
+        <AnalyticsKpiCard
+          title="Avg Daily Demand"
+          value={(summary?.averageDailyDemandVelocity ?? 0).toFixed(2)}
+          unit="units/day"
+          subtitle={
+            turnover
+              ? `Portfolio Turnover: ${turnover.overallTurnoverRatio.toFixed(2)}x (${turnover.averageDaysOfSupply >= 9999 ? '∞' : `${turnover.averageDaysOfSupply.toFixed(1)}d`} avg DOS)`
+              : `Avg Turnover: ${(summary?.averageInventoryTurnoverRatio ?? 0).toFixed(2)}x`
+          }
+          testId="kpi-vel-avg"
+        />
         <AnalyticsKpiCard title="Demand Spikes" value={formatNumber(summary?.demandSpikeSkusCount ?? 0)} subtitle={`Seasonal heuristic flags: ${summary?.seasonalPatternSkusCount ?? 0}`} tone={(summary?.demandSpikeSkusCount ?? 0) > 0 ? 'warning' : 'default'} testId="kpi-vel-spikes" />
       </div>
 
@@ -119,7 +209,14 @@ export const SkuVelocityTab: React.FC<Props> = ({
       {rows.length === 0 ? (
         <AnalyticsEmptyState
           title="No SKU Velocity Classifications Yet"
-          description="Ingest inventory movement events or run an ABC/velocity batch for this facility and client scope to populate velocity records."
+          description="Ingest inventory movement events or run SKU Velocity recalculation for this facility and client scope to populate velocity records."
+          action={
+            canCalculateVelocity ? (
+              <button type="button" className="btn btn-primary" onClick={handleRecalculateVelocity} disabled={actionBusy}>
+                Recalculate SKU Velocity
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="analytics-panel" data-testid="velocity-table-panel">
@@ -198,7 +295,14 @@ export const SkuVelocityTab: React.FC<Props> = ({
       {!isClientUser && zones.length > 0 && (
         <div className="analytics-panel" data-testid="zone-velocity-panel">
           <div className="analytics-panel-header">
-            <h3>Zone-Level Velocity Profiles</h3>
+            <div>
+              <h3>Zone-Level Velocity Profiles</h3>
+              {clientId && (
+                <div className="analytics-panel-subtitle" data-testid="zone-velocity-scope-badge">
+                  Facility-Wide (Not Client-Filtered)
+                </div>
+              )}
+            </div>
           </div>
           <div className="analytics-table-wrap">
             <table className="analytics-table">

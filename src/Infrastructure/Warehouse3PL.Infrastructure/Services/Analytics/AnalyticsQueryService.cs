@@ -2784,7 +2784,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid? clientId = null,
         AbcClassificationCriteria? criteria = null,
         int? version = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null)
     {
         ValidateFacilityAccess(facilityId);
         if (clientId.HasValue) ValidateTenantAccess(clientId.Value);
@@ -2805,6 +2807,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         if (criteria.HasValue)
         {
             query = query.Where(r => r.CriteriaUsed == criteria.Value);
+        }
+
+        if (window.HasValue)
+        {
+            query = query.Where(r => r.ObservationWindow == window.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(currency))
+        {
+            var normCurr = currency.Trim().ToUpperInvariant();
+            query = query.Where(r => r.CurrencyCode == normCurr);
         }
 
         int targetVersion = version ?? (await query.MaxAsync(r => (int?)r.Version, cancellationToken) ?? 1);
@@ -2852,33 +2865,33 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var abcFacTz = await GetFacilityTimezoneAsync(facilityId, cancellationToken);
         var abcFacLocalDate = ConvertUtcToFacilityLocalDate(firstRecord.CalculatedAtUtc != default ? firstRecord.CalculatedAtUtc : DateTime.UtcNow, abcFacTz);
-        var abcItemIds = records.Select(r => r.ItemId).Distinct().ToList();
-        var abcClientIds = records.Select(r => r.ClientId).Distinct().ToList();
-        var abcItems = await _dbContext.Items.AsNoTracking().Where(i => abcItemIds.Contains(i.Id))
-            .Select(i => new { i.Id, i.UnitPrice, i.UnitPriceCurrencyCode }).ToDictionaryAsync(i => i.Id, cancellationToken);
-        var abcClients = await _dbContext.Clients.AsNoTracking().Where(c => abcClientIds.Contains(c.Id))
-            .ToDictionaryAsync(c => c.Id, c => c.Currency, cancellationToken);
-        var abcFacDefaultCurr = await _dbContext.Facilities.AsNoTracking().Where(f => f.Id == facilityId)
-            .Select(f => f.DefaultCurrencyCode).FirstOrDefaultAsync(cancellationToken);
 
+        // P751B-F01: Use persisted calculation-time CurrencyCode & ValuationStatus.
+        // Never relabel historical pre-migration records using current catalog currency!
         var enrichedAbc = records.Select(r =>
         {
-            abcItems.TryGetValue(r.ItemId, out var it);
-            abcClients.TryGetValue(r.ClientId, out var cCur);
-            var cur = !string.IsNullOrWhiteSpace(it?.UnitPriceCurrencyCode)
-                ? it!.UnitPriceCurrencyCode!.Trim().ToUpperInvariant()
-                : (!string.IsNullOrWhiteSpace(cCur)
-                    ? cCur!.Trim().ToUpperInvariant()
-                    : (!string.IsNullOrWhiteSpace(abcFacDefaultCurr) ? abcFacDefaultCurr!.Trim().ToUpperInvariant() : "UNSPECIFIED"));
             var annVal = r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue;
-            var unpriced = (it == null || it.UnitPrice <= 0m) && annVal <= 0m;
-            return new { Record = r, Currency = cur, AnnVal = annVal, Unpriced = unpriced };
+            bool hasPersistedProvenance = !string.IsNullOrWhiteSpace(r.CurrencyCode) || !string.IsNullOrWhiteSpace(r.ValuationStatus);
+            var cur = !string.IsNullOrWhiteSpace(r.CurrencyCode)
+                ? r.CurrencyCode.Trim().ToUpperInvariant()
+                : (hasPersistedProvenance ? "UNSPECIFIED" : "HISTORICAL_UNVERIFIED");
+            var valStatus = !string.IsNullOrWhiteSpace(r.ValuationStatus)
+                ? r.ValuationStatus!
+                : "HistoricalProvenanceUnavailable";
+            var unpriced = valStatus == "CostUnavailable" || valStatus == "CurrencyUnspecified" || (!hasPersistedProvenance && annVal <= 0m);
+            return new { Record = r, Currency = cur, AnnVal = annVal, Unpriced = unpriced, ValStatus = valStatus };
         }).ToList();
 
-        var abcCurrencies = enrichedAbc.Where(x => x.Currency != "UNSPECIFIED").Select(x => x.Currency).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+        var abcCurrencies = enrichedAbc
+            .Where(x => x.Currency != "UNSPECIFIED" && x.Currency != "HISTORICAL_UNVERIFIED")
+            .Select(x => x.Currency)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         bool abcMixed = abcCurrencies.Count > 1;
         string? abcEffCurrency = abcCurrencies.Count == 1 ? abcCurrencies[0] : null;
         int abcUnpricedCount = enrichedAbc.Count(x => x.Unpriced);
+        bool hasHistoricalUnverified = enrichedAbc.Any(x => x.Currency == "HISTORICAL_UNVERIFIED");
         var abcPartitions = enrichedAbc
             .GroupBy(x => x.Currency)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
@@ -2895,11 +2908,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                     ClassAValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassA).Sum(x => x.AnnVal),
                     ClassBValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassB).Sum(x => x.AnnVal),
                     ClassCValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassC).Sum(x => x.AnnVal),
+                    ClassACount = g.Count(x => x.Record.AbcClass == AbcClassificationCategory.ClassA),
+                    ClassBCount = g.Count(x => x.Record.AbcClass == AbcClassificationCategory.ClassB),
+                    ClassCCount = g.Count(x => x.Record.AbcClass == AbcClassificationCategory.ClassC),
                     CostUnavailableSkuCount = unpricedInGroup
                 };
             })
             .ToList();
-        string abcValStatus = abcMixed ? "MixedCurrencyPartitioned" : (abcUnpricedCount == 0 ? "Complete" : (abcUnpricedCount >= totalSkus ? "Unavailable" : "Partial"));
+        string abcValStatus = abcMixed
+            ? "MixedCurrencyPartitioned"
+            : (hasHistoricalUnverified
+                ? "HistoricalProvenanceUnavailable"
+                : (abcUnpricedCount == 0 ? "Complete" : (abcUnpricedCount >= totalSkus ? "Unavailable" : "Partial")));
 
         return new AbcClassificationSummaryDto
         {
@@ -2923,7 +2943,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ClassBValue = abcMixed ? 0m : classBVal,
             ClassCValue = abcMixed ? 0m : classCVal,
             TotalPortfolioValue = abcMixed ? 0m : totalVal,
-            AuthoritativeTotalPortfolioValue = (abcMixed || abcUnpricedCount >= totalSkus) ? (decimal?)null : totalVal,
+            AuthoritativeTotalPortfolioValue = (abcMixed || hasHistoricalUnverified || abcEffCurrency == null || abcUnpricedCount >= totalSkus) ? (decimal?)null : totalVal,
             PeriodPortfolioValue = abcMixed ? 0m : totalPeriodVal,
             AnnualizedPortfolioValue = abcMixed ? 0m : totalAnnualVal,
             ClassAValuePercent = (!abcMixed && totalVal > 0) ? Math.Round(classAVal / totalVal * 100m, 2) : 0m,
@@ -2953,7 +2973,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         int? version = null,
         int pageNumber = 1,
         int pageSize = 50,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null)
     {
         ValidateFacilityAccess(facilityId);
         if (clientId.HasValue) ValidateTenantAccess(clientId.Value);
@@ -2974,6 +2996,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         if (criteria.HasValue)
         {
             query = query.Where(r => r.CriteriaUsed == criteria.Value);
+        }
+
+        if (window.HasValue)
+        {
+            query = query.Where(r => r.ObservationWindow == window.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(currency))
+        {
+            var normCurr = currency.Trim().ToUpperInvariant();
+            query = query.Where(r => r.CurrencyCode == normCurr);
         }
 
         if (abcClass.HasValue)
@@ -3031,13 +3064,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 DaysOfSupply = r.DaysOfSupply,
                 CurrentOnHandUnits = r.CurrentOnHandUnits,
                 UnitCost = item?.UnitPrice ?? 0m,
-                AuthoritativeUnitCost = item != null && item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null,
-                AuthoritativeAnnualizedValue = (item == null || item.UnitPrice <= 0m) && (r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m)
+                AuthoritativeUnitCost = r.ValuationStatus == "CostUnavailable" ? (decimal?)null : (item != null && item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null),
+                AuthoritativeAnnualizedValue = r.ValuationStatus is "CostUnavailable" or "CurrencyUnspecified"
                     ? (decimal?)null
                     : (r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue),
-                Currency = !string.IsNullOrWhiteSpace(item?.UnitPriceCurrencyCode) ? item!.UnitPriceCurrencyCode!.Trim().ToUpperInvariant() : null,
-                IsCostUnavailable = (item == null || item.UnitPrice <= 0m) && r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m,
-                ValuationStatus = ((item == null || item.UnitPrice <= 0m) && r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m) ? "CostUnavailable" : "Complete"
+                Currency = r.CurrencyCode,
+                IsCostUnavailable = r.ValuationStatus == "CostUnavailable",
+                IsUnrankedMonetary = r.RankInPortfolio == 0 && (r.ValuationStatus is "CostUnavailable" or "CurrencyUnspecified"),
+                ValuationStatus = !string.IsNullOrWhiteSpace(r.ValuationStatus) ? r.ValuationStatus! : "HistoricalProvenanceUnavailable"
             };
         }).ToList();
     }
@@ -3047,7 +3081,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid? clientId,
         int baseVersion,
         int targetVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AbcClassificationCriteria? criteria = null,
+        VelocityObservationWindow? window = null,
+        string? currency = null)
     {
         ValidateFacilityAccess(facilityId);
         if (clientId.HasValue) ValidateTenantAccess(clientId.Value);
@@ -3067,10 +3104,83 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             query = query.Where(r => r.ClientId == clientId.Value);
         }
 
+        if (criteria.HasValue)
+        {
+            query = query.Where(r => r.CriteriaUsed == criteria.Value);
+        }
+
+        if (window.HasValue)
+        {
+            query = query.Where(r => r.ObservationWindow == window.Value);
+        }
+
+        string? normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? null : currency.Trim().ToUpperInvariant();
+        if (normalizedCurrency != null)
+        {
+            query = query.Where(r => r.CurrencyCode == normalizedCurrency);
+        }
+
         var allRecords = await query.ToListAsync(cancellationToken);
 
-        var baseRecords = allRecords.Where(r => r.Version == baseVersion).ToDictionary(r => r.ItemId);
-        var targetRecords = allRecords.Where(r => r.Version == targetVersion).ToDictionary(r => r.ItemId);
+        var baseList = allRecords.Where(r => r.Version == baseVersion).ToList();
+        var targetList = allRecords.Where(r => r.Version == targetVersion).ToList();
+
+        // P751B-F01 / F03: Verify criteria, observation window, and currency partition compatibility
+        if (baseList.Count > 0 && targetList.Count > 0)
+        {
+            var baseCriteria = baseList.Select(r => r.CriteriaUsed).Distinct().ToList();
+            var targetCriteria = targetList.Select(r => r.CriteriaUsed).Distinct().ToList();
+            var baseWindows = baseList.Select(r => r.ObservationWindow).Distinct().ToList();
+            var targetWindows = targetList.Select(r => r.ObservationWindow).Distinct().ToList();
+            var allCurrencies = allRecords.Where(r => !string.IsNullOrWhiteSpace(r.CurrencyCode)).Select(r => r.CurrencyCode!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            bool isMonetary = baseCriteria.Any(c => c is AbcClassificationCriteria.AnnualConsumptionValue or AbcClassificationCriteria.WeightedComposite) ||
+                              targetCriteria.Any(c => c is AbcClassificationCriteria.AnnualConsumptionValue or AbcClassificationCriteria.WeightedComposite);
+
+            if (baseCriteria.Count > 1 || targetCriteria.Count > 1 || baseCriteria[0] != targetCriteria[0])
+            {
+                return new AbcMigrationAnalysisDto
+                {
+                    FacilityId = facilityId,
+                    ClientId = clientId,
+                    BaseVersion = baseVersion,
+                    TargetVersion = targetVersion,
+                    IsCompatible = false,
+                    IncompatibilityReason = "Selected versions use different ABC classification criteria. Filter by a single criteria to compare migration."
+                };
+            }
+
+            if (baseWindows.Count > 1 || targetWindows.Count > 1 || baseWindows[0] != targetWindows[0])
+            {
+                return new AbcMigrationAnalysisDto
+                {
+                    FacilityId = facilityId,
+                    ClientId = clientId,
+                    BaseVersion = baseVersion,
+                    TargetVersion = targetVersion,
+                    IsCompatible = false,
+                    IncompatibilityReason = "Selected versions use different observation windows. Filter by a single observation window to compare migration."
+                };
+            }
+
+            if (isMonetary && normalizedCurrency == null && allCurrencies.Count > 1)
+            {
+                return new AbcMigrationAnalysisDto
+                {
+                    FacilityId = facilityId,
+                    ClientId = clientId,
+                    BaseVersion = baseVersion,
+                    TargetVersion = targetVersion,
+                    IsCompatible = false,
+                    CriteriaUsed = targetCriteria[0],
+                    ObservationWindow = targetWindows[0],
+                    IncompatibilityReason = $"Mixed currency partitions ({string.Join(", ", allCurrencies)}) cannot be combined in monetary migration analysis. Select a specific currency partition."
+                };
+            }
+        }
+
+        var baseRecords = baseList.GroupBy(r => r.ItemId).ToDictionary(g => g.Key, g => g.First());
+        var targetRecords = targetList.GroupBy(r => r.ItemId).ToDictionary(g => g.Key, g => g.First());
 
         var evaluatedItemIds = baseRecords.Keys.Union(targetRecords.Keys).Distinct().ToList();
         var migrationItems = new List<AbcSkuMigrationItemDto>();

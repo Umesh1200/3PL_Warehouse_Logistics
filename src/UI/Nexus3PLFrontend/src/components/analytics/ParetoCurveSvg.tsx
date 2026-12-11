@@ -5,6 +5,8 @@ export interface ParetoCurveSvgProps {
   skus: AbcRankedSkuDto[];
   classAThresholdPercent?: number;
   classBThresholdPercent?: number;
+  totalSkusInScope?: number;
+  currencyLabel?: string | null;
   onSelectSku?: (sku: AbcRankedSkuDto) => void;
   testId?: string;
 }
@@ -19,11 +21,16 @@ export const ParetoCurveSvg: React.FC<ParetoCurveSvgProps> = ({
   skus,
   classAThresholdPercent = 80,
   classBThresholdPercent = 95,
+  totalSkusInScope,
+  currencyLabel,
   onSelectSku,
   testId = 'pareto-curve-svg',
 }) => {
   const [showTable, setShowTable] = useState(false);
-  const topSkus = skus.slice(0, 20);
+  const rankedOnly = skus.filter((s) => !s.isUnrankedMonetary && s.rank > 0);
+  const topSkus = rankedOnly.slice(0, 20);
+  const totalCount = totalSkusInScope ?? rankedOnly.length;
+  const isPartial = totalCount > topSkus.length;
   const width = 680;
   const height = 240;
   const padL = 44;
@@ -47,8 +54,12 @@ export const ParetoCurveSvg: React.FC<ParetoCurveSvgProps> = ({
       <div className="analytics-panel-header">
         <div>
           <h3>ABC Pareto Cumulative Curve</h3>
-          <div className="analytics-panel-subtitle">
-            Top {topSkus.length} ranked SKUs • Thresholds: Class A ≤ {classAThresholdPercent}%, Class B ≤ {classBThresholdPercent}%
+          <div className="analytics-panel-subtitle" data-testid={`${testId}-subtitle`}>
+            {isPartial
+              ? `Showing top ${topSkus.length} of ${totalCount} ranked SKUs (partial portfolio)`
+              : `Showing ${topSkus.length} of ${totalCount} ranked SKUs (complete portfolio)`}
+            {currencyLabel ? ` • Partition: ${currencyLabel}` : ''}
+            {` • Thresholds: Class A ≤ ${classAThresholdPercent}%, Class B ≤ ${classBThresholdPercent}%`}
           </div>
         </div>
         {topSkus.length > 0 && (

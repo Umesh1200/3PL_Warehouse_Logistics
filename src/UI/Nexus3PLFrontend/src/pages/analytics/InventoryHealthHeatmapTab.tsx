@@ -56,11 +56,18 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
   const [selectedLoc, setSelectedLoc] = useState<HeatmapLocationCellDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [localRefresh, setLocalRefresh] = useState(0);
   const reqSeq = useRef(0);
 
   useEffect(() => {
     const seq = ++reqSeq.current;
-    // Clear stale state immediately when facility/client scope changes
+    const controller = new AbortController();
+    // Clear stale state immediately when scope changes
+    setDashboard(null);
+    setHeatmap(null);
+    setProjection(null);
+    setHotspots([]);
+    setZoneRollups([]);
     setLoading(true);
     setError(null);
     setSelectedLoc(null);
@@ -71,45 +78,52 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
     const load = async () => {
       try {
         const [dashRes, mapRes, projRes, hsRes, zrRes] = await Promise.all([
-          inventoryIntelligenceApi.getUnifiedDashboard(facilityId, clientId, asOfIso),
+          inventoryIntelligenceApi.getUnifiedDashboard(facilityId, clientId, asOfIso, controller.signal),
           inventoryIntelligenceApi.getWarehouseHeatmap(facilityId, {
             clientId,
             zoneId: selectedZoneId || null,
             activeLayers: layerMask,
             asOfDateUtc: asOfIso,
+            signal: controller.signal,
           }),
           inventoryIntelligenceApi.getSpatialProjection(facilityId, {
             clientId,
             zoneId: selectedZoneId || null,
             activeLayers: layerMask,
             asOfDateUtc: asOfIso,
+            signal: controller.signal,
           }),
-          isClientUser ? Promise.resolve([]) : inventoryIntelligenceApi.getSpatialHotspots(facilityId, asOfIso).catch(() => []),
-          isClientUser ? Promise.resolve([]) : inventoryIntelligenceApi.getZoneSpatialRollups(facilityId, asOfIso).catch(() => []),
+          isClientUser
+            ? Promise.resolve([])
+            : inventoryIntelligenceApi.getSpatialHotspots(facilityId, asOfIso, controller.signal).catch(() => []),
+          isClientUser
+            ? Promise.resolve([])
+            : inventoryIntelligenceApi.getZoneSpatialRollups(facilityId, asOfIso, controller.signal).catch(() => []),
         ]);
 
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setDashboard(dashRes);
         setHeatmap(mapRes);
         setProjection(projRes);
         setHotspots(hsRes);
         setZoneRollups(zrRes);
       } catch (err: unknown) {
-        if (seq !== reqSeq.current) return;
+        if (controller.signal.aborted || seq !== reqSeq.current) return;
         setDashboard(null);
         setHeatmap(null);
         setProjection(null);
         setError(err instanceof Error ? err.message : 'Failed to load Inventory Health & Spatial Heatmap.');
       } finally {
-        if (seq === reqSeq.current) setLoading(false);
+        if (!controller.signal.aborted && seq === reqSeq.current) setLoading(false);
       }
     };
 
     void load();
-  }, [facilityId, clientId, asOfDate, selectedZoneId, activeLayer, isClientUser, refreshTick]);
+    return () => controller.abort();
+  }, [facilityId, clientId, asOfDate, selectedZoneId, activeLayer, isClientUser, refreshTick, localRefresh]);
 
   if (loading && !dashboard) return <AnalyticsLoadingState label="Loading Inventory Health & Spatial Heatmap…" />;
-  if (error) return <AnalyticsErrorState message={error} onRetry={() => setSelectedZoneId((z) => z)} />;
+  if (error) return <AnalyticsErrorState message={error} onRetry={() => setLocalRefresh((n) => n + 1)} />;
   if (!dashboard) {
     return (
       <AnalyticsEmptyState
@@ -234,7 +248,14 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
         <div className="analytics-grid-2">
           <div className="analytics-panel" data-testid="spatial-hotspots-panel">
             <div className="analytics-panel-header">
-              <h3>Spatial Hotspots ({hotspots.length})</h3>
+              <div>
+                <h3>Spatial Hotspots ({hotspots.length})</h3>
+                {clientId && (
+                  <div className="analytics-panel-subtitle" data-testid="hotspots-scope-badge">
+                    Facility-Wide (Not Client-Filtered)
+                  </div>
+                )}
+              </div>
             </div>
             {hotspots.length === 0 ? (
               <div className="analytics-panel-subtitle">No congestion, over-capacity, or dead-stock hotspots detected.</div>
@@ -269,7 +290,14 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
 
           <div className="analytics-panel" data-testid="zone-rollups-panel">
             <div className="analytics-panel-header">
-              <h3>Zone Rollups ({zoneRollups.length})</h3>
+              <div>
+                <h3>Zone Rollups ({zoneRollups.length})</h3>
+                {clientId && (
+                  <div className="analytics-panel-subtitle" data-testid="zone-rollups-scope-badge">
+                    Facility-Wide (Not Client-Filtered)
+                  </div>
+                )}
+              </div>
             </div>
             <div className="analytics-table-wrap">
               <table className="analytics-table">

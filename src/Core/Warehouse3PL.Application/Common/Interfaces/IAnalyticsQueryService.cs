@@ -219,7 +219,9 @@ public interface IAnalyticsQueryService
         Guid? clientId = null,
         AbcClassificationCriteria? criteria = null,
         int? version = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     Task<IReadOnlyList<AbcRankedSkuDto>> GetAbcRankedSkusAsync(
         Guid facilityId,
@@ -229,14 +231,19 @@ public interface IAnalyticsQueryService
         int? version = null,
         int pageNumber = 1,
         int pageSize = 50,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     Task<AbcMigrationAnalysisDto> GetAbcMigrationAnalysisAsync(
         Guid facilityId,
         Guid? clientId,
         int baseVersion,
         int targetVersion,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        AbcClassificationCriteria? criteria = null,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     // Phase 6.3.6 Dynamic Inventory Heatmaps and Inventory Health Dashboard
     Task<UnifiedInventoryHealthDashboardDto> GetUnifiedInventoryHealthDashboardAsync(

@@ -644,8 +644,27 @@ public record CurrencyValuationPartitionDto
     public decimal? ClassAValue { get; init; }
     public decimal? ClassBValue { get; init; }
     public decimal? ClassCValue { get; init; }
+    public int ClassACount { get; init; }
+    public int ClassBCount { get; init; }
+    public int ClassCCount { get; init; }
     public int CostUnavailableSkuCount { get; init; }
     public bool IsValuationComplete => CostUnavailableSkuCount == 0;
+}
+
+public record CalculateFacilitySkuVelocityRequest
+{
+    public Guid? ClientId { get; init; }
+    public VelocityObservationWindow Window { get; init; } = VelocityObservationWindow.Days90;
+    public DateTime? AsOfUtc { get; init; }
+}
+
+public record FacilitySkuVelocityBatchResultDto
+{
+    public Guid FacilityId { get; init; }
+    public Guid? ClientId { get; init; }
+    public VelocityObservationWindow Window { get; init; }
+    public int SkusCalculated { get; init; }
+    public DateTime CalculatedAtUtc { get; init; }
 }
 
 public record RefreshInventoryAgingSnapshotRequest
@@ -1213,6 +1232,7 @@ public record AbcRankedSkuDto
     public decimal? AuthoritativeAnnualizedValue { get; init; }
     public string? Currency { get; init; }
     public bool IsCostUnavailable { get; init; }
+    public bool IsUnrankedMonetary { get; init; }
     public string ValuationStatus { get; init; } = "Complete";
 }
 
@@ -1286,6 +1306,11 @@ public record AbcMigrationAnalysisDto
     public Guid? ClientId { get; init; }
     public int BaseVersion { get; init; }
     public int TargetVersion { get; init; }
+    public bool IsCompatible { get; init; } = true;
+    public string? IncompatibilityReason { get; init; }
+    public AbcClassificationCriteria? CriteriaUsed { get; init; }
+    public VelocityObservationWindow? ObservationWindow { get; init; }
+    public string? Currency { get; init; }
     public int TotalEvaluatedSkus { get; init; }
     public int PromotionsCount { get; init; }
     public int DemotionsCount { get; init; }

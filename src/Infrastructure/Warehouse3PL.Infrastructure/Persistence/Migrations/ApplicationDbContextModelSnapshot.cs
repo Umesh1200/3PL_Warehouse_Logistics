@@ -3670,6 +3670,16 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("composite_score");
 
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<string>("ValuationStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("valuation_status");
+
                     b.Property<decimal>("CostOfGoodsConsumed")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")

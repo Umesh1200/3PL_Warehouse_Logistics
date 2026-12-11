@@ -101,6 +101,7 @@ export interface FacilityDto {
   postalCode?: string | null;
   countryCode?: string;
   timezone: string;
+  defaultCurrencyCode?: string | null;
   contactEmail?: string | null;
   contactPhone?: string | null;
   totalAreaSqM?: number | null;
