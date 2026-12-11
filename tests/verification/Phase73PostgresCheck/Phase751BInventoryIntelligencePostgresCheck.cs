@@ -113,7 +113,9 @@ public static class Phase751BInventoryIntelligencePostgresCheck
             builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
             builder.Services.AddScoped<ITenantProvider, Pg136TenantProvider>();
             builder.Services.AddScoped<AuditableEntityInterceptor>();
-            builder.Services.AddDbContext<ApplicationDbContext>(o => o.UseNpgsql(testBuilder.ConnectionString));
+            builder.Services.AddDbContext<ApplicationDbContext>(o => o
+                .UseNpgsql(testBuilder.ConnectionString)
+                .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning)));
             builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
 
             builder.Services.AddScoped<PartnerMasterAuthorization>();

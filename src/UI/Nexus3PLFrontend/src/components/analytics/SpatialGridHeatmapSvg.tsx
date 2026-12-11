@@ -3,7 +3,6 @@ import { AppIcon } from '../common/AppIcon';
 import type {
   HeatmapLocationCellDto,
   SpatialHeatmapProjectionDto,
-  SpatialHotspotDto,
 } from '../../services/inventoryIntelligenceApi';
 
 export type HeatmapLayerKey =
@@ -16,7 +15,6 @@ export type HeatmapLayerKey =
 export interface SpatialGridHeatmapSvgProps {
   projection: SpatialHeatmapProjectionDto | null;
   locations: HeatmapLocationCellDto[];
-  hotspots?: SpatialHotspotDto[];
   selectedLocationId: string | null;
   onSelectLocation: (loc: HeatmapLocationCellDto) => void;
   activeLayer: HeatmapLayerKey;
@@ -34,23 +32,27 @@ const LAYER_OPTIONS: { key: HeatmapLayerKey; label: string }[] = [
 
 function getCellFill(loc: HeatmapLocationCellDto, layer: HeatmapLayerKey): string {
   if (layer === 'BlockedQuarantine') {
-    if (loc.isBlocked || loc.isQuarantined || loc.isDamaged) return '#dc2626';
-    return '#cbd5e1';
+    if (loc.blockedColorHex) return loc.blockedColorHex;
+    return loc.isBlocked ? '#dc2626' : '#cbd5e1';
   }
   if (layer === 'InventoryAging') {
+    if (loc.agingColorHex) return loc.agingColorHex;
     if (loc.isExpired || loc.isDeadStock) return '#dc2626';
-    if (loc.isNearExpiry || loc.maxReceiptAgeDays >= 90) return '#d97706';
-    if (loc.maxReceiptAgeDays >= 31) return '#38bdf8';
+    if (loc.isNearExpiry) return '#d97706';
     return '#16a34a';
   }
   if (layer === 'SkuVelocity') {
-    const v = (loc.dominantVelocityCategory ?? '').toLowerCase();
+    if (loc.velocityColorHex) return loc.velocityColorHex;
+    const v = String(loc.velocityCategory ?? '').toLowerCase();
     if (v.includes('fast')) return '#16a34a';
     if (v.includes('medium')) return '#0284c7';
     if (v.includes('slow')) return '#d97706';
     return '#94a3b8';
   }
-  const pct = layer === 'PalletOccupancy' ? loc.palletOccupancyPercent : loc.cubeUtilizationPercent;
+  if (layer === 'PalletOccupancy' && loc.palletOccupancyColorHex) return loc.palletOccupancyColorHex;
+  if (layer === 'CubeUtilization' && loc.cubeFillColorHex) return loc.cubeFillColorHex;
+
+  const pct = layer === 'PalletOccupancy' ? (loc.palletOccupancyPercent ?? 0) : (loc.cubeUtilizationPercent ?? 0);
   if (loc.isOverCapacity || pct > 100) return '#dc2626';
   if (pct >= 85) return '#ea580c';
   if (pct >= 60) return '#eab308';
@@ -61,7 +63,6 @@ function getCellFill(loc: HeatmapLocationCellDto, layer: HeatmapLayerKey): strin
 export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
   projection,
   locations,
-  hotspots = [],
   selectedLocationId,
   onSelectLocation,
   activeLayer,
@@ -75,29 +76,33 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
   const levels = useMemo(() => {
     const set = new Set<string>();
     for (const l of locations) {
-      if (l.level) set.add(l.level);
+      if (l.shelfLevel !== null && l.shelfLevel !== undefined) set.add(String(l.shelfLevel));
     }
     return Array.from(set).sort();
   }, [locations]);
 
   const filteredLocations = useMemo(
-    () => (selectedLevel === 'ALL' ? locations : locations.filter((l) => l.level === selectedLevel)),
+    () => (selectedLevel === 'ALL' ? locations : locations.filter((l) => String(l.shelfLevel ?? '') === selectedLevel)),
     [locations, selectedLevel],
   );
 
   const mappedLocations = useMemo(
-    () => filteredLocations.filter((l) => l.coordinateX !== null && l.coordinateY !== null),
+    () =>
+      filteredLocations.filter(
+        (l) => l.coordinate && l.coordinate.x !== null && l.coordinate.x !== undefined && l.coordinate.y !== null && l.coordinate.y !== undefined,
+      ),
     [filteredLocations],
   );
   const unmappedCount = filteredLocations.length - mappedLocations.length;
 
+  const env = projection?.facilityEnvelope;
   const bounds = useMemo(() => {
-    const ox = projection?.originX ?? 0;
-    const oy = projection?.originY ?? 0;
-    const len = projection && projection.lengthMeters > 0 ? projection.lengthMeters : 60;
-    const wid = projection && projection.widthMeters > 0 ? projection.widthMeters : 40;
+    const ox = env?.originXMeters ?? 0;
+    const oy = env?.originYMeters ?? 0;
+    const len = env && env.lengthMeters > 0 ? env.lengthMeters : 150;
+    const wid = env && env.widthMeters > 0 ? env.widthMeters : 100;
     return { ox, oy, len, wid };
-  }, [projection]);
+  }, [env]);
 
   const vbW = bounds.len / zoom;
   const vbH = bounds.wid / zoom;
@@ -111,7 +116,7 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
           <h3>Warehouse Spatial Heatmap (2D Floorplan)</h3>
           <div className="analytics-panel-subtitle">
             {mappedLocations.length} mapped • {unmappedCount} unmapped locations •{' '}
-            {projection?.hasExplicitGeometry ? 'Authoritative facility geometry' : 'Coordinate-derived envelope'}
+            {env?.isAuthoritative ? 'Authoritative facility geometry' : 'Coordinate-derived envelope'}
           </div>
         </div>
 
@@ -188,8 +193,7 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
                   <th>Zone</th>
                   <th>Cube %</th>
                   <th>Pallet %</th>
-                  <th>Units</th>
-                  <th>Primary SKU</th>
+                  <th>Occupied / Usable CBM</th>
                   <th>Flags</th>
                 </tr>
               </thead>
@@ -201,11 +205,10 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
                     onClick={() => onSelectLocation(loc)}
                   >
                     <td><strong>{loc.locationCode}</strong></td>
-                    <td>{loc.zoneName || '—'}</td>
-                    <td>{loc.cubeUtilizationPercent.toFixed(1)}%</td>
-                    <td>{loc.palletOccupancyPercent.toFixed(1)}%</td>
-                    <td>{loc.totalUnitsOnHand}</td>
-                    <td>{loc.primarySku || '—'}</td>
+                    <td>{loc.zoneCode || '—'}</td>
+                    <td>{(loc.cubeUtilizationPercent ?? 0).toFixed(1)}%</td>
+                    <td>{(loc.palletOccupancyPercent ?? 0).toFixed(1)}%</td>
+                    <td>{(loc.occupiedCbm ?? 0).toFixed(2)} / {(loc.usableCbm ?? 0).toFixed(2)}</td>
                     <td>
                       {loc.isOverCapacity ? 'Over-Cap ' : ''}
                       {loc.isBlocked ? 'Blocked ' : ''}
@@ -216,7 +219,7 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
                 ))}
                 {filteredLocations.length === 0 && (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
                       No locations found for the selected facility / zone filter.
                     </td>
                   </tr>
@@ -233,7 +236,6 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
             role="img"
             aria-label={`Warehouse 2D spatial heatmap showing ${mappedLocations.length} mapped locations`}
           >
-            {/* Facility boundary */}
             <rect
               x={bounds.ox}
               y={bounds.oy}
@@ -241,62 +243,36 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
               height={bounds.wid}
               fill="#ffffff"
               stroke="#94a3b8"
-              strokeWidth={0.25}
+              strokeWidth={0.4}
             />
-
-            {/* Mapped location footprints */}
             {mappedLocations.map((loc) => {
-              const x = loc.coordinateX ?? 0;
-              const y = loc.coordinateY ?? 0;
-              const w = Math.max(1.2, (loc.lengthCm || 120) / 100);
-              const h = Math.max(1.2, (loc.widthCm || 100) / 100);
+              const x = loc.coordinate?.x ?? 0;
+              const y = loc.coordinate?.y ?? 0;
+              const w = Math.max(1.5, ((loc.coordinate?.lengthCm ?? 150) || 150) / 100);
+              const h = Math.max(1.5, ((loc.coordinate?.widthCm ?? 120) || 120) / 100);
               const fill = getCellFill(loc, activeLayer);
               const isSelected = selectedLocationId === loc.locationId;
               return (
-                <g
-                  key={loc.locationId}
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => onSelectLocation(loc)}
-                >
+                <g key={loc.locationId} style={{ cursor: 'pointer' }} onClick={() => onSelectLocation(loc)}>
                   <rect
                     x={x}
                     y={y}
                     width={w}
                     height={h}
-                    rx={0.18}
+                    rx={0.2}
                     fill={fill}
                     fillOpacity={0.85}
                     stroke={isSelected ? '#0f172a' : '#334155'}
-                    strokeWidth={isSelected ? 0.35 : 0.1}
+                    strokeWidth={isSelected ? 0.5 : 0.15}
                   >
                     <title>
-                      {`${loc.locationCode} (${loc.zoneName}) — Cube: ${loc.cubeUtilizationPercent.toFixed(1)}%, Pallet: ${loc.palletOccupancyPercent.toFixed(1)}%, Units: ${loc.totalUnitsOnHand}`}
+                      {`${loc.locationCode} (${loc.zoneCode || 'Unzoned'}) — Cube: ${(loc.cubeUtilizationPercent ?? 0).toFixed(1)}%, Pallet: ${(loc.palletOccupancyPercent ?? 0).toFixed(1)}%`}
                     </title>
                   </rect>
-                  {loc.isBlocked && (
-                    <line x1={x} y1={y} x2={x + w} y2={y + h} stroke="#ffffff" strokeWidth={0.16} />
-                  )}
+                  {loc.isBlocked && <line x1={x} y1={y} x2={x + w} y2={y + h} stroke="#ffffff" strokeWidth={0.2} />}
                 </g>
               );
             })}
-
-            {/* Hotspot overlays */}
-            {hotspots
-              .filter((h) => h.centerX !== null && h.centerY !== null)
-              .map((hs) => (
-                <circle
-                  key={hs.hotspotId}
-                  cx={hs.centerX!}
-                  cy={hs.centerY!}
-                  r={1.6}
-                  fill="none"
-                  stroke="#dc2626"
-                  strokeWidth={0.28}
-                  strokeDasharray="0.5 0.3"
-                >
-                  <title>{`${hs.title} (${hs.severity}): ${hs.description}`}</title>
-                </circle>
-              ))}
           </svg>
         </div>
       )}

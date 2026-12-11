@@ -130,7 +130,8 @@ public class DbInitializer
             Permissions.Outbound.OrdersView, Permissions.Outbound.OrdersCreate,
             Permissions.Outbound.OrdersImport, Permissions.Outbound.OrdersCancel,
             Permissions.Billing.View,
-            Permissions.Dispatch.View
+            Permissions.Dispatch.View,
+            Permissions.Analytics.InventoryHealthView
         };
 
         var obsoleteClientExecutionPermissions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

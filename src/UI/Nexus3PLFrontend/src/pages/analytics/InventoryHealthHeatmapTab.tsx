@@ -126,7 +126,7 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
         ? formatCurrency(dashboard.authoritativeTotalInventoryValuation, dashboard.effectiveCurrency, { countryCode: countryCode ?? undefined })
         : null;
 
-  const locations = projection?.locations?.length ? projection.locations : heatmap?.locations ?? [];
+  const locations = heatmap?.locations ?? [];
 
   return (
     <div className="analytics-page" data-testid="tab-panel-health">
@@ -152,8 +152,8 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
               {zoneRollups
                 .filter((z) => z.zoneId)
                 .map((z) => (
-                  <option key={z.zoneId!} value={z.zoneId!}>
-                    {z.zoneName} ({z.totalLocations} locs)
+                  <option key={z.zoneId} value={z.zoneId}>
+                    {z.zoneName || z.zoneCode} ({z.totalLocationsCount ?? 0} locs)
                   </option>
                 ))}
             </select>
@@ -207,7 +207,6 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
       <SpatialGridHeatmapSvg
         projection={projection}
         locations={locations}
-        hotspots={hotspots}
         selectedLocationId={selectedLoc?.locationId ?? null}
         onSelectLocation={setSelectedLoc}
         activeLayer={activeLayer}
@@ -223,9 +222,9 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
             </button>
           </div>
           <div className="analytics-kpi-grid">
-            <AnalyticsKpiCard title="Zone / Position" value={selectedLoc.zoneName || 'Unassigned'} subtitle={`Aisle ${selectedLoc.aisle || '—'} / Bay ${selectedLoc.bay || '—'} / Lvl ${selectedLoc.level || '—'}`} />
-            <AnalyticsKpiCard title="Cube / Pallet Fill" value={`${selectedLoc.cubeUtilizationPercent.toFixed(1)}%`} subtitle={`Pallet: ${selectedLoc.palletOccupancyPercent.toFixed(1)}% • Weight: ${selectedLoc.weightUtilizationPercent.toFixed(1)}%`} />
-            <AnalyticsKpiCard title="Stock & Primary SKU" value={selectedLoc.primarySku || 'Empty'} subtitle={`${formatNumber(selectedLoc.totalUnitsOnHand)} units • Max Age: ${selectedLoc.maxReceiptAgeDays}d`} />
+            <AnalyticsKpiCard title="Zone / Position" value={selectedLoc.zoneCode || 'Unassigned'} subtitle={`Aisle ${selectedLoc.aisleCode || '—'} / Rack ${selectedLoc.rackCode || '—'} / Lvl ${selectedLoc.shelfLevel ?? '—'}`} />
+            <AnalyticsKpiCard title="Cube / Pallet Fill" value={`${(selectedLoc.cubeUtilizationPercent ?? 0).toFixed(1)}%`} subtitle={`Pallet: ${(selectedLoc.palletOccupancyPercent ?? 0).toFixed(1)}% • Occupied: ${(selectedLoc.occupiedCbm ?? 0).toFixed(2)} CBM`} />
+            <AnalyticsKpiCard title="Velocity / Aging" value={String(selectedLoc.velocityCategory ?? '—')} subtitle={`Aging bucket: ${String(selectedLoc.agingBucket ?? '—')}`} />
             <AnalyticsKpiCard title="Status Flags" value={selectedLoc.isOverCapacity ? 'Over-Capacity' : selectedLoc.isBlocked ? 'Blocked' : selectedLoc.isDeadStock ? 'Dead Stock' : 'Normal'} tone={selectedLoc.isOverCapacity || selectedLoc.isBlocked ? 'danger' : 'success'} />
           </div>
         </div>
@@ -254,12 +253,12 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
                     {hotspots.map((hs) => (
                       <tr key={hs.hotspotId}>
                         <td>
-                          <strong>{hs.title}</strong>
-                          <div className="analytics-panel-subtitle">{hs.description}</div>
+                          <strong>{hs.hotspotType}</strong>
+                          <div className="analytics-panel-subtitle">{hs.recommendedAction}</div>
                         </td>
-                        <td>{hs.zoneName}</td>
-                        <td>{hs.severity}</td>
-                        <td>{hs.locationCount}</td>
+                        <td>{hs.zoneCode || '—'}</td>
+                        <td>{String(hs.severityTier)}</td>
+                        <td>{hs.contiguousLocationsCount ?? 0}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -277,18 +276,18 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
                 <thead>
                   <tr>
                     <th>Zone</th>
-                    <th>Mapped / Total</th>
-                    <th>Avg Cube %</th>
+                    <th>Active / Total</th>
+                    <th>Weighted Cube %</th>
                     <th>Over-Cap / Blocked</th>
                   </tr>
                 </thead>
                 <tbody>
                   {zoneRollups.map((zr, idx) => (
                     <tr key={zr.zoneId ?? `z-${idx}`}>
-                      <td><strong>{zr.zoneName}</strong></td>
-                      <td>{zr.mappedLocations} / {zr.totalLocations}</td>
-                      <td>{zr.avgCubeUtilizationPercent.toFixed(1)}%</td>
-                      <td>{zr.overCapacityCount} / {zr.blockedCount}</td>
+                      <td><strong>{zr.zoneName || zr.zoneCode}</strong></td>
+                      <td>{zr.activeLocationsCount ?? 0} / {zr.totalLocationsCount ?? 0}</td>
+                      <td>{(zr.weightedCubeUtilizationPercent ?? 0).toFixed(1)}%</td>
+                      <td>{zr.overCapacityLocationsCount ?? 0} / {zr.blockedLocationsCount ?? 0}</td>
                     </tr>
                   ))}
                 </tbody>

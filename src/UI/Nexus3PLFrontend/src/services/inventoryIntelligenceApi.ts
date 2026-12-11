@@ -120,98 +120,103 @@ export interface UnifiedInventoryHealthDashboardDto {
   freshness: InventoryHealthFreshnessMetadataDto;
 }
 
+export interface WarehouseCoordinateDto {
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  widthCm: number | null;
+  lengthCm: number | null;
+  heightCm: number | null;
+  hasCoordinates?: boolean;
+}
+
 export interface HeatmapLocationCellDto {
   locationId: string;
   locationCode: string;
   zoneId: string | null;
-  zoneName: string;
-  aisle: string;
-  bay: string;
-  level: string;
-  position: string;
-  coordinateX: number | null;
-  coordinateY: number | null;
-  coordinateZ: number | null;
-  lengthCm: number;
-  widthCm: number;
-  heightCm: number;
+  zoneCode?: string | null;
+  aisleCode?: string | null;
+  rackCode?: string | null;
+  shelfLevel?: number | null;
+  binNumber?: number | null;
+  coordinate?: WarehouseCoordinateDto | null;
   cubeUtilizationPercent: number;
+  usableCbm?: number;
+  occupiedCbm?: number;
   palletOccupancyPercent: number;
-  weightUtilizationPercent: number;
+  usablePallets?: number;
+  occupiedPallets?: number;
+  velocityCategory?: string;
+  agingBucket?: string;
   isOverCapacity: boolean;
   isBlocked: boolean;
-  isQuarantined: boolean;
-  isDamaged: boolean;
-  primaryItemId: string | null;
-  primarySku: string | null;
-  totalUnitsOnHand: number;
-  totalInventoryValue: number;
-  maxReceiptAgeDays: number;
+  blockReason?: string | null;
   isDeadStock: boolean;
   isExpired: boolean;
   isNearExpiry: boolean;
-  dominantAgingBucket: string | null;
-  dominantVelocityCategory: string | null;
-  dominantAbcClass: string | null;
-  compositeHeatScore: number;
-  visualTier: string;
-  hexColorCode: string;
-  alertBadgeText: string | null;
+  cubeFillColorHex?: string;
+  palletOccupancyColorHex?: string;
+  velocityColorHex?: string;
+  agingColorHex?: string;
+  blockedColorHex?: string;
+  primaryColorHex?: string;
+  activeConditions?: string[];
+}
+
+export interface FacilitySpatialEnvelopeDto {
+  originXMeters: number;
+  originYMeters: number;
+  lengthMeters: number;
+  widthMeters: number;
+  isAuthoritative: boolean;
 }
 
 export interface WarehouseHeatmapResponseDto {
   facilityId: string;
   facilityCode: string;
-  asOfDateUtc: string;
-  activeLayers: number;
-  totalLocationsEvaluated: number;
+  facilityName?: string;
+  snapshotDateUtc?: string;
+  facilityEnvelope?: FacilitySpatialEnvelopeDto;
+  totalLocationsCount: number;
   mappedLocationsCount: number;
-  unmappedLocationsCount: number;
-  overCapacityCount: number;
-  blockedCount: number;
-  deadStockLocationCount: number;
+  missingCoordinatesLocationsCount: number;
+  overCapacityLocationsCount: number;
+  blockedLocationsCount: number;
   locations: HeatmapLocationCellDto[];
 }
 
 export interface SpatialHotspotDto {
   hotspotId: string;
-  title: string;
-  severity: string;
-  category: string;
-  zoneName: string;
-  locationCount: number;
-  centerX: number | null;
-  centerY: number | null;
-  description: string;
+  hotspotType: string;
+  severityTier: string;
+  zoneId: string | null;
+  zoneCode: string | null;
+  aisleCode: string | null;
+  contiguousLocationsCount: number;
+  weightedCubeUtilizationPercent: number;
   recommendedAction: string;
 }
 
 export interface ZoneSpatialRollupDto {
-  zoneId: string | null;
+  zoneId: string;
+  zoneCode: string;
   zoneName: string;
-  totalLocations: number;
-  mappedLocations: number;
-  avgCubeUtilizationPercent: number;
-  avgPalletOccupancyPercent: number;
-  overCapacityCount: number;
-  blockedCount: number;
-  deadStockCount: number;
-  totalUnitsOnHand: number;
+  totalLocationsCount: number;
+  activeLocationsCount: number;
+  blockedLocationsCount: number;
+  overCapacityLocationsCount: number;
+  weightedCubeUtilizationPercent: number;
+  weightedPalletOccupancyPercent: number;
 }
 
 export interface SpatialHeatmapProjectionDto {
   facilityId: string;
   facilityCode: string;
-  asOfDateUtc: string;
-  originX: number;
-  originY: number;
-  lengthMeters: number;
-  widthMeters: number;
-  gridCellSizeMeters: number;
-  hasExplicitGeometry: boolean;
-  mappedLocationsCount: number;
-  unmappedLocationsCount: number;
-  locations: HeatmapLocationCellDto[];
+  facilityName?: string;
+  snapshotDateUtc?: string;
+  facilityEnvelope?: FacilitySpatialEnvelopeDto;
+  totalLocationsEvaluated: number;
+  missingCoordinatesLocationsCount: number;
 }
 
 // ─── Tab B: ABC Classification & Migration Contracts ─────────────────────────
