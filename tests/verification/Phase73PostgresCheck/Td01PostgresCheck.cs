@@ -178,7 +178,10 @@ public static class Td01PostgresCheck
             var migDb = migScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var migrator = migDb.Database.GetService<IMigrator>();
             var allMigs = migDb.Database.GetMigrations().ToList();
-            var preTd01Mig = allMigs[allMigs.Count - 2];
+            var td01Idx = allMigs.FindIndex(m => m.Contains("TD01_StockOnHandHandlingUnitUniqueness", StringComparison.OrdinalIgnoreCase));
+            if (td01Idx <= 0)
+                throw new InvalidOperationException("PG-133 failed: could not locate TD01_StockOnHandHandlingUnitUniqueness in migration history.");
+            var preTd01Mig = allMigs[td01Idx - 1];
             await migrator.MigrateAsync(preTd01Mig);
 
             // Seed two duplicate (LotId=NULL, HandlingUnitId=NULL) rows allowed by the old pre-TD01 index
