@@ -4,7 +4,8 @@
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Accepted Implementation Baseline SHA:** `ea413f9c5b5fa7d76f2721c642d98642d366b127`  
 **Companion Discovery Audit:** [Phase7_5_0_Advanced_Analytics_Discovery_And_Gap_Audit.md](Phase7_5_0_Advanced_Analytics_Discovery_And_Gap_Audit.md)  
-**Stage Type:** Consolidated Pre-Implementation Specification only (no production code, no migrations; Phase 7.5.1A requires separate authorization)
+**Stage Type:** Consolidated Pre-Implementation Specification only (no production code, no migrations; Phase 7.5.1A authorized separately)  
+**Formal Acceptance:** **ACCEPTED** (`6cc03df5dcf94263e274a56798de6980010f3f39`; P750-F01 through P750-F06 accepted as authoritative planning specification; underlying implementation defects remain open until their respective implementation stages)
 
 ---
 

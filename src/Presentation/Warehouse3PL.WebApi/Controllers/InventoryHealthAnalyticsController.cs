@@ -1,24 +1,32 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
+[Authorize]
 [Tags("Analytics - Unified Inventory Health & Heatmaps")]
 [Route("api/v1/analytics/inventory-health")]
 public class InventoryHealthAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly ICurrentUserContext _currentUser;
+    private readonly AnalyticsAuthorization? _analyticsAuth;
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public InventoryHealthAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        AnalyticsAuthorization? analyticsAuth = null)
     {
         _analyticsQueryService = analyticsQueryService;
         _currentUser = currentUser;
+        _analyticsAuth = analyticsAuth;
     }
 
     /// <summary>
@@ -39,8 +47,17 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        var effClient = clientId;
+        if (_analyticsAuth != null)
+        {
+            var scope = await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+            effClient = scope.ClientId;
+        }
+
         var result = await _analyticsQueryService.GetUnifiedInventoryHealthDashboardAsync(
-            facilityId, clientId, asOfDateUtc, ct);
+            facilityId, effClient, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -62,8 +79,21 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        var effectiveFilter = filter;
+        if (_analyticsAuth != null)
+        {
+            var scope = await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, filter?.ClientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
+            if (scope.UserType == UserType.Client)
+            {
+                effectiveFilter = (filter ?? new HeatmapQueryFilterDto()) with { ClientId = scope.ClientId };
+            }
+        }
+
         var result = await _analyticsQueryService.GetWarehouseHeatmapAsync(
-            facilityId, filter, asOfDateUtc, ct);
+            facilityId, effectiveFilter, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -78,6 +108,13 @@ public class InventoryHealthAnalyticsController : BaseApiController
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetHeatmapColorScales(CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], null, null,
+                allowClient: true, allowNullFacilityForMultiFacility: true, allowMultiFacilityRead: true, ct: ct);
+        }
+
         var result = await _analyticsQueryService.GetHeatmapColorScalesAsync(ct);
         return Ok(result);
     }
@@ -96,6 +133,13 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromRoute] Guid facilityId,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, null,
+                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        }
+
         var result = await _analyticsQueryService.GetWarehouseTopologyAsync(facilityId, ct);
         return Ok(result);
     }
@@ -118,8 +162,21 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        var effectiveFilter = filter;
+        if (_analyticsAuth != null)
+        {
+            var scope = await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, filter?.ClientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
+            if (scope.UserType == UserType.Client)
+            {
+                effectiveFilter = (filter ?? new HeatmapQueryFilterDto()) with { ClientId = scope.ClientId };
+            }
+        }
+
         var result = await _analyticsQueryService.GetSpatialHeatmapProjectionAsync(
-            facilityId, filter, gridCellSizeMeters ?? 2.0m, asOfDateUtc, ct);
+            facilityId, effectiveFilter, gridCellSizeMeters ?? 2.0m, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -138,6 +195,13 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, null,
+                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        }
+
         var result = await _analyticsQueryService.GetSpatialHotspotsAsync(facilityId, asOfDateUtc, ct);
         return Ok(result);
     }
@@ -157,6 +221,13 @@ public class InventoryHealthAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, null,
+                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        }
+
         var result = await _analyticsQueryService.GetZoneSpatialRollupsAsync(facilityId, asOfDateUtc, ct);
         return Ok(result);
     }

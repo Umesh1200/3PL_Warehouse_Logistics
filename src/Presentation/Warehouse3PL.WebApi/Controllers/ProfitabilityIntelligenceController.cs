@@ -13,9 +13,15 @@ public sealed class ProfitabilityIntelligenceController(IProfitabilityIntelligen
     [HttpGet("contributions")]
     [HasPermission(Permissions.Analytics.ProfitabilityView)]
     public async Task<IActionResult> Contributions([FromQuery] TransportationAnalyticsQuery query, CancellationToken ct)
-        => Ok(await profitability.GetReportAsync(query.Start,query.End,query.ClientId,query.FacilityId,ct));
+    {
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.ProfitabilityView);
+        return Ok(await profitability.GetReportAsync(query.Start, query.End, scope.ClientId, scope.FacilityId, ct));
+    }
     [HttpGet("shipments/{shipmentId:guid}")]
     [HasPermission(Permissions.Analytics.ProfitabilityView)]
     public async Task<IActionResult> Shipment(Guid shipmentId, [FromQuery] DateTimeOffset? asOfUtc, CancellationToken ct)
-        { await authorization.RequireShipmentAsync(shipmentId,ct); return Ok(await reconciliation.GetShipmentFinancialReconciliationAsync(shipmentId,asOfUtc?.UtcDateTime,ct)); }
+    {
+        await authorization.RequireShipmentAsync(shipmentId, ct, Permissions.Analytics.ProfitabilityView);
+        return Ok(await reconciliation.GetShipmentFinancialReconciliationAsync(shipmentId, asOfUtc?.UtcDateTime, ct));
+    }
 }

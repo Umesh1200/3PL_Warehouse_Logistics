@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Domain.Constants;
@@ -5,6 +6,7 @@ using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
+[Authorize]
 [Tags("Analytics - Product Affinity Policies")]
 [Route("api/v1/analytics/affinity-policies")]
 public class ProductAffinityPoliciesController : BaseApiController

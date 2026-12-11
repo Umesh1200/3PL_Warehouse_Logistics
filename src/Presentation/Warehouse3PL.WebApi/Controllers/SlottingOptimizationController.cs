@@ -1,13 +1,16 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
+[Authorize]
 [Tags("Analytics - ABC Slotting Optimization")]
 [Route("api/v1/analytics/slotting")]
 public class SlottingOptimizationController : BaseApiController
@@ -17,6 +20,7 @@ public class SlottingOptimizationController : BaseApiController
     private readonly ICurrentUserContext _currentUser;
     private readonly IPolicyMasterService? _policyService;
     private readonly PolicyMasterAuthorization? _policyAuth;
+    private readonly AnalyticsAuthorization? _analyticsAuth;
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public SlottingOptimizationController(
@@ -24,19 +28,21 @@ public class SlottingOptimizationController : BaseApiController
         IRelocationRecommendationService relocationService,
         ICurrentUserContext currentUser,
         IPolicyMasterService? policyService = null,
-        PolicyMasterAuthorization? policyAuth = null)
+        PolicyMasterAuthorization? policyAuth = null,
+        AnalyticsAuthorization? analyticsAuth = null)
     {
         _slottingService = slottingService;
         _relocationService = relocationService;
         _currentUser = currentUser;
         _policyService = policyService;
         _policyAuth = policyAuth;
+        _analyticsAuth = analyticsAuth;
     }
 
     public SlottingOptimizationController(
         ISlottingOptimizationService slottingService,
         ICurrentUserContext currentUser)
-        : this(slottingService, null!, currentUser, null, null)
+        : this(slottingService, null!, currentUser, null, null, null)
     {
     }
 
@@ -133,6 +139,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc = null,
         CancellationToken ct = default)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingCompatibilityAsync(skuId, locationId, ct);
+        }
         var result = await _slottingService.EvaluateSkuLocationCompatibilityAsync(skuId, locationId, policyId, quantity, asOfDateUtc, ct);
         return Ok(result);
     }
@@ -153,6 +163,12 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] GenerateSuitabilityMatrixRequestDto request,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.SlottingView], request.FacilityId, request.ClientId,
+                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        }
         var result = await _slottingService.GenerateSuitabilityMatrixAsync(request, ct);
         return Ok(result);
     }
@@ -172,6 +188,12 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] SlottingSimulationRequestDto request,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeMutationAsync(
+                [Permissions.Analytics.SlottingManage], request.FacilityId, request.ClientId,
+                allowClient: false, allowGlobalScope: false, ct: ct);
+        }
         var result = await _slottingService.SimulateSlottingRecommendationsAsync(request, ct);
         return Ok(result);
     }
@@ -189,6 +211,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid batchId,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(batchId, isMutation: false, ct);
+        }
         var result = await _slottingService.GetRecommendationBatchAsync(batchId, ct);
         if (result == null) return NotFound();
         return Ok(result);
@@ -211,6 +237,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] List<Guid>? approvedRecommendationIds,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(batchId, isMutation: true, ct);
+        }
         var result = await _slottingService.ApproveRecommendationBatchAsync(batchId, approvedRecommendationIds, ct);
         return Ok(result);
     }
@@ -230,6 +260,12 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] RelocationPrioritizationRequestDto request,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeMutationAsync(
+                [Permissions.Analytics.SlottingManage], request.FacilityId, request.ClientId,
+                allowClient: false, allowGlobalScope: false, ct: ct);
+        }
         var result = await _relocationService.PrioritizeRelocationsAsync(request, ct);
         return Ok(result);
     }
@@ -252,9 +288,18 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid? batchId = null,
         CancellationToken ct = default)
     {
+        if (batchId.HasValue && request.BatchId != Guid.Empty && request.BatchId != batchId.Value)
+        {
+            throw new ForbiddenException(
+                $"Conflicting batch scope: route batchId '{batchId.Value}' does not match body BatchId '{request.BatchId}'.");
+        }
         if (request.BatchId == Guid.Empty && batchId.HasValue)
         {
             request = request with { BatchId = batchId.Value };
+        }
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(request.BatchId, isMutation: true, ct);
         }
         var result = await _relocationService.ApproveRelocationPlanAsync(request, ct);
         return Ok(result);
@@ -275,6 +320,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid batchId,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(batchId, isMutation: true, ct);
+        }
         var status = await _relocationService.SubmitBatchForReviewAsync(batchId, ct);
         return Ok(new { BatchId = batchId, Status = status });
     }
@@ -295,6 +344,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromBody] CancelBatchRequestDto request,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(batchId, isMutation: true, ct);
+        }
         var status = await _relocationService.CancelBatchAsync(batchId, request?.Reason ?? string.Empty, ct);
         return Ok(new { BatchId = batchId, Status = status, Reason = request?.Reason });
     }
@@ -313,6 +366,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid batchId,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingBatchAsync(batchId, isMutation: false, ct);
+        }
         var result = await _relocationService.GetPrioritizedPlanAsync(batchId, ct);
         if (result == null) return NotFound();
         return Ok(result);
@@ -332,6 +389,12 @@ public class SlottingOptimizationController : BaseApiController
         [FromQuery] int limit = 20,
         CancellationToken ct = default)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeReadAsync(
+                [Permissions.Analytics.SlottingView], facilityId, clientId,
+                allowClient: false, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+        }
         var result = await _relocationService.GetBatchesForFacilityAsync(facilityId, clientId, limit, ct);
         return Ok(result);
     }
@@ -349,6 +412,10 @@ public class SlottingOptimizationController : BaseApiController
         [FromRoute] Guid recommendationId,
         CancellationToken ct)
     {
+        if (_analyticsAuth != null)
+        {
+            await _analyticsAuth.AuthorizeSlottingRecommendationAsync(recommendationId, ct);
+        }
         var result = await _relocationService.InspectRecommendationAsync(recommendationId, ct);
         if (result == null) return NotFound();
         return Ok(result);

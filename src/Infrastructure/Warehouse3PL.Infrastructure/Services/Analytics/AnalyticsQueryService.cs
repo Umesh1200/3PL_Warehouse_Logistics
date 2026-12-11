@@ -2404,6 +2404,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     private void ValidateWorkforcePrivacy(Guid workerUserId, Guid? requestingUserId, bool hasElevatedWorkforceAccess, Guid? targetFacilityId = null)
     {
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing warehouse workforce analytics.");
+        }
+
         if (_currentUser.TenantId.HasValue)
         {
             throw new UnauthorizedException("Client portal users are not authorized to view internal warehouse workforce analytics.");
@@ -4304,6 +4309,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     private void ValidateInternalStaffOnly()
     {
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing internal warehouse analytics.");
+        }
+
         if (_currentUser.TenantId.HasValue)
         {
             throw new UnauthorizedException("Client portal users are not authorized to view internal warehouse workforce analytics.");
@@ -4312,6 +4322,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     private void ValidateTenantAccess(Guid clientId)
     {
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing tenant analytics.");
+        }
+
         if (_currentUser.IsStaff || _currentUser.IsSuperAdmin)
         {
             return;
@@ -4325,7 +4340,13 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     private void ValidateFacilityAccess(Guid facilityId)
     {
-        if (_currentUser.IsSuperAdmin)
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing facility analytics.");
+        }
+
+        if (_currentUser.IsSuperAdmin ||
+            (_currentUser.IsStaff && (_currentUser.HasPermission(Permissions.Analytics.MultiFacilityView) || _currentUser.HasPermission("Analytics:CrossFacility"))))
         {
             return;
         }

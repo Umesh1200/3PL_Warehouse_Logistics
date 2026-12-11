@@ -1246,15 +1246,15 @@ public class ComprehensivePhase63AuditTests
             NullLogger<AnalyticsQueryService>.Instance);
 
         // 1. Cross-Tenant Batch Access Rejection
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.GetBatchesForFacilityAsync(fix.FacilityId, clientId: fix.Client2Id));
 
         // 2. Cross-Tenant Policy Access Rejection (SlottingOptimizationService enforces ForbiddenException)
         await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1SlottingService.GetActivePolicyForFacilityAsync(fix.FacilityId, clientId: fix.Client2Id));
 
-        // 3. Cross-Tenant Batch Plan Access Rejection (RelocationRecommendationService enforces UnauthorizedAccessException)
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        // 3. Cross-Tenant Batch Plan Access Rejection (RelocationRecommendationService enforces ForbiddenException)
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.GetPrioritizedPlanAsync(batchClient2.Id));
 
         // 4. Cross-Tenant Recommendation Inspection Isolation (Global query filter hides foreign client recommendations)
@@ -1275,11 +1275,11 @@ public class ComprehensivePhase63AuditTests
         Assert.Equal(0m, client1Dashboard.TotalInventoryValuation);
 
         // 7. Unauthorized Management/Mutation Attempt: Submit Batch for Review across Tenants
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.SubmitBatchForReviewAsync(batchClient2.Id));
 
         // 8. Unauthorized Management/Mutation Attempt: Approve Relocation Plan across Tenants
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.ApproveRelocationPlanAsync(new RelocationApprovalRequestDto
             {
                 BatchId = batchClient2.Id,
@@ -1296,11 +1296,11 @@ public class ComprehensivePhase63AuditTests
             NullLogger<RelocationRecommendationService>.Instance);
 
         // 9. Cross-Facility Batch Access Rejection for Staff
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             fac1StaffRelocService.GetBatchesForFacilityAsync(fix.Facility2Id, clientId: fix.ClientId));
 
         // 10. Cross-Facility Prioritization Attempt Rejection for Staff
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             fac1StaffRelocService.PrioritizeRelocationsAsync(new RelocationPrioritizationRequestDto
             {
                 FacilityId = fix.Facility2Id,

@@ -168,6 +168,7 @@ public static class Permissions
         public const string InventoryHealthView = "analytics:inventory-health:view";
         public const string InventoryAgingManage = "analytics:inventory-aging:manage";
         public const string AbcPolicyManage = "analytics:abc-policy:manage";
+        public const string SkuVelocityIngest = "analytics:sku-velocity:ingest";
         public const string WarehouseHeatmapView = "analytics:warehouse-heatmap:view";
         public const string SlottingView = "analytics:slotting:view";
         public const string SlottingManage = "analytics:slotting:manage";
@@ -237,7 +238,7 @@ public static class Permissions
         Rules.View, Rules.Manage, Rules.Execute,
         Analytics.ControlTowerView, Analytics.MultiFacilityView, Analytics.ProductivityView, Analytics.ProfitabilityView, Analytics.SlaView,
         Analytics.WorkforceView, Analytics.WorkforceManageStandards, Analytics.WorkforceSelfView, Analytics.WorkforceCostView,
-        Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.WarehouseHeatmapView,
+        Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.SkuVelocityIngest, Analytics.WarehouseHeatmapView,
         Analytics.SlottingView, Analytics.SlottingManage,
         Analytics.MonitoringView, Analytics.MonitoringManage, Analytics.DecisionLaborView, Analytics.DecisionTransportationView,
         Analytics.TransportationView, Analytics.TransportationClaimsView, Analytics.TransportationFinancialView,

@@ -1419,17 +1419,32 @@ public class RelocationRecommendationService : IRelocationRecommendationService
 
     private void ValidateFacilityAccess(Guid facilityId)
     {
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing slotting and relocation analytics.");
+        }
+
         if (_currentUser.FacilityId.HasValue && _currentUser.FacilityId.Value != facilityId && !_currentUser.IsSuperAdmin)
         {
-            throw new UnauthorizedAccessException($"Current user does not have access to Facility {facilityId}.");
+            throw new ForbiddenException($"Current user does not have access to Facility {facilityId}.");
         }
     }
 
     private void ValidateTenantAccess(Guid? clientId)
     {
-        if (clientId.HasValue && _currentUser.TenantId.HasValue && _currentUser.TenantId.Value != clientId.Value && !_currentUser.IsStaff)
+        if (_currentUser.UserType == UserType.Driver)
         {
-            throw new UnauthorizedAccessException($"Current user does not have access to Client {clientId.Value}.");
+            throw new ForbiddenException("Driver accounts are forbidden from accessing slotting and relocation analytics.");
+        }
+
+        if (_currentUser.IsStaff || _currentUser.IsSuperAdmin)
+        {
+            return;
+        }
+
+        if (!_currentUser.TenantId.HasValue || !clientId.HasValue || _currentUser.TenantId.Value != clientId.Value)
+        {
+            throw new ForbiddenException($"Current user does not have access to Client {clientId}.");
         }
     }
 }

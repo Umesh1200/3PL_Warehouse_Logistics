@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Enums;
@@ -8,22 +10,34 @@ using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
+[Authorize]
 [Tags("Analytics - Inventory Aging & Health")]
 [Route("api/v1/analytics/inventory-aging")]
 public class InventoryAgingAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
-    private readonly ICurrentUserContext _currentUser;
+    private readonly AnalyticsAuthorization? _auth;
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public InventoryAgingAnalyticsController(
+        IAnalyticsQueryService analyticsQueryService,
+        IAnalyticsProjectionService analyticsProjectionService,
+        AnalyticsAuthorization auth)
+    {
+        _analyticsQueryService = analyticsQueryService;
+        _analyticsProjectionService = analyticsProjectionService;
+        _auth = auth;
+    }
 
     public InventoryAgingAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext _)
     {
         _analyticsQueryService = analyticsQueryService;
         _analyticsProjectionService = analyticsProjectionService;
-        _currentUser = currentUser;
+        _auth = null;
     }
 
     [HttpGet("facility/{facilityId}/summary")]
@@ -35,8 +49,18 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
+        var effFac = facilityId;
+        var effClient = clientId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
+            effFac = scope.FacilityId ?? facilityId;
+            effClient = scope.ClientId;
+        }
         var result = await _analyticsQueryService.GetInventoryHealthSummaryAsync(
-            facilityId, asOfDateUtc, clientId, ct);
+            effFac, asOfDateUtc, effClient, ct);
         return Ok(result);
     }
 
@@ -51,8 +75,18 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] bool? isDeadStock,
         CancellationToken ct)
     {
+        var effFac = facilityId;
+        var effClient = clientId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
+            effFac = scope.FacilityId ?? facilityId;
+            effClient = scope.ClientId;
+        }
         var result = await _analyticsQueryService.GetDailyInventoryAgingRecordsAsync(
-            facilityId, asOfDateUtc, clientId, bucket, isDeadStock, ct);
+            effFac, asOfDateUtc, effClient, bucket, isDeadStock, ct);
         return Ok(result);
     }
 
@@ -65,8 +99,20 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] DateTime? asOfDateUtc,
         CancellationToken ct)
     {
+        var effFac = facilityId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, null,
+                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
+            effFac = scope.FacilityId ?? facilityId;
+            if (scope.UserType == UserType.Client)
+            {
+                await _auth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
+            }
+        }
         var result = await _analyticsQueryService.GetLotAgingBreakdownAsync(
-            facilityId, itemId, asOfDateUtc, ct);
+            effFac, itemId, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -79,8 +125,18 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
+        var effFac = facilityId;
+        var effClient = clientId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+                allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
+            effFac = scope.FacilityId ?? facilityId;
+            effClient = scope.ClientId;
+        }
         var result = await _analyticsQueryService.GetDeadStockAnalysisAsync(
-            facilityId, clientId, asOfDateUtc, ct);
+            effFac, effClient, asOfDateUtc, ct);
         return Ok(result);
     }
 
@@ -92,8 +148,18 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
+        var effFac = facilityId;
+        var effClient = clientId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeReadAsync(
+                [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+                allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
+            effFac = scope.FacilityId;
+            effClient = scope.ClientId;
+        }
         var result = await _analyticsQueryService.GetInventoryAgingPolicyAsync(
-            facilityId, clientId, ct);
+            effFac, effClient, ct);
         return Ok(result);
     }
 
@@ -104,10 +170,21 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromBody] UpsertInventoryAgingPolicyRequest request,
         CancellationToken ct)
     {
+        var effFac = request.FacilityId;
+        var effClient = request.ClientId;
+        if (_auth != null)
+        {
+            var scope = await _auth.AuthorizeMutationAsync(
+                [Permissions.Analytics.InventoryAgingManage], request.FacilityId, request.ClientId,
+                allowClient: false, allowGlobalScope: true, ct: ct);
+            effFac = scope.FacilityId;
+            effClient = scope.ClientId;
+        }
+
         var policy = InventoryAgingPolicy.Create(
             name: request.Name,
-            facilityId: request.FacilityId,
-            clientId: request.ClientId,
+            facilityId: effFac,
+            clientId: effClient,
             slowMovingDays: request.SlowMovingThresholdDays,
             dormantDays: request.DormantThresholdDays,
             deadStockDays: request.DeadStockThresholdDays,
@@ -131,7 +208,7 @@ public class InventoryAgingAnalyticsController : BaseApiController
         await _analyticsProjectionService.UpsertInventoryAgingPolicyAsync(policy, ct);
 
         var result = await _analyticsQueryService.GetInventoryAgingPolicyAsync(
-            request.FacilityId, request.ClientId, ct);
+            effFac, effClient, ct);
         return Ok(result);
     }
 }

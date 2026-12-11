@@ -11,6 +11,7 @@ using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.Infrastructure.Services.Analytics;
@@ -514,10 +515,10 @@ public class SlottingOptimizationApiAndIntegrationTests
         };
         var serviceOtherFacility = new RelocationRecommendationService(context, userOtherFacility, NullLogger<RelocationRecommendationService>.Instance);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherFacility.GetBatchesForFacilityAsync(fix.FacilityId));
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherFacility.InspectRecommendationAsync(rec.Id));
 
         // 2. Client user restricted to another Client Tenant
@@ -530,10 +531,10 @@ public class SlottingOptimizationApiAndIntegrationTests
         };
         var serviceOtherTenant = new RelocationRecommendationService(context, userOtherTenant, NullLogger<RelocationRecommendationService>.Instance);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherTenant.GetBatchesForFacilityAsync(fix.FacilityId, fix.ClientId));
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherTenant.InspectRecommendationAsync(rec.Id));
     }
 

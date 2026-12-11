@@ -4,7 +4,8 @@
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Starting Accepted Implementation Baseline SHA:** `ea413f9c5b5fa7d76f2721c642d98642d366b127` (CI Workflow `#447`, Run `48728378102`, Attempt `1`, 3/3 passed)  
 **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
-**Stage Type:** Discovery & Gap Audit only (zero production code or database migration changes)
+**Stage Type:** Discovery & Gap Audit only (zero production code or database migration changes)  
+**Formal Acceptance:** **ACCEPTED** (`6cc03df5dcf94263e274a56798de6980010f3f39`; P750-F01 through P750-F06 accepted as planning foundation; underlying implementation defects remain open until their respective implementation stages)
 
 ---
 
