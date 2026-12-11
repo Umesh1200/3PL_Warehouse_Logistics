@@ -220,12 +220,12 @@ public static class Phase751BInventoryIntelligencePostgresCheck
             var allPerms = string.Join(",", Permissions.Analytics.ControlTowerView, Permissions.Analytics.InventoryHealthView, Permissions.Analytics.AbcPolicyManage, Permissions.Analytics.InventoryAgingManage);
 
             // 1. Control Tower Executive Overview returns authoritative facility timezone (Asia/Kathmandu & America/New_York)
-            var npCt = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/executive-overview?facilityId={npFacId}", superAdminId, "Staff", SystemRoles.SuperAdmin, allPerms));
+            var npCt = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={npFacId}", superAdminId, "Staff", SystemRoles.SuperAdmin, allPerms));
             if (npCt.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-136.1 NP overview failed: {npCt.StatusCode}");
             var npTz = JsonDocument.Parse(await npCt.Content.ReadAsStringAsync()).RootElement.GetProperty("freshnessMetadata").GetProperty("facilityTimezone").GetString();
             if (npTz != "Asia/Kathmandu") throw new InvalidOperationException($"PG-136.1 expected Asia/Kathmandu, got {npTz}");
 
-            var usCt = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/executive-overview?facilityId={usFacId}", superAdminId, "Staff", SystemRoles.SuperAdmin, allPerms));
+            var usCt = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={usFacId}", superAdminId, "Staff", SystemRoles.SuperAdmin, allPerms));
             var usTz = JsonDocument.Parse(await usCt.Content.ReadAsStringAsync()).RootElement.GetProperty("freshnessMetadata").GetProperty("facilityTimezone").GetString();
             if (usTz != "America/New_York") throw new InvalidOperationException($"PG-136.1 expected America/New_York, got {usTz}");
             Console.WriteLine("  [PG-136.1] Authoritative facility timezones (Asia/Kathmandu & America/New_York) PASSED.");
