@@ -186,6 +186,9 @@ public class SkuVelocityAnalyticsTests
 
         await context.Facilities.AddRangeAsync(fac1, fac2);
         await context.Clients.AddRangeAsync(client1, client2);
+        await context.ClientFacilityAccesses.AddRangeAsync(
+            new ClientFacilityAccess { ClientId = fix.Client1Id, FacilityId = fix.FacilityId, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = fix.Client2Id, FacilityId = fix.FacilityId, Status = FacilityAccessStatus.Active });
         await context.Items.AddRangeAsync(itemFast, itemMed, itemSlow, itemDead);
         await context.WarehouseZones.AddRangeAsync(zonePick, zoneBulk);
         await context.Locations.AddRangeAsync(locPick, locBulk);
@@ -798,7 +801,7 @@ public class SkuVelocityAnalyticsTests
 
         // GET multi-window
         var mwResult = await controller.GetSkuVelocityMultiWindow(
-            fix.FacilityId, fix.ItemFastId, now, CancellationToken.None);
+            fix.FacilityId, fix.ItemFastId, now, ct: CancellationToken.None);
         var okMw = Assert.IsType<OkObjectResult>(mwResult);
         var mw = Assert.IsType<SkuVelocityMultiWindowComparisonDto>(okMw.Value);
         Assert.Equal("SKU-FAST-01", mw.Sku);

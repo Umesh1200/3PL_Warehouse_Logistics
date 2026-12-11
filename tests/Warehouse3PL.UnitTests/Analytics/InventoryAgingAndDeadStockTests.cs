@@ -712,7 +712,7 @@ public class InventoryAgingAndDeadStockTests
         Assert.Single(recordsDto);
 
         // 3. Get Lots
-        var lotsRes = await controller.GetLotAgingBreakdown(fix.FacilityId, fix.Item1Id, asOfDate, CancellationToken.None);
+        var lotsRes = await controller.GetLotAgingBreakdown(fix.FacilityId, fix.Item1Id, asOfDate, ct: CancellationToken.None);
         var okLots = Assert.IsType<OkObjectResult>(lotsRes);
         var lotsDto = Assert.IsAssignableFrom<IReadOnlyList<LotAgingRecordDto>>(okLots.Value);
         Assert.Single(lotsDto);

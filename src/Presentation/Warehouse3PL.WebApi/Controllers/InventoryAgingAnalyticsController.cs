@@ -72,17 +72,18 @@ public class InventoryAgingAnalyticsController : BaseApiController
         [FromRoute] Guid facilityId,
         [FromRoute] Guid itemId,
         [FromQuery] DateTime? asOfDateUtc,
-        CancellationToken ct)
+        [FromQuery] Guid? clientId = null,
+        CancellationToken ct = default)
     {
         var scope = await _auth.AuthorizeReadAsync(
-            [Permissions.Analytics.InventoryHealthView], facilityId, null,
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-        if (scope.UserType == UserType.Client)
+        if (scope.ClientId.HasValue)
         {
             await _auth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
         }
         var result = await _analyticsQueryService.GetLotAgingBreakdownAsync(
-            scope.FacilityId ?? facilityId, itemId, asOfDateUtc, ct);
+            scope.FacilityId ?? facilityId, itemId, asOfDateUtc, scope.ClientId, ct);
         return Ok(result);
     }
 

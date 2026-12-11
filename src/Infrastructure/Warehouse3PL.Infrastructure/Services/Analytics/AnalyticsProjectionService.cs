@@ -1720,30 +1720,49 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             var itemIds = candidateItems.Select(i => i.Id).ToList();
 
             // Movement event logs for demand calculations
-            var movementLogs = await _dbContext.InventoryMovementEventLogs
+            var movementLogsQuery = _dbContext.InventoryMovementEventLogs
                 .AsNoTracking()
                 .Where(l => l.FacilityId == facilityId &&
                             itemIds.Contains(l.ItemId) &&
                             l.TimestampUtc >= startUtc &&
-                            l.TimestampUtc <= endUtc)
-                .ToListAsync(cancellationToken);
+                            l.TimestampUtc <= endUtc);
+
+            if (clientId.HasValue && clientId.Value != Guid.Empty)
+            {
+                movementLogsQuery = movementLogsQuery.Where(l => l.ClientId == clientId.Value);
+            }
+
+            var movementLogs = await movementLogsQuery.ToListAsync(cancellationToken);
 
             var logsByItem = movementLogs.GroupBy(l => l.ItemId).ToDictionary(g => g.Key, g => g.ToList());
 
             // Stock on hand
-            var stockRecords = await _dbContext.StockOnHand
+            var stockRecordsQuery = _dbContext.StockOnHand
                 .AsNoTracking()
-                .Where(s => s.FacilityId == facilityId && itemIds.Contains(s.ItemId))
-                .ToListAsync(cancellationToken);
+                .Where(s => s.FacilityId == facilityId && itemIds.Contains(s.ItemId));
+
+            if (clientId.HasValue && clientId.Value != Guid.Empty)
+            {
+                stockRecordsQuery = stockRecordsQuery.Where(s => s.ClientId == clientId.Value);
+            }
+
+            var stockRecords = await stockRecordsQuery.ToListAsync(cancellationToken);
 
             var stockByItem = stockRecords
                 .GroupBy(s => s.ItemId)
                 .ToDictionary(g => g.Key, g => g.Sum(s => s.QtyAvailable + s.QtyAllocated + s.QtyReserved));
 
             // Recent aging snapshots
-            var recentSnapshots = await _dbContext.DailyInventoryAgingSnapshots
+            var recentSnapshotsQuery = _dbContext.DailyInventoryAgingSnapshots
                 .AsNoTracking()
-                .Where(s => s.FacilityId == facilityId && itemIds.Contains(s.ItemId))
+                .Where(s => s.FacilityId == facilityId && itemIds.Contains(s.ItemId));
+
+            if (clientId.HasValue && clientId.Value != Guid.Empty)
+            {
+                recentSnapshotsQuery = recentSnapshotsQuery.Where(s => s.ClientId == clientId.Value);
+            }
+
+            var recentSnapshots = await recentSnapshotsQuery
                 .OrderByDescending(s => s.SnapshotDateUtc)
                 .ToListAsync(cancellationToken);
 
@@ -2059,7 +2078,22 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         {
             var policy = await _dbContext.AbcClassificationPolicies
                 .FirstOrDefaultAsync(p => p.Id == policyId.Value && p.IsActive, cancellationToken);
-            if (policy != null) return policy;
+            if (policy != null)
+            {
+                if (policy.FacilityId.HasValue && policy.FacilityId.Value != facilityId)
+                {
+                    throw new ForbiddenException(
+                        $"AbcClassificationPolicy '{policyId.Value}' belongs to a different facility and cannot be applied to facility '{facilityId}'.");
+                }
+
+                if (policy.ClientId.HasValue && (!clientId.HasValue || clientId.Value == Guid.Empty || policy.ClientId.Value != clientId.Value))
+                {
+                    throw new ForbiddenException(
+                        $"Client-specific AbcClassificationPolicy '{policyId.Value}' cannot be applied to incompatible or facility-wide ABC calculation scope.");
+                }
+
+                return policy;
+            }
         }
 
         if (clientId.HasValue && clientId.Value != Guid.Empty)

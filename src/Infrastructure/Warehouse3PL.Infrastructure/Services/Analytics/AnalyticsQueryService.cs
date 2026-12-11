@@ -1536,18 +1536,20 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfDateUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default)
     {
         ValidateFacilityAccess(facilityId);
 
         var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var effectiveClientId = clientId ?? _currentUser.TenantId;
         var query = _dbContext.DailyInventoryAgingSnapshots
             .AsNoTracking()
             .Where(s => s.FacilityId == facilityId && s.ItemId == itemId && s.SnapshotDateUtc == asOf);
 
-        if (_currentUser.TenantId.HasValue)
+        if (effectiveClientId.HasValue && effectiveClientId.Value != Guid.Empty)
         {
-            query = query.Where(s => s.ClientId == _currentUser.TenantId.Value);
+            query = query.Where(s => s.ClientId == effectiveClientId.Value);
         }
 
         var records = await query
@@ -2075,26 +2077,34 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default)
     {
         ValidateFacilityAccess(facilityId);
 
+        var effectiveClientId = clientId ?? _currentUser.TenantId;
         var query = _dbContext.SkuVelocityClassificationRecords
             .AsNoTracking()
             .Where(r => r.FacilityId == facilityId && r.ItemId == itemId && r.RecordType == SkuClassificationRecordType.VelocityOperational);
 
-        if (_currentUser.TenantId.HasValue)
+        if (effectiveClientId.HasValue && effectiveClientId.Value != Guid.Empty)
         {
-            query = query.Where(r => r.ClientId == _currentUser.TenantId.Value);
+            query = query.Where(r => r.ClientId == effectiveClientId.Value);
         }
 
         var records = await query.ToListAsync(cancellationToken);
 
         // Also check movement logs if records are scarce
-        var movementLogs = await _dbContext.InventoryMovementEventLogs
+        var movementLogsQuery = _dbContext.InventoryMovementEventLogs
             .AsNoTracking()
-            .Where(l => l.FacilityId == facilityId && l.ItemId == itemId)
-            .ToListAsync(cancellationToken);
+            .Where(l => l.FacilityId == facilityId && l.ItemId == itemId);
+
+        if (effectiveClientId.HasValue && effectiveClientId.Value != Guid.Empty)
+        {
+            movementLogsQuery = movementLogsQuery.Where(l => l.ClientId == effectiveClientId.Value);
+        }
+
+        var movementLogs = await movementLogsQuery.ToListAsync(cancellationToken);
 
         if (records.Count == 0 && movementLogs.Count == 0)
         {
@@ -2102,7 +2112,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
 
         var refRecord = records.FirstOrDefault();
-        var clientId = refRecord?.ClientId ?? movementLogs.FirstOrDefault()?.ClientId ?? Guid.Empty;
+        var resolvedClientId = refRecord?.ClientId ?? movementLogs.FirstOrDefault()?.ClientId ?? effectiveClientId ?? Guid.Empty;
         var sku = refRecord?.Sku ?? movementLogs.FirstOrDefault()?.Sku ?? string.Empty;
 
         var now = asOfUtc ?? DateTime.UtcNow;
@@ -2168,9 +2178,16 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
 
         // On-hand stock for operational DOS
-        var stockOnHandUnits = await _dbContext.StockOnHand
+        var stockQuery = _dbContext.StockOnHand
             .AsNoTracking()
-            .Where(s => s.FacilityId == facilityId && s.ItemId == itemId)
+            .Where(s => s.FacilityId == facilityId && s.ItemId == itemId);
+
+        if (effectiveClientId.HasValue && effectiveClientId.Value != Guid.Empty)
+        {
+            stockQuery = stockQuery.Where(s => s.ClientId == effectiveClientId.Value);
+        }
+
+        var stockOnHandUnits = await stockQuery
             .SumAsync(s => s.QtyAvailable + s.QtyAllocated + s.QtyReserved, cancellationToken);
 
         decimal finDos = stats90.turnover > 0m
@@ -2190,7 +2207,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ItemId = itemId,
             Sku = sku,
             FacilityId = facilityId,
-            ClientId = clientId,
+            ClientId = resolvedClientId,
             DemandVelocity30d = stats30.velocity,
             DemandVelocity90d = stats90.velocity,
             DemandVelocity180d = stats180.velocity,

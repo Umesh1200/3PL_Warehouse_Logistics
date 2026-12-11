@@ -143,6 +143,7 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfDateUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default);
 
     Task<DeadStockAnalysisDto> GetDeadStockAnalysisAsync(
@@ -181,6 +182,7 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default);
 
     Task<InventoryTurnoverAnalysisDto> GetInventoryTurnoverAnalysisAsync(

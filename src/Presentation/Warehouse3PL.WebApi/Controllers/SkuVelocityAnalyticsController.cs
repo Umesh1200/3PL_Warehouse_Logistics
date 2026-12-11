@@ -45,7 +45,7 @@ public class SkuVelocityAnalyticsController : BaseApiController
             [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
-        if (itemId.HasValue && scope.UserType == UserType.Client)
+        if (itemId.HasValue && scope.ClientId.HasValue)
         {
             await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId.Value, scope.ClientId, ct);
         }
@@ -81,19 +81,20 @@ public class SkuVelocityAnalyticsController : BaseApiController
         [FromRoute] Guid facilityId,
         [FromRoute] Guid itemId,
         [FromQuery] DateTime? asOfUtc,
-        CancellationToken ct)
+        [FromQuery] Guid? clientId = null,
+        CancellationToken ct = default)
     {
         var scope = await _analyticsAuth.AuthorizeReadAsync(
-            [Permissions.Analytics.InventoryHealthView], facilityId, null,
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
 
-        if (scope.UserType == UserType.Client)
+        if (scope.ClientId.HasValue)
         {
             await _analyticsAuth.ValidateItemOwnershipForClientAsync(itemId, scope.ClientId, ct);
         }
 
         var result = await _analyticsQueryService.GetSkuVelocityMultiWindowComparisonAsync(
-            scope.FacilityId ?? facilityId, itemId, asOfUtc, ct);
+            scope.FacilityId ?? facilityId, itemId, asOfUtc, scope.ClientId, ct);
 
         if (result == null)
             return NotFound(new { message = $"No velocity records or movement history found for item {itemId} at facility {facilityId}." });
@@ -154,7 +155,7 @@ public class SkuVelocityAnalyticsController : BaseApiController
             [Permissions.Analytics.SkuVelocityIngest], request.FacilityId, request.ClientId,
             allowClient: false, allowGlobalScope: false, ct: ct);
 
-        await _analyticsAuth.ValidateMovementEventResourcesAsync(request, ct);
+        var normalizedReference = await _analyticsAuth.ValidateMovementEventResourcesAsync(request, ct);
 
         await _analyticsProjectionService.ProcessInventoryMovementEventAsync(
             request.EventId,
@@ -170,7 +171,7 @@ public class SkuVelocityAnalyticsController : BaseApiController
             request.DestinationLocationId,
             request.ZoneId,
             request.UnitCost,
-            request.ReferenceNumber,
+            normalizedReference,
             request.IsCanonicalDemand,
             ct);
 

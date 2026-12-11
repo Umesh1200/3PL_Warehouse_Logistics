@@ -504,14 +504,61 @@ public sealed class AnalyticsAuthorization
                 $"AbcClassificationPolicy '{policyId.Value}' belongs to a different facility.");
         }
 
-        if (policy.ClientId.HasValue && effectiveClientId.HasValue && policy.ClientId.Value != effectiveClientId.Value)
+        if (policy.ClientId.HasValue)
         {
-            throw new ForbiddenException(
-                $"AbcClassificationPolicy '{policyId.Value}' belongs to a different client.");
+            if (!effectiveClientId.HasValue)
+            {
+                throw new ForbiddenException(
+                    $"Client-specific AbcClassificationPolicy '{policyId.Value}' cannot be applied to a facility-wide (null-client) ABC calculation.");
+            }
+
+            if (policy.ClientId.Value != effectiveClientId.Value)
+            {
+                throw new ForbiddenException(
+                    $"AbcClassificationPolicy '{policyId.Value}' belongs to a different client.");
+            }
         }
     }
 
-    public async Task ValidateMovementEventResourcesAsync(
+    public const string HttpIngestedReferencePrefix = "EXT-HTTP:";
+
+    /// <summary>
+    /// Validates and normalizes an externally supplied HTTP movement-event ReferenceNumber.
+    /// Non-empty HTTP references are explicitly namespaced with <see cref="HttpIngestedReferencePrefix"/>
+    /// so externally supplied values cannot be misrepresented as verified internal operational evidence
+    /// or collide with internal operational demand-deduplication references.
+    /// </summary>
+    public static string NormalizeHttpMovementReferenceNumber(string? referenceNumber)
+    {
+        if (string.IsNullOrEmpty(referenceNumber))
+            return string.Empty;
+
+        if (string.IsNullOrWhiteSpace(referenceNumber))
+            throw new ValidationException(nameof(referenceNumber), "ReferenceNumber cannot be blank whitespace when supplied.");
+
+        var trimmed = referenceNumber.Trim();
+        if (trimmed.Any(char.IsControl))
+            throw new ValidationException(nameof(referenceNumber), "ReferenceNumber cannot contain control characters.");
+
+        if (trimmed.StartsWith(HttpIngestedReferencePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[HttpIngestedReferencePrefix.Length..].Trim();
+            if (string.IsNullOrWhiteSpace(trimmed))
+                throw new ValidationException(nameof(referenceNumber), "ReferenceNumber cannot be empty after provenance prefix.");
+        }
+
+        var normalized = $"{HttpIngestedReferencePrefix}{trimmed}";
+        if (normalized.Length > 100)
+        {
+            throw new ValidationException(
+                nameof(referenceNumber),
+                $"ReferenceNumber exceeds the maximum supported length of {100 - HttpIngestedReferencePrefix.Length} characters.");
+        }
+
+        return normalized;
+    }
+
+    public async Task<string> ValidateMovementEventResourcesAsync(
         Warehouse3PL.Application.Common.Models.ProcessInventoryMovementEventRequest request,
         CancellationToken ct = default)
     {
@@ -530,20 +577,21 @@ public sealed class AnalyticsAuthorization
         if (request.Quantity <= 0m)
             throw new ValidationException(nameof(request.Quantity), "Movement event quantity must be positive.");
 
+        if (request.UnitCost < 0m)
+            throw new ValidationException(nameof(request.UnitCost), "Movement event unit cost cannot be negative.");
+
         if (!Enum.IsDefined(typeof(InventoryMovementEventType), request.EventType))
             throw new ValidationException(nameof(request.EventType), "Invalid inventory movement event type.");
 
-        if (!string.IsNullOrEmpty(request.ReferenceNumber) && string.IsNullOrWhiteSpace(request.ReferenceNumber))
-            throw new ValidationException(nameof(request.ReferenceNumber), "ReferenceNumber cannot be blank whitespace when supplied.");
+        var normalizedReference = NormalizeHttpMovementReferenceNumber(request.ReferenceNumber);
 
-        if (request.IsCanonicalDemand == true &&
-            request.EventType is not (InventoryMovementEventType.OutboundPick
-                or InventoryMovementEventType.OutboundAllocation
-                or InventoryMovementEventType.ShipmentDispatch))
+        // Enforce exact alignment with InventoryMovementEventTypeExtensions.IsQualifyingDemand()
+        // and InventoryMovementEventLog.Create (only OutboundPick and ShipmentDispatch are qualifying demand).
+        if (request.IsCanonicalDemand == true && !request.EventType.IsQualifyingDemand())
         {
             throw new ValidationException(
                 nameof(request.IsCanonicalDemand),
-                $"EventType '{request.EventType}' cannot be flagged as canonical outbound demand.");
+                $"EventType '{request.EventType}' is not qualifying customer demand and cannot be flagged as canonical outbound demand.");
         }
 
         var facility = await _db.Facilities
@@ -556,6 +604,9 @@ public sealed class AnalyticsAuthorization
             throw new EntityNotFoundException("Facility", request.FacilityId);
         if (!facility.IsActive)
             throw new ForbiddenException($"Facility '{request.FacilityId}' is inactive.");
+
+        // Enforce active Client + active non-revoked ClientFacilityAccess independently of caller privilege (including SuperAdmin).
+        await EnsureActiveClientFacilityLinkAsync(request.ClientId, request.FacilityId, ct);
 
         var item = await _db.Items
             .IgnoreQueryFilters()
@@ -604,6 +655,8 @@ public sealed class AnalyticsAuthorization
                     $"ZoneId '{request.ZoneId.Value}' does not match destination location zone '{dstZoneId.Value}'.");
             }
         }
+
+        return normalizedReference;
     }
 
     private async Task<Guid?> ValidateOptionalLocationFacilityAsync(Guid? locationId, Guid facilityId, CancellationToken ct)

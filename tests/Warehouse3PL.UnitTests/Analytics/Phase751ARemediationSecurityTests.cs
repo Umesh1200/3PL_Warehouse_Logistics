@@ -222,6 +222,7 @@ public sealed class Phase751ARemediationSecurityTests
                 Permissions.Analytics.WorkforceManageStandards,
                 Permissions.Analytics.SkuVelocityIngest,
                 Permissions.Analytics.InventoryHealthView,
+                Permissions.Analytics.AbcPolicyManage,
                 Permissions.Analytics.MonitoringView,
                 Permissions.Analytics.MonitoringManage);
             var staffWithCostRole = MakeRole("StaffWithCost",
@@ -564,5 +565,238 @@ public sealed class Phase751ARemediationSecurityTests
             $"/api/v1/analytics/monitoring/rules/{h.RuleFacAId}/enabled", h.StaffFacANoCostId, perms: Permissions.Analytics.MonitoringManage, body: true))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
             $"/api/v1/analytics/monitoring/alerts/{h.AlertFacAId}/acknowledge", h.StaffFacANoCostId, perms: Permissions.Analytics.MonitoringManage))).StatusCode);
+    }
+
+    [Fact]
+    public async Task P751A_F04_R01_MovementEventProvenanceAndClientFacilityIntegrity_EnforcedIndependentlyOfPrivilege()
+    {
+        await using var h = await Harness.CreateAsync();
+
+        var baseReq = new ProcessInventoryMovementEventRequest
+        {
+            EventId = Guid.NewGuid(),
+            SequenceNumber = 10,
+            FacilityId = h.FacAId,
+            ClientId = h.Client1Id,
+            ItemId = h.ItemC1Id,
+            Sku = "SKU-AUTH-01",
+            EventType = InventoryMovementEventType.OutboundPick,
+            Quantity = 4m,
+            TimestampUtc = DateTime.UtcNow,
+            SourceLocationId = h.LocA1Id,
+            ZoneId = h.ZoneA1Id,
+            UnitCost = 12m,
+            ReferenceNumber = "SO-9001",
+            IsCanonicalDemand = true
+        };
+
+        // 1. SuperAdmin posting for (Client1, FacB) where Client1 has NO active ClientFacilityAccess to FacB -> 403 Forbidden
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.SuperAdminId, roles: SystemRoles.SuperAdmin, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = Guid.NewGuid(), FacilityId = h.FacBId, SourceLocationId = null, ZoneId = null }))).StatusCode);
+
+        // 2. OutboundAllocation with IsCanonicalDemand = true -> 400 BadRequest (not qualifying customer demand)
+        Assert.Equal(HttpStatusCode.BadRequest, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = Guid.NewGuid(), EventType = InventoryMovementEventType.OutboundAllocation, IsCanonicalDemand = true }))).StatusCode);
+
+        // 3. Negative UnitCost and control chars in ReferenceNumber -> 400 BadRequest
+        Assert.Equal(HttpStatusCode.BadRequest, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = Guid.NewGuid(), UnitCost = -1m }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = Guid.NewGuid(), ReferenceNumber = "SO-9001\nSPOOF" }))).StatusCode);
+
+        // 4. Positive HTTP ingestion namespaces ReferenceNumber with EXT-HTTP: provenance prefix
+        var pickEventId = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Accepted, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.SuperAdminId, roles: SystemRoles.SuperAdmin, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = pickEventId }))).StatusCode);
+
+        // 5. Subsequent HTTP ShipmentDispatch with same external reference deduplicates against EXT-HTTP:SO-9001
+        var dispatchEventId = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Accepted, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = dispatchEventId, SequenceNumber = 11, EventType = InventoryMovementEventType.ShipmentDispatch, IsCanonicalDemand = null }))).StatusCode);
+
+        // 6. Trusted internal projection path preserves unprefixed internal operational reference without colliding with EXT-HTTP:
+        var internalEventId = Guid.NewGuid();
+        using (var scope = h.App.Services.CreateScope())
+        {
+            var proj = scope.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await proj.ProcessInventoryMovementEventAsync(
+                internalEventId, 12, h.FacAId, h.Client1Id, h.ItemC1Id, "SKU-AUTH-01",
+                InventoryMovementEventType.ShipmentDispatch, 4m, DateTime.UtcNow,
+                h.LocA1Id, null, h.ZoneA1Id, 12m, "SO-9001", null);
+
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var httpPick = await db.InventoryMovementEventLogs.IgnoreQueryFilters().FirstAsync(x => x.EventId == pickEventId);
+            var httpDisp = await db.InventoryMovementEventLogs.IgnoreQueryFilters().FirstAsync(x => x.EventId == dispatchEventId);
+            var internalDisp = await db.InventoryMovementEventLogs.IgnoreQueryFilters().FirstAsync(x => x.EventId == internalEventId);
+
+            Assert.Equal("EXT-HTTP:SO-9001", httpPick.ReferenceNumber);
+            Assert.True(httpPick.IsCanonicalDemand);
+            Assert.Equal("EXT-HTTP:SO-9001", httpDisp.ReferenceNumber);
+            Assert.False(httpDisp.IsCanonicalDemand); // Deduplicated against EXT-HTTP:SO-9001
+            Assert.Equal("SO-9001", internalDisp.ReferenceNumber); // Unprefixed internal reference preserved
+            Assert.True(internalDisp.IsCanonicalDemand); // Not falsely deduplicated by external HTTP event!
+
+            // 7. Revoke Client1->FacA access -> even SuperAdmin is now rejected with 403 Forbidden
+            var cfa = await db.ClientFacilityAccesses.IgnoreQueryFilters().FirstAsync(x => x.ClientId == h.Client1Id && x.FacilityId == h.FacAId);
+            cfa.Status = FacilityAccessStatus.Revoked;
+            cfa.RevokedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events",
+            h.SuperAdminId, roles: SystemRoles.SuperAdmin, perms: Permissions.Analytics.SkuVelocityIngest,
+            body: baseReq with { EventId = Guid.NewGuid() }))).StatusCode);
+    }
+
+    [Fact]
+    public async Task P751A_F06_R01_EffectiveClientScopePropagation_EnforcedForStaffAndSuperAdminAcrossVelocityAndAging()
+    {
+        await using var h = await Harness.CreateAsync();
+        var itemC2Id = Guid.NewGuid();
+        var today = h.TodayUtc;
+
+        using (var scope = h.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Items.Add(new Item
+            {
+                Id = itemC2Id, ClientId = h.Client2Id, Sku = "SKU-AUTH-02", Description = "Client 2 SKU", Status = ItemStatus.Active, WeightKg = 1m
+            });
+            db.InventoryMovementEventLogs.AddRange(
+                InventoryMovementEventLog.Create(Guid.NewGuid(), h.FacAId, h.Client1Id, h.ItemC1Id, "SKU-AUTH-01",
+                    InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-2), unitCost: 5m, isCanonicalDemand: true),
+                InventoryMovementEventLog.Create(Guid.NewGuid(), h.FacAId, h.Client2Id, itemC2Id, "SKU-AUTH-02",
+                    InventoryMovementEventType.OutboundPick, 20m, DateTime.UtcNow.AddDays(-2), unitCost: 8m, isCanonicalDemand: true));
+            var agingPolicy = InventoryAgingPolicy.Create("Default", h.FacAId, null);
+            db.DailyInventoryAgingSnapshots.AddRange(
+                DailyInventoryAgingSnapshot.Create(h.Client1Id, h.FacAId, h.LocA1Id, "A1-01", h.ItemC1Id, "SKU-AUTH-01",
+                    today, 10m, today.AddDays(-10), today.AddDays(-2), today.AddDays(-2), null, agingPolicy, unitCost: 5m, lotNumber: "LOT-C1"),
+                DailyInventoryAgingSnapshot.Create(h.Client2Id, h.FacAId, h.LocA1Id, "A1-01", itemC2Id, "SKU-AUTH-02",
+                    today, 20m, today.AddDays(-15), today.AddDays(-2), today.AddDays(-2), null, agingPolicy, unitCost: 8m, lotNumber: "LOT-C2"));
+            await db.SaveChangesAsync();
+        }
+
+        // 1. Staff with explicit ?clientId=Client1 requesting Client2's item -> 403 Forbidden
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}?clientId={h.Client1Id}&itemId={itemC2Id}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}/sku/{itemC2Id}/multi-window?clientId={h.Client1Id}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/inventory-aging/facility/{h.FacAId}/sku/{itemC2Id}/lots?clientId={h.Client1Id}&asOfDateUtc={Uri.EscapeDataString(today.ToString("O"))}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView))).StatusCode);
+
+        // 2. Staff & SuperAdmin with header-derived X-Client-Id / X-Tenant-Id = Client1 requesting Client2's item -> 403 Forbidden
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}/sku/{itemC2Id}/multi-window",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView, rawHeaderClient: h.Client1Id.ToString()))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}/sku/{itemC2Id}/multi-window",
+            h.SuperAdminId, roles: SystemRoles.SuperAdmin, perms: Permissions.Analytics.InventoryHealthView, rawHeaderClient: h.Client1Id.ToString()))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/inventory-aging/facility/{h.FacAId}/sku/{itemC2Id}/lots?asOfDateUtc={Uri.EscapeDataString(today.ToString("O"))}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView, rawHeaderTenant: h.Client1Id.ToString()))).StatusCode);
+
+        // 3. Positive matching-client requests (explicit & header-derived) -> 200 OK
+        var matchVelocity = await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}/sku/{h.ItemC1Id}/multi-window?clientId={h.Client1Id}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView));
+        Assert.Equal(HttpStatusCode.OK, matchVelocity.StatusCode);
+        var matchLots = await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/inventory-aging/facility/{h.FacAId}/sku/{h.ItemC1Id}/lots?asOfDateUtc={Uri.EscapeDataString(today.ToString("O"))}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView, rawHeaderClient: h.Client1Id.ToString()));
+        Assert.Equal(HttpStatusCode.OK, matchLots.StatusCode);
+
+        // 4. Positive facility-wide requests (omitted ClientId, no client header) -> 200 OK
+        Assert.Equal(HttpStatusCode.OK, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/sku-velocity/facility/{h.FacAId}/sku/{itemC2Id}/multi-window",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await h.Client.SendAsync(h.Req(HttpMethod.Get,
+            $"/api/v1/analytics/inventory-aging/facility/{h.FacAId}/sku/{itemC2Id}/lots?asOfDateUtc={Uri.EscapeDataString(today.ToString("O"))}",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.InventoryHealthView))).StatusCode);
+    }
+
+    [Fact]
+    public async Task P751A_F06_R02_AbcPolicyAndCalculationScopeCompatibility_RejectsClientSpecificPolicyOnFacilityWideRun()
+    {
+        await using var h = await Harness.CreateAsync();
+        var itemC2Id = Guid.NewGuid();
+        Guid client1PolicyId;
+        Guid facilityPolicyId;
+        Guid globalPolicyId;
+
+        using (var scope = h.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Items.Add(new Item
+            {
+                Id = itemC2Id, ClientId = h.Client2Id, Sku = "SKU-AUTH-02", Description = "Client 2 SKU", Status = ItemStatus.Active, WeightKg = 1m
+            });
+            var c1Pol = AbcClassificationPolicy.Create("Client1 Policy", facilityId: h.FacAId, clientId: h.Client1Id);
+            var facPol = AbcClassificationPolicy.Create("FacA Policy", facilityId: h.FacAId, clientId: null);
+            var globPol = AbcClassificationPolicy.Create("Global Policy", facilityId: null, clientId: null);
+            db.AbcClassificationPolicies.AddRange(c1Pol, facPol, globPol);
+            await db.SaveChangesAsync();
+            client1PolicyId = c1Pol.Id;
+            facilityPolicyId = facPol.Id;
+            globalPolicyId = globPol.Id;
+        }
+
+        // 1. Client-specific policy with omitted (null) ClientId -> 403 Forbidden for Staff AND SuperAdmin
+        var nullClientReq = new ExecuteAbcClassificationBatchRequest { FacilityId = h.FacAId, ClientId = null, PolicyId = client1PolicyId };
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.AbcPolicyManage, body: nullClientReq))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.SuperAdminId, roles: SystemRoles.SuperAdmin, perms: Permissions.Analytics.AbcPolicyManage, body: nullClientReq))).StatusCode);
+
+        // 2. Client-specific policy with mismatching ClientId (Client2) -> 403 Forbidden
+        var mismatchReq = new ExecuteAbcClassificationBatchRequest { FacilityId = h.FacAId, ClientId = h.Client2Id, PolicyId = client1PolicyId };
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.AbcPolicyManage, body: mismatchReq))).StatusCode);
+
+        // 3. Defense-in-depth at service boundary: direct call with client-specific policy & null ClientId throws ForbiddenException
+        using (var scope = h.App.Services.CreateScope())
+        {
+            var proj = scope.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+                proj.CalculateAbcClassificationBatchAsync(h.FacAId, clientId: null, policyId: client1PolicyId));
+        }
+
+        // 4. Positive matching ClientId (Client1) -> 200 OK, and persisted records/version history belong strictly to Client1
+        var matchReq = new ExecuteAbcClassificationBatchRequest { FacilityId = h.FacAId, ClientId = h.Client1Id, PolicyId = client1PolicyId };
+        var matchResp = await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.AbcPolicyManage, body: matchReq));
+        Assert.Equal(HttpStatusCode.OK, matchResp.StatusCode);
+
+        using (var scope = h.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var recs = await db.SkuVelocityClassificationRecords.IgnoreQueryFilters()
+                .Where(r => r.PolicyId == client1PolicyId).ToListAsync();
+            Assert.NotEmpty(recs);
+            Assert.All(recs, r => Assert.Equal(h.Client1Id, r.ClientId));
+            Assert.DoesNotContain(recs, r => r.ItemId == itemC2Id);
+        }
+
+        // 5. Positive facility-wide & global policies with omitted ClientId -> 200 OK
+        Assert.Equal(HttpStatusCode.OK, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.AbcPolicyManage,
+            body: new ExecuteAbcClassificationBatchRequest { FacilityId = h.FacAId, ClientId = null, PolicyId = facilityPolicyId }))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await h.Client.SendAsync(h.Req(HttpMethod.Post,
+            $"/api/v1/analytics/abc-classification/facility/{h.FacAId}/calculate-batch",
+            h.StaffFacANoCostId, perms: Permissions.Analytics.AbcPolicyManage,
+            body: new ExecuteAbcClassificationBatchRequest { FacilityId = h.FacAId, ClientId = null, PolicyId = globalPolicyId }))).StatusCode);
     }
 }

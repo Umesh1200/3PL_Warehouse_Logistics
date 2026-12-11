@@ -409,6 +409,45 @@ public static class Phase751AAnalyticsSecurityPostgresCheck
             AssertStatus(await client.SendAsync(Req(HttpMethod.Put, $"/api/v1/analytics/monitoring/rules/{ruleFacBId}/enabled", staffFacAId, "Staff", null, Permissions.Analytics.MonitoringManage, facAId, body: false)), HttpStatusCode.Forbidden, "F06 cross-facility monitoring rule toggle rejected");
             Console.WriteLine("  [PG-135.7b] F06 Header conflict reconciliation & cross-facility monitoring mutation rejection PASSED.");
 
+            // 7c. Residual F04-R01, F06-R01 & F06-R02 checks on real PostgreSQL 16
+            // F04-R01: SuperAdmin movement ingest for (client1Id, facBId) with no active ClientFacilityAccess -> 403; OutboundAllocation IsCanonicalDemand=true -> 400; HTTP provenance prefix persisted
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", superAdminId, "Staff", SystemRoles.SuperAdmin, Permissions.Analytics.SkuVelocityIngest,
+                body: moveReqValid with { EventId = Guid.NewGuid(), FacilityId = facBId, SourceLocationId = null })), HttpStatusCode.Forbidden, "F04-R01 SuperAdmin inactive ClientFacilityAccess rejected");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", staffFacAId, "Staff", null, staffPerms, facAId,
+                body: moveReqValid with { EventId = Guid.NewGuid(), EventType = InventoryMovementEventType.OutboundAllocation, IsCanonicalDemand = true })), HttpStatusCode.BadRequest, "F04-R01 OutboundAllocation canonical demand rejected");
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var persistedMove = await db.InventoryMovementEventLogs.IgnoreQueryFilters().FirstAsync(x => x.EventId == moveReqValid.EventId);
+                if (persistedMove.ReferenceNumber != "EXT-HTTP:REF-1")
+                    throw new InvalidOperationException($"PG-135 FAIL [F04-R01 provenance]: expected 'EXT-HTTP:REF-1', got '{persistedMove.ReferenceNumber}'.");
+            }
+
+            // F06-R01: Staff with effective Client1 scope (query or X-Client-Id header) cannot query Client2 item on multi-window velocity or lot aging
+            var hdrCrossItemReq = Req(HttpMethod.Get, $"/api/v1/analytics/sku-velocity/facility/{facAId}/sku/{itemC2Id}/multi-window", staffFacAId, "Staff", null, staffPerms, facAId);
+            hdrCrossItemReq.Headers.Add("X-Client-Id", client1Id.ToString());
+            AssertStatus(await client.SendAsync(hdrCrossItemReq), HttpStatusCode.Forbidden, "F06-R01 Staff X-Client-Id=Client1 requesting Client2 item multi-window rejected");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/inventory-aging/facility/{facAId}/sku/{itemC2Id}/lots?clientId={client1Id}", staffFacAId, "Staff", null, staffPerms, facAId)), HttpStatusCode.Forbidden, "F06-R01 Staff ?clientId=Client1 requesting Client2 item lots rejected");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/sku-velocity/facility/{facAId}/sku/{itemC1Id}/multi-window?clientId={client1Id}", staffFacAId, "Staff", null, staffPerms, facAId)), HttpStatusCode.OK, "F06-R01 Staff matching client multi-window 200");
+
+            // F06-R02: Client-specific ABC policy rejected on null-client and mismatching-client batch runs; allowed on matching-client run
+            Guid pgClient1PolicyId;
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var c1Pol = AbcClassificationPolicy.Create("PG135 Client1 Policy", facilityId: facAId, clientId: client1Id);
+                db.AbcClassificationPolicies.Add(c1Pol);
+                await db.SaveChangesAsync();
+                pgClient1PolicyId = c1Pol.Id;
+            }
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/abc-classification/facility/{facAId}/calculate-batch", staffFacAId, "Staff", null, staffPerms, facAId,
+                body: new ExecuteAbcClassificationBatchRequest { FacilityId = facAId, ClientId = null, PolicyId = pgClient1PolicyId })), HttpStatusCode.Forbidden, "F06-R02 client-specific ABC policy with null ClientId rejected");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/abc-classification/facility/{facAId}/calculate-batch", staffFacAId, "Staff", null, staffPerms, facAId,
+                body: new ExecuteAbcClassificationBatchRequest { FacilityId = facAId, ClientId = client2Id, PolicyId = pgClient1PolicyId })), HttpStatusCode.Forbidden, "F06-R02 client-specific ABC policy with mismatching ClientId rejected");
+            AssertStatus(await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/abc-classification/facility/{facAId}/calculate-batch", staffFacAId, "Staff", null, staffPerms, facAId,
+                body: new ExecuteAbcClassificationBatchRequest { FacilityId = facAId, ClientId = client1Id, PolicyId = pgClient1PolicyId })), HttpStatusCode.OK, "F06-R02 client-specific ABC policy with matching ClientId 200");
+            Console.WriteLine("  [PG-135.7c] Residual F04-R01 provenance/CFA, F06-R01 effective client propagation & F06-R02 ABC policy compatibility PASSED.");
+
             // 8. Client scope, cross-tenant rejection & live ClientFacilityAccess revocation
             var clientPerms = string.Join(",", Permissions.Analytics.ControlTowerView, Permissions.Analytics.InventoryHealthView, Permissions.Analytics.TransportationView);
             AssertStatus(await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/inventory-health/facility/{facAId}/unified-dashboard?clientId={client1Id}", client1UserId, "Client", null, clientPerms, facAId, client1Id)), HttpStatusCode.OK, "Client1 own facility/tenant");
