@@ -1555,13 +1555,16 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 
                 if (scopeRecord == null)
                 {
-                    int existingMax = await _dbContext.SkuVelocityClassificationRecords
+                    var existingQuery = _dbContext.SkuVelocityClassificationRecords
                         .Where(r => r.FacilityId == facilityId &&
-                                    r.ClientId == clientId &&
                                     r.RecordType == SkuClassificationRecordType.AbcParetoStratification &&
                                     r.CriteriaUsed == criteria &&
-                                    r.ObservationWindow == window)
-                        .MaxAsync(r => (int?)r.Version, cancellationToken) ?? 0;
+                                    r.ObservationWindow == window);
+                    if (clientId.HasValue)
+                    {
+                        existingQuery = existingQuery.Where(r => r.ClientId == clientId.Value);
+                    }
+                    int existingMax = await existingQuery.MaxAsync(r => (int?)r.Version, cancellationToken) ?? 0;
 
                     int nextVer = existingMax + 1;
                     var newScope = AbcClassificationScopeVersion.Create(
