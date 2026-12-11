@@ -630,17 +630,64 @@ public record DeadStockItemDto
     public string PrimaryLocationCode { get; init; } = string.Empty;
 }
 
+public record CurrencyValuationPartitionDto
+{
+    public string Currency { get; init; } = string.Empty;
+    public int SkuCount { get; init; }
+    public decimal TotalUnits { get; init; }
+    public decimal? TotalInventoryValue { get; init; }
+    public decimal? DeadStockValue { get; init; }
+    public decimal? SlowMovingValue { get; init; }
+    public decimal? ExpiredStockValue { get; init; }
+    public decimal? NearExpiryStockValue { get; init; }
+    public decimal? AccruedHoldingCost { get; init; }
+    public decimal? ClassAValue { get; init; }
+    public decimal? ClassBValue { get; init; }
+    public decimal? ClassCValue { get; init; }
+    public int CostUnavailableSkuCount { get; init; }
+    public bool IsValuationComplete => CostUnavailableSkuCount == 0;
+}
+
+public record RefreshInventoryAgingSnapshotRequest
+{
+    public Guid? ClientId { get; init; }
+    public DateTime? AsOfDateUtc { get; init; }
+}
+
+public record InventoryAgingSnapshotRefreshResultDto
+{
+    public Guid FacilityId { get; init; }
+    public Guid? ClientId { get; init; }
+    public DateTime SnapshotDateUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public int SnapshotsCreated { get; init; }
+    public int UnpricedSkuCount { get; init; }
+    public IReadOnlyList<string> CurrenciesDetected { get; init; } = [];
+    public string PolicyUsedName { get; init; } = string.Empty;
+    public DateTime RefreshedAtUtc { get; init; }
+}
+
 public record DeadStockAnalysisDto
 {
     public Guid FacilityId { get; init; }
     public Guid? ClientId { get; init; }
     public DateTime AsOfDateUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
     public int TotalDeadStockSkus { get; init; }
     public decimal TotalDeadStockUnits { get; init; }
     public decimal TotalDeadStockValue { get; init; }
+    public decimal? AuthoritativeTotalDeadStockValue { get; init; }
     public decimal TotalDeadStockCbm { get; init; }
     public decimal TotalAccruedHoldingCost { get; init; }
     public string Currency { get; init; } = "USD";
+    public string? EffectiveCurrency { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public int CostUnavailableSkuCount { get; init; }
+    public bool HasCompleteValuation { get; init; } = true;
+    public string ValuationStatus { get; init; } = "Complete";
+    public IReadOnlyList<CurrencyValuationPartitionDto> CurrencyPartitions { get; init; } = [];
     public decimal DeadStockPercentageOfInventoryValue { get; init; }
     public IReadOnlyList<DeadStockItemDto> Items { get; init; } = [];
 }
@@ -650,10 +697,21 @@ public record InventoryHealthSummaryDto
     public Guid FacilityId { get; init; }
     public Guid? ClientId { get; init; }
     public DateTime AsOfDateUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public DateTime? LastCalculatedAtUtc { get; init; }
+    public bool IsStale { get; init; }
 
     public int TotalActiveSkus { get; init; }
     public decimal TotalUnitsOnHand { get; init; }
     public decimal TotalInventoryValue { get; init; }
+    public decimal? AuthoritativeTotalInventoryValue { get; init; }
+    public string? EffectiveCurrency { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public int CostUnavailableSkuCount { get; init; }
+    public bool HasCompleteValuation { get; init; } = true;
+    public string ValuationStatus { get; init; } = "Complete";
+    public IReadOnlyList<CurrencyValuationPartitionDto> CurrencyPartitions { get; init; } = [];
     public decimal TotalOccupiedCbm { get; init; }
     public decimal TotalPalletFootprint { get; init; }
 
@@ -947,6 +1005,8 @@ public record SkuVelocityMultiWindowComparisonDto
     public bool SeasonalSpikeDetected { get; init; }
     public bool DemandSpikeDetected { get; init; }
     public bool SeasonalPatternDetected { get; init; }
+    public bool HasSufficientSeasonalHistory { get; init; }
+    public string SeasonalClassificationMethodology { get; init; } = "Rule-Based Multi-Window Heuristic (30d/90d/180d)";
     public decimal DaysOfSupply { get; init; }
     public decimal DaysOfSupplyFinancial { get; init; }
     public decimal DaysOfSupplyOperational { get; init; }
@@ -1149,6 +1209,11 @@ public record AbcRankedSkuDto
     public decimal DaysOfSupply { get; init; }
     public decimal CurrentOnHandUnits { get; init; }
     public decimal UnitCost { get; init; }
+    public decimal? AuthoritativeUnitCost { get; init; }
+    public decimal? AuthoritativeAnnualizedValue { get; init; }
+    public string? Currency { get; init; }
+    public bool IsCostUnavailable { get; init; }
+    public string ValuationStatus { get; init; } = "Complete";
 }
 
 public record AbcClassificationSummaryDto
@@ -1174,6 +1239,7 @@ public record AbcClassificationSummaryDto
     public decimal ClassBValue { get; init; }
     public decimal ClassCValue { get; init; }
     public decimal TotalPortfolioValue { get; init; }
+    public decimal? AuthoritativeTotalPortfolioValue { get; init; }
     public decimal PeriodPortfolioValue { get; init; }
     public decimal AnnualizedPortfolioValue { get; init; }
     public decimal ClassAValuePercent { get; init; }
@@ -1181,6 +1247,14 @@ public record AbcClassificationSummaryDto
     public decimal ClassCValuePercent { get; init; }
     public bool HasPositiveConsumptionValue { get; init; } = true;
     public string PortfolioConsumptionStatus { get; init; } = "PositiveConsumption";
+    public string? EffectiveCurrency { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public int CostUnavailableSkuCount { get; init; }
+    public bool HasCompleteValuation { get; init; } = true;
+    public string ValuationStatus { get; init; } = "Complete";
+    public IReadOnlyList<CurrencyValuationPartitionDto> CurrencyPartitions { get; init; } = [];
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
     public DateTime CalculatedAtUtc { get; init; }
     public int Version { get; init; }
 }
@@ -1349,9 +1423,18 @@ public record UnifiedInventoryHealthDashboardDto
     public string? ClientCode { get; init; }
     public string? ClientName { get; init; }
     public DateTime GeneratedAtUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
 
     // Executive Rollup KPIs
     public decimal TotalInventoryValuation { get; init; }
+    public decimal? AuthoritativeTotalInventoryValuation { get; init; }
+    public string? EffectiveCurrency { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public int CostUnavailableSkuCount { get; init; }
+    public bool HasCompleteValuation { get; init; } = true;
+    public string ValuationStatus { get; init; } = "Complete";
+    public IReadOnlyList<CurrencyValuationPartitionDto> CurrencyPartitions { get; init; } = [];
     public decimal TotalUnitsOnHand { get; init; }
     public int TotalActiveSkusCount { get; init; }
     public decimal SpaceUtilizationPercent { get; init; }

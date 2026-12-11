@@ -260,5 +260,17 @@ public interface IAnalyticsProjectionService
         DateTime? fromDateUtc = null,
         DateTime? toDateUtc = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Authorized calculation/refresh of daily inventory aging snapshots from current authoritative
+    /// StockOnHand, Item, Client, Location, InventoryLot, and InventoryMovementEventLog records.
+    /// Uses authoritative facility timezone, effective aging policy, and item/client/facility currencies
+    /// without fabricating unit costs.
+    /// </summary>
+    Task<InventoryAgingSnapshotRefreshResultDto> RefreshDailyInventoryAgingSnapshotsAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        DateTime? asOfDateUtc = null,
+        CancellationToken cancellationToken = default);
 }
 

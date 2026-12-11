@@ -247,11 +247,11 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
             }
         }
 
-        // Effective DOS: prefers operational unit coverage if valid, falls back to financial or sentinel
+        // Effective DOS: prefers operational unit coverage if valid, falls back to financial or operational sentinel (even when unpriced)
         decimal calculatedDos = daysOfSupply;
         if (calculatedDos == 0m)
         {
-            calculatedDos = opDos > 0m && opDos != 9999.0m ? opDos : finDos;
+            calculatedDos = opDos > 0m && opDos != 9999.0m ? opDos : (finDos > 0m ? finDos : opDos);
         }
 
         return new SkuVelocityClassificationRecord

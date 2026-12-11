@@ -688,6 +688,21 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ? await GetFacilityBottlenecksAsync(facilityId.Value, now, cancellationToken)
             : new FacilityBottleneckAnalysisDto { EvaluatedAtUtc = now };
 
+        // Authoritative facility timezone resolution (never hardcode America/Chicago)
+        string facilityTimezone = "UTC";
+        if (facilityId.HasValue)
+        {
+            var tz = await _dbContext.Facilities
+                .AsNoTracking()
+                .Where(f => f.Id == facilityId.Value)
+                .Select(f => f.Timezone)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (!string.IsNullOrWhiteSpace(tz))
+            {
+                facilityTimezone = tz.Trim();
+            }
+        }
+
         // Freshness determination
         var lastUpdate = DateTime.UtcNow; // Projections reflect latest captured event
         var freshness = DataFreshnessStatus.Live;
@@ -698,7 +713,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             FreshnessStatus = freshness,
             ReportingWindowStartUtc = now.Date,
             ReportingWindowEndUtc = now,
-            FacilityTimezone = "America/Chicago",
+            FacilityTimezone = facilityTimezone,
             ProjectionVersion = 1
         };
 
@@ -1413,25 +1428,87 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .OrderBy(h => h.HoldingStatus)
             .ToList();
 
+        var facilityTz = await GetFacilityTimezoneAsync(facilityId, cancellationToken);
+        var facilityLocalDate = ConvertUtcToFacilityLocalDate(asOfDateUtc ?? DateTime.UtcNow, facilityTz);
+
+        var distinctCurrencies = records
+            .Where(r => !string.IsNullOrWhiteSpace(r.Currency) && !string.Equals(r.Currency, "UNSPECIFIED", StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.Currency.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        bool isMixedCurrency = distinctCurrencies.Count > 1;
+        string? effectiveCurrency = distinctCurrencies.Count == 1 ? distinctCurrencies[0] : null;
+        int unpricedSkuCount = records
+            .Where(r => r.UnitCost <= 0m && r.TotalInventoryValue <= 0m)
+            .Select(r => r.ItemId)
+            .Distinct()
+            .Count();
+
+        var currencyPartitions = records
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.Currency) ? "UNSPECIFIED" : r.Currency.Trim().ToUpperInvariant())
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var unpricedInGroup = g.Where(r => r.UnitCost <= 0m && r.TotalInventoryValue <= 0m).Select(r => r.ItemId).Distinct().Count();
+                var pricedInGroup = g.Where(r => r.UnitCost > 0m || r.TotalInventoryValue > 0m).ToList();
+                return new CurrencyValuationPartitionDto
+                {
+                    Currency = g.Key,
+                    SkuCount = g.Select(r => r.ItemId).Distinct().Count(),
+                    TotalUnits = g.Sum(r => r.QuantityOnHand),
+                    TotalInventoryValue = pricedInGroup.Count > 0 ? pricedInGroup.Sum(r => r.TotalInventoryValue) : (decimal?)null,
+                    DeadStockValue = pricedInGroup.Where(r => r.IsDeadStock).Sum(r => r.TotalInventoryValue),
+                    SlowMovingValue = pricedInGroup.Where(r => r.IsSlowMoving).Sum(r => r.TotalInventoryValue),
+                    ExpiredStockValue = pricedInGroup.Where(r => r.IsExpired).Sum(r => r.TotalInventoryValue),
+                    NearExpiryStockValue = pricedInGroup.Where(r => r.IsNearExpiry && !r.IsExpired).Sum(r => r.TotalInventoryValue),
+                    AccruedHoldingCost = pricedInGroup.Sum(r => r.AccruedHoldingCost),
+                    CostUnavailableSkuCount = unpricedInGroup
+                };
+            })
+            .ToList();
+
+        string valuationStatus = isMixedCurrency
+            ? "MixedCurrencyPartitioned"
+            : (records.Count == 0
+                ? "Unavailable"
+                : (unpricedSkuCount == 0 ? "Complete" : (unpricedSkuCount >= totalSkus ? "Unavailable" : "Partial")));
+
+        var lastCalcUtc = records.Count > 0
+            ? records.Max(r => r.UpdatedAt ?? r.CreatedAt)
+            : (DateTime?)null;
+        bool isStale = !lastCalcUtc.HasValue || (DateTime.UtcNow - lastCalcUtc.Value).TotalHours > 24.0;
+
         return new InventoryHealthSummaryDto
         {
             FacilityId = facilityId,
             ClientId = clientId,
             AsOfDateUtc = asOf,
+            FacilityTimezone = facilityTz,
+            FacilityLocalDate = facilityLocalDate,
+            LastCalculatedAtUtc = lastCalcUtc,
+            IsStale = isStale,
             TotalActiveSkus = totalSkus,
             TotalUnitsOnHand = totalUnits,
-            TotalInventoryValue = totalValue,
+            TotalInventoryValue = isMixedCurrency ? 0m : totalValue,
+            AuthoritativeTotalInventoryValue = (isMixedCurrency || records.Count == 0 || unpricedSkuCount >= totalSkus) ? (decimal?)null : totalValue,
+            EffectiveCurrency = effectiveCurrency,
+            IsMixedCurrency = isMixedCurrency,
+            CostUnavailableSkuCount = unpricedSkuCount,
+            HasCompleteValuation = !isMixedCurrency && records.Count > 0 && unpricedSkuCount == 0,
+            ValuationStatus = valuationStatus,
+            CurrencyPartitions = currencyPartitions,
             TotalOccupiedCbm = totalCbm,
             TotalPalletFootprint = totalPallets,
-            DeadStockValue = deadStockValue,
-            DeadStockRatioPercent = deadStockRatio,
+            DeadStockValue = isMixedCurrency ? 0m : deadStockValue,
+            DeadStockRatioPercent = isMixedCurrency ? 0m : deadStockRatio,
             DeadStockSkuCount = deadStockSkus,
             DeadStockUnitsCount = deadStockUnits,
-            SlowMovingValue = slowMovingValue,
+            SlowMovingValue = isMixedCurrency ? 0m : slowMovingValue,
             SlowMovingSkuCount = slowMovingSkus,
-            ExpiredStockValue = expiredValue,
+            ExpiredStockValue = isMixedCurrency ? 0m : expiredValue,
             ExpiredLotCount = expiredLots,
-            NearExpiryStockValue = nearExpiryValue,
+            NearExpiryStockValue = isMixedCurrency ? 0m : nearExpiryValue,
             NearExpiryLotCount = nearExpiryLots,
             AgingBuckets = bucketSummaries,
             HoldingStatusBreakdown = holdingBreakdowns
@@ -1656,18 +1733,63 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .OrderByDescending(i => i.TotalValue)
             .ToList();
 
+        var deadFacTz = await GetFacilityTimezoneAsync(facilityId, cancellationToken);
+        var deadFacLocalDate = ConvertUtcToFacilityLocalDate(asOfDateUtc ?? DateTime.UtcNow, deadFacTz);
+        var deadDistinctCurrencies = deadRecords
+            .Where(r => !string.IsNullOrWhiteSpace(r.Currency) && !string.Equals(r.Currency, "UNSPECIFIED", StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.Currency.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        bool deadIsMixed = deadDistinctCurrencies.Count > 1;
+        string? deadEffCurrency = deadDistinctCurrencies.Count == 1 ? deadDistinctCurrencies[0] : null;
+        int deadUnpricedSkus = deadRecords.Where(r => r.UnitCost <= 0m && r.TotalInventoryValue <= 0m).Select(r => r.ItemId).Distinct().Count();
+        var deadPartitions = deadRecords
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.Currency) ? "UNSPECIFIED" : r.Currency.Trim().ToUpperInvariant())
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var unpricedInGroup = g.Where(r => r.UnitCost <= 0m && r.TotalInventoryValue <= 0m).Select(r => r.ItemId).Distinct().Count();
+                var pricedInGroup = g.Where(r => r.UnitCost > 0m || r.TotalInventoryValue > 0m).ToList();
+                return new CurrencyValuationPartitionDto
+                {
+                    Currency = g.Key,
+                    SkuCount = g.Select(r => r.ItemId).Distinct().Count(),
+                    TotalUnits = g.Sum(r => r.QuantityOnHand),
+                    DeadStockValue = pricedInGroup.Count > 0 ? pricedInGroup.Sum(r => r.TotalInventoryValue) : (decimal?)null,
+                    TotalInventoryValue = pricedInGroup.Count > 0 ? pricedInGroup.Sum(r => r.TotalInventoryValue) : (decimal?)null,
+                    AccruedHoldingCost = pricedInGroup.Sum(r => r.AccruedHoldingCost),
+                    CostUnavailableSkuCount = unpricedInGroup
+                };
+            })
+            .ToList();
+        string deadValuationStatus = deadIsMixed
+            ? "MixedCurrencyPartitioned"
+            : (deadRecords.Count == 0
+                ? "Complete"
+                : (deadUnpricedSkus == 0 ? "Complete" : (deadUnpricedSkus >= items.Count ? "Unavailable" : "Partial")));
+
         return new DeadStockAnalysisDto
         {
             FacilityId = facilityId,
             ClientId = clientId,
             AsOfDateUtc = asOf,
+            FacilityTimezone = deadFacTz,
+            FacilityLocalDate = deadFacLocalDate,
             TotalDeadStockSkus = items.Count,
             TotalDeadStockUnits = deadUnits,
-            TotalDeadStockValue = deadValue,
+            TotalDeadStockValue = deadIsMixed ? 0m : deadValue,
+            AuthoritativeTotalDeadStockValue = (deadIsMixed || (deadRecords.Count > 0 && deadUnpricedSkus >= items.Count)) ? (decimal?)null : deadValue,
             TotalDeadStockCbm = deadCbm,
-            TotalAccruedHoldingCost = deadHoldingCost,
-            Currency = deadRecords.FirstOrDefault()?.Currency ?? "USD",
-            DeadStockPercentageOfInventoryValue = deadPct,
+            TotalAccruedHoldingCost = deadIsMixed ? 0m : deadHoldingCost,
+            Currency = deadEffCurrency ?? (deadIsMixed ? "MIXED" : "USD"),
+            EffectiveCurrency = deadEffCurrency,
+            IsMixedCurrency = deadIsMixed,
+            CostUnavailableSkuCount = deadUnpricedSkus,
+            HasCompleteValuation = !deadIsMixed && deadUnpricedSkus == 0,
+            ValuationStatus = deadValuationStatus,
+            CurrencyPartitions = deadPartitions,
+            DeadStockPercentageOfInventoryValue = deadIsMixed ? 0m : deadPct,
             Items = items
         };
     }
@@ -2146,10 +2268,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var stats180 = GetWindowStats(180);
         var stats365 = GetWindowStats(365);
 
-        // Trend & Spike Evaluation with Deterministic Precedence
+        // Trend & Spike Evaluation with Deterministic Precedence (Rule-Based Multi-Window Heuristic, not ML)
         bool demandSpike = stats30.velocity >= stats365.velocity * 2.0m && stats30.velocity >= 5m;
-        bool seasonalPattern = records.Any(r => r.IsSeasonalPattern) ||
-                               (stats30.velocity >= 5m && stats180.velocity >= 5m && stats90.velocity < 3m);
+        var earliestMoveUtc = movementLogs.Count > 0 ? movementLogs.Min(l => l.TimestampUtc) : (DateTime?)null;
+        bool hasSufficientSeasonalHistory = records.Any(r => r.IsSeasonalPattern) ||
+                                             records.Any(r => r.ObservationWindow == VelocityObservationWindow.Days180 || r.ObservationWindow == VelocityObservationWindow.Days365) ||
+                                             (earliestMoveUtc.HasValue && (now - earliestMoveUtc.Value).TotalDays >= 150.0);
+        bool seasonalPattern = hasSufficientSeasonalHistory &&
+                               (records.Any(r => r.IsSeasonalPattern) ||
+                                (stats30.velocity >= 5m && stats180.velocity >= 5m && stats90.velocity < 3m));
+        string seasonalMethodology = hasSufficientSeasonalHistory
+            ? "Rule-Based Multi-Window Heuristic (30d/90d/180d)"
+            : "Insufficient Historical Evidence (<150d observation span)";
 
         string trend;
         if (stats30.velocity == 0m && stats90.velocity == 0m)
@@ -2226,6 +2356,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             SeasonalSpikeDetected = seasonalPattern || demandSpike,
             DemandSpikeDetected = demandSpike,
             SeasonalPatternDetected = seasonalPattern,
+            HasSufficientSeasonalHistory = hasSufficientSeasonalHistory,
+            SeasonalClassificationMethodology = seasonalMethodology,
             DaysOfSupply = effectiveDos,
             DaysOfSupplyFinancial = finDos,
             DaysOfSupplyOperational = opDos,
@@ -2718,6 +2850,57 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         bool hasPositive = totalVal > 0m || totalPeriodVal > 0m;
 
+        var abcFacTz = await GetFacilityTimezoneAsync(facilityId, cancellationToken);
+        var abcFacLocalDate = ConvertUtcToFacilityLocalDate(firstRecord.CalculatedAtUtc != default ? firstRecord.CalculatedAtUtc : DateTime.UtcNow, abcFacTz);
+        var abcItemIds = records.Select(r => r.ItemId).Distinct().ToList();
+        var abcClientIds = records.Select(r => r.ClientId).Distinct().ToList();
+        var abcItems = await _dbContext.Items.AsNoTracking().Where(i => abcItemIds.Contains(i.Id))
+            .Select(i => new { i.Id, i.UnitPrice, i.UnitPriceCurrencyCode }).ToDictionaryAsync(i => i.Id, cancellationToken);
+        var abcClients = await _dbContext.Clients.AsNoTracking().Where(c => abcClientIds.Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => c.Currency, cancellationToken);
+        var abcFacDefaultCurr = await _dbContext.Facilities.AsNoTracking().Where(f => f.Id == facilityId)
+            .Select(f => f.DefaultCurrencyCode).FirstOrDefaultAsync(cancellationToken);
+
+        var enrichedAbc = records.Select(r =>
+        {
+            abcItems.TryGetValue(r.ItemId, out var it);
+            abcClients.TryGetValue(r.ClientId, out var cCur);
+            var cur = !string.IsNullOrWhiteSpace(it?.UnitPriceCurrencyCode)
+                ? it!.UnitPriceCurrencyCode!.Trim().ToUpperInvariant()
+                : (!string.IsNullOrWhiteSpace(cCur)
+                    ? cCur!.Trim().ToUpperInvariant()
+                    : (!string.IsNullOrWhiteSpace(abcFacDefaultCurr) ? abcFacDefaultCurr!.Trim().ToUpperInvariant() : "UNSPECIFIED"));
+            var annVal = r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue;
+            var unpriced = (it == null || it.UnitPrice <= 0m) && annVal <= 0m;
+            return new { Record = r, Currency = cur, AnnVal = annVal, Unpriced = unpriced };
+        }).ToList();
+
+        var abcCurrencies = enrichedAbc.Where(x => x.Currency != "UNSPECIFIED").Select(x => x.Currency).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+        bool abcMixed = abcCurrencies.Count > 1;
+        string? abcEffCurrency = abcCurrencies.Count == 1 ? abcCurrencies[0] : null;
+        int abcUnpricedCount = enrichedAbc.Count(x => x.Unpriced);
+        var abcPartitions = enrichedAbc
+            .GroupBy(x => x.Currency)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var unpricedInGroup = g.Count(x => x.Unpriced);
+                var pricedInGroup = g.Where(x => !x.Unpriced).ToList();
+                return new CurrencyValuationPartitionDto
+                {
+                    Currency = g.Key,
+                    SkuCount = g.Count(),
+                    TotalUnits = g.Sum(x => x.Record.TotalUnitsDemanded),
+                    TotalInventoryValue = pricedInGroup.Count > 0 ? pricedInGroup.Sum(x => x.AnnVal) : (decimal?)null,
+                    ClassAValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassA).Sum(x => x.AnnVal),
+                    ClassBValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassB).Sum(x => x.AnnVal),
+                    ClassCValue = pricedInGroup.Where(x => x.Record.AbcClass == AbcClassificationCategory.ClassC).Sum(x => x.AnnVal),
+                    CostUnavailableSkuCount = unpricedInGroup
+                };
+            })
+            .ToList();
+        string abcValStatus = abcMixed ? "MixedCurrencyPartitioned" : (abcUnpricedCount == 0 ? "Complete" : (abcUnpricedCount >= totalSkus ? "Unavailable" : "Partial"));
+
         return new AbcClassificationSummaryDto
         {
             FacilityId = facilityId,
@@ -2736,20 +2919,29 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ClassAPercentOfSkus = totalSkus > 0 ? Math.Round((decimal)classACount / totalSkus * 100m, 2) : 0m,
             ClassBPercentOfSkus = totalSkus > 0 ? Math.Round((decimal)classBCount / totalSkus * 100m, 2) : 0m,
             ClassCPercentOfSkus = totalSkus > 0 ? Math.Round((decimal)classCCount / totalSkus * 100m, 2) : 0m,
-            ClassAValue = classAVal,
-            ClassBValue = classBVal,
-            ClassCValue = classCVal,
-            TotalPortfolioValue = totalVal,
-            PeriodPortfolioValue = totalPeriodVal,
-            AnnualizedPortfolioValue = totalAnnualVal,
-            ClassAValuePercent = totalVal > 0 ? Math.Round(classAVal / totalVal * 100m, 2) : 0m,
-            ClassBValuePercent = totalVal > 0 ? Math.Round(classBVal / totalVal * 100m, 2) : 0m,
-            ClassCValuePercent = totalVal > 0 ? Math.Round(classCVal / totalVal * 100m, 2) : 0m,
+            ClassAValue = abcMixed ? 0m : classAVal,
+            ClassBValue = abcMixed ? 0m : classBVal,
+            ClassCValue = abcMixed ? 0m : classCVal,
+            TotalPortfolioValue = abcMixed ? 0m : totalVal,
+            AuthoritativeTotalPortfolioValue = (abcMixed || abcUnpricedCount >= totalSkus) ? (decimal?)null : totalVal,
+            PeriodPortfolioValue = abcMixed ? 0m : totalPeriodVal,
+            AnnualizedPortfolioValue = abcMixed ? 0m : totalAnnualVal,
+            ClassAValuePercent = (!abcMixed && totalVal > 0) ? Math.Round(classAVal / totalVal * 100m, 2) : 0m,
+            ClassBValuePercent = (!abcMixed && totalVal > 0) ? Math.Round(classBVal / totalVal * 100m, 2) : 0m,
+            ClassCValuePercent = (!abcMixed && totalVal > 0) ? Math.Round(classCVal / totalVal * 100m, 2) : 0m,
             CalculatedAtUtc = firstRecord.CalculatedAtUtc,
             Version = targetVersion,
             ClassificationRunId = firstRecord.ClassificationRunId,
             HasPositiveConsumptionValue = hasPositive,
-            PortfolioConsumptionStatus = hasPositive ? "PositiveConsumption" : "NoPositiveConsumptionValue"
+            PortfolioConsumptionStatus = abcMixed ? "MixedCurrencyPartitioned" : (hasPositive ? "PositiveConsumption" : "NoPositiveConsumptionValue"),
+            EffectiveCurrency = abcEffCurrency,
+            IsMixedCurrency = abcMixed,
+            CostUnavailableSkuCount = abcUnpricedCount,
+            HasCompleteValuation = !abcMixed && abcUnpricedCount == 0,
+            ValuationStatus = abcValStatus,
+            CurrencyPartitions = abcPartitions,
+            FacilityTimezone = abcFacTz,
+            FacilityLocalDate = abcFacLocalDate
         };
     }
 
@@ -2838,7 +3030,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 InventoryTurnoverRatio = r.InventoryTurnoverRatio,
                 DaysOfSupply = r.DaysOfSupply,
                 CurrentOnHandUnits = r.CurrentOnHandUnits,
-                UnitCost = item?.UnitPrice ?? 0m
+                UnitCost = item?.UnitPrice ?? 0m,
+                AuthoritativeUnitCost = item != null && item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null,
+                AuthoritativeAnnualizedValue = (item == null || item.UnitPrice <= 0m) && (r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m)
+                    ? (decimal?)null
+                    : (r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue),
+                Currency = !string.IsNullOrWhiteSpace(item?.UnitPriceCurrencyCode) ? item!.UnitPriceCurrencyCode!.Trim().ToUpperInvariant() : null,
+                IsCostUnavailable = (item == null || item.UnitPrice <= 0m) && r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m,
+                ValuationStatus = ((item == null || item.UnitPrice <= 0m) && r.AnnualizedConsumptionValue <= 0m && r.TotalDemandValue <= 0m) ? "CostUnavailable" : "Complete"
             };
         }).ToList();
     }
@@ -3292,6 +3491,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             StalenessReason = stalenessReason
         };
 
+        var unifiedTz = string.IsNullOrWhiteSpace(facility.Timezone) ? "UTC" : facility.Timezone.Trim();
+        var unifiedLocalDate = ConvertUtcToFacilityLocalDate(nowUtc, unifiedTz);
+
         return new UnifiedInventoryHealthDashboardDto
         {
             FacilityId = facilityId,
@@ -3301,7 +3503,16 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ClientCode = clientCode,
             ClientName = clientName,
             GeneratedAtUtc = nowUtc,
+            FacilityTimezone = unifiedTz,
+            FacilityLocalDate = unifiedLocalDate,
             TotalInventoryValuation = agingSummary.TotalInventoryValue,
+            AuthoritativeTotalInventoryValuation = agingSummary.AuthoritativeTotalInventoryValue,
+            EffectiveCurrency = agingSummary.EffectiveCurrency,
+            IsMixedCurrency = agingSummary.IsMixedCurrency,
+            CostUnavailableSkuCount = agingSummary.CostUnavailableSkuCount,
+            HasCompleteValuation = agingSummary.HasCompleteValuation,
+            ValuationStatus = agingSummary.ValuationStatus,
+            CurrencyPartitions = agingSummary.CurrencyPartitions,
             TotalUnitsOnHand = agingSummary.TotalUnitsOnHand,
             TotalActiveSkusCount = agingSummary.TotalActiveSkus,
             SpaceUtilizationPercent = unifiedSpace.CubeUtilizationPercent,
@@ -4465,5 +4676,40 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             throw new UnauthorizedException($"User is restricted to facility {_currentUser.FacilityId.Value} and cannot access facility {facilityId}.");
         }
+    }
+
+    private async Task<string> GetFacilityTimezoneAsync(Guid facilityId, CancellationToken cancellationToken)
+    {
+        var tz = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId)
+            .Select(f => f.Timezone)
+            .FirstOrDefaultAsync(cancellationToken);
+        return string.IsNullOrWhiteSpace(tz) ? "UTC" : tz.Trim();
+    }
+
+    private static string ConvertUtcToFacilityLocalDate(DateTime utcDateTime, string? facilityTimezone)
+    {
+        var normalizedUtc = utcDateTime.Kind == DateTimeKind.Utc
+            ? utcDateTime
+            : DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc);
+        var tz = ResolveFacilityTimeZoneInfo(facilityTimezone);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(normalizedUtc, tz);
+        return local.ToString("yyyy-MM-dd");
+    }
+
+    private static TimeZoneInfo ResolveFacilityTimeZoneInfo(string? timezoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timezoneId))
+            return TimeZoneInfo.Utc;
+
+        var trimmed = timezoneId.Trim();
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(trimmed, out var tz))
+            return tz;
+        if (TimeZoneInfo.TryConvertIanaIdToWindowsId(trimmed, out var winId) &&
+            TimeZoneInfo.TryFindSystemTimeZoneById(winId, out var winTz))
+            return winTz;
+
+        return TimeZoneInfo.Utc;
     }
 }

@@ -115,6 +115,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           permission: 'analytics:control-tower:view',
           icon: 'LayoutDashboard',
         },
+        {
+          label: 'Inventory Intelligence',
+          path: '/app/analytics/inventory',
+          permission: 'analytics:inventory-health:view',
+          allowedUserTypes: [UserType.Staff, UserType.Client],
+          icon: 'BarChart3',
+        },
       ],
     },
     {

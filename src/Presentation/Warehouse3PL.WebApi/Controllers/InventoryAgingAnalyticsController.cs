@@ -161,4 +161,21 @@ public class InventoryAgingAnalyticsController : BaseApiController
             scope.FacilityId, scope.ClientId, ct);
         return Ok(result);
     }
+
+    [HttpPost("facility/{facilityId}/refresh-snapshot")]
+    [HasPermission(Permissions.Analytics.InventoryAgingManage)]
+    [ProducesResponseType(typeof(InventoryAgingSnapshotRefreshResultDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> RefreshDailyAgingSnapshot(
+        [FromRoute] Guid facilityId,
+        [FromBody] RefreshInventoryAgingSnapshotRequest? request,
+        CancellationToken ct = default)
+    {
+        var scope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.InventoryAgingManage], facilityId, request?.ClientId,
+            allowClient: false, allowGlobalScope: false, ct: ct);
+
+        var result = await _analyticsProjectionService.RefreshDailyInventoryAgingSnapshotsAsync(
+            scope.FacilityId ?? facilityId, scope.ClientId, request?.AsOfDateUtc, ct);
+        return Ok(result);
+    }
 }

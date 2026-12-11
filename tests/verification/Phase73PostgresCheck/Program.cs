@@ -4935,6 +4935,7 @@ try
     await Td01PostgresCheck.RunAsync(builder.ConnectionString);
     await Mdm6MultiCountryAuditPostgresCheck.RunAsync(builder.ConnectionString);
     await Phase751AAnalyticsSecurityPostgresCheck.RunAsync(builder.ConnectionString);
+    await Phase751BInventoryIntelligencePostgresCheck.RunAsync(builder.ConnectionString);
 
     if (Directory.Exists(pgPodStorageDir))
     {
