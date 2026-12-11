@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [switch]$SkipMigrate,
-    [switch]$CheckFrontendPort,
     [int]$ReadyTimeoutSeconds = 60
 )
 
@@ -38,7 +37,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Step "Docker Desktop is running (Engine $dockerInfo)."
 
-# 2. Check for port conflicts on 5000 (API) and optionally 3001 (Vite frontend)
+# 2. Check for port conflict on 5000 (API).
+#    Port 3001 (Vite frontend) is checked race-free right before Vite binds in scripts/dev/start-frontend.mjs.
 function Test-PortInUse([int]$port, [string]$serviceName) {
     $listeners = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if ($listeners) {
@@ -52,9 +52,6 @@ function Test-PortInUse([int]$port, [string]$serviceName) {
 }
 
 Test-PortInUse -port 5000 -serviceName "ASP.NET Core WebApi"
-if ($CheckFrontendPort) {
-    Test-PortInUse -port 3001 -serviceName "Vite Frontend Dev Server"
-}
 
 # 3. Start PostgreSQL 16 and Redis 7 idempotently via Docker Compose
 Write-Step "Ensuring PostgreSQL 16 and Redis 7 containers are running (docker compose up -d postgres redis)..."

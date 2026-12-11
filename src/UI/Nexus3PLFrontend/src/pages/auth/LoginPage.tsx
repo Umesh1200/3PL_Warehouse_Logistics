@@ -3,7 +3,17 @@ import { useAuth } from '../../context/AuthContext';
 import { useRouter, Link } from '../../context/RouterContext';
 import logoFull from '../../assets/logo-full.svg';
 
-export const LoginPage: React.FC = () => {
+interface LoginPageProps {
+  /** Override automatic dev-mode readiness probe (used in unit tests). */
+  enableReadinessProbe?: boolean;
+  /** Override polling interval in ms (used in unit tests). */
+  readinessPollIntervalMs?: number;
+}
+
+export const LoginPage: React.FC<LoginPageProps> = ({
+  enableReadinessProbe,
+  readinessPollIntervalMs = 2500,
+}) => {
   const { login, isAuthenticated } = useAuth();
   const { navigate, queryParams } = useRouter();
 
@@ -11,10 +21,55 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [backendStatus, setBackendStatus] = useState<'ready' | 'initializing'>('ready');
+  const [retryCount, setRetryCount] = useState(0);
 
   const isExpired = queryParams.get('expired') === 'true';
   const redirectTarget = queryParams.get('redirect') || '/app/dashboard';
   const showDemoCredentials = Boolean(import.meta.env.DEV || import.meta.env.VITE_APP_MODE === 'demo');
+  const shouldProbeReadiness =
+    enableReadinessProbe !== undefined
+      ? enableReadinessProbe
+      : Boolean(import.meta.env.DEV && import.meta.env.MODE !== 'test');
+
+  const checkBackendReadiness = React.useCallback(async (signal?: AbortSignal): Promise<boolean> => {
+    try {
+      const resp = await fetch('/api/v1/health/ready', { method: 'GET', cache: 'no-store', signal });
+      if (resp.ok || (resp.status >= 200 && resp.status < 500)) {
+        setBackendStatus('ready');
+        return true;
+      }
+      setBackendStatus('initializing');
+      return false;
+    } catch {
+      if (!signal?.aborted) {
+        setBackendStatus('initializing');
+      }
+      return false;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!shouldProbeReadiness) return;
+    const controller = new AbortController();
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let active = true;
+
+    const poll = async () => {
+      const ready = await checkBackendReadiness(controller.signal);
+      if (!ready && active && !controller.signal.aborted) {
+        setRetryCount((c) => c + 1);
+        timerId = setTimeout(poll, readinessPollIntervalMs);
+      }
+    };
+
+    void poll();
+    return () => {
+      active = false;
+      controller.abort();
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [shouldProbeReadiness, readinessPollIntervalMs, checkBackendReadiness]);
 
   // If already authenticated, redirect
   React.useEffect(() => {
@@ -35,11 +90,26 @@ export const LoginPage: React.FC = () => {
 
     try {
       await login({ email: email.trim(), password });
+      setBackendStatus('ready');
       navigate(redirectTarget, { replace: true });
     } catch (err: any) {
-      setErrorMessage(
-        err?.data?.detail || err?.message || 'Invalid enterprise credentials. Please check your credentials.'
-      );
+      const status = typeof err?.status === 'number' ? err.status : 0;
+      const isTransientStartup =
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        (status === 0 && /fetch|network|refused|unavailable/i.test(String(err?.message || '')));
+      if (isTransientStartup) {
+        setBackendStatus('initializing');
+        setErrorMessage(
+          'Backend API is still initializing (starting Docker services, migrations, and seed data). Wait for the ready status above and click Sign In again.'
+        );
+        void checkBackendReadiness();
+      } else {
+        setErrorMessage(
+          err?.data?.detail || err?.message || 'Invalid enterprise credentials. Please check your credentials.'
+        );
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -64,6 +134,27 @@ export const LoginPage: React.FC = () => {
               Authorized access to multi-tenant warehouse, transportation, and administrative workflows.
             </p>
           </div>
+
+          {backendStatus === 'initializing' && (
+            <div
+              className="alert-notice alert-warning"
+              role="status"
+              data-testid="backend-initializing-banner"
+            >
+              <div>
+                <strong>Backend Initializing:</strong> Starting PostgreSQL/Redis, applying pending migrations, and
+                seeding data. Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}...
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginTop: '0.5rem' }}
+                onClick={() => void checkBackendReadiness()}
+              >
+                Retry Now
+              </button>
+            </div>
+          )}
 
           {isExpired && (
             <div className="alert-notice alert-warning" role="alert">

@@ -23,20 +23,22 @@ All commands, ports, URLs, launch profiles, and default development accounts bel
 4. Press **`F5`** (Start Debugging) or **`Ctrl+F5`** (Start Without Debugging).
 
 ### What Happens Automatically on `F5` / `Ctrl+F5`
-1. **Infrastructure Bootstrap (`scripts/dev/bootstrap-local-stack.ps1`):**
+1. **Infrastructure Bootstrap (`scripts/dev/bootstrap-local-stack.ps1`, guarded by `VsDevBootstrapGuard`):**
+   - Runs **only** when the effective ASP.NET Core host environment is `Development` (`builder.Environment.IsDevelopment()`) **and** `NEXUS_VS_BOOTSTRAP=true` is explicitly opted in (Production, Staging, and ordinary CLI runs are never affected).
    - Verifies Docker Desktop is installed and running.
-   - Checks port `5000` for conflicts before starting.
+   - Checks port `5000` for conflicts before Kestrel binds.
    - Runs `docker compose up -d postgres redis` idempotently (pulls `postgres:16-alpine` and `redis:7-alpine` on first run; reuses existing containers and volumes on repeat runs without deleting or duplicating data).
    - Waits for PostgreSQL 16 (`pg_isready`) and Redis 7 (`redis-cli ping` → `PONG`) readiness.
 2. **Database Migration & Seeding:**
    - Applies any pending EF Core migrations using the supported `--migrate-db` engine (`Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync`).
    - Runs idempotent `DbInitializer.SeedAsync()` (seeds countries, currencies, roles, `FAC-ORD1`, `APEX-001`, and dev accounts).
 3. **Backend API (`http://127.0.0.1:5000`):**
-   - Launches `Warehouse3PL.WebApi` with native C# debugging and breakpoint support.
-4. **Frontend Vite Dev Server (`http://127.0.0.1:3001`):**
+   - Launches `Warehouse3PL.WebApi` with native C# debugging and breakpoint support, exposing `GET /api/v1/health/ready` once migrations and seeding are complete.
+4. **Frontend Vite Dev Server (`http://127.0.0.1:3001` via `scripts/dev/start-frontend.mjs`):**
    - `Nexus3PLFrontend.esproj` automatically runs `npm install` if `node_modules` is missing (`ShouldRunNpmInstall=true`).
-   - Starts `npm run dev` (Vite with instant Hot Module Replacement / HMR and built-in `/api` proxy to `http://127.0.0.1:5000`).
+   - Runs `npm run dev:vs` (`scripts/dev/start-frontend.mjs`), which checks port `3001` for conflicts **before** Vite binds (avoiding false-positive races with a legitimate Vite process) and then starts Vite with instant HMR and built-in `/api` proxy to `http://127.0.0.1:5000`.
    - Opens **`http://127.0.0.1:3001/login`** automatically in Edge or Chrome via `src/UI/Nexus3PLFrontend/.vscode/launch.json`.
+   - **Cold-Startup Readiness Recovery:** If the browser opens `/login` while Docker, migrations, or seeding are still finishing, the login page probes `GET /api/v1/health/ready`, displays a recoverable **Backend Initializing** banner, retries automatically every 2.5 seconds (plus a **Retry Now** button), and clears the banner as soon as the API is ready — no manual restart required.
 
 ### Backend-Only API & Swagger Debugging
 To debug only the ASP.NET Core backend without starting the React frontend:
@@ -135,3 +137,16 @@ After signing in at `http://127.0.0.1:3001/login` as `admin@3pllogistics.com`:
 | `28P01: password authentication failed for user "postgres"` | Manual CLI run used `appsettings.json` (`Password=postgres`) instead of `docker-compose.yml` (`postgrespassword`) | Use the Visual Studio `Nexus 3PL — Full Stack` profile or export `ConnectionStrings__DefaultConnection` with `Password=postgrespassword` |
 | `TD-01 migration aborted` during startup | Pre-existing duplicate `stock_on_hand` rows detected | Reconcile duplicate inventory rows before restarting (migration refuses to silently delete or merge stock) |
 | `.esproj` fails to load in Visual Studio | Missing JavaScript/TypeScript / Node.js workload | Open Visual Studio Installer → Modify Visual Studio 2026 → install **Node.js development** (or **ASP.NET and web development** with JavaScript/TypeScript support) |
+
+---
+
+## 7. Verification Status & Pending Interactive IDE Validation
+
+- **Directly Verified (Automated & Local Execution):**
+  - `dotnet build Warehouse3PL.slnx` and Visual Studio 2026 `MSBuild 18.11.1` build (including `Nexus3PLFrontend.esproj`).
+  - Idempotent `scripts/dev/bootstrap-local-stack.ps1` execution (cold start + repeat run with zero data loss).
+  - Race-free port `3001` conflict check in `scripts/dev/start-frontend.mjs` and port `5000` conflict check in `bootstrap-local-stack.ps1`.
+  - Effective-environment guard unit tests (`VsDevBootstrapGuardTests`) and cold-startup frontend readiness recovery tests (`login-readiness.test.tsx`).
+  - Live Full Stack launch (`:5000` Swagger + `/api/v1/health/ready`, `:3001` Vite `/login`, proxied JWT login & `/api/v1/facilities`).
+- **Pending Manual Interactive Visual Studio 2026 GUI Verification:**
+  - Opening `Warehouse3PL.slnx` interactively in `devenv.exe`, selecting `Nexus 3PL — Full Stack` / `Nexus 3PL — Backend Only`, pressing `F5` and `Ctrl+F5`, observing automatic browser launch, hitting C# breakpoints under the VS debugger, editing a `.tsx` file to observe live React HMR, and using IDE Stop (`Shift+F5`) / Restart (`Ctrl+Shift+F5`).

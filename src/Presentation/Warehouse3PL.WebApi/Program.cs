@@ -80,9 +80,11 @@ if (args.Any(a => string.Equals(a, "--migrate-db", StringComparison.OrdinalIgnor
     }
 }
 
-var isVsDevBootstrap =
-    string.Equals(Environment.GetEnvironmentVariable("NEXUS_VS_BOOTSTRAP"), "true", StringComparison.OrdinalIgnoreCase) &&
-    string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
+var builder = WebApplication.CreateBuilder(args);
+
+var isVsDevBootstrap = VsDevBootstrapGuard.ShouldRun(
+    builder.Environment.IsDevelopment(),
+    builder.Configuration["NEXUS_VS_BOOTSTRAP"]);
 
 if (isVsDevBootstrap)
 {
@@ -127,8 +129,6 @@ if (isVsDevBootstrap)
         Environment.Exit(proc.ExitCode);
     }
 }
-
-var builder = WebApplication.CreateBuilder(args);
 
 // 1. Serilog Structured Logging
 builder.ConfigureSerilog();
@@ -248,6 +248,7 @@ app.UseAuthorization();
 
 app.UseWarehouseHangfireDashboard(app.Configuration);
 
+app.MapGet("/api/v1/health/ready", () => Results.Ok(new { status = "ready" })).AllowAnonymous();
 app.MapControllers();
 
 try
