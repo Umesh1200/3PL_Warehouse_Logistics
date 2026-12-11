@@ -4,8 +4,8 @@
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Starting Baseline:** Implementation `00243eda3324632078b2911263da5c6b5eff785c` / Docs `5436448eab40b4a1666ddda2559a64806a15e262` (CI #453)  
-**Final CI-Verified Implementation SHA:** `9f97a262674600c063846c85227066f9abfcc8a6`  
-**GitHub Actions CI:** Workflow **#455**, Run `48771252847`, Attempt `1` — **3/3 jobs PASSED**  
+**Final CI-Verified Implementation SHA:** `539659374f22e2d84043265b32fc01011e6e9694` (superseding `9f97a262674600c063846c85227066f9abfcc8a6`)  
+**GitHub Actions CI:** Workflow **#458**, Run `48781483797`, Attempt `1` — **3/3 jobs PASSED**  
 **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4` (unchanged)  
 **New EF Core Migrations:** `0`  
 **External Production Integration Gates (D2/D5):** Disabled / preserved unchanged  
@@ -77,24 +77,75 @@
 
 ---
 
-## 2. Verification & CI Evidence
+## 2. Targeted Final Residual Security Closure (`P751A-F04-R01`, `P751A-F06-R01`, `P751A-F06-R02`)
 
-### GitHub Actions CI — Workflow `#455` (Run `48771252847`, Attempt `1`)
-- **Verified Implementation SHA:** `9f97a262674600c063846c85227066f9abfcc8a6`
-- **Overall Conclusion:** `success` (3/3 jobs passed on attempt 1)
-  - `.NET Unit & Security Regression Tests` (Job `149935669238`): **PASS** (`1,645 / 1,645`, 0 failed, 0 skipped; +6 new F01–F06 tests over `1,639` baseline)
-  - `rollback-retry` (Job `149935670173`): **PASS** (`PG-1` through `PG-135`, including `PG-135.1`–`PG-135.9`, `PG-135.6b`, `PG-135.7b`)
-  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (Job `149935669791`): **PASS** (`13 / 13`, live Control Tower compatibility preserved)
+Following independent review of CI #455 (`9f97a262674600c063846c85227066f9abfcc8a6`), three residual findings were resolved in commits `f24b3a5d80c24a0991aa4c2095335033113b5e9d` and `539659374f22e2d84043265b32fc01011e6e9694`:
 
-### Local Verification
-- `.NET Unit & Security Regression Suite`: **1,645 / 1,645 passed**
-- `Phase73PostgresCheck`: Build succeeded with **0 errors**
-- Frontend TypeScript & Vite production build (`npm run build`): **Succeeded**
-- Frontend Vitest suite (`npx vitest run`): **141 / 141 passed** (`19 / 19` test files)
+### P751A-F04-R01 — Movement-Event Provenance and Relationship Integrity
+- **Original Residual Defect:**
+  1. `ValidateMovementEventResourcesAsync` did not enforce active `ClientFacilityAccess` and active non-deleted `Client` status independently of caller privilege; because `AuthorizeMutationAsync` returned early for `SuperAdmin`, a `SuperAdmin` could ingest movement events for an inactive, revoked, or nonexistent `(ClientId, FacilityId)` link.
+  2. `ValidateMovementEventResourcesAsync` permitted `IsCanonicalDemand = true` on `InventoryMovementEventType.OutboundAllocation`, contradicting `InventoryMovementEventTypeExtensions.IsQualifyingDemand()` (`OutboundPick` or `ShipmentDispatch` only) and `InventoryMovementEventLog.Create`.
+  3. Externally supplied HTTP `ReferenceNumber` strings were persisted raw without provenance separation, allowing external HTTP references to look identical to internal operational references and potentially interfere with internal `ShipmentDispatch` lifecycle demand deduplication in `AnalyticsProjectionService.ProcessInventoryMovementEventAsyncCore`.
+- **Corrected Implementation:**
+  - `src/Core/Warehouse3PL.Application/Common/Security/AnalyticsAuthorization.cs`:
+    - Unconditionally invokes `EnsureActiveClientFacilityLinkAsync(request.ClientId, request.FacilityId, ct)` inside `ValidateMovementEventResourcesAsync` for **all** callers including `SuperAdmin`.
+    - Rejects `request.UnitCost < 0m` (`400 BadRequest`).
+    - Aligns canonical demand validation with `!request.EventType.IsQualifyingDemand()`, rejecting `OutboundAllocation` with `IsCanonicalDemand = true` (`400 BadRequest`).
+    - Added `HttpIngestedReferencePrefix = "EXT-HTTP:"` and `NormalizeHttpMovementReferenceNumber(string?)`: validates non-blank, no control characters, and max length (`<= 91` payload chars to fit `HasMaxLength(100)`), preserves `string.Empty` when omitted (preserving `ShipmentDispatch` `canonical = false` semantics), and idempotently namespaces all non-empty HTTP-ingested references with `EXT-HTTP:`.
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/SkuVelocityAnalyticsController.cs`: Passes the normalized provenance-tagged reference from `ValidateMovementEventResourcesAsync` into `IAnalyticsProjectionService.ProcessInventoryMovementEventAsync`.
+  - **Provenance & Validation Limitations (Documented):** `POST /api/v1/analytics/sku-velocity/movement-events` intentionally supports external/asynchronous movement-event ingestion without requiring a pre-existing local order/pick/shipment row. Externally supplied references are not cross-checked against local operational order tables; instead, they are strictly namespaced with `EXT-HTTP:` so they can never be misrepresented as verified internal operational evidence or collide with internal operational demand deduplication. Trusted internal projection calls to `IAnalyticsProjectionService.ProcessInventoryMovementEventAsync` and journal replay remain unchanged and preserve unprefixed internal references.
+- **Regression & PostgreSQL Evidence:**
+  - `Phase751ARemediationSecurityTests.P751A_F04_R01_MovementEventProvenanceAndClientFacilityIntegrity_EnforcedIndependentlyOfPrivilege` (`403` for SuperAdmin on nonexistent/revoked `ClientFacilityAccess`; `400` for `OutboundAllocation` + `IsCanonicalDemand=true`, negative `UnitCost`, control chars; `202` persists `EXT-HTTP:SO-9001`, HTTP-to-HTTP `OutboundPick`/`ShipmentDispatch` deduplication preserved, and internal unprefixed `SO-9001` does not collide with `EXT-HTTP:SO-9001`).
+  - `PG-135.7c` on real PostgreSQL 16 (Job `149970763001`): verified SuperAdmin inactive `ClientFacilityAccess` rejection (`403`), `OutboundAllocation` canonical-demand rejection (`400`), and persisted `EXT-HTTP:REF-1` provenance prefix.
+
+### P751A-F06-R01 — Effective Client Scope Propagation
+- **Original Residual Defect:**
+  1. `SkuVelocityAnalyticsController.GetSkuVelocityClassifications`, `SkuVelocityAnalyticsController.GetSkuVelocityMultiWindow`, and `InventoryAgingAnalyticsController.GetLotAgingBreakdown` gated `ValidateItemOwnershipForClientAsync` behind `if (scope.UserType == UserType.Client)`, allowing `Staff` or `SuperAdmin` callers with an effective `ClientId` (from query or `X-Tenant-Id`/`X-Client-Id` headers) to pass a foreign client's `itemId`.
+  2. `GetSkuVelocityMultiWindow` and `GetLotAgingBreakdown` did not accept an optional `[FromQuery] Guid? clientId` or propagate `scope.ClientId` into downstream SQL queries (`GetSkuVelocityMultiWindowComparisonAsync` only filtered `SkuVelocityClassificationRecords` by `_currentUser.TenantId` and did not filter `InventoryMovementEventLogs` or `StockOnHand`; `GetLotAgingBreakdownAsync` only filtered by `_currentUser.TenantId`).
+- **Corrected Implementation:**
+  - `src/Presentation/Warehouse3PL.WebApi/Controllers/SkuVelocityAnalyticsController.cs` & `InventoryAgingAnalyticsController.cs`:
+    - Removed `scope.UserType == UserType.Client` guards; now enforce `ValidateItemOwnershipForClientAsync` whenever `scope.ClientId.HasValue` regardless of caller `UserType` (`Staff`, `Client`, or `SuperAdmin`).
+    - Added optional `[FromQuery] Guid? clientId = null` to `GetSkuVelocityMultiWindow` and `GetLotAgingBreakdown` and propagated `scope.ClientId` downstream.
+    - Verified all adjacent zone-specific endpoints (`SkuVelocityAnalyticsController.GetZoneVelocityProfiles`, `SpaceUtilizationAnalyticsController.GetLocationSpaceUtilization`, `InventoryHealthAnalyticsController.GetWarehouseHeatmap`, `InventoryHealthAnalyticsController.GetSpatialHeatmapProjection`, `SlottingOptimizationController`, `WorkforceAnalyticsController`) already enforce `ValidateZoneOwnershipAsync` unconditionally for all caller types.
+  - `src/Core/Warehouse3PL.Application/Common/Interfaces/IAnalyticsQueryService.cs` & `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Analytics/AnalyticsQueryService.cs`:
+    - Added optional `Guid? clientId = null` to `GetSkuVelocityMultiWindowComparisonAsync` and `GetLotAgingBreakdownAsync` and applied `effectiveClientId = clientId ?? _currentUser.TenantId` in SQL `Where` predicates across `SkuVelocityClassificationRecords`, `InventoryMovementEventLogs`, `StockOnHand`, and `DailyInventoryAgingSnapshots`, while preserving facility-wide queries when `effectiveClientId == null`.
+- **Regression & PostgreSQL Evidence:**
+  - `Phase751ARemediationSecurityTests.P751A_F06_R01_EffectiveClientScopePropagation_EnforcedForStaffAndSuperAdminAcrossVelocityAndAging` (`403` for Staff & SuperAdmin with query/header `Client1` requesting `Client2`'s item on velocity list, multi-window velocity, and lot aging; `200 OK` on matching client and on omitted-client facility-wide queries).
+  - `PG-135.7c` on real PostgreSQL 16: verified `X-Client-Id=Client1` requesting `Client2`'s item on multi-window velocity (`403`), `?clientId=Client1` requesting `Client2`'s item on lot aging (`403`), and matching client multi-window (`200 OK`).
+
+### P751A-F06-R02 — ABC Policy and Calculation Scope Compatibility
+- **Original Residual Defect:**
+  1. `AnalyticsAuthorization.ValidateAbcPolicyScopeAsync` only compared `policy.ClientId` when `effectiveClientId.HasValue`, allowing a client-specific policy (`policy.ClientId == ClientA`) to be passed on an unrestricted facility-wide (`effectiveClientId == null`) ABC batch calculation.
+  2. `AnalyticsProjectionService.GetEffectiveAbcClassificationPolicyAsync` loaded an explicit `policyId` without verifying facility/client compatibility at the service boundary, so `CalculateAbcClassificationBatchAsyncCore` could apply Client A's policy across Client B's inventory.
+- **Corrected Implementation:**
+  - `src/Core/Warehouse3PL.Application/Common/Security/AnalyticsAuthorization.cs` (`ValidateAbcPolicyScopeAsync`): Rejects any client-specific `AbcClassificationPolicy` (`policy.ClientId.HasValue`) whenever `!effectiveClientId.HasValue` (facility-wide / null-client run) OR `policy.ClientId.Value != effectiveClientId.Value` (`403 Forbidden`). Preserves global (`FacilityId=null, ClientId=null`), facility-wide (`ClientId=null`), and matching client-specific policies.
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Analytics/AnalyticsProjectionService.cs`:
+    - Added matching defense-in-depth facility and client scope enforcement in `GetEffectiveAbcClassificationPolicyAsync` when `policyId` is supplied (throws `ForbiddenException` on foreign facility or incompatible/null client scope).
+    - Added explicit SQL `ClientId == clientId.Value` filters to `movementLogs`, `stockRecords`, and `recentSnapshots` queries in `CalculateAbcClassificationBatchAsyncCore` when `clientId.HasValue`. Confirmed `AllocateScopeVersionWithRetryAsync` scopes `AbcClassificationScopeVersions` by `(FacilityId, ClientId, Criteria, ObservationWindow)`.
+- **Regression & PostgreSQL Evidence:**
+  - `Phase751ARemediationSecurityTests.P751A_F06_R02_AbcPolicyAndCalculationScopeCompatibility_RejectsClientSpecificPolicyOnFacilityWideRun` (`403` for Staff & SuperAdmin applying `Client1` policy with `ClientId=null` or `ClientId=Client2`; direct service call throws `ForbiddenException`; `200 OK` on matching `Client1` with persisted records verified strictly `Client1` and zero `Client2` items; `200 OK` on facility-wide and global policies with `ClientId=null`).
+  - `PG-135.7c` on real PostgreSQL 16: verified `Client1`-specific ABC policy rejected on `ClientId=null` (`403`) and `ClientId=Client2` (`403`), and accepted on `ClientId=Client1` (`200 OK`).
 
 ---
 
-## 3. Repository Preservation & Stop Gate Status
+## 3. Verification & CI Evidence
+
+### GitHub Actions CI — Workflow `#458` (Run `48781483797`, Attempt `1`)
+- **Verified Implementation SHA:** `539659374f22e2d84043265b32fc01011e6e9694`
+- **Overall Conclusion:** `success` (3/3 jobs passed on attempt 1)
+  - `.NET Unit & Security Regression Tests` (Job `149970762996`): **PASS** (`1,648 / 1,648`, 0 failed, 0 skipped; +3 new residual tests over `1,645` baseline)
+  - `rollback-retry` (Job `149970763001`): **PASS** (`PG-1` through `PG-135`, including `PG-135.1`–`PG-135.9`, `PG-135.6b`, `PG-135.7b`, and new `PG-135.7c`)
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (Job `149970762977`): **PASS** (`13 / 13`, live Control Tower compatibility preserved)
+
+### Local Verification
+- `.NET Unit & Security Regression Suite`: **1,648 / 1,648 passed** (0 failed, 0 skipped)
+- `Phase73PostgresCheck`: Build succeeded with **0 errors**
+- Frontend TypeScript & Vite production build (`npm run build`): **Succeeded** (`tsc --noEmit && vite build`)
+- Frontend Vitest suite (`vitest run --maxWorkers=1 --testTimeout=15000`): **141 / 141 passed** (`19 / 19` test files)
+
+---
+
+## 4. Repository Preservation & Stop Gate Status
 
 - **`main` & `origin/main`:** Preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`.
 - **User-Owned Local/Untracked Files:** Preserved untouched (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`).
