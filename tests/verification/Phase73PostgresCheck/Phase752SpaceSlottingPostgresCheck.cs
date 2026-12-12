@@ -212,16 +212,16 @@ public static class Phase752SpaceSlottingPostgresCheck
                 });
                 if (i < 20)
                 {
-                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, ItemId = itemA1Id, QuantityOrdered = 2, Status = OutboundOrderLineStatus.Completed });
-                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, ItemId = itemA2Id, QuantityOrdered = 2, Status = OutboundOrderLineStatus.Completed });
+                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, LineNumber = 1, ItemId = itemA1Id, QuantityOrdered = 2, Status = OutboundOrderLineStatus.Completed });
+                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, LineNumber = 2, ItemId = itemA2Id, QuantityOrdered = 2, Status = OutboundOrderLineStatus.Completed });
                 }
                 else if (i < 26)
                 {
-                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, ItemId = itemA1Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, LineNumber = 1, ItemId = itemA1Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
                 }
                 else
                 {
-                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, ItemId = itemA2Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                    lines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = oid, LineNumber = 1, ItemId = itemA2Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
                 }
             }
 

@@ -93,33 +93,33 @@ function seedStockAndAffinityOrders(opts: {
     const ordId = randomUUID();
     orderSqlParts.push(
       `INSERT INTO outbound_orders (
-        order_id, client_id, facility_id, order_number, status, order_date_utc, priority, is_deleted, created_at
+        order_id, client_id, facility_id, order_number, order_type, status, delivery_status, priority, service_level, customer_name, order_date_utc, version, is_deleted, created_at
       ) VALUES (
-        '${ordId}', '${opts.clientId}', '${opts.facilityId}', 'ORD-752-${opts.suffix}-${i}', 'Completed',
+        '${ordId}', '${opts.clientId}', '${opts.facilityId}', 'ORD-752-${opts.suffix}-${i}', 'Standard', 'Completed', 'Delivered', 1, 'Standard', 'Kathmandu Retail Buyer',
         (NOW() AT TIME ZONE 'utc') - INTERVAL '5 days', 1, FALSE, NOW() AT TIME ZONE 'utc'
       );`,
     );
     if (i < 20) {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
-          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+          line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
         ) VALUES
-          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 2, 2, 2, 2, 'Completed', FALSE, NOW() AT TIME ZONE 'utc'),
-          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 2, 2, 2, 2, 2, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 2, 2, 2, 'Completed', 1, FALSE),
+          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 2, 2, 2, 2, 'Completed', 1, FALSE);`,
       );
     } else if (i < 26) {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
-          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+          line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
         ) VALUES
-          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 1, 1, 1, 1, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 1, 1, 1, 'Completed', 1, FALSE);`,
       );
     } else {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
-          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+          line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
         ) VALUES
-          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 1, 1, 1, 1, 1, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 1, 1, 1, 1, 'Completed', 1, FALSE);`,
       );
     }
   }
