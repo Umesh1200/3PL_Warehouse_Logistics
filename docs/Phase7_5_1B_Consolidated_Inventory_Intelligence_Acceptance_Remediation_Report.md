@@ -1,13 +1,13 @@
 # Phase 7.5.1B — Consolidated Inventory Intelligence Acceptance Remediation Report (`P751B-F01`–`F07`)
 
-**Status:** Final Residual Acceptance Corrections Complete — Stopped at Phase 7.5.1B Final Residual Acceptance Gate  
+**Status:** Terminal Valuation Provenance Closure Complete — Stopped at Phase 7.5.1B Terminal Acceptance Gate  
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Starting Remediation Baseline:** `b4df2097fd19ee2c15c484d75479f57d10f75d22` (Docs: `4afaf3e87aa814200dab237a4bc4cc92e7ba7574`)  
-**Previous CI-Verified Implementation SHA (F01–F07):** `4b415ce5c0a1c537a38bd7b855ea87618b1b15b8` (Workflow `#469`, Run `48832727170`)  
-**Final CI-Verified Implementation SHA (F01-R01, F04/F05-R01, F06-R01):** `057c6859c1691798e8774205f0c4c2ee70b250dd`  
+**Previous CI-Verified Implementation SHAs:** `4b415ce5c0a1c537a38bd7b855ea87618b1b15b8` (Workflow `#469`), `057c6859c1691798e8774205f0c4c2ee70b250dd` (Workflow `#473`)  
+**Terminal CI-Verified Implementation SHA (`P751B-F01-R01-T01`):** `af7b6f481bb2faed8e76bfc3e8f91c14bccd9c04`  
 **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
-**Final Verified CI Run:** GitHub Actions Workflow `#473` · Run `48929811615` · Attempt `1` · **3/3 Jobs Passed**
+**Terminal Verified CI Run:** GitHub Actions Workflow `#477` · Run `48957385723` · Attempt `1` · **3/3 Jobs Passed**
 
 ---
 
@@ -126,4 +126,38 @@ All seven consolidated acceptance findings (`P751B-F01` through `P751B-F07`) ide
   3. `057c6859c1691798e8774205f0c4c2ee70b250dd` — Facility-scoped candidate item filtering in facility-wide ABC batch calculation (`ClientFacilityAccess`).
 - **Remaining Verification Limitations:** Live browser verification executed in GitHub Actions Linux Chromium against PostgreSQL 16 + Redis 7; interactive Visual Studio 2026 IDE debugging/HMR remains deferred to manual developer UAT.
 - **Repository Preservation:** `main` and `origin/main` preserved unchanged at `a198f02090194ce4d59dec2941c89d519757f4b4`; user-owned files (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `ProfitabilityIntelligenceController.cs`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`) untouched; D2/D5 production gates remain disabled.
+
+---
+
+## 6. Terminal Valuation Provenance Closure (`P751B-F01-R01-T01`)
+
+### 6.1 Authoritative Event-Time Movement Currency Contract
+
+- **Zero Processing-Time Master-Data Derivation (`AnalyticsProjectionService.cs`):**
+  - Removed the `Item`/`Client`/`Facility` fallback lookup inside `ProcessInventoryMovementEventAsyncCore`.
+  - Projection processing and replay now persist **strictly** the explicitly supplied event-time `unitCostCurrencyCode` (normalized to uppercase ISO 4217) or `NULL` when omitted — never deriving missing currency from current mutable master-data configuration.
+  - Movement-cost ABC classification continues to return `ValuationStatus = "MovementCurrencyUnavailable"` (`Rank = 0`, `IsUnrankedMonetary = true`) for movement logs lacking currency provenance while preserving physical criteria and `CatalogUnitPrice` valuation.
+- **Durable Journal Capture & PostgreSQL Replay Integrity (`AnalyticsProjectionService.Journal.cs`):**
+  - Added `typeof(InventoryMovementEventLog)` to `EffectTypes[SkuVelocityProjection]` so `JournalIngestAsync` captures complete movement-event effects (including `UnitCostCurrencyCode`) into `AnalyticsIngestionJournal.EffectsJson` alongside `ArgumentsJson`.
+  - Normalized `AnalyticsIngestionJournal.EffectiveAtUtc` to PostgreSQL microsecond precision (`Ticks - (Ticks % 10)`) before computing `PayloadHash`, preventing `.NET` 100ns tick vs. PostgreSQL 1µs truncation mismatches during `RestoreJournalAsync`.
+  - Journal replay (`ProjectionReplayMode.FromBeginning`) deterministically restores original event-time currencies (`NPR`) and `NULL` provenance even after `Item`, `Client`, and `Facility` currencies are mutated.
+- **HTTP Currency Validation & External Provenance Labeling (`AnalyticsAuthorization.cs`, `SkuVelocityAnalyticsController.cs`):**
+  - `ValidateMovementEventResourcesAsync` validates explicitly supplied `UnitCostCurrencyCode` against `Iso4217Currencies.Validate(...)` and active `CurrencyMaster` rows (`IsActive == true`), rejecting invalid (`FAKE`), inactive (`GBP` when inactive), or zero-cost currency declarations with HTTP `400 BadRequest` (`ValidationException`).
+  - Preserves `EXT-HTTP:` external provenance prefix on `ReferenceNumber` and returns `"provenance": "ExternalHttpDeclared"` on HTTP `202 Accepted` responses so externally declared movement costs/currencies are never misrepresented as independently verified internal financial postings.
+- **Zero New Migrations:** Existing nullable provenance columns (`unit_cost_currency_code` and `authoritative_unit_cost`) were sufficient; no migration was added.
+
+### 6.2 Terminal Regression & CI Verification Evidence
+
+- **Terminal CI-Verified Implementation SHA:** `af7b6f481bb2faed8e76bfc3e8f91c14bccd9c04`
+- **GitHub Actions Workflow `#477` · Run `48957385723` · Attempt `1` · 3/3 Jobs Passed:**
+  - `.NET Unit & Security Regression Tests` (`150578449100`): **`success`** — **1,668 / 1,668 passed** (`0 failed`, `0 skipped`, up from `1,664`), including 4 new `P751B-F01-R01-T01` tests in `Phase751BInventoryIntelligenceCorrectnessTests.cs` (delayed NPR processing after USD catalog change, null currency preservation + `MovementCurrencyUnavailable`, journal replay after EUR catalog change, and HTTP invalid/inactive/zero-cost currency validation + `EXT-HTTP:` provenance).
+  - `rollback-retry` (`150578448853`): **`success`** — `PG-1` through `PG-136` passed on PostgreSQL 16, including `PG-136.6` (HTTP `400` on invalid `FAKE` & inactive `GBP`, HTTP `202` on valid `NPR` & omitted `null`, and PostgreSQL `RestoreJournalAsync` replay stability after mutating item currency to `USD`).
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`150578449161`): **`success`** — **15 / 15 passed**.
+- **Preserved Frontend Baseline:** `tsc --noEmit && vite build` (**0 errors**), Vitest (**148 / 148 passed**), untouched by this backend-only terminal closure.
+- **Terminal Commits on `feature/phase-7-enterprise-frontend`:**
+  1. `6ae1e362be86425e638b7013c37aaba4e50eb193` — `P751B-F01-R01-T01` core fix (removed processing-time currency derivation, added `InventoryMovementEventLog` to journal effects, added HTTP currency validation + external provenance, and added unit & `PG-136.6` regressions).
+  2. `77ccc313ba80f0abc1472e7a344fc045ab16fa0a` — Reused DI `DbContextOptions<ApplicationDbContext>` (with snake_case naming) in `PG-136.6` replay verification.
+  3. `af7b6f481bb2faed8e76bfc3e8f91c14bccd9c04` — Normalized `AnalyticsIngestionJournal.EffectiveAtUtc` to microsecond precision before hashing for PostgreSQL replay integrity.
+- **Stop Gate:** Execution stopped at the **Phase 7.5.1B Terminal Acceptance Gate**. Phase 7.5.2 and Phase 8 have not been started.
+
 
