@@ -1341,7 +1341,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             clientId = _currentUser.TenantId.Value;
         }
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var query = _dbContext.DailyInventoryAgingSnapshots
             .AsNoTracking()
@@ -1534,7 +1534,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             clientId = _currentUser.TenantId.Value;
         }
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var query = _dbContext.DailyInventoryAgingSnapshots
             .AsNoTracking()
@@ -1618,7 +1618,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
     {
         ValidateFacilityAccess(facilityId);
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
         var effectiveClientId = clientId ?? _currentUser.TenantId;
         var query = _dbContext.DailyInventoryAgingSnapshots
             .AsNoTracking()
@@ -1688,7 +1688,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             clientId = _currentUser.TenantId.Value;
         }
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var allRecordsQuery = _dbContext.DailyInventoryAgingSnapshots
             .AsNoTracking()
@@ -1803,7 +1803,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         ValidateInternalStaffOnly();
         ValidateFacilityAccess(facilityId);
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var query = _dbContext.DailyLocationSpaceUtilizationRecords
             .AsNoTracking()
@@ -1881,7 +1881,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         ValidateInternalStaffOnly();
         ValidateFacilityAccess(facilityId);
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var records = await _dbContext.DailyLocationSpaceUtilizationRecords
             .AsNoTracking()
@@ -2081,7 +2081,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         ValidateFacilityAccess(facilityId);
 
         int boundedDays = Math.Clamp(days, 1, 365);
-        var cutoffDateUtc = DateTime.UtcNow.Date.AddDays(-boundedDays);
+        var cutoffDateUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-boundedDays), DateTimeKind.Utc);
 
         var records = await _dbContext.DailyLocationSpaceUtilizationRecords
             .AsNoTracking()
@@ -2124,7 +2124,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         ValidateInternalStaffOnly();
         ValidateFacilityAccess(facilityId);
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         var overfilled = await _dbContext.DailyLocationSpaceUtilizationRecords
             .AsNoTracking()
@@ -3371,7 +3371,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             clientName = client?.CompanyName;
         }
 
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         // 1. Aging & Expiry Subsystem
         var agingSummary = await GetInventoryHealthSummaryAsync(facilityId, asOfDateUtc, clientId, cancellationToken);
@@ -3923,7 +3923,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             throw new EntityNotFoundException("Facility", facilityId);
 
         var activeFilter = filter ?? new HeatmapQueryFilterDto();
-        var asOf = (asOfDateUtc ?? DateTime.UtcNow).Date;
+        var asOf = DateTime.SpecifyKind((asOfDateUtc ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
 
         // Multi-Tenant Isolation: Enforce client portal boundary
         var currentTenantId = _currentUser.TenantId;

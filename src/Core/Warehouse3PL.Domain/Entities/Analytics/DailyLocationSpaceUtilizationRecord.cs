@@ -147,7 +147,7 @@ public class DailyLocationSpaceUtilizationRecord : AuditableEntity<Guid>
             LocationId = locationId,
             LocationCode = locationCode.Trim(),
             LocationType = locationType,
-            SnapshotDateUtc = snapshotDateUtc.Date,
+            SnapshotDateUtc = DateTime.SpecifyKind(snapshotDateUtc.Date, DateTimeKind.Utc),
             AisleCode = aisleCode,
             RackCode = rackCode,
             ShelfLevel = shelfLevel,
