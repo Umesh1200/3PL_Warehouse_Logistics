@@ -20,7 +20,7 @@ public partial class AnalyticsProjectionService
         [WorkforceProductivityProjection]=[typeof(WorkerTaskExecutionLog),typeof(WorkerIdleIntervalRecord),typeof(DailyWorkerProductivitySummary)],
         [InventoryAgingProjection]=[typeof(DailyInventoryAgingSnapshot)],
         [LocationSpaceUtilizationProjection]=[typeof(DailyLocationSpaceUtilizationRecord)],
-        [SkuVelocityProjection]=[typeof(SkuVelocityClassificationRecord)]
+        [SkuVelocityProjection]=[typeof(InventoryMovementEventLog),typeof(SkuVelocityClassificationRecord)]
     };
     private sealed record Effect(string Type,Guid Id,Dictionary<string,JsonElement> Values,bool Deleted=false);
     private static string Hash(AnalyticsIngestionJournal j)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{j.ProjectionName}|{j.EventKind}|{j.EventId}|{j.SequenceNumber}|{j.EffectiveAtUtc:O}|{j.IngestionOrdinal}|{j.SchemaVersion}|{j.ArgumentsJson}|{j.EffectsJson}")));

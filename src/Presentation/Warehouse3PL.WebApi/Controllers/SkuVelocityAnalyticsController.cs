@@ -157,6 +157,10 @@ public class SkuVelocityAnalyticsController : BaseApiController
 
         var normalizedReference = await _analyticsAuth.ValidateMovementEventResourcesAsync(request, ct);
 
+        string? normalizedCostCurrency = string.IsNullOrWhiteSpace(request.UnitCostCurrencyCode)
+            ? null
+            : request.UnitCostCurrencyCode.Trim().ToUpperInvariant();
+
         await _analyticsProjectionService.ProcessInventoryMovementEventAsync(
             request.EventId,
             request.SequenceNumber,
@@ -174,9 +178,15 @@ public class SkuVelocityAnalyticsController : BaseApiController
             normalizedReference,
             request.IsCanonicalDemand,
             ct,
-            request.UnitCostCurrencyCode);
+            normalizedCostCurrency);
 
-        return Accepted(new { message = "Inventory movement event accepted for asynchronous velocity projection.", eventId = request.EventId });
+        return Accepted(new
+        {
+            message = "Inventory movement event accepted for asynchronous velocity projection (external HTTP provenance).",
+            eventId = request.EventId,
+            provenance = "ExternalHttpDeclared",
+            unitCostCurrencyCode = normalizedCostCurrency
+        });
     }
 
     [HttpPost("facility/{facilityId}/calculate")]

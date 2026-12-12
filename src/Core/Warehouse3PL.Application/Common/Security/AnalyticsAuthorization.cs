@@ -580,6 +580,43 @@ public sealed class AnalyticsAuthorization
         if (request.UnitCost < 0m)
             throw new ValidationException(nameof(request.UnitCost), "Movement event unit cost cannot be negative.");
 
+        // P751B-F01-R01-T01: Validate explicitly supplied HTTP movement currency against ISO 4217
+        // and authoritative active CurrencyMaster reference configuration.
+        // External HTTP currency remains externally declared provenance (paired with EXT-HTTP: reference).
+        if (!string.IsNullOrWhiteSpace(request.UnitCostCurrencyCode))
+        {
+            if (request.UnitCost <= 0m)
+            {
+                throw new ValidationException(
+                    nameof(request.UnitCostCurrencyCode),
+                    "UnitCostCurrencyCode requires a positive UnitCost.");
+            }
+
+            var normCurrency = request.UnitCostCurrencyCode.Trim().ToUpperInvariant();
+            try
+            {
+                Warehouse3PL.Domain.ValueObjects.Iso4217Currencies.Validate(normCurrency, nameof(request.UnitCostCurrencyCode));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ValidationException(nameof(request.UnitCostCurrencyCode), ex.Message);
+            }
+
+            bool hasCurrencyCatalog = await _db.Currencies.AsNoTracking().AnyAsync(ct);
+            if (hasCurrencyCatalog)
+            {
+                bool isActiveCurrency = await _db.Currencies
+                    .AsNoTracking()
+                    .AnyAsync(c => c.CurrencyCode == normCurrency && c.IsActive, ct);
+                if (!isActiveCurrency)
+                {
+                    throw new ValidationException(
+                        nameof(request.UnitCostCurrencyCode),
+                        $"Currency code '{normCurrency}' is not an active configured currency in the platform currency reference catalog.");
+                }
+            }
+        }
+
         if (!Enum.IsDefined(typeof(InventoryMovementEventType), request.EventType))
             throw new ValidationException(nameof(request.EventType), "Invalid inventory movement event type.");
 

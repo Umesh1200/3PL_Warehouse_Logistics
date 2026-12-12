@@ -1,11 +1,14 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using Warehouse3PL.Domain.Exceptions;
+using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Services.Analytics;
 using Warehouse3PL.UnitTests.Common;
 
@@ -714,5 +717,180 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
         var deOk = await deProj.RefreshDailyInventoryAgingSnapshotsAsync(deFacId, null, new DateTime(2026, 7, 15, 0, 0, 0, DateTimeKind.Utc));
         Assert.Equal(new DateTime(2026, 7, 15, 0, 0, 0, DateTimeKind.Utc), deOk.SnapshotDateUtc);
         Assert.Equal("2026-07-16", deOk.FacilityLocalDate);
+    }
+
+    [Fact]
+    public async Task MovementIngestion_ExplicitEventTimeCurrencyNpr_PreservedDuringDelayedProcessing_AfterCatalogChangesToUsd()
+    {
+        var dbName = $"P751B_T01_Delayed_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        var fac = new Facility { Id = facId, FacilityCode = "T01-KTM", Name = "KTM", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
+        var cli = new Client { Id = clientId, AccountCode = "T01-C", CompanyName = "Nepal Co", Currency = "NPR", Status = ClientStatus.Active };
+        var item = new Item { Id = itemId, ClientId = clientId, Sku = "T01-SKU", Description = "Tea", UnitPrice = 500m, UnitPriceCurrencyCode = "NPR", Status = ItemStatus.Active };
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.Items.Add(item);
+        await db.SaveChangesAsync();
+
+        // Master-data currency changes to USD BEFORE delayed processing of the NPR event runs
+        fac.DefaultCurrencyCode = "USD";
+        cli.Currency = "USD";
+        item.UnitPriceCurrencyCode = "USD";
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+        var eventId = Guid.NewGuid();
+        await proj.ProcessInventoryMovementEventAsync(
+            eventId, sequenceNumber: 1, facId, clientId, itemId, "T01-SKU",
+            InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-2),
+            unitCost: 500m, referenceNumber: "OP-NPR-1", isCanonicalDemand: true, unitCostCurrencyCode: "NPR");
+
+        var persisted = Assert.Single(db.InventoryMovementEventLogs, l => l.EventId == eventId);
+        Assert.Equal("NPR", persisted.UnitCostCurrencyCode);
+
+        var abc = await proj.CalculateAbcClassificationBatchAsync(facId, clientId);
+        var ranked = Assert.Single(abc.RankedSkus);
+        Assert.Equal("NPR", ranked.Currency);
+        Assert.Equal("Complete", ranked.ValuationStatus);
+    }
+
+    [Fact]
+    public async Task MovementIngestion_MissingCurrency_RemainsNullAndNeverDerivesFromMutableMasterData()
+    {
+        var dbName = $"P751B_T01_Null_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "T01-US", Name = "US", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "T01-US-C", CompanyName = "US Co", Currency = "USD", Status = ClientStatus.Active });
+        db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "T01-NULL", Description = "NoCurr", UnitPrice = 50m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+        var eventId = Guid.NewGuid();
+        await proj.ProcessInventoryMovementEventAsync(
+            eventId, sequenceNumber: 1, facId, clientId, itemId, "T01-NULL",
+            InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-2),
+            unitCost: 250m, referenceNumber: "EXT-HTTP:NO-CURR", isCanonicalDemand: true, unitCostCurrencyCode: null);
+
+        var persisted = Assert.Single(db.InventoryMovementEventLogs, l => l.EventId == eventId);
+        Assert.Null(persisted.UnitCostCurrencyCode);
+
+        var abc = await proj.CalculateAbcClassificationBatchAsync(facId, clientId, criteriaOverride: AbcClassificationCriteria.AnnualConsumptionValue);
+        var ranked = Assert.Single(abc.RankedSkus);
+        Assert.Equal("MovementCurrencyUnavailable", ranked.ValuationStatus);
+        Assert.True(ranked.IsUnrankedMonetary);
+        Assert.Equal(0, ranked.Rank);
+        Assert.Null(ranked.Currency);
+    }
+
+    [Fact]
+    public async Task MovementIngestion_JournalReplay_DeterministicallyPreservesEventTimeCurrencyAndNullProvenance_AfterMasterDataChanges()
+    {
+        var dbName = $"P751B_T01_Replay_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        var fac = new Facility { Id = facId, FacilityCode = "T01-RP", Name = "RP", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
+        var cli = new Client { Id = clientId, AccountCode = "T01-RP-C", CompanyName = "RP Co", Currency = "NPR", Status = ClientStatus.Active };
+        var item = new Item { Id = itemId, ClientId = clientId, Sku = "T01-RP-SKU", Description = "RP", UnitPrice = 100m, UnitPriceCurrencyCode = "NPR", Status = ItemStatus.Active };
+        db.Facilities.Add(fac);
+        db.Clients.Add(cli);
+        db.Items.Add(item);
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+        var nprEventId = Guid.NewGuid();
+        var nullEventId = Guid.NewGuid();
+
+        await proj.ProcessInventoryMovementEventAsync(
+            nprEventId, sequenceNumber: 1, facId, clientId, itemId, "T01-RP-SKU",
+            InventoryMovementEventType.OutboundPick, 5m, DateTime.UtcNow.AddDays(-3),
+            unitCost: 100m, referenceNumber: "OP-1", isCanonicalDemand: true, unitCostCurrencyCode: "NPR");
+
+        await proj.ProcessInventoryMovementEventAsync(
+            nullEventId, sequenceNumber: 2, facId, clientId, itemId, "T01-RP-SKU",
+            InventoryMovementEventType.OutboundPick, 4m, DateTime.UtcNow.AddDays(-2),
+            unitCost: 120m, referenceNumber: "OP-2", isCanonicalDemand: true, unitCostCurrencyCode: null);
+
+        // Mutate all master-data currencies to EUR and delete projected logs before journal replay
+        fac.DefaultCurrencyCode = "EUR";
+        cli.Currency = "EUR";
+        item.UnitPriceCurrencyCode = "EUR";
+        db.InventoryMovementEventLogs.RemoveRange(db.InventoryMovementEventLogs.ToList());
+        await db.SaveChangesAsync();
+
+        var replayed = await proj.ReplayProjectionsAsync(AnalyticsProjectionService.SkuVelocityProjection, ProjectionReplayMode.FromBeginning);
+        Assert.Equal(2, replayed);
+
+        var restoredNpr = Assert.Single(db.InventoryMovementEventLogs, l => l.EventId == nprEventId);
+        var restoredNull = Assert.Single(db.InventoryMovementEventLogs, l => l.EventId == nullEventId);
+        Assert.Equal("NPR", restoredNpr.UnitCostCurrencyCode);
+        Assert.Null(restoredNull.UnitCostCurrencyCode);
+    }
+
+    [Fact]
+    public async Task HttpMovementValidation_RejectsInvalidAndInactiveCurrencyCodes_AndPreservesExternalHttpProvenance()
+    {
+        var dbName = $"P751B_T01_HttpVal_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Currencies.AddRange(
+            CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2, isActive: true),
+            CurrencyMaster.Create("GBP", "826", "British Pound", "£", 2, isActive: false));
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "T01-HV", Name = "HV", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "T01-HV-C", CompanyName = "HV Co", Currency = "USD", Status = ClientStatus.Active });
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facId, Status = FacilityAccessStatus.Active });
+        db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "HV-SKU", Description = "HV", UnitPrice = 25m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
+        await db.SaveChangesAsync();
+
+        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var auth = new AnalyticsAuthorization(
+            db,
+            currentUser,
+            new PartnerMasterAuthorization(db, currentUser));
+
+        ProcessInventoryMovementEventRequest MakeReq(decimal cost, string? curr) => new()
+        {
+            EventId = Guid.NewGuid(),
+            FacilityId = facId,
+            ClientId = clientId,
+            ItemId = itemId,
+            Sku = "HV-SKU",
+            EventType = InventoryMovementEventType.OutboundPick,
+            Quantity = 5m,
+            UnitCost = cost,
+            UnitCostCurrencyCode = curr,
+            ReferenceNumber = "EXT-REF-1",
+            IsCanonicalDemand = true
+        };
+
+        // 1) Invalid non-ISO currency code rejected
+        await Assert.ThrowsAsync<ValidationException>(() => auth.ValidateMovementEventResourcesAsync(MakeReq(25m, "FAKE")));
+
+        // 2) Inactive CurrencyMaster code rejected
+        await Assert.ThrowsAsync<ValidationException>(() => auth.ValidateMovementEventResourcesAsync(MakeReq(25m, "GBP")));
+
+        // 3) Currency code without positive UnitCost rejected
+        await Assert.ThrowsAsync<ValidationException>(() => auth.ValidateMovementEventResourcesAsync(MakeReq(0m, "USD")));
+
+        // 4) Active configured currency accepted and tagged with EXT-HTTP: external provenance prefix
+        var extRef = await auth.ValidateMovementEventResourcesAsync(MakeReq(25m, "usd"));
+        Assert.StartsWith("EXT-HTTP:", extRef);
+
+        // 5) Omitted currency accepted (preserves null provenance)
+        var nullRef = await auth.ValidateMovementEventResourcesAsync(MakeReq(25m, null));
+        Assert.StartsWith("EXT-HTTP:", nullRef);
     }
 }

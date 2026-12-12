@@ -87,6 +87,24 @@ public static class Phase751BInventoryIntelligencePostgresCheck
         public void SetTenantId(Guid tenantId) => TenantId = tenantId;
     }
 
+    private sealed class Pg136SuperAdminContext(Guid userId) : ICurrentUserContext
+    {
+        public Guid? UserId => userId;
+        public string? Email => "sa@pg136.local";
+        public string? Username => "sa@pg136.local";
+        public UserType? UserType => Warehouse3PL.Domain.Enums.UserType.Staff;
+        public Guid? TenantId => null;
+        public Guid? FacilityId => null;
+        public Guid? RequestedFacilityId => null;
+        public bool IsStaff => true;
+        public bool IsAuthenticated => true;
+        public IReadOnlyList<string> Roles => [SystemRoles.SuperAdmin];
+        public IReadOnlyList<string> Permissions => [];
+        public bool IsInRole(string role) => string.Equals(role, SystemRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase);
+        public bool HasPermission(string permission) => true;
+        public bool IsSuperAdmin => true;
+    }
+
     public static async Task RunAsync(string baseConnectionString)
     {
         Console.WriteLine("\n[Phase 7.5.1B] Running Inventory Intelligence & Multi-Country PostgreSQL Verification (PG-136)...");
@@ -346,6 +364,138 @@ public static class Phase751BInventoryIntelligencePostgresCheck
             if (staffVelOk.StatusCode != HttpStatusCode.OK)
                 throw new InvalidOperationException($"PG-136.5 expected Staff 200 on velocity calculate, got {staffVelOk.StatusCode}");
             Console.WriteLine("  [PG-136.4-5] Aging historical guard, concurrent advisory-lock refresh & velocity batch RBAC PASSED.");
+
+            // 6. P751B-F01-R01-T01: HTTP movement currency validation, null provenance preservation & replay stability on PostgreSQL 16
+            using (var curScope = app.Services.CreateScope())
+            {
+                var cdb = curScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                if (!await cdb.Currencies.AnyAsync(c => c.CurrencyCode == "NPR"))
+                    cdb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2, isActive: true));
+                if (!await cdb.Currencies.AnyAsync(c => c.CurrencyCode == "GBP"))
+                    cdb.Currencies.Add(Warehouse3PL.Domain.Entities.Reference.CurrencyMaster.Create("GBP", "826", "British Pound", "£", 2, isActive: false));
+                await cdb.SaveChangesAsync();
+            }
+
+            var ingestPerms = string.Join(",", allPerms, Permissions.Analytics.SkuVelocityIngest);
+            var badCurrResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", superAdminId, "Staff", SystemRoles.SuperAdmin, ingestPerms,
+                body: new ProcessInventoryMovementEventRequest
+                {
+                    EventId = Guid.NewGuid(),
+                    FacilityId = npFacId,
+                    ClientId = npClientId,
+                    ItemId = npItemPricedId,
+                    Sku = "NP-TEA-01",
+                    EventType = InventoryMovementEventType.OutboundPick,
+                    Quantity = 2m,
+                    UnitCost = 400m,
+                    UnitCostCurrencyCode = "FAKE",
+                    ReferenceNumber = "PG136-BAD-CURR",
+                    IsCanonicalDemand = true
+                }));
+            if (badCurrResp.StatusCode != HttpStatusCode.BadRequest)
+                throw new InvalidOperationException($"PG-136.6 expected 400 for invalid HTTP currency 'FAKE', got {badCurrResp.StatusCode}");
+
+            var inactiveCurrResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", superAdminId, "Staff", SystemRoles.SuperAdmin, ingestPerms,
+                body: new ProcessInventoryMovementEventRequest
+                {
+                    EventId = Guid.NewGuid(),
+                    FacilityId = npFacId,
+                    ClientId = npClientId,
+                    ItemId = npItemPricedId,
+                    Sku = "NP-TEA-01",
+                    EventType = InventoryMovementEventType.OutboundPick,
+                    Quantity = 2m,
+                    UnitCost = 400m,
+                    UnitCostCurrencyCode = "GBP",
+                    ReferenceNumber = "PG136-INACTIVE-CURR",
+                    IsCanonicalDemand = true
+                }));
+            if (inactiveCurrResp.StatusCode != HttpStatusCode.BadRequest)
+                throw new InvalidOperationException($"PG-136.6 expected 400 for inactive HTTP currency 'GBP', got {inactiveCurrResp.StatusCode}");
+
+            var nprEvtId = Guid.NewGuid();
+            var nullEvtId = Guid.NewGuid();
+            var nprIngestResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", superAdminId, "Staff", SystemRoles.SuperAdmin, ingestPerms,
+                body: new ProcessInventoryMovementEventRequest
+                {
+                    EventId = nprEvtId,
+                    SequenceNumber = 101,
+                    FacilityId = npFacId,
+                    ClientId = npClientId,
+                    ItemId = npItemPricedId,
+                    Sku = "NP-TEA-01",
+                    EventType = InventoryMovementEventType.OutboundPick,
+                    Quantity = 3m,
+                    UnitCost = 400m,
+                    UnitCostCurrencyCode = "NPR",
+                    ReferenceNumber = "PG136-NPR-OK",
+                    IsCanonicalDemand = true
+                }));
+            if (nprIngestResp.StatusCode != HttpStatusCode.Accepted)
+                throw new InvalidOperationException($"PG-136.6 expected 202 for valid NPR HTTP movement, got {nprIngestResp.StatusCode}");
+
+            var nullIngestResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/sku-velocity/movement-events", superAdminId, "Staff", SystemRoles.SuperAdmin, ingestPerms,
+                body: new ProcessInventoryMovementEventRequest
+                {
+                    EventId = nullEvtId,
+                    SequenceNumber = 102,
+                    FacilityId = npFacId,
+                    ClientId = npClientId,
+                    ItemId = npItemPricedId,
+                    Sku = "NP-TEA-01",
+                    EventType = InventoryMovementEventType.OutboundPick,
+                    Quantity = 2m,
+                    UnitCost = 350m,
+                    UnitCostCurrencyCode = null,
+                    ReferenceNumber = "PG136-NULL-CURR",
+                    IsCanonicalDemand = true
+                }));
+            if (nullIngestResp.StatusCode != HttpStatusCode.Accepted)
+                throw new InvalidOperationException($"PG-136.6 expected 202 for null-currency HTTP movement, got {nullIngestResp.StatusCode}");
+
+            using (var t01Scope = app.Services.CreateScope())
+            {
+                var tdb = t01Scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var nprLog = await tdb.InventoryMovementEventLogs.AsNoTracking().SingleAsync(l => l.EventId == nprEvtId);
+                var nullLog = await tdb.InventoryMovementEventLogs.AsNoTracking().SingleAsync(l => l.EventId == nullEvtId);
+                if (nprLog.UnitCostCurrencyCode != "NPR" || !nprLog.ReferenceNumber.StartsWith("EXT-HTTP:"))
+                    throw new InvalidOperationException($"PG-136.6 expected NPR + EXT-HTTP provenance, got {nprLog.UnitCostCurrencyCode} / {nprLog.ReferenceNumber}");
+                if (nullLog.UnitCostCurrencyCode != null)
+                    throw new InvalidOperationException($"PG-136.6 missing HTTP currency must remain null (got '{nullLog.UnitCostCurrencyCode}')");
+
+                // Mutate item/client currency to USD, delete projected movement rows, and verify journal replay preserves original NPR & null provenance!
+                var npItemEntity = await tdb.Items.SingleAsync(i => i.Id == npItemPricedId);
+                npItemEntity.UnitPriceCurrencyCode = "USD";
+                var toRemove = await tdb.InventoryMovementEventLogs.Where(l => l.EventId == nprEvtId || l.EventId == nullEvtId).ToListAsync();
+                tdb.InventoryMovementEventLogs.RemoveRange(toRemove);
+                await tdb.SaveChangesAsync();
+
+                var replayOpts = new DbContextOptionsBuilder<ApplicationDbContext>()
+                    .UseNpgsql(testBuilder.ConnectionString, npgsql => npgsql.EnableRetryOnFailure(3))
+                    .Options;
+                var saCtx = new Pg136SuperAdminContext(superAdminId);
+                await using var replayDb = new ApplicationDbContext(
+                    replayOpts,
+                    new Pg136TenantProvider(),
+                    saCtx,
+                    new Warehouse3PL.Infrastructure.Persistence.Interceptors.AuditableEntityInterceptor(
+                        saCtx, t01Scope.ServiceProvider.GetRequiredService<IDateTimeProvider>()));
+                var projSvc = new Warehouse3PL.Infrastructure.Services.Analytics.AnalyticsProjectionService(
+                    replayDb, Microsoft.Extensions.Logging.Abstractions.NullLogger<Warehouse3PL.Infrastructure.Services.Analytics.AnalyticsProjectionService>.Instance);
+                var replayedCount = await projSvc.ReplayProjectionsAsync(
+                    Warehouse3PL.Infrastructure.Services.Analytics.AnalyticsProjectionService.SkuVelocityProjection,
+                    ProjectionReplayMode.FromBeginning);
+                if (replayedCount < 2)
+                    throw new InvalidOperationException($"PG-136.6 expected >= 2 replayed movement journal entries, got {replayedCount}");
+
+                var replayedNpr = await replayDb.InventoryMovementEventLogs.AsNoTracking().SingleAsync(l => l.EventId == nprEvtId);
+                var replayedNull = await replayDb.InventoryMovementEventLogs.AsNoTracking().SingleAsync(l => l.EventId == nullEvtId);
+                if (replayedNpr.UnitCostCurrencyCode != "NPR")
+                    throw new InvalidOperationException($"PG-136.6 replay altered NPR provenance to '{replayedNpr.UnitCostCurrencyCode}'");
+                if (replayedNull.UnitCostCurrencyCode != null)
+                    throw new InvalidOperationException($"PG-136.6 replay fabricated currency '{replayedNull.UnitCostCurrencyCode}' for null provenance");
+            }
+            Console.WriteLine("  [PG-136.6] HTTP currency validation, null provenance preservation & PostgreSQL journal replay stability PASSED.");
 
             Console.WriteLine("  [PG-136] ALL Phase 7.5.1B Inventory Intelligence PostgreSQL Checks PASSED!");
         }
