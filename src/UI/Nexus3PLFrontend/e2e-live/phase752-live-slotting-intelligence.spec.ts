@@ -95,7 +95,7 @@ function seedStockAndAffinityOrders(opts: {
       `INSERT INTO outbound_orders (
         order_id, client_id, facility_id, order_number, order_type, status, delivery_status, priority, service_level, customer_name, order_date_utc, version, is_deleted, created_at
       ) VALUES (
-        '${ordId}', '${opts.clientId}', '${opts.facilityId}', 'ORD-752-${opts.suffix}-${i}', 'Standard', 'Completed', 'Delivered', 1, 'Standard', 'Kathmandu Retail Buyer',
+        '${ordId}', '${opts.clientId}', '${opts.facilityId}', 'ORD-752-${opts.suffix}-${i}', 'B2BSalesOrder', 'Completed', 'Delivered', 1, 'StandardGround', 'Kathmandu Retail Buyer',
         (NOW() AT TIME ZONE 'utc') - INTERVAL '5 days', 1, FALSE, NOW() AT TIME ZONE 'utc'
       );`,
     );
