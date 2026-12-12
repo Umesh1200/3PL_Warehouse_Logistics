@@ -1,28 +1,134 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
-const API_BASE = process.env.E2E_API_BASE || 'http://127.0.0.1:5000';
-const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'admin@3pllogistics.com';
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'Admin@123456!';
+const API_BASE = process.env.LIVE_API_URL || 'http://127.0.0.1:5000';
+const ADMIN_EMAIL = process.env.LIVE_ADMIN_EMAIL || 'admin@3pllogistics.com';
+const ADMIN_PASSWORD = process.env.LIVE_ADMIN_PASSWORD || 'Admin123!';
+const CLIENT_EMAIL = process.env.LIVE_CLIENT_EMAIL || 'client.admin@apexretail.com';
+const CLIENT_PASSWORD = process.env.LIVE_CLIENT_PASSWORD || 'Client123!';
 
-async function apiLogin(request: any, email: string, password: string) {
+async function apiLogin(request: APIRequestContext, email: string, password: string): Promise<string> {
   const res = await request.post(`${API_BASE}/api/v1/auth/login`, {
     data: { email, password },
   });
-  expect(res.status(), `Login failed for ${email}`).toBe(200);
+  expect(res.ok(), `API login failed for ${email}: HTTP ${res.status()}`).toBe(true);
   const body = await res.json();
-  return body.accessToken as string;
+  return body.accessToken || body.token;
 }
 
-async function loginUi(page: any, email: string, password: string) {
+async function apiPostJson(
+  request: APIRequestContext,
+  path: string,
+  headers: Record<string, string>,
+  data?: unknown,
+  expectedStatus?: number,
+) {
+  const resp = await request.post(`${API_BASE}${path}`, { headers, data });
+  const text = await resp.text();
+  if (expectedStatus !== undefined) {
+    expect(resp.status(), `POST ${path} expected HTTP ${expectedStatus}, got ${resp.status()}: ${text}`).toBe(expectedStatus);
+  } else {
+    expect(resp.ok(), `POST ${path} failed HTTP ${resp.status()}: ${text}`).toBe(true);
+  }
+  return text ? JSON.parse(text) : null;
+}
+
+async function loginUi(page: Page, email: string, password: string) {
   await page.goto('/login');
-  await page.fill('input[type="email"]', email);
-  await page.fill('input[type="password"]', password);
-  await page.click('button[type="submit"]');
-  await page.waitForURL(/\/app\//, { timeout: 20000 });
+  await page.locator('#login-email').fill(email);
+  await page.locator('#login-password').fill(password);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForURL('**/app/**', { timeout: 30000 });
+}
+
+function execSql(sql: string) {
+  const connStr =
+    process.env.ConnectionStrings__DefaultConnection ||
+    'Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword';
+  const extract = (key: string, fallback: string) => {
+    const m = connStr.match(new RegExp(`${key}=([^;]+)`, 'i'));
+    return m ? m[1] : fallback;
+  };
+  execFileSync(
+    'psql',
+    [
+      '-h', extract('Host', '127.0.0.1'),
+      '-p', extract('Port', '5432'),
+      '-U', extract('Username', 'postgres'),
+      '-d', extract('Database', 'postgres'),
+      '-v', 'ON_ERROR_STOP=1',
+      '-c', sql,
+    ],
+    {
+      env: { ...process.env, PGPASSWORD: extract('Password', 'postgrespassword') },
+      stdio: 'pipe',
+    },
+  );
+}
+
+function seedStockAndAffinityOrders(opts: {
+  facilityId: string;
+  clientId: string;
+  itemA1Id: string;
+  itemA2Id: string;
+  bulkLocationId: string;
+  suffix: string;
+}) {
+  const stockId = randomUUID();
+  const orderSqlParts: string[] = [
+    `INSERT INTO stock_on_hand (
+      stock_id, client_id, facility_id, item_id, location_id,
+      qty_available, qty_allocated, qty_reserved, qty_quarantined, qty_damaged, qty_on_hold, qty_qa_held, qty_qa_quarantined,
+      received_at_utc, version, created_at
+    ) VALUES (
+      '${stockId}', '${opts.clientId}', '${opts.facilityId}', '${opts.itemA1Id}', '${opts.bulkLocationId}',
+      12, 0, 0, 0, 0, 0, 0, 0,
+      (NOW() AT TIME ZONE 'utc') - INTERVAL '15 days', 1, NOW() AT TIME ZONE 'utc'
+    );`,
+  ];
+
+  // Seed 32 completed outbound orders (20 co-occurring A1+A2, 6 A1-only, 6 A2-only) for deterministic BY-FDR affinity
+  for (let i = 0; i < 32; i++) {
+    const ordId = randomUUID();
+    orderSqlParts.push(
+      `INSERT INTO outbound_orders (
+        order_id, client_id, facility_id, order_number, status, order_date_utc, priority, is_deleted, created_at
+      ) VALUES (
+        '${ordId}', '${opts.clientId}', '${opts.facilityId}', 'ORD-752-${opts.suffix}-${i}', 'Completed',
+        (NOW() AT TIME ZONE 'utc') - INTERVAL '5 days', 1, FALSE, NOW() AT TIME ZONE 'utc'
+      );`,
+    );
+    if (i < 20) {
+      orderSqlParts.push(
+        `INSERT INTO outbound_order_lines (
+          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+        ) VALUES
+          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 2, 2, 2, 2, 'Completed', FALSE, NOW() AT TIME ZONE 'utc'),
+          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 2, 2, 2, 2, 2, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+      );
+    } else if (i < 26) {
+      orderSqlParts.push(
+        `INSERT INTO outbound_order_lines (
+          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+        ) VALUES
+          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 1, 1, 1, 1, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+      );
+    } else {
+      orderSqlParts.push(
+        `INSERT INTO outbound_order_lines (
+          order_line_id, outbound_order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_picked, quantity_shipped, status, is_deleted, created_at
+        ) VALUES
+          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 1, 1, 1, 1, 1, 'Completed', FALSE, NOW() AT TIME ZONE 'utc');`,
+      );
+    }
+  }
+
+  execSql(orderSqlParts.join('\n'));
 }
 
 test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & Product Affinity E2E', () => {
-  test.setTimeout(180000);
+  test.setTimeout(240000);
 
   test('executes full multi-country Nepal/US Space, 2D Packing, Advisory Simulation, Product Affinity, RBAC & responsive checks', async ({
     page,
@@ -30,194 +136,169 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
   }) => {
     const suffix = Date.now().toString().slice(-6);
     const adminToken = await apiLogin(request, ADMIN_EMAIL, ADMIN_PASSWORD);
-    const authHeaders = { Authorization: `Bearer ${adminToken}` };
+    const baseHeaders = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
 
-    // 1. Provision deterministic Nepal (NP / NPR / Asia/Kathmandu) facility
-    const facRes = await request.post(`${API_BASE}/api/v1/facilities`, {
-      headers: authHeaders,
-      data: {
-        facilityCode: `FAC-KTM752-${suffix}`,
-        name: `Kathmandu Slotting Hub ${suffix}`,
-        countryCode: 'NP',
-        defaultCurrencyCode: 'NPR',
-        timezone: 'Asia/Kathmandu',
-        city: 'Kathmandu',
-        stateProvince: 'Bagmati',
-        addressLine1: 'Ring Road Logistics Park',
-      },
+    // 1. Provision deterministic Nepal (NP / NPR / Asia/Kathmandu) facility and locate seeded US facility (FAC-ORD1)
+    const npFacility = await apiPostJson(request, '/api/v1/facilities', baseHeaders, {
+      facilityCode: `FAC-KTM752-${suffix}`,
+      name: `Kathmandu Slotting Hub ${suffix}`,
+      countryCode: 'NP',
+      defaultCurrencyCode: 'NPR',
+      timezone: 'Asia/Kathmandu',
+      addressLine1: 'Ring Road Logistics Park',
+      city: 'Kathmandu',
+      stateOrProvince: 'Bagmati',
+      postalCode: '44600',
     });
-    expect([200, 201], `Nepal facility creation failed: ${await facRes.text()}`).toContain(facRes.status());
-    const npFacility = await facRes.json();
-    const npFacilityId: string = npFacility.id || npFacility.facilityId;
+    const npFacilityId: string = npFacility.id;
     expect(npFacilityId).toBeTruthy();
 
-    // 2. Provision two zones & dimensioned locations (PickFace golden zone + Bulk reserve)
-    const zPickRes = await request.post(`${API_BASE}/api/v1/warehouse-zones`, {
-      headers: authHeaders,
-      data: { facilityId: npFacilityId, zoneCode: `ZP-${suffix}`, name: 'Pick Face Zone', zoneType: 1 },
-    });
-    expect([200, 201], `Pick zone creation failed: ${await zPickRes.text()}`).toContain(zPickRes.status());
-    const zPick = await zPickRes.json();
+    const facResp = await request.get(`${API_BASE}/api/v1/facilities?pageSize=100`, { headers: baseHeaders });
+    expect(facResp.ok()).toBe(true);
+    const facPayload = await facResp.json();
+    const facilities: Array<{ id: string; facilityCode: string }> =
+      Array.isArray(facPayload) ? facPayload : facPayload.items ?? facPayload.data ?? [];
+    const usFacility = facilities.find((f) => f.facilityCode === 'FAC-ORD1');
+    expect(usFacility, 'Seeded US facility FAC-ORD1 must exist').toBeTruthy();
+    const usFacilityId = usFacility!.id;
 
-    const zBulkRes = await request.post(`${API_BASE}/api/v1/warehouse-zones`, {
-      headers: authHeaders,
-      data: { facilityId: npFacilityId, zoneCode: `ZB-${suffix}`, name: 'Bulk Reserve Zone', zoneType: 2 },
-    });
-    expect([200, 201], `Bulk zone creation failed: ${await zBulkRes.text()}`).toContain(zBulkRes.status());
-    const zBulk = await zBulkRes.json();
+    const npHeaders = { ...baseHeaders, 'X-Facility-Id': npFacilityId };
 
-    const locPickRes = await request.post(`${API_BASE}/api/v1/locations`, {
-      headers: authHeaders,
-      data: {
-        facilityId: npFacilityId,
-        zoneId: zPick.id,
-        locationCode: `PK-752-${suffix}`,
-        barcode: `PK-752-${suffix}`,
-        locationType: 6,
-        aisleCode: 'A1',
-        rackCode: 'R1',
-        shelfLevel: 1,
-        binNumber: 1,
-        xCoord: 2,
-        yCoord: 2,
-        zCoord: 1.1,
-        lengthCm: 120,
-        widthCm: 80,
-        heightCm: 150,
-        maxWeightKg: 500,
-        isPickable: true,
-      },
+    // 2. Provision zones & dimensioned locations (PickFace golden zone + Bulk reserve)
+    const zPick = await apiPostJson(request, '/api/v1/warehouse-zones', npHeaders, {
+      facilityId: npFacilityId,
+      zoneCode: `ZP-${suffix}`,
+      name: 'Pick Face Zone',
+      zoneType: 1,
     });
-    expect([200, 201], `Pick location creation failed: ${await locPickRes.text()}`).toContain(locPickRes.status());
-    const locPick = await locPickRes.json();
+    const zBulk = await apiPostJson(request, '/api/v1/warehouse-zones', npHeaders, {
+      facilityId: npFacilityId,
+      zoneCode: `ZB-${suffix}`,
+      name: 'Bulk Reserve Zone',
+      zoneType: 2,
+    });
 
-    const locBulkRes = await request.post(`${API_BASE}/api/v1/locations`, {
-      headers: authHeaders,
-      data: {
-        facilityId: npFacilityId,
-        zoneId: zBulk.id,
-        locationCode: `BK-752-${suffix}`,
-        barcode: `BK-752-${suffix}`,
-        locationType: 9,
-        aisleCode: 'B5',
-        rackCode: 'R5',
-        shelfLevel: 4,
-        binNumber: 1,
-        xCoord: 45,
-        yCoord: 30,
-        zCoord: 3.2,
-        lengthCm: 120,
-        widthCm: 80,
-        heightCm: 150,
-        maxWeightKg: 800,
-        isPickable: true,
-      },
+    await apiPostJson(request, '/api/v1/locations', npHeaders, {
+      facilityId: npFacilityId,
+      zoneId: zPick.id,
+      locationCode: `PK-752-${suffix}`,
+      locationName: `PK-752-${suffix}`,
+      barcode: `PK-752-${suffix}`,
+      locationType: 6,
+      aisleCode: 'A1',
+      rackCode: 'R1',
+      shelfLevel: 1,
+      binNumber: 1,
+      xCoord: 2,
+      yCoord: 2,
+      zCoord: 1.1,
+      lengthCm: 120,
+      widthCm: 80,
+      heightCm: 150,
+      maxWeightKg: 500,
+      isStorable: true,
+      isPickable: true,
+      isReceiving: false,
     });
-    expect([200, 201], `Bulk location creation failed: ${await locBulkRes.text()}`).toContain(locBulkRes.status());
-    const locBulk = await locBulkRes.json();
+
+    const locBulk = await apiPostJson(request, '/api/v1/locations', npHeaders, {
+      facilityId: npFacilityId,
+      zoneId: zBulk.id,
+      locationCode: `BK-752-${suffix}`,
+      locationName: `BK-752-${suffix}`,
+      barcode: `BK-752-${suffix}`,
+      locationType: 9,
+      aisleCode: 'B5',
+      rackCode: 'R5',
+      shelfLevel: 4,
+      binNumber: 1,
+      xCoord: 45,
+      yCoord: 30,
+      zCoord: 3.2,
+      lengthCm: 120,
+      widthCm: 80,
+      heightCm: 150,
+      maxWeightKg: 800,
+      isStorable: true,
+      isPickable: true,
+      isReceiving: false,
+    });
 
     // 3. Provision two active Nepal clients with facility access
-    const cliARes = await request.post(`${API_BASE}/api/v1/clients`, {
-      headers: authHeaders,
-      data: {
-        accountCode: `NP-A752-${suffix}`,
-        companyName: `Nepal Alpha Slotting ${suffix}`,
-        currency: 'NPR',
-        countryCode: 'NP',
-      },
+    const clientA = await apiPostJson(request, '/api/v1/clients', npHeaders, {
+      accountCode: `NPA752${suffix}`,
+      companyName: `Nepal Alpha Slotting ${suffix}`,
+      currency: 'NPR',
     });
-    expect([200, 201], `Client A creation failed: ${await cliARes.text()}`).toContain(cliARes.status());
-    const clientA = await cliARes.json();
-    const clientAId: string = clientA.id || clientA.clientId;
-
-    const cliBRes = await request.post(`${API_BASE}/api/v1/clients`, {
-      headers: authHeaders,
-      data: {
-        accountCode: `NP-B752-${suffix}`,
-        companyName: `Nepal Beta Slotting ${suffix}`,
-        currency: 'NPR',
-        countryCode: 'NP',
-      },
+    const clientAId: string = clientA.id;
+    await apiPostJson(request, `/api/v1/clients/${clientAId}/facilities`, npHeaders, {
+      clientId: clientAId,
+      facilityId: npFacilityId,
     });
-    expect([200, 201], `Client B creation failed: ${await cliBRes.text()}`).toContain(cliBRes.status());
-    const clientB = await cliBRes.json();
-    const clientBId: string = clientB.id || clientB.clientId;
 
-    for (const cid of [clientAId, clientBId]) {
-      const grantRes = await request.post(`${API_BASE}/api/v1/clients/${cid}/facilities`, {
-        headers: authHeaders,
-        data: { facilityId: npFacilityId },
-      });
-      expect([200, 201, 204], `Client facility grant failed: ${await grantRes.text()}`).toContain(grantRes.status());
-    }
-
-    // 4. Create dimensioned Class A SKUs for Client A and receive stock into Bulk location
-    const itemA1Res = await request.post(`${API_BASE}/api/v1/items`, {
-      headers: authHeaders,
-      data: {
-        clientId: clientAId,
-        sku: `SKU-NP-TEA-${suffix}`,
-        shortName: 'Himalayan Orthodox Tea',
-        description: 'Fast-moving Nepal Tea',
-        unitPrice: 1200,
-        unitPriceCurrencyCode: 'NPR',
-        lengthCm: 30,
-        widthCm: 20,
-        heightCm: 20,
-        weightKg: 2,
-        abcVelocity: 1,
-      },
+    const clientB = await apiPostJson(request, '/api/v1/clients', npHeaders, {
+      accountCode: `NPB752${suffix}`,
+      companyName: `Nepal Beta Slotting ${suffix}`,
+      currency: 'NPR',
     });
-    expect([200, 201], `Item A1 failed: ${await itemA1Res.text()}`).toContain(itemA1Res.status());
-    const itemA1 = await itemA1Res.json();
-
-    const itemA2Res = await request.post(`${API_BASE}/api/v1/items`, {
-      headers: authHeaders,
-      data: {
-        clientId: clientAId,
-        sku: `SKU-NP-SUG-${suffix}`,
-        shortName: 'Organic Cane Sugar',
-        description: 'Co-ordered Sugar',
-        unitPrice: 800,
-        unitPriceCurrencyCode: 'NPR',
-        lengthCm: 25,
-        widthCm: 20,
-        heightCm: 20,
-        weightKg: 1.5,
-        abcVelocity: 1,
-      },
+    const clientBId: string = clientB.id;
+    await apiPostJson(request, `/api/v1/clients/${clientBId}/facilities`, npHeaders, {
+      clientId: clientBId,
+      facilityId: npFacilityId,
     });
-    expect([200, 201], `Item A2 failed: ${await itemA2Res.text()}`).toContain(itemA2Res.status());
-    const itemA2 = await itemA2Res.json();
 
-    const adjRes = await request.post(`${API_BASE}/api/v1/inventory/adjust`, {
-      headers: { ...authHeaders, 'X-Facility-Id': npFacilityId },
-      data: {
-        facilityId: npFacilityId,
-        clientId: clientAId,
-        itemId: itemA1.id,
-        locationId: locBulk.id,
-        quantityDelta: 12,
-        reasonCode: 'CycleCountGain',
-        notes: 'Phase 7.5.2 E2E seed stock',
-      },
+    // 4. Create dimensioned Class A SKUs for Client A + seed StockOnHand & 32 co-occurring orders
+    const itemA1 = await apiPostJson(request, '/api/v1/items', npHeaders, {
+      clientId: clientAId,
+      sku: `SKU-NP-TEA-${suffix}`,
+      description: 'Himalayan Orthodox Tea',
+      baseUomCode: 'EA',
+      unitPrice: 1200,
+      unitPriceCurrencyCode: 'NPR',
+      lengthCm: 30,
+      widthCm: 20,
+      heightCm: 20,
+      weightKg: 2,
+      storageTempClass: 1,
+      hazardClassification: 0,
+      abcVelocity: 1,
     });
-    expect([200, 201], `Inventory seed failed: ${await adjRes.text()}`).toContain(adjRes.status());
+
+    const itemA2 = await apiPostJson(request, '/api/v1/items', npHeaders, {
+      clientId: clientAId,
+      sku: `SKU-NP-SUG-${suffix}`,
+      description: 'Organic Cane Sugar',
+      baseUomCode: 'EA',
+      unitPrice: 800,
+      unitPriceCurrencyCode: 'NPR',
+      lengthCm: 25,
+      widthCm: 20,
+      heightCm: 20,
+      weightKg: 1.5,
+      storageTempClass: 1,
+      hazardClassification: 0,
+      abcVelocity: 1,
+    });
+
+    seedStockAndAffinityOrders({
+      facilityId: npFacilityId,
+      clientId: clientAId,
+      itemA1Id: itemA1.id,
+      itemA2Id: itemA2.id,
+      bulkLocationId: locBulk.id,
+      suffix,
+    });
 
     // 5. Create NPR Slotting Policy for Nepal facility
-    const polRes = await request.post(`${API_BASE}/api/v1/analytics/slotting/policies`, {
-      headers: authHeaders,
-      data: {
-        name: `Nepal NPR Slotting Policy ${suffix}`,
-        facilityId: npFacilityId,
-        clientId: clientAId,
-        currencyCode: 'NPR',
-        laborHourlyRateUsd: 450,
-        minLaborSavingsUsd: 50,
-        targetClassAPickFace: true,
-      },
+    await apiPostJson(request, '/api/v1/analytics/slotting/policies', npHeaders, {
+      name: `Nepal NPR Slotting Policy ${suffix}`,
+      facilityId: npFacilityId,
+      clientId: clientAId,
+      currencyCode: 'NPR',
+      laborHourlyRateUsd: 450,
+      minLaborSavingsUsd: 50,
+      targetClassAPickFace: true,
     });
-    expect([200, 201], `Slotting policy creation failed: ${await polRes.text()}`).toContain(polRes.status());
 
     // 6. Login as Admin in live browser & navigate to Space, Slotting & Affinity
     await loginUi(page, ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -229,10 +310,9 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await expect(facilitySelect).toBeVisible({ timeout: 10000 });
     await facilitySelect.selectOption({ value: npFacilityId });
 
-    // ── TAB 1: Space Utilization & Capacity (including Error/Retry + Live Refresh + Drill-Down) ──
+    // ── TAB 1: Space Utilization & Capacity (Error/Retry + Live Refresh + Zone & Location Drill-Down) ──
     await expect(page.getByTestId('space-utilization-tab')).toBeVisible({ timeout: 15000 });
 
-    // Test Error + Retry recovery on Space summary
     let interceptedOnce = false;
     await page.route(`**/api/v1/analytics/space-utilization/facility/${npFacilityId}/summary*`, async (route) => {
       if (!interceptedOnce) {
@@ -247,7 +327,6 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await page.getByRole('button', { name: /retry/i }).click();
     await page.unroute(`**/api/v1/analytics/space-utilization/facility/${npFacilityId}/summary*`);
 
-    // Refresh Space Snapshots live & verify populated zones + location drill-down
     await expect(page.getByTestId('refresh-space-snapshots-btn')).toBeVisible({ timeout: 10000 });
     await page.getByTestId('refresh-space-snapshots-btn').click();
     await expect(page.getByTestId('space-refresh-banner')).toBeVisible({ timeout: 15000 });
@@ -271,42 +350,49 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await expect(page.getByTestId('slotting-action-banner')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('slotting-action-banner')).toContainText('0 ledger mutations');
 
-    // Verify advisory-only stock integrity: StockOnHand at BK-752 still has QtyAvailable = 12
-    const stockCheckRes = await request.get(`${API_BASE}/api/v1/inventory?facilityId=${npFacilityId}&clientId=${clientAId}`, {
-      headers: authHeaders,
-    });
-    expect(stockCheckRes.status()).toBe(200);
-    const stockCheckBody = await stockCheckRes.json();
-    const stockItems = Array.isArray(stockCheckBody) ? stockCheckBody : stockCheckBody.items || [];
-    const seededStock = stockItems.find((s: any) => s.itemId === itemA1.id && s.locationId === locBulk.id);
-    expect(seededStock, 'Seeded stock must remain untouched after advisory simulation').toBeTruthy();
-    expect(Number(seededStock.qtyAvailable ?? seededStock.quantityAvailable)).toBe(12);
+    // Verify advisory-only stock integrity directly via SQL (StockOnHand untouched)
+    const qtyCheck = execFileSync(
+      'psql',
+      [
+        '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-t', '-A',
+        '-c', `SELECT qty_available FROM stock_on_hand WHERE facility_id='${npFacilityId}' AND item_id='${itemA1.id}' AND location_id='${locBulk.id}';`,
+      ],
+      { env: { ...process.env, PGPASSWORD: 'postgrespassword' } },
+    ).toString().trim();
+    expect(Number(qtyCheck)).toBe(12);
 
-    // ── TAB 4: Product Affinity & Clustering (Methodology + Insufficient Evidence + Mining) ──
+    // ── TAB 4: Product Affinity & Clustering (Methodology + Live Mining + Populated Pairs & Clusters) ──
     await page.getByTestId('tab-btn-affinity').click();
     await expect(page.getByTestId('product-affinity-tab')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('analytics-methodology-notice')).toBeVisible();
     await expect(page.getByTestId('affinity-insufficient-evidence')).toBeVisible();
     await page.getByTestId('run-affinity-mining-btn').click();
     await expect(page.getByTestId('affinity-mining-banner')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('affinity-pairs-table')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('affinity-cluster-svg-container')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('affinity-clusters-table')).toBeVisible({ timeout: 10000 });
 
     // ── Client Switch + Delayed Obsolete-Response Protection ──
     const clientSelect = page.locator('[data-testid="analytics-filter-bar"] select').first();
-    if (await clientSelect.isVisible()) {
-      let releaseAlpha: (() => void) | null = null;
-      await page.route(`**/api/v1/analytics/affinity/facility/${npFacilityId}/pairs*clientId=${clientAId}*`, async (route) => {
-        await new Promise<void>((resolve) => {
-          releaseAlpha = resolve;
-          setTimeout(resolve, 1200);
-        });
-        await route.continue();
+    await expect(clientSelect).toBeVisible();
+    let releaseAlpha: (() => void) | null = null;
+    await page.route(`**/api/v1/analytics/affinity/facility/${npFacilityId}/pairs*clientId=${clientAId}*`, async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseAlpha = resolve;
+        setTimeout(resolve, 1000);
       });
-      await clientSelect.selectOption(clientAId);
-      await clientSelect.selectOption(clientBId);
-      if (releaseAlpha) (releaseAlpha as () => void)();
-      await expect(page.getByTestId('product-affinity-tab')).toBeVisible();
-      await page.unroute(`**/api/v1/analytics/affinity/facility/${npFacilityId}/pairs*clientId=${clientAId}*`);
-    }
+      await route.continue();
+    });
+    await clientSelect.selectOption(clientAId);
+    await clientSelect.selectOption(clientBId);
+    if (releaseAlpha) (releaseAlpha as () => void)();
+    await expect(page.getByTestId('affinity-insufficient-evidence')).toBeVisible({ timeout: 10000 });
+    await page.unroute(`**/api/v1/analytics/affinity/facility/${npFacilityId}/pairs*clientId=${clientAId}*`);
+
+    // ── Facility Switch: Nepal (NPR) -> US (USD) ──
+    await facilitySelect.selectOption({ value: usFacilityId });
+    await expect(page.getByTestId('product-affinity-tab')).toBeVisible({ timeout: 15000 });
+    await facilitySelect.selectOption({ value: npFacilityId });
 
     // ── Responsive Verification Across All 4 Tabs & All 4 Viewports ──
     const viewports = [
@@ -327,20 +413,24 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
       }
     }
 
+    // ── Client Unauthorized Mutation Rejection (Direct HTTP 403) ──
+    const clientToken = await apiLogin(request, CLIENT_EMAIL, CLIENT_PASSWORD);
+    const cliMutRes = await request.post(`${API_BASE}/api/v1/analytics/affinity/facility/${npFacilityId}/mine`, {
+      headers: { Authorization: `Bearer ${clientToken}` },
+      data: {},
+    });
+    expect(cliMutRes.status()).toBe(403);
+
     // ── Driver Denial (UI + Direct HTTP 403) ──
     const driverEmail = `drv.p752.${suffix}@3pllogistics.com`;
-    const drvCreate = await request.post(`${API_BASE}/api/v1/users`, {
-      headers: authHeaders,
-      data: {
-        email: driverEmail,
-        password: 'Driver@123456!',
-        firstName: 'Phase752',
-        lastName: 'Driver',
-        userType: 3,
-        assignedFacilityId: null,
-      },
+    await apiPostJson(request, '/api/v1/users', baseHeaders, {
+      email: driverEmail,
+      password: 'Driver@123456!',
+      firstName: 'Phase752',
+      lastName: 'Driver',
+      userType: 3,
+      assignedFacilityId: null,
     });
-    expect([200, 201], `Driver creation failed: ${await drvCreate.text()}`).toContain(drvCreate.status());
     const drvToken = await apiLogin(request, driverEmail, 'Driver@123456!');
     const drvHttpRes = await request.get(`${API_BASE}/api/v1/analytics/affinity/facility/${npFacilityId}/pairs`, {
       headers: { Authorization: `Bearer ${drvToken}` },

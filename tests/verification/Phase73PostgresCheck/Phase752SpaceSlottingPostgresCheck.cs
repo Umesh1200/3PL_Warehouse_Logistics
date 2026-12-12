@@ -100,23 +100,30 @@ public static class Phase752SpaceSlottingPostgresCheck
         }
         Console.WriteLine("PASS PG-137.1: Phase 7.5.2 additive nullable schema columns verified on PostgreSQL 16.");
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development
+        });
         builder.WebHost.UseTestServer();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = connectionString,
             ["Redis:Enabled"] = "false",
-            ["JwtSettings:Secret"] = "PG137_SUPER_SECRET_TEST_SIGNING_KEY_AT_LEAST_32_CHARS_LONG"
+            ["Jwt:SecretKey"] = "PG137_SUPER_SECRET_TEST_SIGNING_KEY_AT_LEAST_32_CHARS_LONG"
         });
+        builder.Services.AddHttpContextAccessor();
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);
-        builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
-        builder.Services.AddAuthentication("PG137")
+        builder.Services.AddAuthentication(opts =>
+            {
+                opts.DefaultScheme = "PG137";
+                opts.DefaultAuthenticateScheme = "PG137";
+                opts.DefaultChallengeScheme = "PG137";
+            })
             .AddScheme<Pg137AuthOptions, Pg137AuthHandler>("PG137", _ => { });
         builder.Services.AddAuthorization();
-        builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
-        builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(SpaceUtilizationAnalyticsController).Assembly)
             .AddJsonOptions(o => o.JsonSerializerOptions.PropertyNameCaseInsensitive = true);
