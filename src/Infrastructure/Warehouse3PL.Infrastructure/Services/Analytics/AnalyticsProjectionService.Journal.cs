@@ -72,7 +72,9 @@ public partial class AnalyticsProjectionService
             db.SavedChanges+=CaptureFinal;
             try{await action();}finally{db.SavingChanges-=Capture;db.SavedChanges-=CaptureFinal;}
             var ordinal=(await db.AnalyticsIngestionJournals.Where(x=>x.ProjectionName==projection).MaxAsync(x=>(long?)x.IngestionOrdinal,ct)??0)+1;
-            var journal=new AnalyticsIngestionJournal{ProjectionName=projection,EventKind=kind,EventId=eventId,SequenceNumber=sequence,EffectiveAtUtc=DateTime.SpecifyKind(effective,DateTimeKind.Utc),IngestionOrdinal=ordinal,ArgumentsJson=JsonSerializer.Serialize(arguments),EffectsJson=JsonSerializer.Serialize(effects.Values.OrderBy(x=>x.Type).ThenBy(x=>x.Id))};
+            var effectiveUtc=DateTime.SpecifyKind(effective,DateTimeKind.Utc);
+            effectiveUtc=new DateTime(effectiveUtc.Ticks-(effectiveUtc.Ticks%10),DateTimeKind.Utc);
+            var journal=new AnalyticsIngestionJournal{ProjectionName=projection,EventKind=kind,EventId=eventId,SequenceNumber=sequence,EffectiveAtUtc=effectiveUtc,IngestionOrdinal=ordinal,ArgumentsJson=JsonSerializer.Serialize(arguments),EffectsJson=JsonSerializer.Serialize(effects.Values.OrderBy(x=>x.Type).ThenBy(x=>x.Id))};
             journal.PayloadHash=Hash(journal);db.AnalyticsIngestionJournals.Add(journal);await db.SaveChangesAsync(ct);return 0;
         },ct);
     }
