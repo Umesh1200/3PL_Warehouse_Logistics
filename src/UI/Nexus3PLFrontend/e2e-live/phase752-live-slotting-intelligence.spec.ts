@@ -72,6 +72,7 @@ function seedStockAndAffinityOrders(opts: {
   clientId: string;
   itemA1Id: string;
   itemA2Id: string;
+  itemA3Id: string;
   bulkLocationId: string;
   suffix: string;
 }) {
@@ -88,8 +89,10 @@ function seedStockAndAffinityOrders(opts: {
     );`,
   ];
 
-  // Seed 32 completed outbound orders (20 co-occurring A1+A2, 6 A1-only, 6 A2-only) for deterministic BY-FDR affinity
-  for (let i = 0; i < 32; i++) {
+  // Seed 40 completed outbound orders:
+  // 0..15 (16): A1+A2 | 16..19 (4): A1+A3 | 20..23 (4): A2+A3 | 24..39 (16): A3 only
+  // => N=40, c(A1)=20, c(A2)=20, c(A1,A2)=16 => Supp=0.40, Conf=0.80, Lift=1.60x (>= 1.25 cluster lift), Chi2=14.4 (p=0.00015, BY-FDR significant!)
+  for (let i = 0; i < 40; i++) {
     const ordId = randomUUID();
     orderSqlParts.push(
       `INSERT INTO outbound_orders (
@@ -99,7 +102,7 @@ function seedStockAndAffinityOrders(opts: {
         (NOW() AT TIME ZONE 'utc') - INTERVAL '5 days', 1, FALSE, NOW() AT TIME ZONE 'utc'
       );`,
     );
-    if (i < 20) {
+    if (i < 16) {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
           line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
@@ -107,19 +110,28 @@ function seedStockAndAffinityOrders(opts: {
           ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 2, 2, 2, 'Completed', 1, FALSE),
           ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 2, 2, 2, 2, 'Completed', 1, FALSE);`,
       );
-    } else if (i < 26) {
+    } else if (i < 20) {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
           line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
         ) VALUES
-          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 1, 1, 1, 'Completed', 1, FALSE);`,
+          ('${randomUUID()}', '${ordId}', '${opts.itemA1Id}', 1, 1, 1, 1, 'Completed', 1, FALSE),
+          ('${randomUUID()}', '${ordId}', '${opts.itemA3Id}', 2, 1, 1, 1, 'Completed', 1, FALSE);`,
+      );
+    } else if (i < 24) {
+      orderSqlParts.push(
+        `INSERT INTO outbound_order_lines (
+          line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
+        ) VALUES
+          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 1, 1, 1, 1, 'Completed', 1, FALSE),
+          ('${randomUUID()}', '${ordId}', '${opts.itemA3Id}', 2, 1, 1, 1, 'Completed', 1, FALSE);`,
       );
     } else {
       orderSqlParts.push(
         `INSERT INTO outbound_order_lines (
           line_id, order_id, item_id, line_number, quantity_ordered, quantity_allocated, quantity_shipped, status, version, is_deleted
         ) VALUES
-          ('${randomUUID()}', '${ordId}', '${opts.itemA2Id}', 1, 1, 1, 1, 'Completed', 1, FALSE);`,
+          ('${randomUUID()}', '${ordId}', '${opts.itemA3Id}', 1, 1, 1, 1, 'Completed', 1, FALSE);`,
       );
     }
   }
@@ -280,11 +292,28 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
       abcVelocity: 1,
     });
 
+    const itemA3 = await apiPostJson(request, '/api/v1/items', npHeaders, {
+      clientId: clientAId,
+      sku: `SKU-NP-BOX-${suffix}`,
+      description: 'Standard Shipping Carton',
+      baseUomCode: 'EA',
+      unitPrice: 150,
+      unitPriceCurrencyCode: 'NPR',
+      lengthCm: 35,
+      widthCm: 25,
+      heightCm: 20,
+      weightKg: 0.8,
+      storageTempClass: 1,
+      hazardClassification: 0,
+      abcVelocity: 2,
+    });
+
     seedStockAndAffinityOrders({
       facilityId: npFacilityId,
       clientId: clientAId,
       itemA1Id: itemA1.id,
       itemA2Id: itemA2.id,
+      itemA3Id: itemA3.id,
       bulkLocationId: locBulk.id,
       suffix,
     });
