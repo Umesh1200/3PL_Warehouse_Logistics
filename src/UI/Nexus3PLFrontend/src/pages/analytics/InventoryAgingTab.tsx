@@ -490,7 +490,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
       )}
 
       <AnalyticsMethodologyNotice
-        methodology="Aging buckets and dead-stock classifications are governed strictly by the active configured InventoryAgingPolicy per client and authoritative StockOnHand/InventoryLot records without fabricated unit costs. Snapshot refreshes apply only to the facility's current reporting date to preserve historical snapshots."
+        methodology="Aging buckets and dead-stock classifications are governed strictly by the active configured InventoryAgingPolicy per client and authoritative StockOnHand/InventoryLot records without fabricated unit costs. Daily snapshots are keyed canonically by UTC date (SnapshotDateUtc), while facility-local reporting dates are shown separately; snapshot refreshes apply strictly to the current UTC snapshot date to preserve historical snapshots."
         provenance={
           policy
             ? `Active Policy: ${policy.name} (${policy.currency}, Slow ≥ ${policy.slowMovingThresholdDays}d, Dormant ≥ ${policy.dormantThresholdDays}d, Dead ≥ ${policy.deadStockThresholdDays}d, Near-Expiry ≤ ${policy.nearExpiryThresholdDays}d)`

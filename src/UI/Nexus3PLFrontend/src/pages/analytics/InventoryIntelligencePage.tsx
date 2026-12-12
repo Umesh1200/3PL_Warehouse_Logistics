@@ -29,10 +29,18 @@ const TABS: { key: InventoryTabKey; label: string; icon: 'MapPin' | 'BarChart3' 
 ];
 
 /**
- * P751B-F04: Resolve the current civil reporting date (YYYY-MM-DD) in the selected facility's
- * authoritative IANA timezone (handles Nepal UTC+05:45 and US DST without country-code hardcoding).
+ * P751B-F04-R01 / P751B-F05-R01: Canonical UTC snapshot date (YYYY-MM-DD) used for all
+ * DailyInventoryAgingSnapshot queries and refresh-snapshot requests.
  */
-export function getFacilityLocalDateIso(timeZone?: string | null): string {
+export function getCanonicalUtcDateIso(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * P751B-F04-R01: Resolve the facility's truthful local civil reporting date (YYYY-MM-DD)
+ * in its authoritative IANA timezone (Nepal UTC+05:45, US DST, Europe/Berlin, etc.) for display metadata.
+ */
+export function getFacilityLocalDateIso(timeZone?: string | null, now: Date = new Date()): string {
   try {
     if (timeZone && timeZone.trim()) {
       return new Intl.DateTimeFormat('en-CA', {
@@ -40,12 +48,12 @@ export function getFacilityLocalDateIso(timeZone?: string | null): string {
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
-      }).format(new Date());
+      }).format(now);
     }
   } catch {
     // Fallback to UTC if timezone identifier is unrecognized by runtime
   }
-  return new Date().toISOString().slice(0, 10);
+  return getCanonicalUtcDateIso(now);
 }
 
 export const InventoryIntelligencePage: React.FC = () => {
@@ -55,13 +63,13 @@ export const InventoryIntelligencePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<InventoryTabKey>('health');
   const [clients, setClients] = useState<AnalyticsClientOption[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>('');
-  const [asOfDate, setAsOfDate] = useState<string>(() => getFacilityLocalDateIso(activeFacility?.timezone));
+  const [asOfDate, setAsOfDate] = useState<string>(() => getCanonicalUtcDateIso());
   const [observationWindow, setObservationWindow] = useState<ObservationWindowValue>('Days90');
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // P751B-F02 & F04: Synchronously reset client selection, re-initialize facility-local date, and abort stale client list fetches on facility change
+  // P751B-F02 & F04-R01: Synchronously reset client selection, re-initialize canonical UTC snapshot date, and abort stale client list fetches on facility change
   useEffect(() => {
-    setAsOfDate(getFacilityLocalDateIso(activeFacility?.timezone));
+    setAsOfDate(getCanonicalUtcDateIso());
     setSelectedClientId('');
 
     if (isDriver || isClient || !activeFacility?.id) {
@@ -130,6 +138,7 @@ export const InventoryIntelligencePage: React.FC = () => {
               facilityCode={activeFacility.facilityCode}
               facilityName={activeFacility.name}
               facilityTimezone={activeFacility.timezone}
+              facilityLocalDate={getFacilityLocalDateIso(activeFacility.timezone)}
               countryCode={activeFacility.countryCode}
               isClientUser={isClient}
               clientLabel={user?.companyName}

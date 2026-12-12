@@ -1123,6 +1123,7 @@ public record ProcessInventoryMovementEventRequest
     public Guid? DestinationLocationId { get; init; }
     public Guid? ZoneId { get; init; }
     public decimal UnitCost { get; init; }
+    public string? UnitCostCurrencyCode { get; init; }
     public string ReferenceNumber { get; init; } = string.Empty;
     public bool? IsCanonicalDemand { get; init; }
 }

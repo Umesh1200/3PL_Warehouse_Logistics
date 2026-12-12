@@ -72,9 +72,9 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
 
         var now = DateTime.UtcNow;
         db.InventoryMovementEventLogs.AddRange(
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, pricedNpItemId, "NP-PRICED", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 500m, isCanonicalDemand: true),
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, pricedNpItemId, "NP-PRICED", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 500m, isCanonicalDemand: true, unitCostCurrencyCode: "NPR"),
             InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, unpricedNpItemId, "NP-UNPRICED", InventoryMovementEventType.OutboundPick, 50m, now.AddDays(-5), unitCost: 0m, isCanonicalDemand: true),
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, pricedUsItemId, "US-PRICED", InventoryMovementEventType.OutboundPick, 20m, now.AddDays(-5), unitCost: 25m, isCanonicalDemand: true));
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, pricedUsItemId, "US-PRICED", InventoryMovementEventType.OutboundPick, 20m, now.AddDays(-5), unitCost: 25m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         await db.SaveChangesAsync();
 
         var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
@@ -211,11 +211,11 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
 
         var now = DateTime.UtcNow;
         db.InventoryMovementEventLogs.AddRange(
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npHighId, "NP-HIGH", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 10000m, isCanonicalDemand: true),
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npLowId, "NP-LOW", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 500m, isCanonicalDemand: true),
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npHighId, "NP-HIGH", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 10000m, isCanonicalDemand: true, unitCostCurrencyCode: "NPR"),
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npLowId, "NP-LOW", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 500m, isCanonicalDemand: true, unitCostCurrencyCode: "NPR"),
             InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npUnpricedId, "NP-ZERO", InventoryMovementEventType.OutboundPick, 99m, now.AddDays(-5), unitCost: 0m, isCanonicalDemand: true),
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usHighId, "US-HIGH", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 200m, isCanonicalDemand: true),
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usLowId, "US-LOW", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 10m, isCanonicalDemand: true));
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usHighId, "US-HIGH", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 200m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"),
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usLowId, "US-LOW", InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-5), unitCost: 10m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         await db.SaveChangesAsync();
 
         var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
@@ -284,8 +284,8 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
             new Item { Id = npItemId, ClientId = npClientId, Sku = "NP-COMP", Description = "NP", UnitPrice = 10000m, UnitPriceCurrencyCode = "NPR", Status = ItemStatus.Active },
             new Item { Id = usItemId, ClientId = usClientId, Sku = "US-COMP", Description = "US", UnitPrice = 100m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
         db.InventoryMovementEventLogs.AddRange(
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npItemId, "NP-COMP", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 10000m, isCanonicalDemand: true),
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usItemId, "US-COMP", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 100m, isCanonicalDemand: true));
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, npClientId, npItemId, "NP-COMP", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 10000m, isCanonicalDemand: true, unitCostCurrencyCode: "NPR"),
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, usClientId, usItemId, "US-COMP", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 100m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         await db.SaveChangesAsync();
 
         var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
@@ -397,7 +397,7 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
         db.Clients.Add(new Client { Id = clientId, AccountCode = "C-MIG", CompanyName = "Mig Client", Currency = "USD", Status = ClientStatus.Active });
         db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "MIG-SKU", Description = "Mig", UnitPrice = 20m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
         db.InventoryMovementEventLogs.Add(
-            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, clientId, itemId, "MIG-SKU", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-3), unitCost: 20m, isCanonicalDemand: true));
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, clientId, itemId, "MIG-SKU", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-3), unitCost: 20m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         await db.SaveChangesAsync();
 
         var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
@@ -426,7 +426,7 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
         db.Clients.Add(new Client { Id = deClientId, AccountCode = "DE-C1", CompanyName = "Berlin Retail GmbH", Currency = "EUR", Status = ClientStatus.Active });
         db.Items.Add(new Item { Id = deItemId, ClientId = deClientId, Sku = "DE-EUR-01", Description = "Euro SKU", UnitPrice = 45m, UnitPriceCurrencyCode = "EUR", Status = ItemStatus.Active });
         db.StockOnHand.Add(new StockOnHand { Id = Guid.NewGuid(), FacilityId = deFacId, ClientId = deClientId, ItemId = deItemId, LocationId = deLocId, QtyAvailable = 10m, ReceivedAtUtc = DateTime.UtcNow.AddDays(-10) });
-        db.InventoryMovementEventLogs.Add(InventoryMovementEventLog.Create(Guid.NewGuid(), deFacId, deClientId, deItemId, "DE-EUR-01", InventoryMovementEventType.OutboundPick, 5m, DateTime.UtcNow.AddDays(-2), unitCost: 45m, isCanonicalDemand: true));
+        db.InventoryMovementEventLogs.Add(InventoryMovementEventLog.Create(Guid.NewGuid(), deFacId, deClientId, deItemId, "DE-EUR-01", InventoryMovementEventType.OutboundPick, 5m, DateTime.UtcNow.AddDays(-2), unitCost: 45m, isCanonicalDemand: true, unitCostCurrencyCode: "EUR"));
         await db.SaveChangesAsync();
 
         var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
@@ -537,5 +537,182 @@ public sealed class Phase751BInventoryIntelligenceCorrectnessTests
         var res = await proj.CalculateFacilitySkuVelocityBatchAsync(facId, clientId, VelocityObservationWindow.Days90);
         Assert.Equal(1, res.SkusCalculated);
         Assert.Equal(VelocityObservationWindow.Days90, res.Window);
+    }
+
+    [Fact]
+    public async Task AbcClassification_CatalogUnitPriceBasis_StrictlyUsesCatalogPrice_NotHistoricalMovementTotalCost()
+    {
+        var dbName = $"P751B_F01R01_Cat_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "CAT-1", Name = "Catalog Hub", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "C-CAT", CompanyName = "Cat Client", Currency = "USD", Status = ClientStatus.Active });
+        db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "CAT-SKU", Description = "Cat Item", UnitPrice = 50m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
+        // Historical movement log has a totally different cost (999m -> TotalCostValue = 9990m)
+        db.InventoryMovementEventLogs.Add(
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, clientId, itemId, "CAT-SKU", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 999m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
+
+        var catalogPolicy = AbcClassificationPolicy.Create(
+            "Catalog Basis Policy", facId, clientId,
+            criteria: AbcClassificationCriteria.AnnualConsumptionValue,
+            classAThresholdPercent: 80m, classBThresholdPercent: 95m,
+            observationWindowDays: 90, observationWindow: VelocityObservationWindow.Days90,
+            costBasis: InventoryValuationBasis.CatalogUnitPrice);
+        db.AbcClassificationPolicies.Add(catalogPolicy);
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+        var run = await proj.CalculateAbcClassificationBatchAsync(facId, clientId, policyId: catalogPolicy.Id);
+
+        var sku = Assert.Single(run.RankedSkus);
+        Assert.Equal(50m, sku.AuthoritativeUnitCost);
+        Assert.Equal(500m, sku.PeriodDemandValue); // 10 * 50m catalog price, NOT 9990m movement cost
+        Assert.Equal("USD", sku.Currency);
+        Assert.Equal("Complete", sku.ValuationStatus);
+    }
+
+    [Fact]
+    public async Task AbcClassification_MovementCostWithoutCurrencyProvenance_NeverRelabelsWithCurrentCatalogCurrency_AndPreservesPhysicalClassification()
+    {
+        var dbName = $"P751B_F01R01_MovCur_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "MC-1", Name = "MC Hub", CountryCode = "DE", Timezone = "Europe/Berlin", DefaultCurrencyCode = "EUR", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "C-MC", CompanyName = "MC Client", Currency = "EUR", Status = ClientStatus.Active });
+        db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "LEGACY-MOV", Description = "Legacy Movement", UnitPrice = 40m, UnitPriceCurrencyCode = "EUR", Status = ItemStatus.Active });
+        // Legacy movement log has positive unitCost=250m but NULL UnitCostCurrencyCode
+        db.InventoryMovementEventLogs.Add(
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, clientId, itemId, "LEGACY-MOV", InventoryMovementEventType.OutboundPick, 10m, DateTime.UtcNow.AddDays(-5), unitCost: 250m, isCanonicalDemand: true, unitCostCurrencyCode: null));
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+
+        // Monetary basis must NOT relabel 250m as EUR; it must mark MovementCurrencyUnavailable and exclude from monetary ranking
+        var monetaryRun = await proj.CalculateAbcClassificationBatchAsync(facId, clientId, criteriaOverride: AbcClassificationCriteria.AnnualConsumptionValue);
+        var monSku = Assert.Single(monetaryRun.RankedSkus);
+        Assert.Equal("MovementCurrencyUnavailable", monSku.ValuationStatus);
+        Assert.True(monSku.IsUnrankedMonetary);
+        Assert.Equal(0, monSku.Rank);
+        Assert.Null(monSku.Currency);
+        Assert.Null(monSku.AuthoritativeUnitCost);
+        Assert.Null(monSku.AuthoritativeAnnualizedValue);
+
+        // Physical criteria (UnitVelocity) must still rank normally by physical volume
+        var physRun = await proj.CalculateAbcClassificationBatchAsync(facId, clientId, criteriaOverride: AbcClassificationCriteria.UnitVelocity);
+        var physSku = Assert.Single(physRun.RankedSkus);
+        Assert.Equal(1, physSku.Rank);
+        Assert.False(physSku.IsUnrankedMonetary);
+        Assert.Equal(10m, physSku.TotalUnitsDemanded);
+    }
+
+    [Fact]
+    public async Task AbcClassification_PersistedRead_ReturnsCalculationTimeAuthoritativeUnitCost_AfterCatalogPriceChanges()
+    {
+        var dbName = $"P751B_F01R01_Read_{Guid.NewGuid():N}";
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "RD-1", Name = "RD Hub", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "C-RD", CompanyName = "RD Client", Currency = "USD", Status = ClientStatus.Active });
+        var item = new Item { Id = itemId, ClientId = clientId, Sku = "PERSIST-SKU", Description = "Persist", UnitPrice = 100m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active };
+        db.Items.Add(item);
+        db.InventoryMovementEventLogs.Add(
+            InventoryMovementEventLog.Create(Guid.NewGuid(), facId, clientId, itemId, "PERSIST-SKU", InventoryMovementEventType.OutboundPick, 5m, DateTime.UtcNow.AddDays(-2), unitCost: 100m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
+        await db.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance);
+        await proj.CalculateAbcClassificationBatchAsync(facId, clientId);
+
+        // Mutate catalog price and currency AFTER classification was persisted
+        item.UnitPrice = 999m;
+        item.UnitPriceCurrencyCode = "EUR";
+        await db.SaveChangesAsync();
+
+        var query = new AnalyticsQueryService(db, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, NullLogger<AnalyticsQueryService>.Instance);
+        var ranked = await query.GetAbcRankedSkusAsync(facId, clientId);
+        var persisted = Assert.Single(ranked);
+        Assert.Equal(100m, persisted.AuthoritativeUnitCost);
+        Assert.Equal(100m, persisted.UnitCost);
+        Assert.Equal("USD", persisted.Currency);
+    }
+
+    [Fact]
+    public async Task InventoryAgingSnapshotRefresh_CanonicalUtcIdentity_RejectsAlternateLocalDateAcrossNepalDstAndBerlinBoundaries()
+    {
+        var dbName = $"P751B_F04R01_Utc_{Guid.NewGuid():N}";
+        var npFacId = Guid.NewGuid();
+        var usFacId = Guid.NewGuid();
+        var deFacId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var npLocId = Guid.NewGuid();
+        var usLocId = Guid.NewGuid();
+        var deLocId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+
+        using var db = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] }, dbName);
+        db.Facilities.AddRange(
+            new Facility { Id = npFacId, FacilityCode = "KTM-TZ", Name = "Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true },
+            new Facility { Id = usFacId, FacilityCode = "NYC-TZ", Name = "New York", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true },
+            new Facility { Id = deFacId, FacilityCode = "BER-TZ", Name = "Berlin", CountryCode = "DE", Timezone = "Europe/Berlin", DefaultCurrencyCode = "EUR", IsActive = true });
+        db.Locations.AddRange(
+            new Location { Id = npLocId, FacilityId = npFacId, LocationCode = "K1", Barcode = "K1", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active },
+            new Location { Id = usLocId, FacilityId = usFacId, LocationCode = "N1", Barcode = "N1", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active },
+            new Location { Id = deLocId, FacilityId = deFacId, LocationCode = "B1", Barcode = "B1", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "TZ-C", CompanyName = "TZ Client", Currency = "USD", Status = ClientStatus.Active });
+        db.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "TZ-SKU", Description = "TZ", UnitPrice = 10m, UnitPriceCurrencyCode = "USD", Status = ItemStatus.Active });
+        db.StockOnHand.AddRange(
+            new StockOnHand { Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = clientId, ItemId = itemId, LocationId = npLocId, QtyAvailable = 5m, ReceivedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new StockOnHand { Id = Guid.NewGuid(), FacilityId = usFacId, ClientId = clientId, ItemId = itemId, LocationId = usLocId, QtyAvailable = 5m, ReceivedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
+            new StockOnHand { Id = Guid.NewGuid(), FacilityId = deFacId, ClientId = clientId, ItemId = itemId, LocationId = deLocId, QtyAvailable = 5m, ReceivedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) });
+
+        // Pre-existing historical UTC snapshot on 2026-03-08 for US facility
+        var historicalUsUtcDate = new DateTime(2026, 3, 8, 0, 0, 0, DateTimeKind.Utc);
+        db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = usFacId, ClientId = clientId, ItemId = itemId, Sku = "TZ-SKU",
+            LocationId = usLocId, LocationCode = "N1", QuantityOnHand = 99m, HoldingStatus = InventoryHoldingStatus.Available,
+            QtyAvailable = 99m, ReceiptAgeDays = 66, LastMovementAgeDays = 66, AgingBucket = InventoryAgingBucket.Aging_61_90,
+            UnitCost = 10m, TotalInventoryValue = 990m, Currency = "USD", SnapshotDateUtc = historicalUsUtcDate
+        });
+        await db.SaveChangesAsync();
+
+        // 1) Nepal UTC+05:45: 2026-12-11T19:30:00Z -> UTC is 2026-12-11, Kathmandu local is 2026-12-12
+        var npClock = new DateTime(2026, 12, 11, 19, 30, 0, DateTimeKind.Utc);
+        var npProj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance, () => npClock);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            npProj.RefreshDailyInventoryAgingSnapshotsAsync(npFacId, null, new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc)));
+        var npOk = await npProj.RefreshDailyInventoryAgingSnapshotsAsync(npFacId, null, new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc), npOk.SnapshotDateUtc);
+        Assert.Equal("2026-12-12", npOk.FacilityLocalDate);
+        Assert.Equal("Asia/Kathmandu", npOk.FacilityTimezone);
+
+        // 2) US DST (EDT UTC-4): 2026-03-09T02:30:00Z -> UTC is 2026-03-09, New York local is 2026-03-08
+        // Submitting 2026-03-08 MUST be rejected so yesterday's historical UTC snapshot (Qty=99) is NEVER overwritten!
+        var usDstClock = new DateTime(2026, 3, 9, 2, 30, 0, DateTimeKind.Utc);
+        var usProj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance, () => usDstClock);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            usProj.RefreshDailyInventoryAgingSnapshotsAsync(usFacId, null, historicalUsUtcDate));
+        var preservedHist = Assert.Single(db.DailyInventoryAgingSnapshots, s => s.FacilityId == usFacId && s.SnapshotDateUtc == historicalUsUtcDate);
+        Assert.Equal(99m, preservedHist.QuantityOnHand);
+        var usOk = await usProj.RefreshDailyInventoryAgingSnapshotsAsync(usFacId, null, new DateTime(2026, 3, 9, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(new DateTime(2026, 3, 9, 0, 0, 0, DateTimeKind.Utc), usOk.SnapshotDateUtc);
+        Assert.Equal("2026-03-08", usOk.FacilityLocalDate);
+
+        // 3) Europe/Berlin CEST (UTC+2): 2026-07-15T22:30:00Z -> UTC is 2026-07-15, Berlin local is 2026-07-16
+        var deClock = new DateTime(2026, 7, 15, 22, 30, 0, DateTimeKind.Utc);
+        var deProj = new AnalyticsProjectionService(db, NullLogger<AnalyticsProjectionService>.Instance, () => deClock);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            deProj.RefreshDailyInventoryAgingSnapshotsAsync(deFacId, null, new DateTime(2026, 7, 16, 0, 0, 0, DateTimeKind.Utc)));
+        var deOk = await deProj.RefreshDailyInventoryAgingSnapshotsAsync(deFacId, null, new DateTime(2026, 7, 15, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(new DateTime(2026, 7, 15, 0, 0, 0, DateTimeKind.Utc), deOk.SnapshotDateUtc);
+        Assert.Equal("2026-07-16", deOk.FacilityLocalDate);
     }
 }

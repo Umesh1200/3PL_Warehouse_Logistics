@@ -179,9 +179,9 @@ public static class Phase751BInventoryIntelligencePostgresCheck
                     new StockOnHand { Id = Guid.NewGuid(), FacilityId = usFacId, ClientId = usClientId, ItemId = usItemId, LocationId = usLocId, QtyAvailable = 20m, ReceivedAtUtc = DateTime.UtcNow.AddDays(-15) });
 
                 db.InventoryMovementEventLogs.AddRange(
-                    InventoryMovementEventLog.Create(Guid.NewGuid(), npFacId, npClientId, npItemPricedId, "NP-TEA-01", InventoryMovementEventType.OutboundPick, 12m, DateTime.UtcNow.AddDays(-4), unitCost: 400m, isCanonicalDemand: true),
+                    InventoryMovementEventLog.Create(Guid.NewGuid(), npFacId, npClientId, npItemPricedId, "NP-TEA-01", InventoryMovementEventType.OutboundPick, 12m, DateTime.UtcNow.AddDays(-4), unitCost: 400m, isCanonicalDemand: true, unitCostCurrencyCode: "NPR"),
                     InventoryMovementEventLog.Create(Guid.NewGuid(), npFacId, npClientId, npItemUnpricedId, "NP-FREE-02", InventoryMovementEventType.OutboundPick, 30m, DateTime.UtcNow.AddDays(-4), unitCost: 0m, isCanonicalDemand: true),
-                    InventoryMovementEventLog.Create(Guid.NewGuid(), npFacId, usClientId, usItemId, "US-GADGET-01", InventoryMovementEventType.OutboundPick, 6m, DateTime.UtcNow.AddDays(-4), unitCost: 50m, isCanonicalDemand: true));
+                    InventoryMovementEventLog.Create(Guid.NewGuid(), npFacId, usClientId, usItemId, "US-GADGET-01", InventoryMovementEventType.OutboundPick, 6m, DateTime.UtcNow.AddDays(-4), unitCost: 50m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
 
                 var superRole = new Role { RoleName = SystemRoles.SuperAdmin, Description = "SuperAdmin" };
                 foreach (var p in Permissions.GetAllPermissions()) superRole.RolePermissions.Add(new RolePermission { PermissionKey = p, AccessLevel = AccessLevel.Write });
@@ -292,18 +292,41 @@ public static class Phase751BInventoryIntelligencePostgresCheck
                 throw new InvalidOperationException($"PG-136.3 expected incompatible migration for mismatched criteria, got: {migJson}");
             Console.WriteLine("  [PG-136.3] ABC independent currency partitioning, provenance & migration compatibility on PostgreSQL 16 PASSED.");
 
-            // 4. P751B-F05: Historical aging snapshot preservation, past/future rejection, and concurrent overlapping refresh safety
-            var histDate = DateTime.UtcNow.Date.AddDays(-3);
-            var futDate = DateTime.UtcNow.Date.AddDays(2);
+            // 4. P751B-F05 / F04-R01: Historical aging snapshot preservation, strict canonical UTC date enforcement, and concurrent advisory-lock refresh
+            var histDate = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(-1), DateTimeKind.Utc);
+            var futDate = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1), DateTimeKind.Utc);
+            using (var histScope = app.Services.CreateScope())
+            {
+                var hdb = histScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                hdb.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
+                {
+                    Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = npClientId, ItemId = npItemPricedId, Sku = "NP-TEA-01",
+                    LocationId = npLocId, LocationCode = "KTM-A1", QuantityOnHand = 77m, HoldingStatus = InventoryHoldingStatus.Available,
+                    QtyAvailable = 77m, ReceiptAgeDays = 14, LastMovementAgeDays = 3, AgingBucket = InventoryAgingBucket.Current_0_30,
+                    UnitCost = 400m, TotalInventoryValue = 30800m, Currency = "NPR", SnapshotDateUtc = histDate
+                });
+                await hdb.SaveChangesAsync();
+            }
+
             var histReject = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId,
                 body: new RefreshInventoryAgingSnapshotRequest { AsOfDateUtc = histDate }));
             if (histReject.StatusCode != HttpStatusCode.BadRequest)
-                throw new InvalidOperationException($"PG-136.4 expected 400 for historical refresh, got {histReject.StatusCode}");
+                throw new InvalidOperationException($"PG-136.4 expected 400 for yesterday UTC refresh, got {histReject.StatusCode}");
 
             var futReject = await client.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/inventory-aging/facility/{npFacId}/refresh-snapshot", npStaffId, "Staff", null, allPerms, npFacId,
                 body: new RefreshInventoryAgingSnapshotRequest { AsOfDateUtc = futDate }));
             if (futReject.StatusCode != HttpStatusCode.BadRequest)
-                throw new InvalidOperationException($"PG-136.4 expected 400 for future refresh, got {futReject.StatusCode}");
+                throw new InvalidOperationException($"PG-136.4 expected 400 for tomorrow UTC refresh, got {futReject.StatusCode}");
+
+            // Verify yesterday's historical snapshot (Qty=77) was NEVER overwritten
+            using (var verifyScope = app.Services.CreateScope())
+            {
+                var vdb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var preserved = await vdb.DailyInventoryAgingSnapshots.AsNoTracking()
+                    .SingleAsync(s => s.FacilityId == npFacId && s.SnapshotDateUtc == histDate);
+                if (preserved.QuantityOnHand != 77m)
+                    throw new InvalidOperationException($"PG-136.4 historical snapshot was altered (expected 77, got {preserved.QuantityOnHand})");
+            }
 
             // Concurrent overlapping aging snapshot refreshes via PostgreSQL advisory lock
             var concurrentResults = await Task.WhenAll(

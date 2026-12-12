@@ -18,6 +18,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 {
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<AnalyticsProjectionService> _logger;
+    private readonly Func<DateTime> _utcNowProvider;
 
     public const string FacilityProductivityProjection = "FacilityProductivity";
     public const string HourlyThroughputProjection = "HourlyThroughput";
@@ -32,10 +33,12 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 
     public AnalyticsProjectionService(
         IApplicationDbContext dbContext,
-        ILogger<AnalyticsProjectionService> logger)
+        ILogger<AnalyticsProjectionService> logger,
+        Func<DateTime>? utcNowProvider = null)
     {
         _dbContext = dbContext;
         _logger = logger;
+        _utcNowProvider = utcNowProvider ?? (() => DateTime.UtcNow);
     }
 
     #region Checkpoint & Deduplication
@@ -1212,7 +1215,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         decimal unitCost = 0m,
         string referenceNumber = "",
         bool? isCanonicalDemand = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? unitCostCurrencyCode = null)
     {
         if (await HasEventBeenProcessedAsync(SkuVelocityProjection, eventId, cancellationToken))
         {
@@ -1269,7 +1273,9 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             zoneId,
             unitCost,
             referenceNumber,
-            canonical);
+            canonical,
+            sequenceNumber,
+            unitCostCurrencyCode);
 
         await _dbContext.InventoryMovementEventLogs.AddAsync(log, cancellationToken);
 
@@ -1828,32 +1834,18 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 decimal UnitCost,
                 decimal? AuthoritativeUnitCost,
                 bool IsCostUnavailable,
-                string Currency
+                string Currency,
+                string ValuationStatus
             )>();
 
             foreach (var item in candidateItems)
             {
                 var logs = logsByItem.TryGetValue(item.Id, out var itemLogs) ? itemLogs : [];
+                var canonicalDemandLogs = logs.Where(l => l.IsCanonicalDemand).ToList();
                 int pickTasks = logs.Count(l => l.EventType == InventoryMovementEventType.OutboundPick);
-                decimal unitsDemanded = logs.Where(l => l.IsCanonicalDemand).Sum(l => l.Quantity);
+                decimal unitsDemanded = canonicalDemandLogs.Sum(l => l.Quantity);
 
-                // Phase 7.5.1B: Never fabricate a 10m unit-cost fallback when authoritative valuation inputs are missing.
-                decimal? authoritativeUnitCost;
-                if (policy.CostValuationBasis == InventoryValuationBasis.CatalogUnitPrice)
-                {
-                    authoritativeUnitCost = item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null;
-                }
-                else
-                {
-                    var logCost = logs.FirstOrDefault(l => l.UnitCost > 0m)?.UnitCost;
-                    authoritativeUnitCost = logCost ?? (item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null);
-                }
-
-                decimal unitCost = authoritativeUnitCost ?? 0m;
-                bool hasPositiveLogCost = logs.Any(l => l.IsCanonicalDemand && l.TotalCostValue > 0m);
-                bool isCostUnavailable = !authoritativeUnitCost.HasValue && !hasPositiveLogCost;
-
-                var resolvedCurrency = !string.IsNullOrWhiteSpace(item.UnitPriceCurrencyCode)
+                string catalogCurrency = !string.IsNullOrWhiteSpace(item.UnitPriceCurrencyCode)
                     ? item.UnitPriceCurrencyCode.Trim().ToUpperInvariant()
                     : (clientCurrencies.TryGetValue(item.ClientId, out var cCur) && !string.IsNullOrWhiteSpace(cCur)
                         ? cCur.Trim().ToUpperInvariant()
@@ -1861,14 +1853,123 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                             ? facilityInfo!.DefaultCurrencyCode!.Trim().ToUpperInvariant()
                             : "UNSPECIFIED"));
 
-                decimal periodDemandValue = logs.Where(l => l.IsCanonicalDemand)
-                    .Sum(l => l.TotalCostValue > 0m ? l.TotalCostValue : l.Quantity * unitCost);
+                // P751B-F01-R01: Strict valuation input provenance separation.
+                // 1) CatalogUnitPrice uses authoritative catalog prices strictly (never prefers historical movement TotalCostValue).
+                // 2) Movement-cost bases require authoritative movement-level UnitCostCurrencyCode; never relabel historical
+                //    movement costs using current item/client/facility currency configuration.
+                decimal? authoritativeUnitCost;
+                decimal unitCost;
+                decimal periodDemandValue;
+                bool isCostUnavailable;
+                string resolvedCurrency;
+                string itemValuationStatus;
 
-                decimal annualizedAcv = durationDays > 0
+                if (policy.CostValuationBasis == InventoryValuationBasis.CatalogUnitPrice)
+                {
+                    if (item.UnitPrice > 0m && catalogCurrency != "UNSPECIFIED")
+                    {
+                        authoritativeUnitCost = item.UnitPrice;
+                        unitCost = item.UnitPrice;
+                        resolvedCurrency = catalogCurrency;
+                        periodDemandValue = Math.Round(unitsDemanded * item.UnitPrice, 4);
+                        isCostUnavailable = false;
+                        itemValuationStatus = "Complete";
+                    }
+                    else if (item.UnitPrice > 0m)
+                    {
+                        authoritativeUnitCost = null;
+                        unitCost = 0m;
+                        resolvedCurrency = "UNSPECIFIED";
+                        periodDemandValue = 0m;
+                        isCostUnavailable = true;
+                        itemValuationStatus = "CurrencyUnspecified";
+                    }
+                    else
+                    {
+                        authoritativeUnitCost = null;
+                        unitCost = 0m;
+                        resolvedCurrency = catalogCurrency;
+                        periodDemandValue = 0m;
+                        isCostUnavailable = true;
+                        itemValuationStatus = "CostUnavailable";
+                    }
+                }
+                else
+                {
+                    var pricedDemandLogs = canonicalDemandLogs
+                        .Where(l => l.UnitCost > 0m || l.TotalCostValue > 0m)
+                        .ToList();
+
+                    if (pricedDemandLogs.Count > 0)
+                    {
+                        bool anyMissingCurrency = pricedDemandLogs.Any(l => string.IsNullOrWhiteSpace(l.UnitCostCurrencyCode));
+                        var distinctMovementCurrencies = pricedDemandLogs
+                            .Where(l => !string.IsNullOrWhiteSpace(l.UnitCostCurrencyCode))
+                            .Select(l => l.UnitCostCurrencyCode!.Trim().ToUpperInvariant())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+
+                        if (anyMissingCurrency || distinctMovementCurrencies.Count != 1)
+                        {
+                            // Historical movement costs lack unambiguous currency provenance — never relabel with current catalog currency.
+                            authoritativeUnitCost = null;
+                            unitCost = 0m;
+                            resolvedCurrency = "UNSPECIFIED";
+                            periodDemandValue = 0m;
+                            isCostUnavailable = true;
+                            itemValuationStatus = "MovementCurrencyUnavailable";
+                        }
+                        else
+                        {
+                            resolvedCurrency = distinctMovementCurrencies[0];
+                            decimal pricedTotal = pricedDemandLogs.Sum(l => l.TotalCostValue > 0m ? l.TotalCostValue : Math.Round(l.Quantity * l.UnitCost, 4));
+                            decimal pricedUnits = pricedDemandLogs.Sum(l => l.Quantity);
+                            decimal weightedUnitCost = pricedUnits > 0m
+                                ? Math.Round(pricedTotal / pricedUnits, 4)
+                                : pricedDemandLogs.First(l => l.UnitCost > 0m).UnitCost;
+
+                            authoritativeUnitCost = weightedUnitCost;
+                            unitCost = weightedUnitCost;
+                            periodDemandValue = canonicalDemandLogs.Sum(l =>
+                                l.TotalCostValue > 0m ? l.TotalCostValue : Math.Round(l.Quantity * weightedUnitCost, 4));
+                            isCostUnavailable = false;
+                            itemValuationStatus = "Complete";
+                        }
+                    }
+                    else if (item.UnitPrice > 0m && catalogCurrency != "UNSPECIFIED")
+                    {
+                        authoritativeUnitCost = item.UnitPrice;
+                        unitCost = item.UnitPrice;
+                        resolvedCurrency = catalogCurrency;
+                        periodDemandValue = Math.Round(unitsDemanded * item.UnitPrice, 4);
+                        isCostUnavailable = false;
+                        itemValuationStatus = "Complete";
+                    }
+                    else if (item.UnitPrice > 0m)
+                    {
+                        authoritativeUnitCost = null;
+                        unitCost = 0m;
+                        resolvedCurrency = "UNSPECIFIED";
+                        periodDemandValue = 0m;
+                        isCostUnavailable = true;
+                        itemValuationStatus = "CurrencyUnspecified";
+                    }
+                    else
+                    {
+                        authoritativeUnitCost = null;
+                        unitCost = 0m;
+                        resolvedCurrency = catalogCurrency;
+                        periodDemandValue = 0m;
+                        isCostUnavailable = true;
+                        itemValuationStatus = "CostUnavailable";
+                    }
+                }
+
+                decimal annualizedAcv = !isCostUnavailable && durationDays > 0
                     ? Math.Round(periodDemandValue * (365m / durationDays), 2)
-                    : periodDemandValue;
+                    : (isCostUnavailable ? 0m : periodDemandValue);
 
-                int demandEvents = logs.Count(l => l.IsCanonicalDemand);
+                int demandEvents = canonicalDemandLogs.Count;
                 int orderLines = pickTasks > 0 ? pickTasks : demandEvents;
 
                 int movementEvents = logs.Count(l => l.IsPhysicalMovement);
@@ -1898,7 +1999,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     unitCost,
                     authoritativeUnitCost,
                     isCostUnavailable,
-                    resolvedCurrency
+                    resolvedCurrency,
+                    itemValuationStatus
                 ));
             }
 
@@ -1933,7 +2035,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     decimal UnitCost,
                     decimal? AuthoritativeUnitCost,
                     bool IsCostUnavailable,
-                    string Currency
+                    string Currency,
+                    string ValuationStatus
                 )> partitionItems,
                 bool isUnrankedMonetaryBucket)
             {
@@ -2031,9 +2134,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     else
                         velocityCat = window == VelocityObservationWindow.Days365 ? InventoryMovementVelocityCategory.DeadStock : InventoryMovementVelocityCategory.NonMoving;
 
-                    string persistedValStatus = entry.Data.IsCostUnavailable
-                        ? "CostUnavailable"
-                        : (entry.Data.Currency == "UNSPECIFIED" ? "CurrencyUnspecified" : "Complete");
+                    string persistedValStatus = entry.Data.ValuationStatus;
                     string? persistedCurrency = entry.Data.Currency == "UNSPECIFIED" ? null : entry.Data.Currency;
 
                     var record = SkuVelocityClassificationRecord.Create(
@@ -2071,7 +2172,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                         classBThresholdPercent: policy.ClassBCumulativeThresholdPercent,
                         valuationBasisUsed: policy.CostValuationBasis,
                         currencyCode: persistedCurrency,
-                        valuationStatus: persistedValStatus);
+                        valuationStatus: persistedValStatus,
+                        authoritativeUnitCost: entry.Data.AuthoritativeUnitCost);
 
                     recordsToPersist.Add(record);
 
@@ -2330,25 +2432,29 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             ?? throw new EntityNotFoundException("Facility", facilityId);
 
         var facilityTimezone = string.IsNullOrWhiteSpace(facility.Timezone) ? "UTC" : facility.Timezone.Trim();
-        var nowUtc = DateTime.UtcNow;
-        var todayUtc = nowUtc.Date;
-        var todayLocalDate = DateTime.Parse(ConvertUtcToFacilityLocalDate(nowUtc, facilityTimezone), System.Globalization.CultureInfo.InvariantCulture).Date;
+        var nowUtc = _utcNowProvider();
+        if (nowUtc.Kind != DateTimeKind.Utc)
+            nowUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        var todayUtc = DateTime.SpecifyKind(nowUtc.Date, DateTimeKind.Utc);
 
-        // P751B-F05: Restrict aging snapshot refresh to supported current reporting dates.
-        // Never reconstruct historical inventory from current StockOnHand or accept future dates.
+        // P751B-F04-R01 / P751B-F05-R01: Canonical UTC Snapshot Date Identity.
+        // DailyInventoryAgingSnapshot is keyed strictly by UTC calendar date (SnapshotDateUtc).
+        // Facility-local reporting date is exposed separately as truthful metadata (FacilityLocalDate + FacilityTimezone).
+        // Reject any requested date that does not match todayUtc so an alternate local date can NEVER overwrite
+        // yesterday's UTC snapshot or create duplicate logical reporting periods.
         if (asOfDateUtc.HasValue)
         {
             var requestedDate = asOfDateUtc.Value.Date;
-            if (requestedDate != todayUtc && requestedDate != todayLocalDate)
+            if (requestedDate != todayUtc)
             {
                 throw new ValidationException(
                     nameof(asOfDateUtc),
-                    $"Aging snapshot refresh is restricted to the current reporting date ({todayLocalDate:yyyy-MM-dd} {facilityTimezone} / {todayUtc:yyyy-MM-dd} UTC). Historical inventory cannot be reconstructed from current StockOnHand, and future snapshot dates are prohibited.");
+                    $"Aging snapshot refresh requires the canonical current UTC snapshot date ({todayUtc:yyyy-MM-dd} UTC; facility local date: {ConvertUtcToFacilityLocalDate(nowUtc, facilityTimezone)} {facilityTimezone}). Historical UTC snapshots cannot be overwritten and future snapshot dates are prohibited.");
             }
         }
 
         var referenceUtc = nowUtc;
-        var snapshotDateUtc = asOfDateUtc.HasValue ? asOfDateUtc.Value.Date : todayUtc;
+        var snapshotDateUtc = todayUtc;
         var facilityLocalDate = ConvertUtcToFacilityLocalDate(referenceUtc, facilityTimezone);
 
         var facilityLock = _agingRefreshLocks.GetOrAdd(facilityId, _ => new SemaphoreSlim(1, 1));

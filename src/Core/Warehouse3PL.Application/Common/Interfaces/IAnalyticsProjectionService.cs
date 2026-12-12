@@ -181,7 +181,8 @@ public interface IAnalyticsProjectionService
         decimal unitCost = 0m,
         string referenceNumber = "",
         bool? isCanonicalDemand = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? unitCostCurrencyCode = null);
 
     Task ProcessSkuVelocityClassificationAsync(
         Guid eventId,

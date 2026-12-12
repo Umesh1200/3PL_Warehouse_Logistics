@@ -156,9 +156,15 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
 
     /// <summary>
     /// Phase 7.5.1B (P751B-F01): Authoritative valuation provenance at calculation time
-    /// ("Complete", "CostUnavailable", "CurrencyUnspecified", or null for legacy pre-migration rows).
+    /// ("Complete", "CostUnavailable", "CurrencyUnspecified", "MovementCurrencyUnavailable", or null for legacy pre-migration rows).
     /// </summary>
     public string? ValuationStatus { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F01-R01): Persisted authoritative unit cost used at classification time
+    /// so historical reads never substitute current catalog prices.
+    /// </summary>
+    public decimal? AuthoritativeUnitCost { get; set; }
 
     public SkuVelocityClassificationRecord()
     {
@@ -209,7 +215,8 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
         decimal? classBThresholdPercent = null,
         InventoryValuationBasis? valuationBasisUsed = null,
         string? currencyCode = null,
-        string? valuationStatus = null)
+        string? valuationStatus = null,
+        decimal? authoritativeUnitCost = null)
     {
         if (clientId == Guid.Empty) throw new ValidationException(nameof(clientId), "Client ID is required.");
         if (facilityId == Guid.Empty) throw new ValidationException(nameof(facilityId), "Facility ID is required.");
@@ -316,7 +323,8 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
             Version = version,
             CalculatedAtUtc = DateTime.UtcNow,
             CurrencyCode = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant(),
-            ValuationStatus = string.IsNullOrWhiteSpace(valuationStatus) ? null : valuationStatus.Trim()
+            ValuationStatus = string.IsNullOrWhiteSpace(valuationStatus) ? null : valuationStatus.Trim(),
+            AuthoritativeUnitCost = authoritativeUnitCost
         };
     }
 }

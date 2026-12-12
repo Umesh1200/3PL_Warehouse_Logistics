@@ -173,7 +173,8 @@ public class SkuVelocityAnalyticsController : BaseApiController
             request.UnitCost,
             normalizedReference,
             request.IsCanonicalDemand,
-            ct);
+            ct,
+            request.UnitCostCurrencyCode);
 
         return Accepted(new { message = "Inventory movement event accepted for asynchronous velocity projection.", eventId = request.EventId });
     }

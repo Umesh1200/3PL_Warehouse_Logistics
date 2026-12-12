@@ -485,4 +485,33 @@ describe('Phase 7.5.1B: Shared Analytics UI Kit & Inventory Intelligence', () =>
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByTestId('kpi-health-score').textContent).toContain('95.5');
   });
+
+  it('P751B-F04-R01: labels snapshot date canonically as UTC while displaying facility-local date separately', async () => {
+    const staffUser = {
+      userId: 'u-staff-tz',
+      email: 'tz@3pl.local',
+      fullName: 'TZ Analyst',
+      userType: UserType.Staff,
+      roles: ['WarehouseManager'],
+      permissions: ['analytics:inventory-health:view'],
+    };
+    vi.stubGlobal('fetch', makeFetchMock(staffUser));
+
+    render(
+      <RouterProvider>
+        <AuthProvider>
+          <FacilityProvider>
+            <InventoryIntelligencePage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('analytics-asof-date')).toBeTruthy());
+    expect(screen.getByLabelText('Snapshot Date (UTC)')).toBeTruthy();
+    expect(screen.getByTestId('analytics-active-facility').textContent).toContain('Asia/Kathmandu');
+    expect(screen.getByTestId('analytics-active-facility').textContent).toContain('Local:');
+    const dateInput = screen.getByTestId('analytics-asof-date') as HTMLInputElement;
+    expect(dateInput.value).toBe(new Date().toISOString().slice(0, 10));
+  });
 });

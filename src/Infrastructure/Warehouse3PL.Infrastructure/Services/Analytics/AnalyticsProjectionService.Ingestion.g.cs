@@ -318,7 +318,8 @@ public partial class AnalyticsProjectionService
         decimal unitCost = 0m,
         string referenceNumber = "",
         bool? isCanonicalDemand = null,
-        CancellationToken cancellationToken = default) => JournalIngestAsync(SkuVelocityProjection, nameof(ProcessInventoryMovementEventAsync), eventId, sequenceNumber, timestampUtc, new { eventId, sequenceNumber, facilityId, clientId, itemId, sku, eventType, quantity, timestampUtc, sourceLocationId, destinationLocationId, zoneId, unitCost, referenceNumber, isCanonicalDemand }, () => ProcessInventoryMovementEventAsyncCore(eventId, sequenceNumber, facilityId, clientId, itemId, sku, eventType, quantity, timestampUtc, sourceLocationId, destinationLocationId, zoneId, unitCost, referenceNumber, isCanonicalDemand, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken = default,
+        string? unitCostCurrencyCode = null) => JournalIngestAsync(SkuVelocityProjection, nameof(ProcessInventoryMovementEventAsync), eventId, sequenceNumber, timestampUtc, new { eventId, sequenceNumber, facilityId, clientId, itemId, sku, eventType, quantity, timestampUtc, sourceLocationId, destinationLocationId, zoneId, unitCost, unitCostCurrencyCode, referenceNumber, isCanonicalDemand }, () => ProcessInventoryMovementEventAsyncCore(eventId, sequenceNumber, facilityId, clientId, itemId, sku, eventType, quantity, timestampUtc, sourceLocationId, destinationLocationId, zoneId, unitCost, referenceNumber, isCanonicalDemand, cancellationToken, unitCostCurrencyCode), cancellationToken);
     public Task ProcessSkuVelocityClassificationAsync(
         Guid eventId,
         long sequenceNumber,

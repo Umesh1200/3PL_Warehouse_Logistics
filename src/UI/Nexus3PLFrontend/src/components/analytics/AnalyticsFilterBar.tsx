@@ -6,6 +6,7 @@ export interface AnalyticsFilterBarProps {
   facilityCode: string;
   facilityName: string;
   facilityTimezone?: string | null;
+  facilityLocalDate?: string | null;
   countryCode?: string | null;
   isClientUser: boolean;
   clientLabel?: string | null;
@@ -27,6 +28,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
   facilityCode,
   facilityName,
   facilityTimezone,
+  facilityLocalDate,
   countryCode,
   isClientUser,
   clientLabel,
@@ -51,6 +53,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
           {facilityCode} — {facilityName}
           {countryCode ? ` (${countryCode})` : ''}
           {facilityTimezone ? ` • ${facilityTimezone}` : ''}
+          {facilityLocalDate ? ` • Local: ${facilityLocalDate}` : ''}
         </span>
       </div>
 
@@ -81,7 +84,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
 
       {showDateFilter && onAsOfDateChange && (
         <div className="analytics-filter-field">
-          <label htmlFor="analytics-asof-date">Reporting Date ({facilityTimezone || 'UTC'})</label>
+          <label htmlFor="analytics-asof-date">Snapshot Date (UTC)</label>
           <input
             id="analytics-asof-date"
             data-testid="analytics-asof-date"

@@ -34,6 +34,7 @@ public class InventoryMovementEventLogConfiguration : IEntityTypeConfiguration<I
         builder.Property(l => l.Quantity).HasColumnName("quantity").HasPrecision(18, 4).IsRequired();
         builder.Property(l => l.UnitCost).HasColumnName("unit_cost").HasPrecision(18, 4).IsRequired();
         builder.Property(l => l.TotalCostValue).HasColumnName("total_cost_value").HasPrecision(18, 4).IsRequired();
+        builder.Property(l => l.UnitCostCurrencyCode).HasColumnName("unit_cost_currency_code").HasMaxLength(16).IsRequired(false);
         builder.Property(l => l.TimestampUtc).HasColumnName("timestamp_utc").IsRequired();
 
         builder.Property(l => l.SourceLocationId).HasColumnName("source_location_id").IsRequired(false);

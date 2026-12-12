@@ -2878,7 +2878,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             var valStatus = !string.IsNullOrWhiteSpace(r.ValuationStatus)
                 ? r.ValuationStatus!
                 : "HistoricalProvenanceUnavailable";
-            var unpriced = valStatus == "CostUnavailable" || valStatus == "CurrencyUnspecified" || (!hasPersistedProvenance && annVal <= 0m);
+            var unpriced = valStatus is "CostUnavailable" or "CurrencyUnspecified" or "MovementCurrencyUnavailable" || (!hasPersistedProvenance && annVal <= 0m);
             return new { Record = r, Currency = cur, AnnVal = annVal, Unpriced = unpriced, ValStatus = valStatus };
         }).ToList();
 
@@ -3045,6 +3045,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 _ => r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue
             };
 
+            bool hasPersistedProvenance = !string.IsNullOrWhiteSpace(r.ValuationStatus) || !string.IsNullOrWhiteSpace(r.CurrencyCode);
+            bool isUnavailableStatus = r.ValuationStatus is "CostUnavailable" or "CurrencyUnspecified" or "MovementCurrencyUnavailable";
+            bool isUnpricedOrLegacy = !hasPersistedProvenance || isUnavailableStatus;
+
             return new AbcRankedSkuDto
             {
                 ItemId = r.ItemId,
@@ -3063,14 +3067,15 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 InventoryTurnoverRatio = r.InventoryTurnoverRatio,
                 DaysOfSupply = r.DaysOfSupply,
                 CurrentOnHandUnits = r.CurrentOnHandUnits,
-                UnitCost = item?.UnitPrice ?? 0m,
-                AuthoritativeUnitCost = r.ValuationStatus == "CostUnavailable" ? (decimal?)null : (item != null && item.UnitPrice > 0m ? item.UnitPrice : (decimal?)null),
-                AuthoritativeAnnualizedValue = r.ValuationStatus is "CostUnavailable" or "CurrencyUnspecified"
+                // P751B-F01-R01: Return persisted calculation-time authoritative unit cost; never substitute current catalog item.UnitPrice.
+                UnitCost = isUnpricedOrLegacy ? 0m : (r.AuthoritativeUnitCost ?? 0m),
+                AuthoritativeUnitCost = isUnpricedOrLegacy ? (decimal?)null : r.AuthoritativeUnitCost,
+                AuthoritativeAnnualizedValue = isUnpricedOrLegacy
                     ? (decimal?)null
                     : (r.AnnualizedConsumptionValue > 0m ? r.AnnualizedConsumptionValue : r.TotalDemandValue),
-                Currency = r.CurrencyCode,
-                IsCostUnavailable = r.ValuationStatus == "CostUnavailable",
-                IsUnrankedMonetary = r.RankInPortfolio == 0 && (r.ValuationStatus is "CostUnavailable" or "CurrencyUnspecified"),
+                Currency = hasPersistedProvenance ? r.CurrencyCode : null,
+                IsCostUnavailable = isUnavailableStatus,
+                IsUnrankedMonetary = r.RankInPortfolio == 0 && isUnavailableStatus,
                 ValuationStatus = !string.IsNullOrWhiteSpace(r.ValuationStatus) ? r.ValuationStatus! : "HistoricalProvenanceUnavailable"
             };
         }).ToList();
