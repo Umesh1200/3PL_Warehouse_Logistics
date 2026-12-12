@@ -652,16 +652,33 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             policy = await GetActivePolicyForFacilityAsync(request.FacilityId, request.ClientId, null, cancellationToken);
         }
 
+        bool policyIsPersisted = request.PolicyId.HasValue ||
+            await _dbContext.SlottingPolicies.AsNoTracking().AnyAsync(p => p.Id == policy.Id, cancellationToken);
+
         var itemQuery = _dbContext.Items.AsNoTracking();
         if (request.ClientId.HasValue)
         {
             itemQuery = itemQuery.Where(i => i.ClientId == request.ClientId.Value);
         }
+        else if (request.ItemIds == null || request.ItemIds.Count == 0)
+        {
+            // Scope facility-wide suitability matrix to active clients assigned to this facility
+            var facilityClientIds = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.FacilityId == request.FacilityId && a.Status == FacilityAccessStatus.Active && !a.RevokedAtUtc.HasValue)
+                .Select(a => a.ClientId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (facilityClientIds.Count > 0)
+            {
+                itemQuery = itemQuery.Where(i => facilityClientIds.Contains(i.ClientId));
+            }
+        }
         if (request.ItemIds != null && request.ItemIds.Count > 0)
         {
             itemQuery = itemQuery.Where(i => request.ItemIds.Contains(i.Id));
         }
-        var items = await itemQuery.ToListAsync(cancellationToken);
+        var items = await itemQuery.Take(50).ToListAsync(cancellationToken);
 
         var locQuery = _dbContext.Locations.AsNoTracking()
             .Include(l => l.Zone)
@@ -692,7 +709,7 @@ public class SlottingOptimizationService : ISlottingOptimizationService
 
             foreach (var loc in locations)
             {
-                var compat = await EvaluateSkuLocationCompatibilityAsync(item.Id, loc.Id, policy.Id, null, evalTime, cancellationToken);
+                var compat = await EvaluateSkuLocationCompatibilityAsync(item.Id, loc.Id, policyIsPersisted ? policy.Id : null, null, evalTime, cancellationToken);
 
                 decimal currentDist = currLoc != null ? CalculateDistanceToDockMeters(currLoc) : 30m;
                 decimal candDist = CalculateDistanceToDockMeters(loc);

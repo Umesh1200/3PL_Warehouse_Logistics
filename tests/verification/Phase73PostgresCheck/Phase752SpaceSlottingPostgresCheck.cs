@@ -317,7 +317,7 @@ public static class Phase752SpaceSlottingPostgresCheck
         using (var verifyScope = app.Services.CreateScope())
         {
             var db = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var stockAfter = await db.StockOnHand.AsNoTracking().FirstAsync(s => s.Id == stockId);
+            var stockAfter = await db.StockOnHand.IgnoreQueryFilters().AsNoTracking().FirstAsync(s => s.Id == stockId);
             if (stockAfter.LocationId != locBulkId || stockAfter.QtyAvailable != 10m)
                 throw new InvalidOperationException("PG-137.4 ADVISORY VIOLATION: StockOnHand was mutated during slotting simulation!");
         }
