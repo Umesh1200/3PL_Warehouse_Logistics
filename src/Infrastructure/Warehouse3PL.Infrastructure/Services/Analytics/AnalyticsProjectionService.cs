@@ -1259,6 +1259,52 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             canonical = false;
         }
 
+        string? effectiveCostCurrency = string.IsNullOrWhiteSpace(unitCostCurrencyCode)
+            ? null
+            : unitCostCurrencyCode.Trim().ToUpperInvariant();
+
+        // P751B-F01-R01: Propagate authoritative event-time currency provenance during movement ingestion
+        // when positive unit cost is supplied without an explicit currency code (never backfilling historical rows).
+        if (effectiveCostCurrency == null && unitCost > 0m)
+        {
+            var itemCur = await _dbContext.Items
+                .AsNoTracking()
+                .Where(i => i.Id == itemId && !i.IsDeleted)
+                .Select(i => i.UnitPriceCurrencyCode)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(itemCur))
+            {
+                effectiveCostCurrency = itemCur.Trim().ToUpperInvariant();
+            }
+            else
+            {
+                var clientCur = await _dbContext.Clients
+                    .AsNoTracking()
+                    .Where(c => c.Id == clientId && !c.IsDeleted)
+                    .Select(c => c.Currency)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (!string.IsNullOrWhiteSpace(clientCur))
+                {
+                    effectiveCostCurrency = clientCur.Trim().ToUpperInvariant();
+                }
+                else
+                {
+                    var facCur = await _dbContext.Facilities
+                        .AsNoTracking()
+                        .Where(f => f.Id == facilityId && !f.IsDeleted)
+                        .Select(f => f.DefaultCurrencyCode)
+                        .FirstOrDefaultAsync(cancellationToken);
+
+                    if (!string.IsNullOrWhiteSpace(facCur))
+                    {
+                        effectiveCostCurrency = facCur.Trim().ToUpperInvariant();
+                    }
+                }
+            }
+        }
+
         var log = InventoryMovementEventLog.Create(
             eventId,
             facilityId,
@@ -1275,7 +1321,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             referenceNumber,
             canonical,
             sequenceNumber,
-            unitCostCurrencyCode);
+            effectiveCostCurrency);
 
         await _dbContext.InventoryMovementEventLogs.AddAsync(log, cancellationToken);
 

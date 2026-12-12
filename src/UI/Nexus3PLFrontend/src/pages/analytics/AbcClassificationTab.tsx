@@ -53,6 +53,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
 }) => {
   const [criteria, setCriteria] = useState<AbcCriteriaValue>('AnnualConsumptionValue');
   const [selectedCurrency, setSelectedCurrency] = useState<string>('');
+  const [knownCurrencies, setKnownCurrencies] = useState<string[]>([]);
   const [summary, setSummary] = useState<AbcClassificationSummaryDto | null>(null);
   const [rankedSkus, setRankedSkus] = useState<AbcRankedSkuDto[]>([]);
   const [paretoSkus, setParetoSkus] = useState<AbcRankedSkuDto[]>([]);
@@ -148,6 +149,9 @@ export const AbcClassificationTab: React.FC<Props> = ({
 
         if (controller.signal.aborted || seq !== reqSeq.current) return;
         setSummary(sumRes);
+        if (sumRes && (sumRes.currencyPartitions?.length ?? 0) > 1) {
+          setKnownCurrencies(sumRes.currencyPartitions.map((p) => p.currency));
+        }
         setRankedSkus(skuRes);
         setParetoSkus(paretoRes);
         setPolicy(polRes);
@@ -254,7 +258,12 @@ export const AbcClassificationTab: React.FC<Props> = ({
   if (error) return <AnalyticsErrorState message={error} onRetry={() => setLocalRefresh((n) => n + 1)} />;
 
   const selectedCriteriaMeta = CRITERIA_OPTIONS.find((c) => c.value === criteria);
-  const availableCurrencies = (summary?.currencyPartitions ?? []).map((p) => p.currency);
+  const availableCurrencies =
+    (summary?.currencyPartitions?.length ?? 0) > 1
+      ? summary!.currencyPartitions.map((p) => p.currency)
+      : knownCurrencies.length > 1
+        ? knownCurrencies
+        : (summary?.currencyPartitions ?? []).map((p) => p.currency);
   const paretoCurrencyLabel =
     selectedCurrency ||
     (summary?.isMixedCurrency && availableCurrencies.length > 0
@@ -278,6 +287,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
               onChange={(e) => {
                 setCriteria(e.target.value as AbcCriteriaValue);
                 setSelectedCurrency('');
+                setKnownCurrencies([]);
                 setPage(1);
               }}
             >
@@ -288,7 +298,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
               ))}
             </select>
           </div>
-          {availableCurrencies.length > 1 && (
+          {(availableCurrencies.length > 1 || selectedCurrency !== '') && (
             <div className="analytics-filter-field" style={{ minWidth: 180 }}>
               <label htmlFor="abc-currency-select">Currency Partition</label>
               <select

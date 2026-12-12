@@ -341,15 +341,15 @@ public class ComprehensivePhase63AuditTests
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemA.Id, itemA.Sku,
                 InventoryMovementEventType.OutboundPick, 160m, asOf.AddDays(-10),
-                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 500m, "ORD-AUDIT-A", isCanonicalDemand: true),
+                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 500m, "ORD-AUDIT-A", isCanonicalDemand: true, unitCostCurrencyCode: "USD"),
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemB.Id, itemB.Sku,
                 InventoryMovementEventType.OutboundPick, 100m, asOf.AddDays(-15),
-                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 150m, "ORD-AUDIT-B", isCanonicalDemand: true),
+                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 150m, "ORD-AUDIT-B", isCanonicalDemand: true, unitCostCurrencyCode: "USD"),
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemC.Id, itemC.Sku,
                 InventoryMovementEventType.OutboundPick, 20m, asOf.AddDays(-20),
-                fix.UpperReserveLocId, null, fix.ReserveZoneId, 250m, "ORD-AUDIT-C", isCanonicalDemand: true)
+                fix.UpperReserveLocId, null, fix.ReserveZoneId, 250m, "ORD-AUDIT-C", isCanonicalDemand: true, unitCostCurrencyCode: "USD")
         );
 
         // Also seed operational velocity records for summary rollups

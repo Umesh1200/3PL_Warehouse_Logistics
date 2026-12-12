@@ -190,7 +190,7 @@ public class AbcInventoryClassificationTests
             await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.Client1Id, fix.ItemAId, "SKU-AAA-01",
                 InventoryMovementEventType.OutboundPick, 2m, now.AddDays(-i - 1),
-                unitCost: 1000m, referenceNumber: $"ORD-A-{i}", isCanonicalDemand: true));
+                unitCost: 1000m, referenceNumber: $"ORD-A-{i}", isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         }
 
         // Item B: 75 units consumed @ $200 = $15,000 ACV, 15 pick tasks
@@ -199,7 +199,7 @@ public class AbcInventoryClassificationTests
             await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.Client1Id, fix.ItemBId, "SKU-BBB-02",
                 InventoryMovementEventType.OutboundPick, 5m, now.AddDays(-i * 2 - 1),
-                unitCost: 200m, referenceNumber: $"ORD-B-{i}", isCanonicalDemand: true));
+                unitCost: 200m, referenceNumber: $"ORD-B-{i}", isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         }
 
         // Item C: 500 units consumed @ $10 = $5,000 ACV, 50 pick tasks (High pick frequency, low value!)
@@ -208,7 +208,7 @@ public class AbcInventoryClassificationTests
             await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.Client1Id, fix.ItemCId, "SKU-CCC-03",
                 InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-i % 40 - 1),
-                unitCost: 10m, referenceNumber: $"ORD-C-{i}", isCanonicalDemand: true));
+                unitCost: 10m, referenceNumber: $"ORD-C-{i}", isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         }
 
         // Item D: 0 demand events (dormant)
@@ -217,7 +217,7 @@ public class AbcInventoryClassificationTests
         await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
             Guid.NewGuid(), fix.FacilityId, fix.Client2Id, fix.ItemClient2Id, "SKU-ZZZ-99",
             InventoryMovementEventType.OutboundPick, 50m, now.AddDays(-5),
-            unitCost: 500m, referenceNumber: "ORD-CLI2-1", isCanonicalDemand: true));
+            unitCost: 500m, referenceNumber: "ORD-CLI2-1", isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
 
         await context.SaveChangesAsync();
         return fix;
@@ -412,11 +412,11 @@ public class AbcInventoryClassificationTests
         var now = DateTime.UtcNow;
         await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
             Guid.NewGuid(), fix.FacilityId, fix.Client1Id, itemT2.Id, "SKU-TIE-B",
-            InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-2), unitCost: 50m, isCanonicalDemand: true));
+            InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-2), unitCost: 50m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
 
         await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
             Guid.NewGuid(), fix.FacilityId, fix.Client1Id, itemT1.Id, "SKU-TIE-A",
-            InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-2), unitCost: 50m, isCanonicalDemand: true));
+            InventoryMovementEventType.OutboundPick, 10m, now.AddDays(-2), unitCost: 50m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
 
         await context.SaveChangesAsync();
 
@@ -864,7 +864,7 @@ public class AbcInventoryClassificationTests
             await context.InventoryMovementEventLogs.AddAsync(InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.Client1Id, fix.ItemAId, "SKU-STEADY",
                 InventoryMovementEventType.OutboundPick, 2m, now.AddDays(-i - 0.5),
-                unitCost: 100m, isCanonicalDemand: true));
+                unitCost: 100m, isCanonicalDemand: true, unitCostCurrencyCode: "USD"));
         }
         await context.SaveChangesAsync();
 
