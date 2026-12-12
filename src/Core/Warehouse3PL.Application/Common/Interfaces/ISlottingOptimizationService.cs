@@ -78,4 +78,15 @@ public interface ISlottingOptimizationService
         Guid batchId,
         IReadOnlyList<Guid>? approvedRecommendationIds = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.2: Evaluates 2D geometric packing of an SKU into a target storage location using
+    /// actual physical dimensions and current StockOnHand occupancy. Fails closed with an explicit
+    /// unavailable state when location or item dimensions are missing.
+    /// </summary>
+    Task<GeometricPackingEvaluationDto> EvaluateGeometricPackingAsync(
+        Guid skuId,
+        Guid locationId,
+        decimal? quantityToSlot = null,
+        CancellationToken cancellationToken = default);
 }

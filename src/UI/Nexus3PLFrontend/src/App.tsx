@@ -30,6 +30,7 @@ import { FleetAndDispatchPolicyAdminPage } from './pages/admin/FleetAndDispatchP
 import { IntegrationHubAdminPage } from './pages/admin/IntegrationHubAdminPage';
 import { PublicTrackingPage } from './pages/transportation/PublicTrackingPage';
 import { InventoryIntelligencePage } from './pages/analytics/InventoryIntelligencePage';
+import { SlottingIntelligencePage } from './pages/analytics/SlottingIntelligencePage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -57,6 +58,10 @@ const AppRoutes: React.FC = () => {
       content = <InventoryIntelligencePage />;
       pageTitle = 'Inventory Intelligence & Spatial Analytics';
       breadcrumb = 'INTELLIGENCE & OVERSIGHT / INVENTORY INTELLIGENCE';
+    } else if (path === '/app/analytics/slotting' || path.startsWith('/app/analytics/slotting/')) {
+      content = <SlottingIntelligencePage />;
+      pageTitle = 'Space Utilization, Slotting & Product Affinity';
+      breadcrumb = 'INTELLIGENCE & OVERSIGHT / SPACE, SLOTTING & AFFINITY';
     } else if (path === '/app/admin/users') {
       content = <UsersPage />;
       pageTitle = 'Users & Security Identities';

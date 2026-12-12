@@ -259,6 +259,11 @@ public interface IAnalyticsQueryService
         DateTime? asOfDateUtc = null,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<SpaceUtilizationHistoryPointDto>> GetFacilitySpaceUtilizationHistoryAsync(
+        Guid facilityId,
+        int days = 30,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<HeatmapColorScaleDefinitionDto>> GetHeatmapColorScalesAsync(
         CancellationToken cancellationToken = default);
 

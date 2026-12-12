@@ -31,6 +31,11 @@ public class SlottingRecommendationBatch : AuditableEntity<Guid>
     public decimal EstimatedMonthlyNetSavingsUsd { get; set; }
     public decimal AverageSuitabilityScore { get; set; }
 
+    // Phase 7.5.2: Authoritative Multi-Country Economic Provenance
+    public string? CurrencyCode { get; set; }
+    public string? EconomicEvaluationStatus { get; set; }
+    public string? EconomicEvaluationReason { get; set; }
+
     public Guid? ApprovedBy { get; set; }
     public DateTime? ApprovedAtUtc { get; set; }
     public DateTime? ExecutionStartedAtUtc { get; set; }

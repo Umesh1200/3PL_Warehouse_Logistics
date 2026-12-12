@@ -59,6 +59,11 @@ public class ProductAffinityPolicyConfiguration : IEntityTypeConfiguration<Produ
         builder.Property(p => p.WeightProductAffinity)
             .HasPrecision(5, 4);
 
+        builder.Property(p => p.AlphaFdr)
+            .HasColumnName("alpha_fdr")
+            .HasPrecision(6, 4)
+            .IsRequired(false);
+
         builder.HasIndex(p => new { p.FacilityId, p.ClientId, p.IsActive });
     }
 }

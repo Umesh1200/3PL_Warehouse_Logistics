@@ -59,4 +59,29 @@ public interface IProductAffinityMiningService
     Task<ProductAffinityPolicyDto> SavePolicyAsync(
         ProductAffinityPolicyDto policyDto,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.2: Paginated, filterable query of mined product affinity pairs with policy and evidence metadata.
+    /// Enforces strict client tenant isolation (never returns cross-client baskets).
+    /// </summary>
+    Task<ProductAffinityPairsPageDto> GetAffinityPairsPageAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        decimal? minSupport = null,
+        decimal? minConfidence = null,
+        decimal? minLift = null,
+        bool onlySignificant = false,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.2: Retrieves mined co-location affinity clusters with policy and evidence metadata.
+    /// Enforces strict client tenant isolation.
+    /// </summary>
+    Task<ProductAffinityClustersResponseDto> GetAffinityClustersWithMetaAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        CancellationToken cancellationToken = default);
 }

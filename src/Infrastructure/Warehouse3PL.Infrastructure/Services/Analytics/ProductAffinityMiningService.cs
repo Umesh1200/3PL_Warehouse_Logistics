@@ -73,12 +73,37 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         var orderIds = await ordersQuery.Select(o => o.Id).ToListAsync(cancellationToken);
 
         // 3. Extract Canonical Order Lines with Positive Demand
+        // Phase 7.5.2: Enforce strict item client ownership so cross-client SKUs can never contaminate a client's basket
+        var clientCatalogItemIds = await _dbContext.Items
+            .AsNoTracking()
+            .Where(i => i.ClientId == request.ClientId && !i.IsDeleted)
+            .Select(i => new { i.Id, i.Sku })
+            .ToListAsync(cancellationToken);
+        var catalogItems = clientCatalogItemIds.ToDictionary(i => i.Id, i => i.Sku);
+
         var orderLines = await _dbContext.OutboundOrderLines
             .AsNoTracking()
             .Where(l => orderIds.Contains(l.OutboundOrderId) && !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled)
             .Where(l => l.QuantityOrdered > 0 || l.QuantityAllocated > 0 || l.QuantityShipped > 0)
             .Select(l => new { l.OutboundOrderId, l.ItemId })
             .ToListAsync(cancellationToken);
+
+        // Enforce strict tenant isolation: if catalog items exist for this client, exclude any foreign-client item IDs
+        var foreignItemIds = orderLines.Select(l => l.ItemId).Distinct().Where(id => !catalogItems.ContainsKey(id)).ToList();
+        HashSet<Guid> excludedForeignItemIds = [];
+        if (foreignItemIds.Count > 0)
+        {
+            var foreignOwned = await _dbContext.Items
+                .AsNoTracking()
+                .Where(i => foreignItemIds.Contains(i.Id) && i.ClientId != request.ClientId)
+                .Select(i => i.Id)
+                .ToListAsync(cancellationToken);
+            excludedForeignItemIds = foreignOwned.ToHashSet();
+        }
+        if (excludedForeignItemIds.Count > 0)
+        {
+            orderLines = orderLines.Where(l => !excludedForeignItemIds.Contains(l.ItemId)).ToList();
+        }
 
         // Group into distinct SKU baskets per order (canonical deduplication)
         var baskets = orderLines
@@ -126,11 +151,6 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         int totalUniqueItems = itemCounts.Count;
 
         // 5. Pre-Defined Eligible SKU Universe (Catalog Snapshot independent of analysis window outcomes)
-        var catalogItems = await _dbContext.Items
-            .AsNoTracking()
-            .Where(i => i.ClientId == request.ClientId && !i.IsDeleted)
-            .ToDictionaryAsync(i => i.Id, i => i.Sku, cancellationToken);
-
         // Include any item that had demand in the window if not already in catalog dictionary
         var items = new Dictionary<Guid, string>(catalogItems);
         foreach (var id in itemCounts.Keys)
@@ -160,11 +180,12 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         }
 
         // Total tested hypothesis family: all distinct unordered pairs in the eligible SKU universe (M_total = |P_0|)
-        int eligibleSkuCount = items.Count;
-        int mTotal = eligibleSkuCount >= 2
-            ? Math.Max((eligibleSkuCount * (eligibleSkuCount - 1)) / 2, pairCounts.Count)
-            : Math.Max(pairCounts.Count, 1);
-        int totalCandidatePairs = mTotal;
+        // Use long arithmetic to prevent integer overflow when eligibleSkuCount > 46,340
+        long eligibleSkuCount = items.Count;
+        long mTotalLong = eligibleSkuCount >= 2
+            ? Math.Max((eligibleSkuCount * (eligibleSkuCount - 1L)) / 2L, pairCounts.Count)
+            : Math.Max(pairCounts.Count, 1L);
+        int totalCandidatePairs = mTotalLong > int.MaxValue ? int.MaxValue : (int)mTotalLong;
 
         // 7. Calculate Statistical Metrics (Support, Confidence, Lift, Chi-Square)
         var calculatedPairs = new List<ProductAffinityPair>();
@@ -220,14 +241,18 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             .OrderBy(p => p.PValue!.Value)
             .ToList();
 
-        mTotal = Math.Max(totalCandidatePairs, allTestedPairs.Count);
-        decimal alphaFdr = 0.05m;
+        long mTotal = Math.Max(mTotalLong, allTestedPairs.Count);
+        decimal alphaFdr = request.AlphaFdr ?? policy.AlphaFdr ?? 0.05m;
+        if (alphaFdr <= 0m || alphaFdr >= 0.5m)
+        {
+            alphaFdr = 0.05m;
+        }
 
         // Benjamini-Yekutieli harmonic series factor c(M) for arbitrary dependence
         decimal cM = 0m;
         if (mTotal <= 10000)
         {
-            for (int i = 1; i <= mTotal; i++)
+            for (long i = 1; i <= mTotal; i++)
             {
                 cM += 1.0m / i;
             }
@@ -248,6 +273,7 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             }
         }
 
+        // Phase 7.5.2: Respect configured policy alphaFdr (do not hardcode chi2 >= 3.841 when alphaFdr differs from 0.05)
         var fdrAccepted = new HashSet<ProductAffinityPair>(allTestedPairs.Take(maxK));
         foreach (var pair in calculatedPairs)
         {
@@ -257,10 +283,13 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
                                        pair.MaxConfidence >= minConfidence &&
                                        (pair.MinExpectedCellFrequency ?? 0m) >= 1.0m;
 
+            bool passesAlphaGate = pair.PValue.HasValue && pair.PValue.Value <= alphaFdr;
+
             pair.IsStatisticallySignificant = fdrAccepted.Contains(pair) &&
                                               passesBusinessGates &&
+                                              passesAlphaGate &&
                                               pair.ChiSquareStatistic.HasValue &&
-                                              pair.ChiSquareStatistic.Value >= 3.841m;
+                                              pair.ChiSquareStatistic.Value > 0m;
         }
 
         var significantPairs = calculatedPairs
@@ -321,8 +350,189 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             ClustersFormedCount = formedClusters.Count,
             SampleSizeSufficient = true,
             StatusMessage = $"Affinity mining completed successfully: {significantPairs.Count} significant pairs identified, {formedClusters.Count} co-location clusters formed.",
+            AlphaFdrUsed = alphaFdr,
+            MethodologyNote = $"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (α = {alphaFdr:0.####}) — deterministic statistics, not trained ML. Statistical association does not imply causation.",
             SignificantPairs = pairDtos,
             Clusters = clusterDtos
+        };
+    }
+
+    public async Task<ProductAffinityPairsPageDto> GetAffinityPairsPageAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        decimal? minSupport = null,
+        decimal? minConfidence = null,
+        decimal? minLift = null,
+        bool onlySignificant = false,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        int safePage = Math.Max(1, page);
+        int safePageSize = Math.Clamp(pageSize, 1, 100);
+        var policy = await ResolvePolicyAsync(facilityId, clientId, cancellationToken);
+        var policyDto = MapPolicyToDto(policy);
+        decimal effectiveAlpha = policy.AlphaFdr ?? 0.05m;
+
+        var query = _dbContext.ProductAffinityPairs
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId);
+
+        if (clientId.HasValue && clientId.Value != Guid.Empty)
+        {
+            query = query.Where(p => p.ClientId == clientId.Value);
+        }
+        else
+        {
+            var activeClientIds = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.FacilityId == facilityId &&
+                            a.Status == Warehouse3PL.Domain.Enums.FacilityAccessStatus.Active &&
+                            a.RevokedAtUtc == null)
+                .Select(a => a.ClientId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (activeClientIds.Count > 0)
+            {
+                query = query.Where(p => activeClientIds.Contains(p.ClientId));
+            }
+        }
+
+        // Compute unfiltered freshness & sample metadata for this scope
+        var metaSummary = await query
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                LastMinedAtUtc = (DateTime?)g.Max(p => p.CalculatedAtUtc),
+                MaxOrders = g.Max(p => p.TotalOrdersEvaluated),
+                TotalScopePairs = g.Count()
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (onlySignificant)
+            query = query.Where(p => p.IsStatisticallySignificant);
+        if (minSupport.HasValue)
+            query = query.Where(p => p.Support >= minSupport.Value);
+        if (minConfidence.HasValue)
+            query = query.Where(p => p.MaxConfidence >= minConfidence.Value);
+        if (minLift.HasValue)
+            query = query.Where(p => p.Lift >= minLift.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLowerInvariant();
+            query = query.Where(p => p.ItemASku.ToLower().Contains(term) || p.ItemBSku.ToLower().Contains(term));
+        }
+
+        int totalCount = await query.CountAsync(cancellationToken);
+        var rows = await query
+            .OrderByDescending(p => p.IsStatisticallySignificant)
+            .ThenByDescending(p => p.Lift)
+            .ThenByDescending(p => p.Support)
+            .ThenBy(p => p.ItemASku)
+            .ThenBy(p => p.ItemBSku)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
+            .ToListAsync(cancellationToken);
+
+        int qualifyingOrders = metaSummary?.MaxOrders ?? 0;
+        bool insufficient = metaSummary == null || qualifyingOrders < policy.MinOrderCount;
+        string? insufficientReason = metaSummary == null
+            ? $"No persisted product affinity mining results exist for this scope. At least {policy.MinOrderCount} qualifying orders per client are required before statistically significant pairs can be mined."
+            : (qualifyingOrders < policy.MinOrderCount
+                ? $"Insufficient order history: {qualifyingOrders} qualifying orders evaluated, below policy minimum of {policy.MinOrderCount}."
+                : null);
+
+        return new ProductAffinityPairsPageDto
+        {
+            FacilityId = facilityId,
+            ClientId = clientId,
+            Items = rows.Select(MapPairToDto).ToList(),
+            TotalCount = totalCount,
+            Page = safePage,
+            PageSize = safePageSize,
+            EffectivePolicy = policyDto,
+            LastMinedAtUtc = metaSummary?.LastMinedAtUtc,
+            TotalQualifyingOrders = qualifyingOrders,
+            IsInsufficientEvidence = insufficient,
+            InsufficientEvidenceReason = insufficientReason,
+            MethodologyNote = $"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (α = {effectiveAlpha:0.####}) — deterministic statistics, not trained ML. Statistical association does not imply causation."
+        };
+    }
+
+    public async Task<ProductAffinityClustersResponseDto> GetAffinityClustersWithMetaAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var policy = await ResolvePolicyAsync(facilityId, clientId, cancellationToken);
+        var policyDto = MapPolicyToDto(policy);
+        decimal effectiveAlpha = policy.AlphaFdr ?? 0.05m;
+
+        var clusterQuery = _dbContext.ProductAffinityClusters
+            .AsNoTracking()
+            .Include(c => c.Members)
+            .Where(c => c.FacilityId == facilityId);
+
+        var pairQuery = _dbContext.ProductAffinityPairs
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId);
+
+        if (clientId.HasValue && clientId.Value != Guid.Empty)
+        {
+            clusterQuery = clusterQuery.Where(c => c.ClientId == clientId.Value);
+            pairQuery = pairQuery.Where(p => p.ClientId == clientId.Value);
+        }
+        else
+        {
+            var activeClientIds = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.FacilityId == facilityId &&
+                            a.Status == Warehouse3PL.Domain.Enums.FacilityAccessStatus.Active &&
+                            a.RevokedAtUtc == null)
+                .Select(a => a.ClientId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (activeClientIds.Count > 0)
+            {
+                clusterQuery = clusterQuery.Where(c => activeClientIds.Contains(c.ClientId));
+                pairQuery = pairQuery.Where(p => activeClientIds.Contains(p.ClientId));
+            }
+        }
+
+        var clusters = await clusterQuery
+            .OrderByDescending(c => c.AverageLift)
+            .ThenBy(c => c.ClusterCode)
+            .ToListAsync(cancellationToken);
+
+        var metaSummary = await pairQuery
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                LastMinedAtUtc = (DateTime?)g.Max(p => p.CalculatedAtUtc),
+                MaxOrders = g.Max(p => p.TotalOrdersEvaluated)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        int qualifyingOrders = metaSummary?.MaxOrders ?? 0;
+        bool insufficient = metaSummary == null || qualifyingOrders < policy.MinOrderCount;
+        string? insufficientReason = metaSummary == null
+            ? $"No persisted product affinity clusters exist for this scope. Run authorized affinity mining once at least {policy.MinOrderCount} qualifying orders are available."
+            : (qualifyingOrders < policy.MinOrderCount
+                ? $"Insufficient order history: {qualifyingOrders} qualifying orders evaluated, below policy minimum of {policy.MinOrderCount}."
+                : null);
+
+        return new ProductAffinityClustersResponseDto
+        {
+            FacilityId = facilityId,
+            ClientId = clientId,
+            Clusters = clusters.Select(MapClusterToDto).ToList(),
+            EffectivePolicy = policyDto,
+            LastMinedAtUtc = metaSummary?.LastMinedAtUtc,
+            TotalQualifyingOrders = qualifyingOrders,
+            IsInsufficientEvidence = insufficient,
+            InsufficientEvidenceReason = insufficientReason,
+            MethodologyNote = $"Deterministic union-find co-location clusters (max size {policy.MaxClusterSize}, min cluster lift {policy.MinClusterLift:0.##}, BY-FDR α = {effectiveAlpha:0.####}). Advisory co-location recommendations only; statistical association does not imply causation."
         };
     }
 
@@ -426,7 +636,8 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
                 SeasonalStartDateUtc = dto.SeasonalStartDateUtc,
                 SeasonalEndDateUtc = dto.SeasonalEndDateUtc,
                 IsActive = dto.IsActive,
-                Version = dto.Version
+                Version = dto.Version,
+                AlphaFdr = dto.AlphaFdr > 0m && dto.AlphaFdr < 0.5m ? dto.AlphaFdr : 0.05m
             };
             await _dbContext.ProductAffinityPolicies.AddAsync(existing, cancellationToken);
         }
@@ -447,6 +658,7 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             existing.SeasonalStartDateUtc = dto.SeasonalStartDateUtc;
             existing.SeasonalEndDateUtc = dto.SeasonalEndDateUtc;
             existing.IsActive = dto.IsActive;
+            existing.AlphaFdr = dto.AlphaFdr > 0m && dto.AlphaFdr < 0.5m ? dto.AlphaFdr : (existing.AlphaFdr ?? 0.05m);
             existing.Version += 1;
         }
 
@@ -729,7 +941,8 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         SeasonalStartDateUtc = p.SeasonalStartDateUtc,
         SeasonalEndDateUtc = p.SeasonalEndDateUtc,
         IsActive = p.IsActive,
-        Version = p.Version
+        Version = p.Version,
+        AlphaFdr = p.AlphaFdr ?? 0.05m
     };
 
     /// <summary>

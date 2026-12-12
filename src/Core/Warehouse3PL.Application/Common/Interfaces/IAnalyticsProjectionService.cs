@@ -284,5 +284,15 @@ public interface IAnalyticsProjectionService
         VelocityObservationWindow window = VelocityObservationWindow.Days90,
         DateTime? asOfUtc = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.2: Authorized calculation/refresh of daily location space utilization snapshots
+    /// for a facility from authoritative Location, StockOnHand, and Item dimensions/capacities.
+    /// Enforces canonical UTC snapshot date identity and returns facility-local civil date metadata.
+    /// </summary>
+    Task<SpaceUtilizationSnapshotRefreshResultDto> RefreshFacilitySpaceUtilizationSnapshotsAsync(
+        Guid facilityId,
+        DateTime? asOfDateUtc = null,
+        CancellationToken cancellationToken = default);
 }
 

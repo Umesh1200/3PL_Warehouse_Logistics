@@ -566,8 +566,9 @@ public class SpaceUtilizationAnalyticsTests
         };
 
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
+        var projectionService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
         var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
-        var controller = new SpaceUtilizationAnalyticsController(queryService, auth);
+        var controller = new SpaceUtilizationAnalyticsController(queryService, projectionService, auth);
 
         // 1. Get Summary
         var summaryRes = await controller.GetFacilitySpaceUtilizationSummary(fix.FacilityId, snapshotDate, CancellationToken.None);

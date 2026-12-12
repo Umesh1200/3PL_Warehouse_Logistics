@@ -2950,5 +2950,247 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         _ => 1.0m
     };
 
+    /// <summary>
+    /// Phase 7.5.2: Authorized calculation/refresh of daily location space utilization snapshots
+    /// from authoritative Location, StockOnHand, and Item master data.
+    /// Preserves canonical UTC snapshot date identity and exposes facility-local civil date separately.
+    /// </summary>
+    public async Task<SpaceUtilizationSnapshotRefreshResultDto> RefreshFacilitySpaceUtilizationSnapshotsAsync(
+        Guid facilityId,
+        DateTime? asOfDateUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        var facility = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId && !f.IsDeleted)
+            .Select(f => new { f.Id, f.Timezone })
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException("Facility", facilityId);
+
+        var facilityTimezone = string.IsNullOrWhiteSpace(facility.Timezone) ? "UTC" : facility.Timezone.Trim();
+        var nowUtc = _utcNowProvider();
+        if (nowUtc.Kind != DateTimeKind.Utc)
+            nowUtc = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        var todayUtc = DateTime.SpecifyKind(nowUtc.Date, DateTimeKind.Utc);
+
+        if (asOfDateUtc.HasValue)
+        {
+            var requestedDate = asOfDateUtc.Value.Date;
+            if (requestedDate != todayUtc)
+            {
+                throw new ValidationException(
+                    nameof(asOfDateUtc),
+                    $"Space utilization snapshot refresh requires the canonical current UTC snapshot date ({todayUtc:yyyy-MM-dd} UTC; facility local date: {ConvertUtcToFacilityLocalDate(nowUtc, facilityTimezone)} {facilityTimezone}). Historical UTC snapshots cannot be overwritten and future snapshot dates are prohibited.");
+            }
+        }
+
+        var snapshotDateUtc = todayUtc;
+        var facilityLocalDate = ConvertUtcToFacilityLocalDate(nowUtc, facilityTimezone);
+
+        var facilityLock = _agingRefreshLocks.GetOrAdd(facilityId, _ => new SemaphoreSlim(1, 1));
+        await facilityLock.WaitAsync(cancellationToken);
+        try
+        {
+            async Task<SpaceUtilizationSnapshotRefreshResultDto> ExecuteCoreAsync()
+            {
+                var locations = await _dbContext.Locations
+                    .AsNoTracking()
+                    .Where(l => l.FacilityId == facilityId && !l.IsDeleted)
+                    .OrderBy(l => l.LocationCode)
+                    .ToListAsync(cancellationToken);
+
+                var stockRows = await _dbContext.StockOnHand
+                    .AsNoTracking()
+                    .Where(s => s.FacilityId == facilityId &&
+                                (s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold) > 0m)
+                    .ToListAsync(cancellationToken);
+
+                var itemIds = stockRows.Select(s => s.ItemId).Distinct().ToList();
+                var itemsById = itemIds.Count > 0
+                    ? await _dbContext.Items
+                        .AsNoTracking()
+                        .Where(i => itemIds.Contains(i.Id) && !i.IsDeleted)
+                        .ToDictionaryAsync(i => i.Id, cancellationToken)
+                    : new Dictionary<Guid, Warehouse3PL.Domain.Entities.Catalog.Item>();
+
+                var stockByLocation = stockRows
+                    .GroupBy(s => s.LocationId)
+                    .ToDictionary(g => g.Key, g => g.ToList());
+
+                var existingRecords = await _dbContext.DailyLocationSpaceUtilizationRecords
+                    .Where(r => r.FacilityId == facilityId && r.SnapshotDateUtc == snapshotDateUtc)
+                    .ToListAsync(cancellationToken);
+
+                if (existingRecords.Count > 0)
+                {
+                    _dbContext.DailyLocationSpaceUtilizationRecords.RemoveRange(existingRecords);
+                }
+
+                var newRecords = new List<DailyLocationSpaceUtilizationRecord>(locations.Count);
+
+                foreach (var loc in locations)
+                {
+                    bool hasLocDims = loc.LengthCm.HasValue && loc.LengthCm.Value > 0m &&
+                                      loc.WidthCm.HasValue && loc.WidthCm.Value > 0m &&
+                                      loc.HeightCm.HasValue && loc.HeightCm.Value > 0m;
+                    decimal physicalCbm = hasLocDims
+                        ? Math.Round((loc.LengthCm!.Value * loc.WidthCm!.Value * loc.HeightCm!.Value) / 1_000_000m, 4)
+                        : (loc.MaxVolumeCm3.HasValue && loc.MaxVolumeCm3.Value > 0m ? Math.Round(loc.MaxVolumeCm3.Value / 1_000_000m, 4) : 0m);
+
+                    bool missingLocDims = physicalCbm <= 0m;
+                    decimal usableFactor = 0.85m;
+                    decimal maxWeightKg = loc.MaxWeightKg ?? 0m;
+                    int physicalPallets = loc.LocationType == LocationType.BulkFloor || loc.LocationType == LocationType.Bin || loc.LocationType == LocationType.Rack ? 1 : 0;
+                    int usablePallets = (loc.IsLocked || loc.IsDamaged || !loc.IsActive) ? 0 : physicalPallets;
+                    bool isBlocked = !loc.IsActive || loc.IsLocked || loc.IsDamaged;
+                    string? blockReason = !loc.IsActive ? "LocationInactive" : loc.IsDamaged ? "LocationDamaged" : loc.IsLocked ? "LocationLocked" : null;
+
+                    var locStocks = stockByLocation.TryGetValue(loc.Id, out var list) ? list : [];
+                    decimal occupiedCbm = 0m;
+                    decimal occupiedWeight = 0m;
+                    decimal unitsAvail = 0m, unitsAlloc = 0m, unitsRes = 0m, unitsQuar = 0m, unitsDmg = 0m, unitsHold = 0m;
+                    decimal cbmAvail = 0m, cbmAlloc = 0m, cbmRes = 0m, cbmQuar = 0m, cbmDmg = 0m, cbmHold = 0m;
+                    bool missingItemDims = false;
+                    var distinctItems = new HashSet<Guid>();
+
+                    foreach (var s in locStocks)
+                    {
+                        distinctItems.Add(s.ItemId);
+                        itemsById.TryGetValue(s.ItemId, out var item);
+
+                        decimal itemUnitCbm = 0m;
+                        if (item != null)
+                        {
+                            if (item.LengthCm > 0m && item.WidthCm > 0m && item.HeightCm > 0m)
+                                itemUnitCbm = (item.LengthCm * item.WidthCm * item.HeightCm) / 1_000_000m;
+                            else if (item.VolumeCm3 > 0m)
+                                itemUnitCbm = item.VolumeCm3 / 1_000_000m;
+                            else
+                                missingItemDims = true;
+                        }
+                        else
+                        {
+                            missingItemDims = true;
+                        }
+
+                        decimal unitWeight = item?.WeightKg ?? 0m;
+                        decimal rowTotalQty = s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold;
+
+                        unitsAvail += s.QtyAvailable;
+                        unitsAlloc += s.QtyAllocated;
+                        unitsRes += s.QtyReserved;
+                        unitsQuar += s.QtyQuarantined;
+                        unitsDmg += s.QtyDamaged;
+                        unitsHold += s.QtyOnHold;
+
+                        cbmAvail += s.QtyAvailable * itemUnitCbm;
+                        cbmAlloc += s.QtyAllocated * itemUnitCbm;
+                        cbmRes += s.QtyReserved * itemUnitCbm;
+                        cbmQuar += s.QtyQuarantined * itemUnitCbm;
+                        cbmDmg += s.QtyDamaged * itemUnitCbm;
+                        cbmHold += s.QtyOnHold * itemUnitCbm;
+
+                        occupiedCbm += rowTotalQty * itemUnitCbm;
+                        occupiedWeight += rowTotalQty * unitWeight;
+                    }
+
+                    int occupiedPallets = locStocks.Count > 0 && physicalPallets > 0 ? 1 : 0;
+
+                    decimal usableCbm = isBlocked ? 0m : Math.Round(physicalCbm * usableFactor, 4);
+
+                    var rec = DailyLocationSpaceUtilizationRecord.Create(
+                        facilityId: facilityId,
+                        locationId: loc.Id,
+                        locationCode: loc.LocationCode,
+                        locationType: loc.LocationType,
+                        snapshotDateUtc: snapshotDateUtc,
+                        usableCbm: usableCbm,
+                        occupiedCbm: Math.Round(occupiedCbm, 4),
+                        usablePalletPositions: usablePallets,
+                        occupiedPalletPositions: occupiedPallets,
+                        maxWeightKg: maxWeightKg,
+                        occupiedWeightKg: Math.Round(occupiedWeight, 2),
+                        zoneId: loc.ZoneId,
+                        aisleCode: loc.AisleCode,
+                        rackCode: loc.RackCode,
+                        shelfLevel: loc.ShelfLevel,
+                        binNumber: loc.BinNumber,
+                        x: loc.XCoord,
+                        y: loc.YCoord,
+                        z: loc.ZCoord,
+                        physicalCbm: physicalCbm,
+                        usableCapacityFactor: usableFactor,
+                        physicalPalletPositions: physicalPallets,
+                        isBlocked: isBlocked,
+                        blockReason: blockReason,
+                        distinctSkuCount: distinctItems.Count,
+                        totalUnitsStored: unitsAvail + unitsAlloc + unitsRes + unitsQuar + unitsDmg + unitsHold,
+                        hasMissingDimensions: missingLocDims || missingItemDims,
+                        unitsAvailable: unitsAvail,
+                        unitsAllocated: unitsAlloc,
+                        unitsReserved: unitsRes,
+                        unitsQuarantined: unitsQuar,
+                        unitsDamaged: unitsDmg,
+                        unitsOnHold: unitsHold,
+                        occupiedCbmAvailable: Math.Round(cbmAvail, 4),
+                        occupiedCbmAllocated: Math.Round(cbmAlloc, 4),
+                        occupiedCbmReserved: Math.Round(cbmRes, 4),
+                        occupiedCbmQuarantined: Math.Round(cbmQuar, 4),
+                        occupiedCbmDamaged: Math.Round(cbmDmg, 4),
+                        occupiedCbmOnHold: Math.Round(cbmHold, 4));
+
+                    newRecords.Add(rec);
+                }
+
+                if (newRecords.Count > 0)
+                {
+                    await _dbContext.DailyLocationSpaceUtilizationRecords.AddRangeAsync(newRecords, cancellationToken);
+                }
+
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                return new SpaceUtilizationSnapshotRefreshResultDto
+                {
+                    FacilityId = facilityId,
+                    SnapshotDateUtc = snapshotDateUtc,
+                    FacilityTimezone = facilityTimezone,
+                    FacilityLocalDate = facilityLocalDate,
+                    LocationsProcessed = newRecords.Count,
+                    OccupiedLocationsCount = newRecords.Count(r => r.TotalUnitsStored > 0m),
+                    OverCapacityLocationsCount = newRecords.Count(r => r.IsOverCapacity),
+                    BlockedLocationsCount = newRecords.Count(r => r.IsBlocked),
+                    MissingDimensionsLocationsCount = newRecords.Count(r => r.HasMissingDimensionsFallback),
+                    UnavailableCapacityLocationsCount = newRecords.Count(r => r.UsableCubicMeters <= 0m && r.UsablePalletPositions <= 0 && r.MaxWeightKg <= 0m),
+                    RefreshedAtUtc = nowUtc
+                };
+            }
+
+            if (_dbContext is DbContext efCtx && efCtx.Database.IsRelational())
+            {
+                var strategy = efCtx.Database.CreateExecutionStrategy();
+                return await strategy.ExecuteAsync(async () =>
+                {
+                    await using var tx = await efCtx.Database.BeginTransactionAsync(cancellationToken);
+                    if (efCtx.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+                    {
+                        var lockKey = $"p752:space:{facilityId:N}:{snapshotDateUtc:yyyyMMdd}";
+                        await efCtx.Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
+                            cancellationToken);
+                    }
+                    var result = await ExecuteCoreAsync();
+                    await tx.CommitAsync(cancellationToken);
+                    return result;
+                });
+            }
+
+            return await ExecuteCoreAsync();
+        }
+        finally
+        {
+            facilityLock.Release();
+        }
+    }
+
     #endregion
 }

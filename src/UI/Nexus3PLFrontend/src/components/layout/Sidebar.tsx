@@ -122,6 +122,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff, UserType.Client],
           icon: 'BarChart3',
         },
+        {
+          label: 'Space, Slotting & Affinity',
+          path: '/app/analytics/slotting',
+          permissions: ['analytics:warehouse-heatmap:view', 'analytics:slotting:view'],
+          allowedUserTypes: [UserType.Staff],
+          icon: 'Layers',
+        },
       ],
     },
     {

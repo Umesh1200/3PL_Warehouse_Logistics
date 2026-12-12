@@ -81,6 +81,12 @@ public class ProductAffinityPolicy : AuditableEntity<Guid>, IOptionalTenantEntit
     /// </summary>
     public DateTime? SeasonalEndDateUtc { get; set; }
 
+    /// <summary>
+    /// Phase 7.5.2: Configurable Benjamini-Yekutieli FDR significance threshold (alpha).
+    /// When null, defaults to 0.05 (5% FDR). Must be in (0, 0.5) when specified.
+    /// </summary>
+    public decimal? AlphaFdr { get; set; }
+
     public bool IsActive { get; set; } = true;
     public int Version { get; set; } = 1;
 

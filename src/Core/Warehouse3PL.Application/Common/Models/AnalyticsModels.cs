@@ -421,6 +421,8 @@ public record LaborStandardProfileDto
     public DateTime EffectiveFromUtc { get; init; }
     public DateTime? EffectiveToUtc { get; init; }
     public bool IsActive { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicCostBasis { get; init; }
 }
 
 public record DepartmentWorkforceDto
@@ -497,6 +499,8 @@ public record InventoryAgingPolicyDto
     public DateTime EffectiveFromUtc { get; init; }
     public DateTime? EffectiveToUtc { get; init; }
     public bool IsActive { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicCostBasis { get; init; }
 }
 
 public record DailyInventoryAgingRecordDto
@@ -821,6 +825,7 @@ public record LocationSpaceUtilizationDto
     public decimal OccupiedCbmOnHold { get; init; }
 
     public LocationSpaceUtilizationClassification SpaceClassification { get; init; }
+    public bool IsCapacityUnavailable { get; init; }
 }
 
 public record AisleSpaceUtilizationDto
@@ -922,7 +927,39 @@ public record FacilitySpaceUtilizationSummaryDto
     public decimal OccupiedCbmOnHold { get; init; }
 
     public int MissingDimensionsCount { get; init; }
+    public int UnavailableCapacityLocationsCount { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public string? FacilityLocalDate { get; init; }
+    public DateTime? LastRefreshedAtUtc { get; init; }
     public IReadOnlyList<ZoneSpaceUtilizationDto> ZoneBreakdowns { get; init; } = [];
+}
+
+public record SpaceUtilizationSnapshotRefreshResultDto
+{
+    public Guid FacilityId { get; init; }
+    public DateTime SnapshotDateUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public int LocationsProcessed { get; init; }
+    public int OccupiedLocationsCount { get; init; }
+    public int OverCapacityLocationsCount { get; init; }
+    public int BlockedLocationsCount { get; init; }
+    public int MissingDimensionsLocationsCount { get; init; }
+    public int UnavailableCapacityLocationsCount { get; init; }
+    public DateTime RefreshedAtUtc { get; init; }
+}
+
+public record SpaceUtilizationHistoryPointDto
+{
+    public DateTime SnapshotDateUtc { get; init; }
+    public int TotalLocationsCount { get; init; }
+    public int OccupiedLocationsCount { get; init; }
+    public int OverCapacityLocationsCount { get; init; }
+    public int BlockedLocationsCount { get; init; }
+    public int MissingDimensionsLocationsCount { get; init; }
+    public decimal CubeFillPercent { get; init; }
+    public decimal WeightUtilizationPercent { get; init; }
+    public decimal PalletOccupancyPercent { get; init; }
 }
 
 public record SkuVelocityClassificationDto
@@ -1174,6 +1211,8 @@ public record AbcClassificationPolicyDto
     public DateTime EffectiveFromUtc { get; init; }
     public DateTime? EffectiveToUtc { get; init; }
     public bool IsActive { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicCostBasis { get; init; }
 }
 
 public record UpsertAbcClassificationPolicyRequest
@@ -1859,6 +1898,8 @@ public record SlottingPolicyDto
     public DateTime EffectiveFromUtc { get; init; }
     public DateTime? EffectiveToUtc { get; init; }
     public bool IsActive { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicCostBasis { get; init; }
 }
 
 public record SlottingConstraintEvaluationDto
@@ -1895,6 +1936,9 @@ public record SlottingCompatibilityResultDto
     public DateTimeOffset? ProjectionCalculatedAtUtc { get; init; }
     public int? ProjectionAgeDays { get; init; }
     public string? PriorityResolutionExplanation { get; init; }
+    public string? AbcProvenanceNote { get; init; }
+    public string? ValuationStatus { get; init; }
+    public bool IsUnrankedMonetary { get; init; }
     public IReadOnlyList<SlottingConstraintEvaluationDto> ConstraintEvaluations { get; init; } = [];
     public IReadOnlyList<string> ViolatedHardConstraints { get; init; } = [];
     public IReadOnlyList<string> ViolatedSoftPreferences { get; init; } = [];
@@ -1945,6 +1989,11 @@ public record SlottingRecommendationDto
     public int? ProjectionAgeDays { get; init; }
     public SlottingRecommendationStatus Status { get; init; }
     public string? RejectionReason { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+    public decimal? Quantity { get; init; }
+    public string? AbcProvenanceNote { get; init; }
 }
 
 public record SlottingRecommendationBatchDto
@@ -1970,6 +2019,11 @@ public record SlottingRecommendationBatchDto
     public Guid? ApprovedBy { get; init; }
     public DateTime? ApprovedAtUtc { get; init; }
     public string? Notes { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public string? FacilityLocalDate { get; init; }
     public IReadOnlyList<SlottingRecommendationDto> Recommendations { get; init; } = [];
 }
 
@@ -2002,6 +2056,16 @@ public record CreateSlottingPolicyRequestDto
     public decimal WeightProductAffinity { get; init; } = 0.0m;
     public int MaxProjectionAgeDays { get; init; } = 30;
     public string? Description { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicCostBasis { get; init; }
+    public decimal? HandlingCostPerUnitUsd { get; init; }
+    public decimal? HeavyHandlingSurchargePerTierUsd { get; init; }
+    public decimal? BaseDisruptionCostUsd { get; init; }
+    public decimal? GoldenZoneOpportunityGainUsd { get; init; }
+    public decimal? TargetMonthlySavingsUsd { get; init; }
+    public decimal? MaxAcceptableRelocationCostUsd { get; init; }
+    public decimal? MaxAcceptableDisruptionCostUsd { get; init; }
+    public decimal? AmortizationMonths { get; init; }
 }
 
 public record SlottingSimulationRequestDto
@@ -2031,6 +2095,9 @@ public record SkuLocationSuitabilityScoreDto
     public bool IsOverallCompatible { get; init; }
     public decimal EstimatedRoundTripTravelSavedMeters { get; init; }
     public decimal EstimatedMonthlyNetSavingsUsd { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
     public IReadOnlyList<string> ViolatedHardConstraints { get; init; } = [];
     public IReadOnlyList<string> ViolatedSoftPreferences { get; init; } = [];
 }
@@ -2051,6 +2118,10 @@ public record SkuSuitabilityProfileDto
     public string ClassificationSource { get; init; } = "AuthoritativeProjection";
     public DateTimeOffset? ProjectionCalculatedAtUtc { get; init; }
     public int? ProjectionAgeDays { get; init; }
+    public string? AbcProvenanceNote { get; init; }
+    public string? ValuationStatus { get; init; }
+    public string? CurrencyCode { get; init; }
+    public bool IsUnrankedMonetary { get; init; }
     public IReadOnlyList<SkuLocationSuitabilityScoreDto> CandidateLocations { get; init; } = [];
 }
 
@@ -2098,6 +2169,7 @@ public record ProductAffinityPolicyDto
     public DateTime? SeasonalEndDateUtc { get; init; }
     public bool IsActive { get; init; } = true;
     public int Version { get; init; } = 1;
+    public decimal AlphaFdr { get; init; } = 0.05m;
 }
 
 public record ProductAffinityPairDto
@@ -2177,6 +2249,7 @@ public record MineProductAffinityRequestDto
     public decimal? MinClusterLift { get; init; }
     public int? MaxClusterSize { get; init; }
     public bool? IncludeUnassignedFacilityOrders { get; init; }
+    public decimal? AlphaFdr { get; init; }
     public bool SaveMinedAffinity { get; init; } = true;
 }
 
@@ -2196,6 +2269,8 @@ public record ProductAffinityMiningResultDto
     public int ClustersFormedCount { get; init; }
     public bool SampleSizeSufficient { get; init; }
     public string StatusMessage { get; init; } = string.Empty;
+    public decimal AlphaFdrUsed { get; init; } = 0.05m;
+    public string MethodologyNote { get; init; } = "Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square and Benjamini-Yekutieli FDR control — deterministic statistics, not trained ML. Statistical association does not imply causation.";
     public IReadOnlyList<ProductAffinityPairDto> SignificantPairs { get; init; } = [];
     public IReadOnlyList<ProductAffinityClusterDto> Clusters { get; init; } = [];
 }
@@ -2266,6 +2341,10 @@ public record PrioritizedRelocationRecommendationDto
     public bool IsOperationallyFeasible { get; init; } = true;
     public int RankingRank { get; init; }
     public string ReasonCode { get; init; } = string.Empty;
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+    public string? AbcProvenanceNote { get; init; }
     public IReadOnlyList<string> ViolatedConstraints { get; init; } = [];
 }
 
@@ -2287,6 +2366,11 @@ public record RelocationPrioritizationResultDto
     public decimal TotalProjectedNetMonthlyBenefitUsd { get; init; }
     public int PhysicalInventoryTransfersTriggered { get; init; } = 0;
     public int LedgerMutationsOccurred { get; init; } = 0;
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public string? FacilityLocalDate { get; init; }
     public IReadOnlyList<PrioritizedRelocationRecommendationDto> PrioritizedRecommendations { get; init; } = [];
 }
 
@@ -2412,6 +2496,10 @@ public record SlottingRecommendationDetailDto
     public decimal DisruptionMitigationScore { get; init; }
     public decimal PriorityScore { get; init; }
     public string DisruptionLevel { get; init; } = "Low";
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+    public string? AbcProvenanceNote { get; init; }
 
     // Destination Comparison
     public LocationComparisonDetailDto CurrentLocation { get; init; } = null!;
@@ -2436,6 +2524,99 @@ public record SlottingBatchSummaryDto
     public Guid? ApprovedBy { get; init; }
     public DateTime? ApprovedAtUtc { get; init; }
     public string? Notes { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? EconomicEvaluationStatus { get; init; }
+    public string? EconomicEvaluationReason { get; init; }
+}
+
+public record GeometricPlacementRectDto
+{
+    public Guid ItemId { get; init; }
+    public string Sku { get; init; } = string.Empty;
+    public decimal Quantity { get; init; }
+    public decimal XCoordCm { get; init; }
+    public decimal YCoordCm { get; init; }
+    public decimal LengthCm { get; init; }
+    public decimal WidthCm { get; init; }
+    public decimal HeightCm { get; init; }
+    public decimal FootprintLengthCm { get; init; }
+    public decimal FootprintWidthCm { get; init; }
+    public string Orientation { get; init; } = "Normal";
+    public int VerticalTierCount { get; init; }
+    public bool IsExistingPhysicalStock { get; init; }
+}
+
+public record GeometricPackingEvaluationDto
+{
+    public Guid SkuId { get; init; }
+    public string Sku { get; init; } = string.Empty;
+    public Guid LocationId { get; init; }
+    public string LocationCode { get; init; } = string.Empty;
+    public decimal Quantity { get; init; }
+    public bool IsGeometryAvailable { get; init; }
+    public string? UnavailableReason { get; init; }
+    public decimal? LocationLengthCm { get; init; }
+    public decimal? LocationWidthCm { get; init; }
+    public decimal? LocationHeightCm { get; init; }
+    public decimal? ItemLengthCm { get; init; }
+    public decimal? ItemWidthCm { get; init; }
+    public decimal? ItemHeightCm { get; init; }
+    public bool AllowPlanarRotation { get; init; }
+    public int StackabilityFactor { get; init; }
+    public bool CanFit { get; init; }
+    public string SelectedOrientation { get; init; } = "None";
+    public string? RejectionReason { get; init; }
+    public IReadOnlyList<GeometricPlacementRectDto> ExistingPlacements { get; init; } = [];
+    public IReadOnlyList<GeometricPlacementRectDto> CandidatePlacements { get; init; } = [];
+    public decimal TotalSurfaceAreaCm2 { get; init; }
+    public decimal OccupiedAreaCm2 { get; init; }
+    public decimal CandidateAreaCm2 { get; init; }
+    public decimal UnusedAreaCm2 { get; init; }
+    public decimal SurfaceUtilizationPercent { get; init; }
+    public string ScopeDisclaimer { get; init; } = "2D planar surface fit only — does not by itself prove complete 3D, weight, stacking, thermal, or hazmat compatibility.";
+}
+
+public record ProductAffinityPairsPageDto
+{
+    public Guid FacilityId { get; init; }
+    public Guid? ClientId { get; init; }
+    public IReadOnlyList<ProductAffinityPairDto> Items { get; init; } = [];
+    public int TotalCount { get; init; }
+    public int Page { get; init; } = 1;
+    public int PageSize { get; init; } = 20;
+    public ProductAffinityPolicyDto? EffectivePolicy { get; init; }
+    public DateTime? LastMinedAtUtc { get; init; }
+    public int TotalQualifyingOrders { get; init; }
+    public bool IsInsufficientEvidence { get; init; }
+    public string? InsufficientEvidenceReason { get; init; }
+    public string MethodologyNote { get; init; } = string.Empty;
+}
+
+public record ProductAffinityClustersResponseDto
+{
+    public Guid FacilityId { get; init; }
+    public Guid? ClientId { get; init; }
+    public IReadOnlyList<ProductAffinityClusterDto> Clusters { get; init; } = [];
+    public ProductAffinityPolicyDto? EffectivePolicy { get; init; }
+    public DateTime? LastMinedAtUtc { get; init; }
+    public int TotalQualifyingOrders { get; init; }
+    public bool IsInsufficientEvidence { get; init; }
+    public string? InsufficientEvidenceReason { get; init; }
+    public string MethodologyNote { get; init; } = string.Empty;
+}
+
+public record MineFacilityProductAffinityHttpRequestDto
+{
+    public Guid? ClientId { get; init; }
+    public int? AnalysisWindowDays { get; init; }
+    public int? MinOrderCount { get; init; }
+    public int? MinCoOccurrenceCount { get; init; }
+    public decimal? MinSupport { get; init; }
+    public decimal? MinConfidence { get; init; }
+    public decimal? MinLift { get; init; }
+    public decimal? MinClusterLift { get; init; }
+    public int? MaxClusterSize { get; init; }
+    public decimal? AlphaFdr { get; init; }
 }
 
 #endregion

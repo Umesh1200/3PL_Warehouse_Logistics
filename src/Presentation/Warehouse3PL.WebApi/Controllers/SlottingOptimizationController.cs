@@ -131,6 +131,24 @@ public class SlottingOptimizationController : BaseApiController
         return Ok(result);
     }
 
+    [HttpGet("geometric-packing")]
+    [HasPermission(Permissions.Analytics.SlottingView)]
+    [ProducesResponseType(typeof(GeometricPackingEvaluationDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> EvaluateGeometricPacking(
+        [FromQuery] Guid skuId,
+        [FromQuery] Guid locationId,
+        [FromQuery] decimal? quantity = null,
+        CancellationToken ct = default)
+    {
+        await _analyticsAuth.AuthorizeSlottingCompatibilityAsync(skuId, locationId, ct);
+        var result = await _slottingService.EvaluateGeometricPackingAsync(skuId, locationId, quantity, ct);
+        return Ok(result);
+    }
+
     [HttpPost("suitability-matrix")]
     [HasPermission(Permissions.Analytics.SlottingView)]
     [ProducesResponseType(typeof(SlottingSuitabilityMatrixDto), StatusCodes.Status200OK)]

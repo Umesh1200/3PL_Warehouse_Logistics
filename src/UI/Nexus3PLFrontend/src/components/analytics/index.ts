@@ -13,3 +13,5 @@ export {
   AnalyticsEmptyState,
   AnalyticsErrorState,
 } from './AnalyticsStatesAndNotices';
+export { GeometricPackingSvg } from './GeometricPackingSvg';
+export { AffinityClusterSvg } from './AffinityClusterSvg';

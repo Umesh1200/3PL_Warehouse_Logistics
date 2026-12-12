@@ -239,6 +239,16 @@ public class SlottingPolicyConfiguration : IEntityTypeConfiguration<SlottingPoli
             .HasColumnName("is_active")
             .IsRequired();
 
+        builder.Property(p => p.CurrencyCode)
+            .HasColumnName("currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(p => p.EconomicCostBasis)
+            .HasColumnName("economic_cost_basis")
+            .HasMaxLength(64)
+            .IsRequired(false);
+
         builder.HasIndex(p => new { p.FacilityId, p.ClientId, p.IsActive });
     }
 }

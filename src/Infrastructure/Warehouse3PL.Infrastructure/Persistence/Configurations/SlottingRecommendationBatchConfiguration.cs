@@ -107,6 +107,21 @@ public class SlottingRecommendationBatchConfiguration : IEntityTypeConfiguration
             .HasMaxLength(1000)
             .IsRequired(false);
 
+        builder.Property(b => b.CurrencyCode)
+            .HasColumnName("currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(b => b.EconomicEvaluationStatus)
+            .HasColumnName("economic_evaluation_status")
+            .HasMaxLength(32)
+            .IsRequired(false);
+
+        builder.Property(b => b.EconomicEvaluationReason)
+            .HasColumnName("economic_evaluation_reason")
+            .HasMaxLength(500)
+            .IsRequired(false);
+
         builder.HasOne(b => b.Policy)
             .WithMany()
             .HasForeignKey(b => b.PolicyId)

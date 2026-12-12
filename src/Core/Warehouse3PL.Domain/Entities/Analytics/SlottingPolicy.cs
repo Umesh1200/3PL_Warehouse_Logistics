@@ -62,6 +62,20 @@ public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
     public decimal WeightDisruptionPenalty { get; set; } = 0.15m;
 
     // Phase 6.3.7.4 Transparent Economic & Relocation Cost Parameters
+    /// <summary>
+    /// Phase 7.5.2: Explicit ISO 4217 currency code for all monetary rates in this policy
+    /// (LaborHourlyRate, HandlingCostPerUnit, BaseDisruptionCost, MinLaborSavings, etc.).
+    /// When null, resolved via MDM hierarchy (Client -> Facility -> LegalEntity -> CountryProfile);
+    /// if unresolved, economic evaluation is marked Unavailable without fabricating USD.
+    /// </summary>
+    public string? CurrencyCode { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.2: Provenance of economic cost rates ("PolicyConfigured" or "Unavailable").
+    /// When "Unavailable", non-monetary suitability recommendations are preserved while economic valuation is marked Unavailable.
+    /// </summary>
+    public string? EconomicCostBasis { get; set; }
+
     public string NegativeNetBenefitPolicy { get; set; } = "AllowIfHighUrgency";
     public decimal UrgencyThresholdForNegativeBenefit { get; set; } = 70.0m;
     public decimal TargetMonthlySavingsUsd { get; set; } = 50.0m;

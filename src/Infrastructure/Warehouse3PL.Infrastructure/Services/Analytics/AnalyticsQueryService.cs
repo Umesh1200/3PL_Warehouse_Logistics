@@ -1868,7 +1868,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             OccupiedCbmQuarantined = r.OccupiedCbmQuarantined,
             OccupiedCbmDamaged = r.OccupiedCbmDamaged,
             OccupiedCbmOnHold = r.OccupiedCbmOnHold,
-            SpaceClassification = r.SpaceClassification
+            SpaceClassification = r.SpaceClassification,
+            IsCapacityUnavailable = r.UsableCubicMeters <= 0m && r.UsablePalletPositions <= 0 && r.MaxWeightKg <= 0m
         }).ToList();
     }
 
@@ -1891,6 +1892,25 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .AsNoTracking()
             .Where(z => z.FacilityId == facilityId)
             .ToListAsync(cancellationToken);
+
+        var facilityMeta = await _dbContext.Facilities
+            .AsNoTracking()
+            .Where(f => f.Id == facilityId)
+            .Select(f => new { f.Timezone })
+            .FirstOrDefaultAsync(cancellationToken);
+        var facilityTimezone = string.IsNullOrWhiteSpace(facilityMeta?.Timezone) ? "UTC" : facilityMeta!.Timezone!.Trim();
+        string facilityLocalDate;
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(facilityTimezone);
+            facilityLocalDate = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz).ToString("yyyy-MM-dd");
+        }
+        catch
+        {
+            facilityLocalDate = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        }
+        var unavailableCapacityCount = records.Count(r => r.UsableCubicMeters <= 0m && r.UsablePalletPositions <= 0 && r.MaxWeightKg <= 0m);
+        DateTime? lastRefreshedAtUtc = records.Count > 0 ? records.Max(r => r.UpdatedAt ?? r.CreatedAt) : null;
 
         var totalLocations = records.Count;
         var activeLocations = records.Count(r => !r.IsBlocked);
@@ -2044,8 +2064,56 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             OccupiedCbmDamaged = occupiedCbmDamaged,
             OccupiedCbmOnHold = occupiedCbmOnHold,
             MissingDimensionsCount = missingDimsCount,
+            UnavailableCapacityLocationsCount = unavailableCapacityCount,
+            FacilityTimezone = facilityTimezone,
+            FacilityLocalDate = facilityLocalDate,
+            LastRefreshedAtUtc = lastRefreshedAtUtc,
             ZoneBreakdowns = zoneBreakdowns
         };
+    }
+
+    public async Task<IReadOnlyList<SpaceUtilizationHistoryPointDto>> GetFacilitySpaceUtilizationHistoryAsync(
+        Guid facilityId,
+        int days = 30,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateInternalStaffOnly();
+        ValidateFacilityAccess(facilityId);
+
+        int boundedDays = Math.Clamp(days, 1, 365);
+        var cutoffDateUtc = DateTime.UtcNow.Date.AddDays(-boundedDays);
+
+        var records = await _dbContext.DailyLocationSpaceUtilizationRecords
+            .AsNoTracking()
+            .Where(r => r.FacilityId == facilityId && r.SnapshotDateUtc >= cutoffDateUtc)
+            .ToListAsync(cancellationToken);
+
+        return records
+            .GroupBy(r => r.SnapshotDateUtc.Date)
+            .OrderByDescending(g => g.Key)
+            .Select(g =>
+            {
+                var usableCbm = g.Sum(r => r.UsableCubicMeters);
+                var occupiedCbm = g.Sum(r => r.OccupiedCubicMeters);
+                var maxWeight = g.Sum(r => r.MaxWeightKg);
+                var occupiedWeight = g.Sum(r => r.OccupiedWeightKg);
+                var usablePallets = g.Sum(r => r.UsablePalletPositions);
+                var occupiedPallets = g.Sum(r => r.OccupiedPalletPositions);
+
+                return new SpaceUtilizationHistoryPointDto
+                {
+                    SnapshotDateUtc = DateTime.SpecifyKind(g.Key, DateTimeKind.Utc),
+                    TotalLocationsCount = g.Count(),
+                    OccupiedLocationsCount = g.Count(r => r.TotalUnitsStored > 0m),
+                    OverCapacityLocationsCount = g.Count(r => r.IsOverCapacity),
+                    BlockedLocationsCount = g.Count(r => r.IsBlocked),
+                    MissingDimensionsLocationsCount = g.Count(r => r.HasMissingDimensionsFallback),
+                    CubeFillPercent = usableCbm > 0m ? Math.Round((occupiedCbm / usableCbm) * 100m, 2) : 0m,
+                    WeightUtilizationPercent = maxWeight > 0m ? Math.Round((occupiedWeight / maxWeight) * 100m, 2) : 0m,
+                    PalletOccupancyPercent = usablePallets > 0 ? Math.Round(((decimal)occupiedPallets / usablePallets) * 100m, 2) : 0m
+                };
+            })
+            .ToList();
     }
 
     public async Task<IReadOnlyList<OverCapacityAlertDto>> GetOverCapacityAlertsAsync(

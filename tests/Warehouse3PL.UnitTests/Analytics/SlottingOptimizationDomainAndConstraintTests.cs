@@ -94,6 +94,7 @@ public class SlottingOptimizationDomainAndConstraintTests
             Id = fix.FacilityId,
             FacilityCode = "ORD-01",
             Name = "Chicago Regional Hub",
+            DefaultCurrencyCode = "USD",
             TotalAreaSqM = 15000m,
             IsActive = true
         };

@@ -98,6 +98,7 @@ public class SlottingAbcAndVelocityRulesTests
             Id = fix.FacilityId,
             FacilityCode = "ORD-02",
             Name = "Midwest Distribution Center",
+            DefaultCurrencyCode = "USD",
             TotalAreaSqM = 20000m,
             IsActive = true
         };

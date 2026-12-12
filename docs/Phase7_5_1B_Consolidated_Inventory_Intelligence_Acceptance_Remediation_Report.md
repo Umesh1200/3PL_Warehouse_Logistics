@@ -1,6 +1,6 @@
 # Phase 7.5.1B — Consolidated Inventory Intelligence Acceptance Remediation Report (`P751B-F01`–`F07`)
 
-**Status:** Terminal Valuation Provenance Closure Complete — Stopped at Phase 7.5.1B Terminal Acceptance Gate  
+**Status:** Formally Accepted & Closed (`P751B-F01`–`F07`, `F01-R01`, `F04-R01`, `F05-R01`, `F06-R01`, `F01-R01-T01`) — Phase 7.5.2 Execution Authorized  
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Starting Remediation Baseline:** `b4df2097fd19ee2c15c484d75479f57d10f75d22` (Docs: `4afaf3e87aa814200dab237a4bc4cc92e7ba7574`)  
@@ -158,6 +158,10 @@ All seven consolidated acceptance findings (`P751B-F01` through `P751B-F07`) ide
   1. `6ae1e362be86425e638b7013c37aaba4e50eb193` — `P751B-F01-R01-T01` core fix (removed processing-time currency derivation, added `InventoryMovementEventLog` to journal effects, added HTTP currency validation + external provenance, and added unit & `PG-136.6` regressions).
   2. `77ccc313ba80f0abc1472e7a344fc045ab16fa0a` — Reused DI `DbContextOptions<ApplicationDbContext>` (with snake_case naming) in `PG-136.6` replay verification.
   3. `af7b6f481bb2faed8e76bfc3e8f91c14bccd9c04` — Normalized `AnalyticsIngestionJournal.EffectiveAtUtc` to microsecond precision before hashing for PostgreSQL replay integrity.
-- **Stop Gate:** Execution stopped at the **Phase 7.5.1B Terminal Acceptance Gate**. Phase 7.5.2 and Phase 8 have not been started.
+- **Formal Acceptance & Closure:** Phase 7.5.1B — Shared Analytics UI Kit & Inventory Intelligence has passed independent acceptance review and is **formally accepted and closed** at implementation SHA `af7b6f481bb2faed8e76bfc3e8f91c14bccd9c04` (Documentation HEAD `63ba96ad2fe48b59d6d5063ba1f4567f4846593d`, GitHub Actions Workflow `#477` · Run `48957385723` · Attempt `1` · 3/3 passed).
+  - **All Accepted Findings:** `P751B-F01`–`F07`, `P751B-F01-R01`, `P751B-F04-R01`, `P751B-F05-R01`, `P751B-F06-R01`, and `P751B-F01-R01-T01`.
+  - **Preserved Limitations:** Unknown historical movement currency remains unknown (`NULL` / `MovementCurrencyUnavailable`); externally declared HTTP monetary evidence (`EXT-HTTP:` / `ExternalHttpDeclared`) is never represented as independently verified internal financial evidence.
+  - **Next Authorized Stage:** Phase 7.5.2 — Space Utilization, Slotting Optimization & Product Affinity.
+
 
 
