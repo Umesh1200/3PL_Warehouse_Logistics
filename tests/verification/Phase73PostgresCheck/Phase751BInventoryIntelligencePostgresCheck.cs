@@ -470,9 +470,7 @@ public static class Phase751BInventoryIntelligencePostgresCheck
                 tdb.InventoryMovementEventLogs.RemoveRange(toRemove);
                 await tdb.SaveChangesAsync();
 
-                var replayOpts = new DbContextOptionsBuilder<ApplicationDbContext>()
-                    .UseNpgsql(testBuilder.ConnectionString, npgsql => npgsql.EnableRetryOnFailure(3))
-                    .Options;
+                var replayOpts = t01Scope.ServiceProvider.GetRequiredService<DbContextOptions<ApplicationDbContext>>();
                 var saCtx = new Pg136SuperAdminContext(superAdminId);
                 await using var replayDb = new ApplicationDbContext(
                     replayOpts,
