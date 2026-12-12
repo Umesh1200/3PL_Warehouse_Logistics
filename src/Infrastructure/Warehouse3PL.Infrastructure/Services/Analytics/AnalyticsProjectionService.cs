@@ -1764,6 +1764,20 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             {
                 itemsQuery = itemsQuery.Where(i => i.ClientId == clientId.Value);
             }
+            else
+            {
+                var activeClientIds = await _dbContext.ClientFacilityAccesses
+                    .AsNoTracking()
+                    .Where(a => a.FacilityId == facilityId && a.Status == FacilityAccessStatus.Active && !a.RevokedAtUtc.HasValue)
+                    .Select(a => a.ClientId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+
+                if (activeClientIds.Count > 0)
+                {
+                    itemsQuery = itemsQuery.Where(i => activeClientIds.Contains(i.ClientId));
+                }
+            }
 
             var candidateItems = await itemsQuery.ToListAsync(cancellationToken);
             if (candidateItems.Count == 0)
