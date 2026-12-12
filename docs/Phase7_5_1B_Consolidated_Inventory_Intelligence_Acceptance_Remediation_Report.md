@@ -1,12 +1,13 @@
 # Phase 7.5.1B — Consolidated Inventory Intelligence Acceptance Remediation Report (`P751B-F01`–`F07`)
 
-**Status:** Ready for Independent Acceptance Review — Stopped at Phase 7.5.1B Independent Acceptance Gate  
+**Status:** Final Residual Acceptance Corrections Complete — Stopped at Phase 7.5.1B Final Residual Acceptance Gate  
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Starting Remediation Baseline:** `b4df2097fd19ee2c15c484d75479f57d10f75d22` (Docs: `4afaf3e87aa814200dab237a4bc4cc92e7ba7574`)  
-**CI-Verified Implementation SHA:** `4b415ce5c0a1c537a38bd7b855ea87618b1b15b8`  
+**Previous CI-Verified Implementation SHA (F01–F07):** `4b415ce5c0a1c537a38bd7b855ea87618b1b15b8` (Workflow `#469`, Run `48832727170`)  
+**Final CI-Verified Implementation SHA (F01-R01, F04/F05-R01, F06-R01):** `057c6859c1691798e8774205f0c4c2ee70b250dd`  
 **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`  
-**Verified CI Run:** GitHub Actions Workflow `#469` · Run `48832727170` · Attempt `1` · **3/3 Jobs Passed**
+**Final Verified CI Run:** GitHub Actions Workflow `#473` · Run `48929811615` · Attempt `1` · **3/3 Jobs Passed**
 
 ---
 
@@ -65,4 +66,64 @@ All seven consolidated acceptance findings (`P751B-F01` through `P751B-F07`) ide
 - **`main` and `origin/main`:** Unchanged at `a198f02090194ce4d59dec2941c89d519757f4b4`.
 - **User-Owned Artifacts Preserved Untouched:** `Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `ProfitabilityIntelligenceController.cs`, `docs/Phase6_7_8_Discovery.md`, and `mapnav/`.
 - **External Production Integration Gates (D2/D5):** Remain disabled.
-- **Stop Gate:** Execution stopped at the **Phase 7.5.1B Independent Acceptance Gate**. Phase 7.5.2 and Phase 8 have not been started.
+- **Stop Gate:** Execution stopped at the **Phase 7.5.1B Final Residual Acceptance Gate**. Phase 7.5.2 and Phase 8 have not been started.
+
+---
+
+## 5. Targeted Final Residual Acceptance Closure (`F01-R01`, `F04-R01`/`F05-R01`, `F06-R01`)
+
+### 5.1 `P751B-F01-R01` — Authoritative Valuation Input Provenance
+
+- **Additive Nullable Migration:** `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/20261212100000_Phase751B_ValuationInputProvenance.cs`
+  - Added nullable `unit_cost_currency_code` (`character varying(16)`) to `inventory_movement_event_logs`.
+  - Added nullable `authoritative_unit_cost` (`numeric(18,4)`) to `sku_velocity_classification_records`.
+  - Zero destructive operations and zero speculative backfill of historical rows.
+- **`CatalogUnitPrice` vs. Movement-Cost Separation (`AnalyticsProjectionService.cs`):**
+  - Under `InventoryValuationBasis.CatalogUnitPrice`, demand valuation strictly uses `unitsDemanded * item.UnitPrice` and authoritative catalog currency provenance (never preferring historical movement `TotalCostValue`).
+  - Under movement-cost bases (`UnitCost`, `StandardCost`, `MovingAverageCost`, `FifoCost`), priced canonical demand logs must carry unambiguous event-time `UnitCostCurrencyCode`. Historical movement logs with `UnitCostCurrencyCode = NULL` or conflicting currencies are never relabeled using current item/client/facility currency; they are marked `ValuationStatus = "MovementCurrencyUnavailable"` and excluded from monetary ranking (`Rank = 0`, `IsUnrankedMonetary = true`, `AuthoritativeUnitCost = null`, `AuthoritativeAnnualizedValue = null`), while physical-unit/frequency criteria (`UnitVelocity`, `PickFrequency`, `OrderLineContribution`) continue to rank normally.
+  - Event-time currency provenance is propagated through `POST /api/v1/analytics/sku-velocity/movement-events` (`ProcessInventoryMovementEventRequest.UnitCostCurrencyCode`) and `ProcessInventoryMovementEventAsyncCore`.
+- **Persisted Classification Reads (`AnalyticsQueryService.cs`):**
+  - `GetAbcRankedSkusAsync` returns the calculation's persisted `AuthoritativeUnitCost` rather than substituting current `item.UnitPrice`. Legacy pre-migration records without persisted valuation status return `ValuationStatus = "HistoricalProvenanceUnavailable"` and null authoritative monetary fields.
+- **Additional Facility Isolation Fix Caught by Live E2E (`AnalyticsProjectionService.cs`):**
+  - Facility-wide ABC batch calculation (`clientId == null`) now scopes candidate active items to clients with active, non-revoked `ClientFacilityAccess` at `facilityId`, preventing cross-facility SKU leakage during multi-country facility switches.
+  - `AbcClassificationTab.tsx` retains `knownCurrencies` in state so selecting a single currency partition (`NPR`) keeps the currency partition selector mounted for switching back to `All Partitions` or `USD`.
+
+### 5.2 `P751B-F04-R01` / `P751B-F05-R01` — Canonical Snapshot Date Semantics
+
+- **Canonical Contract Adopted:** **Canonical UTC Snapshot Date Identity (`SnapshotDateUtc`) + Separate Truthful Facility-Local Reporting Date Metadata (`FacilityLocalDate` + `FacilityTimezone`).**
+- **Backend Enforcement (`AnalyticsProjectionService.cs`):**
+  - Added controllable clock seam (`Func<DateTime>? utcNowProvider = null`, defaulting to `DateTime.UtcNow`) for deterministic boundary testing.
+  - `RefreshDailyInventoryAgingSnapshotsAsync` strictly requires `asOfDateUtc.Value.Date == todayUtc` (`DateTime.SpecifyKind(nowUtc.Date, DateTimeKind.Utc)`). Any alternate date — including a facility-local date that differs from UTC across midnight or DST — is rejected with `ValidationException` (HTTP `400`), preventing overwrite of yesterday's historical UTC snapshot or duplicate logical reporting periods.
+  - Returns both canonical `SnapshotDateUtc` and truthful `FacilityLocalDate` computed in the facility's authoritative IANA timezone (`Asia/Kathmandu` UTC+05:45, `America/New_York` DST/EDT, `Europe/Berlin` CET/CEST).
+- **Frontend Alignment (`InventoryIntelligencePage.tsx`, `AnalyticsFilterBar.tsx`, `InventoryAgingTab.tsx`):**
+  - `asOfDate` initializes and resets to `getCanonicalUtcDateIso()` (`YYYY-MM-DD` UTC).
+  - Date picker is truthfully labeled **`Snapshot Date (UTC)`**, while the facility context pill displays the separate facility-local civil date (`Local: YYYY-MM-DD`) alongside the IANA timezone.
+- **Boundary & Historical Preservation Evidence:**
+  - `.NET` unit test `InventoryAgingSnapshotRefresh_CanonicalUtcIdentity_RejectsAlternateLocalDateAcrossNepalDstAndBerlinBoundaries` verifies Nepal UTC+05:45 (`2026-12-11T19:30:00Z`), US EDT spring-forward (`2026-03-09T02:30:00Z` preserving pre-existing `2026-03-08` UTC snapshot), and `Europe/Berlin` CEST (`2026-07-15T22:30:00Z`).
+  - PostgreSQL 16 `PG-136.4` seeds a pre-existing yesterday UTC snapshot (`Qty = 77`), verifies HTTP `400` rejection on yesterday and tomorrow refresh requests, and asserts the historical row remains untouched (`Qty == 77`) alongside concurrent `Task.WhenAll` advisory-lock refresh safety.
+
+### 5.3 `P751B-F06-R01` — Deterministic Live-Browser Verification
+
+- **Endpoint & Fixture Corrections (`e2e-live/phase751b-live-inventory-intelligence.spec.ts`):**
+  - Fixed `/movement-event` to the committed **`POST /api/v1/analytics/sku-velocity/movement-events`** endpoint with valid `ProcessInventoryMovementEventRequest` payloads (`eventId`, `sequenceNumber`, `eventType: 6` (`OutboundPick`), `unitCostCurrencyCode`, `isCanonicalDemand: true`), asserting **HTTP `202 Accepted`** on every ingestion call.
+  - Every required fixture setup call asserts HTTP success (`200`/`201`/`202`). All conditional skipping (`if (row.isVisible())`, `if (optCount > 1)`) has been removed.
+- **Actual Facilities & Workflows Exercised in Live CI:**
+  - **Nepal Facility:** Dynamically provisioned `FAC-KTM751B-{suffix}` (`NP`, `Asia/Kathmandu`, `NPR`) with two authorized clients (`Nepal Alpha Traders` in `NPR` with `SKU-NP-ALPHA-{suffix}` / `LOT-NP-ALPHA-{suffix}`, and `Nepal Beta Exports` in `USD` with `SKU-NP-BETA-{suffix}` / `LOT-NP-BETA-{suffix}`).
+  - **US Facility:** Seeded `FAC-ORD1` (`US`, `USD`) with isolated client `US Gamma Supply` (`USD`, `SKU-US-GAMMA-{suffix}` / `LOT-US-GAMMA-{suffix}`).
+  - **Live Assertions Verified:** Nepal `NPR`/`USD` mixed-currency partitions, Health Error (`500`) & Retry recovery, two-client switching with delayed obsolete-response isolation (`page.route` holding Alpha while switching to Beta), ABC batch calculation + currency partition filter + `window=Days30` propagation, SKU Velocity recalculation + mandatory `sku-multiwindow-drilldown` for `SKU-NP-ALPHA`, Aging snapshot refresh + mandatory `lot-aging-drilldown` for `LOT-NP-ALPHA`, facility switch to `FAC-ORD1` asserting `SKU-US-GAMMA` presence and `SKU-NP-ALPHA` absence, Client portal read-only + direct HTTP `403` mutations, live Driver user (`drv.p751b.{suffix}@3pllogistics.com`) UI denial (`inventory-intelligence-driver-denied`) + direct HTTP `403`, and all 4 tabs across all 4 viewports (`1440×900`, `1024×768`, `768×1024`, `375×812`).
+
+### 5.4 Final Verification Evidence & Commit Inventory
+
+- **Final CI-Verified Implementation SHA:** `057c6859c1691798e8774205f0c4c2ee70b250dd`
+- **GitHub Actions Workflow `#473` · Run `48929811615` · Attempt `1` · 3/3 Jobs Passed:**
+  - `.NET Unit & Security Regression Tests` (`150489037361`): **`success`** — **1,664 / 1,664 passed** (`0 failed`, `0 skipped`, up from `1,660`)
+  - `rollback-retry` (`150489037133`): **`success`** — `PG-1` through `PG-136` passed on PostgreSQL 16 (including migration `20261212100000_Phase751B_ValuationInputProvenance`)
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`150489037392`): **`success`** — **15 / 15 passed**
+- **Local Frontend Verification:** `tsc --noEmit && vite build` (**0 errors**), Vitest (**148 / 148 passed**, including `7 / 7` in `src/test/inventory-intelligence.test.tsx`, up from `147`).
+- **Residual Commits on `feature/phase-7-enterprise-frontend`:**
+  1. `a2d03a8f8b3b4cf249b00f9eda5592eeb720638b` — Core `F01-R01`, `F04/F05-R01`, `F06-R01` implementation, additive migration `20261212100000_Phase751B_ValuationInputProvenance`, unit, PG-136, Vitest, and Playwright updates.
+  2. `356cca008f6e71537cebc783597f710669529bc3` — Event-time currency propagation on movement ingestion, legacy Phase 6.3 ABC test fixture updates, and persistent ABC currency partition dropdown.
+  3. `057c6859c1691798e8774205f0c4c2ee70b250dd` — Facility-scoped candidate item filtering in facility-wide ABC batch calculation (`ClientFacilityAccess`).
+- **Remaining Verification Limitations:** Live browser verification executed in GitHub Actions Linux Chromium against PostgreSQL 16 + Redis 7; interactive Visual Studio 2026 IDE debugging/HMR remains deferred to manual developer UAT.
+- **Repository Preservation:** `main` and `origin/main` preserved unchanged at `a198f02090194ce4d59dec2941c89d519757f4b4`; user-owned files (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `ProfitabilityIntelligenceController.cs`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`) untouched; D2/D5 production gates remain disabled.
+
