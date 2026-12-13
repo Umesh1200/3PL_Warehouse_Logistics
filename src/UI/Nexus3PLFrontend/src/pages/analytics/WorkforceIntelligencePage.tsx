@@ -187,14 +187,14 @@ export const WorkforceIntelligencePage: React.FC = () => {
           ))}
         </div>
 
-        {!activeFacility ? (
+        {!activeFacility && !isSelfViewOnly ? (
           <div className="analytics-state-box" data-testid="workforce-no-facility">
             <h2>Select a Facility</h2>
             <p>Choose an authorized warehouse facility from the top bar to load Workforce Intelligence.</p>
           </div>
         ) : (
           <>
-            {activeTab === 'overview' && canWorkforceView && (
+            {activeTab === 'overview' && canWorkforceView && activeFacility && (
               <WorkforceOverviewTab
                 key={`overview::${scopeKey}`}
                 facilityId={activeFacility.id}
@@ -214,7 +214,7 @@ export const WorkforceIntelligencePage: React.FC = () => {
             {activeTab === 'productivity' && (canWorkforceView || canSelfView) && (
               <WorkerProductivityTasksTab
                 key={`productivity::${scopeKey}`}
-                facilityId={activeFacility.id}
+                facilityId={activeFacility?.id ?? ''}
                 startDate={startDate}
                 endDate={endDate}
                 currentUserId={user?.userId ?? ''}
@@ -228,7 +228,7 @@ export const WorkforceIntelligencePage: React.FC = () => {
             {activeTab === 'utilization' && (canWorkforceView || canSelfView) && (
               <UtilizationIdleAnalysisTab
                 key={`utilization::${scopeKey}`}
-                facilityId={activeFacility.id}
+                facilityId={activeFacility?.id ?? ''}
                 asOfDate={asOfDate}
                 startDate={startDate}
                 endDate={endDate}
@@ -238,7 +238,7 @@ export const WorkforceIntelligencePage: React.FC = () => {
               />
             )}
 
-            {activeTab === 'costs-standards' && (canWorkforceView || canCostView || canManageStandards) && (
+            {activeTab === 'costs-standards' && (canWorkforceView || canCostView || canManageStandards) && activeFacility && (
               <LaborCostsStandardsTab
                 key={`costs-standards::${scopeKey}`}
                 facilityId={activeFacility.id}

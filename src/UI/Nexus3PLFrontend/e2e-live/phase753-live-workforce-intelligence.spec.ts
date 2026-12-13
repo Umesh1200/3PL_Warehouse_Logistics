@@ -176,7 +176,8 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
 
       INSERT INTO role_permissions (role_perm_id, role_id, permission_key, access_level, created_at) VALUES
         (${rpBase + 1}, ${selfRoleId}, 'analytics:workforce:self-view', 'Read', NOW() AT TIME ZONE 'utc'),
-        (${rpBase + 2}, ${mgrRoleId}, 'analytics:workforce:view', 'Read', NOW() AT TIME ZONE 'utc');
+        (${rpBase + 2}, ${mgrRoleId}, 'analytics:workforce:view', 'Read', NOW() AT TIME ZONE 'utc'),
+        (${rpBase + 3}, ${mgrRoleId}, 'facilities:view', 'Read', NOW() AT TIME ZONE 'utc');
 
       INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES
         ('${selfUser.id}', ${selfRoleId}, NOW() AT TIME ZONE 'utc'),
