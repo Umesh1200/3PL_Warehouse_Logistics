@@ -250,7 +250,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     // SCENARIOS 1–12 & 15: SuperAdmin full multi-country workflow (NP/NPR, US/USD, NoSched)
     // -------------------------------------------------------------------------
     await loginUi(page, ADMIN_EMAIL, ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /Workforce Intelligence/i }).click();
+    await page.locator('a[href="/app/analytics/workforce"]').first().click();
     await expect(page.getByTestId('workforce-intelligence-page')).toBeVisible({ timeout: 20000 });
 
     // Switch to Nepal (NP / NPR / Asia/Kathmandu)

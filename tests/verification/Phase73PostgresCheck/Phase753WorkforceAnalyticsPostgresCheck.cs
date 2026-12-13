@@ -99,7 +99,7 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         }
         Console.WriteLine("  [PASS] PG-138.1: All 20 additive nullable workforce provenance columns verified in PostgreSQL.");
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
