@@ -178,4 +178,49 @@
 - **Repository Preservation:**
   - `main` and `origin/main` remain untouched at `a198f02090194ce4d59dec2941c89d519757f4b4`.
   - User-owned local and untracked artifacts (`Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `ProfitabilityIntelligenceController.cs`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`) were preserved untouched.
-  - **Phase 7.5.3 and Phase 8 have not been started.** Stopping here at the **Phase 7.5.2 Independent Acceptance Gate**.
+  - **Phase 7.5.3 and Phase 8 have not been started.**
+
+---
+
+## 5. Final Residual Acceptance Closure (`P752-F01-R01`, `P752-F02-R01` & `P752-F06-R01`)
+
+### Final Residual CI Evidence
+
+| Item | Verified Value |
+|---|---|
+| **Final Residual Implementation SHA** | `17e9b3a481b0e8e501d62e1a26d06128cee43538` |
+| **New Migrations Introduced** | **0** (reuses existing `ProductAffinityMiningRun.IsPersistedAsActive`, `SlottingPolicy.HasExplicitEconomicRates`, and `pg_advisory_xact_lock`) |
+| **GitHub Actions CI** | **Workflow #493**, **Run `49082019379`**, **Attempt 1** — **3 / 3 jobs passed (`success`)** |
+| `.NET Unit & Security Regression Tests` (`150978966773`) | **`success`** — **1,684 / 1,684 passed** (up from 1,681; adds `P752_F01_R01`, `P752_F02_R01`, `P752_F06_R01` exact regression tests) |
+| `rollback-retry` (`150978966525`) | **`success`** — **PG-1 through PG-137.9 passed** on PostgreSQL 16 (adds `PG-137.8` & `PG-137.9`) |
+| `MDM-2.6 Live Backend Playwright E2E` (`150978966765`) | **`success`** — **16 / 16 passed** (preserves all 20 Nepal/NPR + US/USD browser workflows) |
+| **Frontend Build & Vitest (Local)** | `tsc --noEmit && vite build` 0 errors; Vitest **154 / 154 passed** (`21 / 21` files) |
+
+### Exact Residual Corrections
+
+1. **`P752-F01-R01` — Fail-Closed Currency Reference Validation:**
+   - Removed the empty-master bypass (`if (!hasMasterRows) return true`) from `SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync`.
+   - Validation strictly requires valid 3-character uppercase ISO-4217 format AND an active `CurrencyMaster` row (`dbContext.Currencies.AnyAsync(c => c.CurrencyCode == norm && c.IsActive)`). Empty, malformed, unknown, and inactive currency states all fail closed (`false` / `UnavailableInvalidCurrency` / HTTP 400).
+   - Seeded authoritative `CurrencyMaster` records in legacy slotting unit test fixtures rather than weakening production validation.
+   - Verified in `P752_F01_R01_CurrencyValidation_FailsClosedWhenMasterEmpty_AndRejectsMalformedInactiveUnknown` and PostgreSQL `PG-137.8`.
+
+2. **`P752-F02-R01` — Explicit Economic Rate Configuration Provenance:**
+   - Made `MinLaborSavingsUsd` and `LaborHourlyRateUsd` nullable on `CreateSlottingPolicyRequestDto` (zero DTO defaults).
+   - Updated `SlottingOptimizationService.CreatePolicyAsync`, `IPolicyMasterService.UpdateSlottingPolicyRequest`, and `PolicyMasterService.UpdateSlottingPolicyAsync` + `MapSlottingDto`:
+     - `CurrencyCode` alone never sets `HasExplicitEconomicRates = true`.
+     - Requires explicit presence of all economic inputs (`CurrencyCode`, `LaborHourlyRateUsd > 0`, `MinLaborSavingsUsd >= 0`, `HandlingCostPerUnitUsd >= 0`, `HeavyHandlingSurchargePerTierUsd >= 0`, `BaseDisruptionCostUsd >= 0`, `GoldenZoneOpportunityGainUsd >= 0`, `TargetMonthlySavingsUsd > 0`, `MaxAcceptableRelocationCostUsd > 0`, `MaxAcceptableDisruptionCostUsd > 0`), preserving valid explicit `0m` values and rejecting negative or invalid inputs with `ValidationException`.
+     - Currency-only or partial configurations persist `HasExplicitEconomicRates = false`, `EconomicCostBasis = "UnavailableIncompleteEconomicRates"`, and `0m` for omitted fields (never legacy `25/30/50/100/8.50/0.10/5/15` initializers).
+     - `SlottingEconomicContextResolver.ResolveAsync` treats `HasExplicitEconomicRates == null` as unknown provenance (`UnavailableUnknownEconomicProvenance`), and version updates in `PolicyMasterService.UpdateSlottingPolicyAsync` never silently restore unavailable default economics.
+     - Updated `SlottingAnalysisCompatibilityTab.tsx` (`slotting-policy-economics-provenance-badge`) to surface explicit vs. unavailable economic rate configuration state clearly.
+   - Verified in `P752_F02_R01_ExplicitEconomicRateProvenance_CurrencyOnly_Partial_Complete_ExplicitZero_LegacyNull_AndVersionEdits`, PostgreSQL `PG-137.8`, and Live Playwright E2E.
+
+3. **`P752-F06-R01` — Authoritative Affinity Publication Identity, Concurrency Fencing & Failure Lifecycle:**
+   - Updated `ProductAffinityMiningService.MineAffinityAsync` and `BuildRunProvenanceSummaryAsync`:
+     - Enforces strictly **one** authoritative active published run (`IsPersistedAsActive == true`) per `(FacilityId, ClientId)` scope by flipping prior active runs to `false` atomically inside `CreateExecutionStrategy().ExecuteAsync(...)` + `BeginTransactionAsync` + `pg_advisory_xact_lock(hashtextextended('affinity_mine:{facilityId}:{clientId}', 0::bigint))`.
+     - Revalidates active facility/client relationship (`ValidateActiveFacilityClientRelationshipAsync`) right at the protected publication boundary so mid-flight access revocation blocks unauthorized publication with `ForbiddenException`.
+     - Enforces deterministic out-of-order publication fencing: if an earlier-evaluated calculation (`evalTime < currentActive.CalculatedAtUtc`) arrives after a newer published run, it records an immutable `OutcomeStatus = "SupersededObsolete"` (`IsPersistedAsActive = false`) audit row and never overwrites newer pairs, clusters, or active run provenance.
+     - Records genuine runtime execution failures (excluding `ValidationException`, `ForbiddenException`, and `OperationCanceledException`) as `OutcomeStatus = "Failed"` (`IsPersistedAsActive = false`) while preserving prior published pairs/clusters as historical/stale (`IsStale = true`).
+     - Selects published provenance strictly by `IsPersistedAsActive == true` (never inferred solely by timestamp) while ignoring `SupersededObsolete` when computing latest valid attempt status.
+   - Verified in `P752_F06_R01_AuthoritativeAffinityPublication_OutOfOrderFencing_MidFlightRevocation_AndFailureLifecycle` and real PostgreSQL `PG-137.9` (two independent `ApplicationDbContext` instances with deterministic out-of-order coordination, single active run, `MiningBatchId` consistency across pairs/clusters, and `Failed` stale preservation).
+
+Stopping here at the **Phase 7.5.2 Final Residual Acceptance Gate**. Phase 7.5.3 and Phase 8 have not been started.
