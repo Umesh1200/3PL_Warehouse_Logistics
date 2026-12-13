@@ -247,7 +247,7 @@ export const WorkerProductivityTasksTab: React.FC<WorkerProductivityTasksTabProp
                       <td>{w.performanceTier}</td>
                       {canViewCosts && (
                         <td>
-                          {w.totalLaborCost !== null && w.currencyCode
+                          {w.totalLaborCost != null && w.currencyCode
                             ? `${w.currencyCode} ${w.totalLaborCost.toFixed(2)}`
                             : 'Unavailable'}
                         </td>
@@ -375,7 +375,7 @@ export const WorkerProductivityTasksTab: React.FC<WorkerProductivityTasksTabProp
                         </td>
                         {canViewCosts && !isSelfViewOnly && (
                           <td>
-                            {l.calculatedLaborCost !== null && l.currencyCode
+                            {l.calculatedLaborCost != null && l.currencyCode
                               ? `${l.currencyCode} ${l.calculatedLaborCost.toFixed(2)} (${l.hourlyWageRate?.toFixed(2)}/hr)`
                               : 'Unavailable'}
                           </td>

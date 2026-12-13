@@ -137,7 +137,7 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
           />
           <span className="analytics-context-pill" data-testid="workforce-calendar-pill">
             Calendar: <strong>{summary.calendarStatus ?? 'Not Configured'}</strong>
-            {summary.isWorkingDay !== null ? ` (${summary.isWorkingDay ? 'Working Day' : 'Non-Working'})` : ''}
+            {summary.isWorkingDay != null ? ` (${summary.isWorkingDay ? 'Working Day' : 'Non-Working'})` : ''}
           </span>
           <span className="analytics-context-pill" data-testid="workforce-schedule-pill">
             Schedule: <strong>{summary.shiftMinutesSource ?? 'UnavailableSchedule'}</strong>
@@ -224,13 +224,13 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
                 value={
                   summary.isMixedCurrency
                     ? `${summary.currencyPartitions.length} Currencies`
-                    : summary.totalLaborCost !== null && summary.currencyCode
+                    : summary.totalLaborCost != null && summary.currencyCode
                       ? `${summary.currencyCode} ${summary.totalLaborCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                       : null
                 }
                 unavailableLabel={summary.wageProvenanceStatus === 'UnavailableUnknownLegacyCurrency' ? 'Unknown Currency' : 'Wage Not Configured'}
                 subtitle={
-                  summary.averageCostPerUnit !== null && summary.currencyCode
+                  summary.averageCostPerUnit != null && summary.currencyCode
                     ? `Avg/Unit: ${summary.currencyCode} ${summary.averageCostPerUnit.toFixed(4)}`
                     : `Status: ${summary.wageProvenanceStatus ?? 'Unavailable'}`
                 }
@@ -325,7 +325,7 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
                         <td>
                           {d.isMixedCurrency
                             ? 'Mixed Currencies'
-                            : d.totalLaborCost !== null && d.currencyCode
+                            : d.totalLaborCost != null && d.currencyCode
                               ? `${d.currencyCode} ${d.totalLaborCost.toFixed(2)}`
                               : 'Unavailable'}
                         </td>

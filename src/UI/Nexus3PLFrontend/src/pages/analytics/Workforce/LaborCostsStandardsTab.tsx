@@ -217,12 +217,12 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                   value={
                     costAnalysis.isMixedCurrency
                       ? `${costAnalysis.currencyPartitions.length} Currencies`
-                      : costAnalysis.authoritativeTotalLaborCost !== null && costAnalysis.currencyCode
+                      : costAnalysis.authoritativeTotalLaborCost != null && costAnalysis.currencyCode
                         ? `${costAnalysis.currencyCode} ${costAnalysis.authoritativeTotalLaborCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                         : null
                   }
                   subtitle={
-                    costAnalysis.convertedTotalLaborCost !== null && costAnalysis.reportingCurrencyCode
+                    costAnalysis.convertedTotalLaborCost != null && costAnalysis.reportingCurrencyCode
                       ? `Reporting (${costAnalysis.reportingCurrencyCode}): ${costAnalysis.convertedTotalLaborCost.toFixed(2)} (${costAnalysis.fxRateProvenance ?? ''})`
                       : costAnalysis.fxRateProvenance ?? 'Event-time source currency'
                   }
@@ -231,13 +231,13 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                 <AnalyticsKpiCard
                   title="Direct Productive Cost"
                   value={
-                    costAnalysis.authoritativeDirectProductiveCost !== null && costAnalysis.currencyCode
+                    costAnalysis.authoritativeDirectProductiveCost != null && costAnalysis.currencyCode
                       ? `${costAnalysis.currencyCode} ${costAnalysis.authoritativeDirectProductiveCost.toFixed(2)}`
                       : null
                   }
                   unavailableLabel={costAnalysis.isMixedCurrency ? 'See Partitions' : 'Unavailable'}
                   subtitle={
-                    costAnalysis.standardLaborCost !== null && costAnalysis.currencyCode
+                    costAnalysis.standardLaborCost != null && costAnalysis.currencyCode
                       ? `Standard: ${costAnalysis.currencyCode} ${costAnalysis.standardLaborCost.toFixed(2)}`
                       : 'Standard cost unavailable'
                   }
@@ -246,7 +246,7 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                 <AnalyticsKpiCard
                   title="Non-Break Idle Cost"
                   value={
-                    costAnalysis.authoritativeIdleTimeCost !== null && costAnalysis.currencyCode
+                    costAnalysis.authoritativeIdleTimeCost != null && costAnalysis.currencyCode
                       ? `${costAnalysis.currencyCode} ${costAnalysis.authoritativeIdleTimeCost.toFixed(2)}`
                       : null
                   }
@@ -257,14 +257,14 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                 <AnalyticsKpiCard
                   title="Actual vs Standard Cost Variance"
                   value={
-                    costAnalysis.costVariance !== null && costAnalysis.currencyCode
+                    costAnalysis.costVariance != null && costAnalysis.currencyCode
                       ? `${costAnalysis.currencyCode} ${costAnalysis.costVariance >= 0 ? '+' : ''}${costAnalysis.costVariance.toFixed(2)}`
                       : null
                   }
                   tone={costAnalysis.costVariance != null ? (costAnalysis.costVariance <= 0 ? 'success' : 'warning') : 'default'}
                   unavailableLabel={costAnalysis.isMixedCurrency ? 'See Partitions' : 'Unavailable'}
                   subtitle={
-                    costAnalysis.averageCostPerUnit !== null && costAnalysis.currencyCode
+                    costAnalysis.averageCostPerUnit != null && costAnalysis.currencyCode
                       ? `Per Unit: ${costAnalysis.currencyCode} ${costAnalysis.averageCostPerUnit.toFixed(4)} | Per Task: ${costAnalysis.averageCostPerTask?.toFixed(2) ?? '—'}`
                       : undefined
                   }
@@ -306,11 +306,11 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                             <td>{p.currencyCode} {p.directProductiveCost.toFixed(2)}</td>
                             <td>{p.currencyCode} {p.idleTimeCost.toFixed(2)}</td>
                             <td><strong>{p.currencyCode} {p.totalLaborCost.toFixed(2)}</strong></td>
-                            <td>{p.standardLaborCost !== null ? `${p.currencyCode} ${p.standardLaborCost.toFixed(2)}` : '—'}</td>
-                            <td>{p.costVariance !== null ? `${p.currencyCode} ${p.costVariance >= 0 ? '+' : ''}${p.costVariance.toFixed(2)}` : '—'}</td>
-                            <td>{p.averageCostPerPickUnit !== null ? `${p.currencyCode} ${p.averageCostPerPickUnit.toFixed(4)}` : '—'}</td>
-                            <td>{p.averageCostPerPackCarton !== null ? `${p.currencyCode} ${p.averageCostPerPackCarton.toFixed(4)}` : '—'}</td>
-                            <td>{p.averageCostPerPutawayPallet !== null ? `${p.currencyCode} ${p.averageCostPerPutawayPallet.toFixed(4)}` : '—'}</td>
+                            <td>{p.standardLaborCost != null ? `${p.currencyCode} ${p.standardLaborCost.toFixed(2)}` : '—'}</td>
+                            <td>{p.costVariance != null ? `${p.currencyCode} ${p.costVariance >= 0 ? '+' : ''}${p.costVariance.toFixed(2)}` : '—'}</td>
+                            <td>{p.averageCostPerPickUnit != null ? `${p.currencyCode} ${p.averageCostPerPickUnit.toFixed(4)}` : '—'}</td>
+                            <td>{p.averageCostPerPackCarton != null ? `${p.currencyCode} ${p.averageCostPerPackCarton.toFixed(4)}` : '—'}</td>
+                            <td>{p.averageCostPerPutawayPallet != null ? `${p.currencyCode} ${p.averageCostPerPutawayPallet.toFixed(4)}` : '—'}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -344,10 +344,10 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                           <tr key={d.department}>
                             <td><strong>{d.department}</strong></td>
                             <td>{d.isMixedCurrency ? 'Mixed' : d.currencyCode ?? 'Unavailable'}</td>
-                            <td>{d.directProductiveCost !== null && d.currencyCode ? `${d.currencyCode} ${d.directProductiveCost.toFixed(2)}` : 'Unavailable'}</td>
-                            <td>{d.idleTimeCost !== null && d.currencyCode ? `${d.currencyCode} ${d.idleTimeCost.toFixed(2)}` : 'Unavailable'}</td>
-                            <td>{d.totalLaborCost !== null && d.currencyCode ? `${d.currencyCode} ${d.totalLaborCost.toFixed(2)}` : 'Unavailable'}</td>
-                            <td>{d.costVariance !== null && d.currencyCode ? `${d.currencyCode} ${d.costVariance >= 0 ? '+' : ''}${d.costVariance.toFixed(2)}` : '—'}</td>
+                            <td>{d.directProductiveCost != null && d.currencyCode ? `${d.currencyCode} ${d.directProductiveCost.toFixed(2)}` : 'Unavailable'}</td>
+                            <td>{d.idleTimeCost != null && d.currencyCode ? `${d.currencyCode} ${d.idleTimeCost.toFixed(2)}` : 'Unavailable'}</td>
+                            <td>{d.totalLaborCost != null && d.currencyCode ? `${d.currencyCode} ${d.totalLaborCost.toFixed(2)}` : 'Unavailable'}</td>
+                            <td>{d.costVariance != null && d.currencyCode ? `${d.currencyCode} ${d.costVariance >= 0 ? '+' : ''}${d.costVariance.toFixed(2)}` : '—'}</td>
                             <td>{d.costedTaskCount} / {d.missingWageTaskCount}</td>
                           </tr>
                         ))}

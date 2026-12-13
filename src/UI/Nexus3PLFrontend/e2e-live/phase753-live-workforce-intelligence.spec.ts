@@ -372,7 +372,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     const histBody: Array<{ facilityId: string; hourlyWageRate: number | null }> = await histApi.json();
     expect(histBody.length).toBe(1);
     expect(histBody[0].facilityId).toBe(npFacId);
-    expect(histBody[0].hourlyWageRate).toBeNull();
+    expect(histBody[0].hourlyWageRate ?? null).toBeNull();
 
     await loginUi(page, mgrNoCostEmail, 'User123!@#');
     await page.goto('/app/analytics/workforce');

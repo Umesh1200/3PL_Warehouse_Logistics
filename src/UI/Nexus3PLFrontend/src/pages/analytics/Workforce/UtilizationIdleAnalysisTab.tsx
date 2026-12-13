@@ -228,14 +228,14 @@ export const UtilizationIdleAnalysisTab: React.FC<UtilizationIdleAnalysisTabProp
             />
             <AnalyticsKpiCard
               title="Unobserved / Missing"
-              value={latestDay.unobservedMinutes !== null ? `${latestDay.unobservedMinutes.toFixed(1)} min` : null}
+              value={latestDay.unobservedMinutes != null ? `${latestDay.unobservedMinutes.toFixed(1)} min` : null}
               unavailableLabel="Requires Schedule"
               subtitle="Not classified as idle waste"
               testId="kpi-util-unobserved"
             />
             <AnalyticsKpiCard
               title="Overtime"
-              value={latestDay.overtimeMinutes !== null ? `${latestDay.overtimeMinutes.toFixed(1)} min` : null}
+              value={latestDay.overtimeMinutes != null ? `${latestDay.overtimeMinutes.toFixed(1)} min` : null}
               unavailableLabel="Requires Schedule"
               subtitle="Productive time above net shift"
               testId="kpi-util-overtime"

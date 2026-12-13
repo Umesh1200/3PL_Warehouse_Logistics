@@ -104,18 +104,23 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = connectionString,
-            ["ConnectionStrings:Redis"] = "localhost:6379",
-            ["JwtSettings:SecretKey"] = "Pg138SuperSecretKeyForWorkforceVerification123456!",
-            ["JwtSettings:Issuer"] = "Warehouse3PL",
-            ["JwtSettings:Audience"] = "Warehouse3PLUsers"
+            ["Redis:Enabled"] = "false",
+            ["Jwt:SecretKey"] = "Pg138SuperSecretKeyForWorkforceVerification123456!"
         });
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
+        builder.Services.AddHttpContextAccessor();
         builder.Services.AddApplicationServices();
         builder.Services.AddInfrastructureServices(builder.Configuration);
+        builder.Services.AddScoped<ICurrentUserContext, Warehouse3PL.Infrastructure.Authentication.CurrentUserContext>();
         builder.Services.AddSingleton<IAuthorizationPolicyProvider, PermissionPolicyProvider>();
         builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
-        builder.Services.AddAuthentication("Pg138")
+        builder.Services.AddAuthentication(opts =>
+            {
+                opts.DefaultScheme = "Pg138";
+                opts.DefaultAuthenticateScheme = "Pg138";
+                opts.DefaultChallengeScheme = "Pg138";
+            })
             .AddScheme<Pg138AuthOptions, Pg138AuthHandler>("Pg138", _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(WorkforceAnalyticsController).Assembly);
