@@ -29,9 +29,20 @@ public static class GeometricOccupancyEngine
 
         if (quantity <= 0) return true;
 
-        decimal itemL = item.LengthCm > 0 ? item.LengthCm : 30m;
-        decimal itemW = item.WidthCm > 0 ? item.WidthCm : 20m;
-        decimal itemH = item.HeightCm > 0 ? item.HeightCm : 20m;
+        // P752-F04: Fail closed on missing or invalid location/item geometry — NEVER substitute 30x20x20 cm defaults.
+        if (locL <= 0m || locW <= 0m || locH <= 0m)
+        {
+            return false;
+        }
+
+        if (item == null || item.LengthCm <= 0m || item.WidthCm <= 0m || item.HeightCm <= 0m)
+        {
+            return false;
+        }
+
+        decimal itemL = item.LengthCm;
+        decimal itemW = item.WidthCm;
+        decimal itemH = item.HeightCm;
 
         // Strict physical vertical clearance check: item height cannot exceed location vertical clearance
         if (itemH > locH)
@@ -194,7 +205,9 @@ public static class GeometricOccupancyEngine
         Warehouse3PL.Domain.Entities.Facilities.Location location,
         IReadOnlyList<VirtualPlacement> existingPlacements,
         Item item,
-        decimal quantity)
+        decimal quantity,
+        bool hasUnmeasuredExistingStock = false,
+        string? unmeasuredExistingStockReason = null)
     {
         decimal qty = quantity > 0m ? quantity : 1m;
         var missingReasons = new List<string>();
@@ -204,6 +217,12 @@ public static class GeometricOccupancyEngine
         if (item.LengthCm <= 0m) missingReasons.Add("Item LengthCm");
         if (item.WidthCm <= 0m) missingReasons.Add("Item WidthCm");
         if (item.HeightCm <= 0m) missingReasons.Add("Item HeightCm");
+        if (hasUnmeasuredExistingStock)
+        {
+            missingReasons.Add(string.IsNullOrWhiteSpace(unmeasuredExistingStockReason)
+                ? "Existing physical stock dimensions in location"
+                : unmeasuredExistingStockReason);
+        }
 
         if (missingReasons.Count > 0)
         {
@@ -226,7 +245,8 @@ public static class GeometricOccupancyEngine
                 StackabilityFactor = Math.Max(1, item.StackabilityFactor),
                 CanFit = false,
                 SelectedOrientation = "None",
-                RejectionReason = "Geometric packing unavailable due to missing physical dimensions."
+                RejectionReason = "Geometric packing unavailable due to missing physical dimensions.",
+                ScopeDisclaimer = "Modeled 2D planar surface occupancy only (not actual physical placement coordinates) — does not by itself prove complete 3D, weight, stacking, thermal, or hazmat compatibility."
             };
         }
 

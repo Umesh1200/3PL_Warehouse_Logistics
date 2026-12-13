@@ -95,6 +95,9 @@ public class SlottingRecommendation : AuditableEntity<Guid>
 
     // Phase 7.5.2: Authoritative Multi-Country Economic & Classification Provenance
     public string? CurrencyCode { get; set; }
+    public string? SourceCurrencyCode { get; set; }
+    public decimal? AppliedFxRate { get; set; }
+    public string? EconomicCostBasis { get; set; }
     public string? EconomicEvaluationStatus { get; set; }
     public string? EconomicEvaluationReason { get; set; }
     public decimal? Quantity { get; set; }

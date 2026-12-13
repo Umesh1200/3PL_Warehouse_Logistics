@@ -107,6 +107,12 @@ public class SlottingOptimizationDomainAndConstraintTests
             Status = ClientStatus.Active
         };
 
+        var defaultUsdPolicy = SlottingPolicy.Create("Chicago Default USD Policy", fix.FacilityId);
+        defaultUsdPolicy.CurrencyCode = "USD";
+        defaultUsdPolicy.EconomicCostBasis = "PolicyExplicit";
+        defaultUsdPolicy.HasExplicitEconomicRates = true;
+        context.SlottingPolicies.Add(defaultUsdPolicy);
+
         var ambientZone = new WarehouseZone
         {
             Id = fix.AmbientPickZoneId,

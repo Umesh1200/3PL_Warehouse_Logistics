@@ -117,7 +117,11 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
   if (error) return <AnalyticsErrorState message={error} onRetry={() => setLocalRetry((n) => n + 1)} />;
 
   const policy = pairsPage?.effectivePolicy ?? clustersResp?.effectivePolicy;
-  const alphaDisplay = policy ? policy.alphaFdr : 0.05;
+  const activeAlpha = pairsPage?.activePolicyAlphaFdr ?? policy?.alphaFdr ?? 0.05;
+  const persistedAlpha = pairsPage?.persistedAlphaFdr ?? pairsPage?.persistedRunProvenance?.effectiveAlphaFdr ?? null;
+  const isStale = Boolean(pairsPage?.isStale || clustersResp?.isStale);
+  const staleReason = pairsPage?.staleReason || clustersResp?.staleReason || null;
+  const clientProvenances = pairsPage?.clientRunProvenances ?? [];
   const totalPages = pairsPage ? Math.max(1, Math.ceil(pairsPage.totalCount / pairsPage.pageSize)) : 1;
   const sigCount = pairsPage?.items.filter((p) => p.isStatisticallySignificant).length ?? 0;
 
@@ -127,7 +131,7 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
         title="Deterministic Frequentist Market-Basket Association Analysis (Non-ML)"
         methodology={
           pairsPage?.methodologyNote ||
-          `Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (α = ${alphaDisplay}) — deterministic statistics, not trained ML. Statistical association does not imply causation.`
+          `Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (active policy α = ${activeAlpha}) — deterministic statistics, not trained ML. Statistical association does not imply causation.`
         }
       />
 
@@ -141,7 +145,12 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
           </span>
           {policy && (
             <span className="analytics-badge tone-neutral" data-testid="affinity-policy-badge">
-              Policy: {policy.name} · α={policy.alphaFdr} · Min Orders={policy.minOrderCount} · Min Lift={policy.minLift}× · Window={policy.analysisWindowDays}d
+              Active Policy: {policy.name} · α={activeAlpha} · Min Orders={policy.minOrderCount} · Min Lift={policy.minLift}× · Window={policy.analysisWindowDays}d
+            </span>
+          )}
+          {persistedAlpha !== null && (
+            <span className="analytics-badge tone-info" data-testid="affinity-persisted-alpha-badge">
+              Persisted Run α={persistedAlpha} ({pairsPage?.lastRunStatus ?? 'Succeeded'})
             </span>
           )}
         </div>
@@ -157,6 +166,20 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
           </button>
         )}
       </div>
+
+      {isStale && (
+        <div className="analytics-notice tone-warning" role="status" style={{ marginBottom: 12 }} data-testid="affinity-stale-banner">
+          <strong>Historical / Stale Affinity Results ({pairsPage?.lastRunStatus ?? 'Stale'}):</strong>{' '}
+          {staleReason || 'Persisted results do not reflect the latest mining attempt or current policy configuration.'}
+        </div>
+      )}
+
+      {!effectiveClientId && clientProvenances.length > 1 && (
+        <div className="analytics-notice tone-info" style={{ marginBottom: 12 }} data-testid="affinity-client-provenance-summary">
+          <strong>Independent Per-Client Run Provenance ({clientProvenances.length} clients):</strong>{' '}
+          {clientProvenances.map((cp) => `Client ${cp.clientId.slice(0, 8)}: α=${cp.effectiveAlphaFdr}, ${cp.analysisWindowDays}d, ${cp.outcomeStatus}`).join(' · ')}
+        </div>
+      )}
 
       {miningBanner && (
         <div className="analytics-notice tone-success" role="status" style={{ marginBottom: 12 }} data-testid="affinity-mining-banner">
@@ -184,10 +207,10 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
           tone="default"
         />
         <AnalyticsKpiCard
-          title="FDR Significance Threshold"
-          value={`α = ${alphaDisplay}`}
-          subtitle="Benjamini-Yekutieli (arbitrary dependence)"
-          tone="default"
+          title="Persisted Run FDR α"
+          value={persistedAlpha !== null ? `α = ${persistedAlpha}` : `Policy α = ${activeAlpha}`}
+          subtitle={persistedAlpha !== null && persistedAlpha !== activeAlpha ? `Active policy α = ${activeAlpha} (re-mine needed)` : 'Benjamini-Yekutieli (arbitrary dependence)'}
+          tone={persistedAlpha !== null && persistedAlpha !== activeAlpha ? 'warning' : 'default'}
         />
       </div>
 

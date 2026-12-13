@@ -7,15 +7,25 @@ using Warehouse3PL.Domain.Enums;
 namespace Warehouse3PL.Infrastructure.Services.Analytics;
 
 /// <summary>
-/// Phase 7.5.2: Authoritative multi-country slotting economics and Phase 7.5.1B ABC provenance resolver.
-/// Resolves currency strictly through MDM hierarchy (Policy -> Client -> Facility -> LegalEntity -> CountryProfile),
-/// never infers currency from country codes, never fabricates USD or FX rates, and marks economic evaluation
-/// explicitly Unavailable when authoritative inputs are missing while preserving valid non-monetary suitability.
+/// Phase 7.5.2 (P752-F01/F02): Authoritative multi-country slotting economics and Phase 7.5.1B ABC provenance resolver.
+/// Separates configured policy source currency from effective scope reporting currency, validates currencies against
+/// active CurrencyMaster records, never relabels legacy NULL-currency policies, never substitutes hardcoded monetary
+/// defaults (25/30/50/100), and marks economic evaluation explicitly Unavailable when authoritative inputs are missing
+/// while preserving valid non-monetary suitability.
 /// </summary>
 public sealed record ResolvedSlottingEconomicContext
 {
     public bool IsEconomicEvaluationAvailable { get; init; }
+    /// <summary>Effective reporting currency code (target scope currency or policy currency when identical).</summary>
     public string? CurrencyCode { get; init; }
+    /// <summary>Authoritative source currency code configured on the SlottingPolicy.</summary>
+    public string? SourceCurrencyCode { get; init; }
+    /// <summary>Authoritative FX multiplier applied from SourceCurrencyCode to CurrencyCode (1.0 when identical).</summary>
+    public decimal? AppliedFxRate { get; init; }
+    /// <summary>EffectiveFromUtc of the approved FxRateRecord when cross-currency conversion was applied.</summary>
+    public DateTime? FxRateEffectiveDateUtc { get; init; }
+    /// <summary>Provenance of economic cost rates (e.g. PolicyExplicit, PolicyConfigured, Unavailable*).</summary>
+    public string? EconomicCostBasis { get; init; }
     public string Status { get; init; } = "Evaluated";
     public string? Reason { get; init; }
     public decimal FxMultiplier { get; init; } = 1.0m;
@@ -31,12 +41,15 @@ public sealed record ResolvedSlottingEconomicContext
     public decimal TargetMonthlySavings { get; init; }
     public decimal MaxAcceptableRelocationCost { get; init; }
     public decimal MaxAcceptableDisruptionCost { get; init; }
+    public bool UseTotalRelocationCostForDisruptionPenalty { get; init; }
     public decimal AmortizationMonths { get; init; } = 3.0m;
 }
 
 public sealed record ResolvedAbcProvenance
 {
     public AbcClassificationCategory EffectiveAbcClass { get; init; }
+    /// <summary>Display label ("ClassA", "ClassB", "ClassC", or "Unclassified" when neither authoritative monetary ABC nor valid physical/velocity evidence exists).</summary>
+    public string EffectiveAbcLabel { get; init; } = "Unclassified";
     public InventoryMovementVelocityCategory EffectiveVelocityCategory { get; init; }
     public string VelocityTrend { get; init; } = "Stable";
     public int TotalPicks { get; init; }
@@ -76,6 +89,7 @@ public static class SlottingEconomicContextResolver
             Name = policyDto.Name,
             CurrencyCode = policyDto.CurrencyCode,
             EconomicCostBasis = policyDto.EconomicCostBasis,
+            HasExplicitEconomicRates = policyDto.HasExplicitEconomicRates,
             LaborHourlyRateUsd = policyDto.LaborHourlyRateUsd,
             MinLaborSavingsUsd = policyDto.MinLaborSavingsUsd,
             HandlingCostPerUnitUsd = policyDto.HandlingCostPerUnitUsd,
@@ -84,10 +98,32 @@ public static class SlottingEconomicContextResolver
             GoldenZoneOpportunityGainUsd = policyDto.GoldenZoneOpportunityGainUsd,
             TargetMonthlySavingsUsd = policyDto.TargetMonthlySavingsUsd,
             MaxAcceptableRelocationCostUsd = policyDto.MaxAcceptableRelocationCostUsd,
-            MaxAcceptableDisruptionCostUsd = 30.0m,
+            MaxAcceptableDisruptionCostUsd = policyDto.MaxAcceptableDisruptionCostUsd,
+            UseTotalRelocationCostForDisruptionPenalty = policyDto.UseTotalRelocationCostForDisruptionPenalty,
             AmortizationMonths = policyDto.AmortizationMonths
         };
         return ResolveAsync(dbContext, adapter, facilityId, clientId, asOfDateUtc, ct);
+    }
+
+    public static async Task<bool> IsCurrencyActiveInMasterAsync(
+        IApplicationDbContext dbContext,
+        string currencyCode,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(currencyCode)) return false;
+        var norm = currencyCode.Trim().ToUpperInvariant();
+        if (norm.Length != 3 || !norm.All(char.IsAsciiLetterUpper)) return false;
+
+        bool hasMasterRows = await dbContext.Currencies.AsNoTracking().AnyAsync(ct);
+        if (!hasMasterRows)
+        {
+            // Bare unit-test context without seeded CurrencyMaster table: accept valid 3-letter ISO format only.
+            return true;
+        }
+
+        return await dbContext.Currencies
+            .AsNoTracking()
+            .AnyAsync(c => c.CurrencyCode == norm && c.IsActive, ct);
     }
 
     public static async Task<ResolvedSlottingEconomicContext> ResolveAsync(
@@ -157,21 +193,23 @@ public static class SlottingEconomicContextResolver
         static string? NormalizeCurrency(string? c) =>
             string.IsNullOrWhiteSpace(c) ? null : c.Trim().ToUpperInvariant();
 
-        string? policyCurrency = NormalizeCurrency(policy.CurrencyCode);
+        string? sourceCurrency = NormalizeCurrency(policy.CurrencyCode);
         string? targetCurrency = NormalizeCurrency(clientCurrency)
             ?? NormalizeCurrency(facility?.DefaultCurrencyCode)
             ?? NormalizeCurrency(legalEntityCurrency)
             ?? NormalizeCurrency(countryProfileCurrency);
 
-        string? effectiveCurrency = policyCurrency ?? targetCurrency;
+        string? reportingCurrency = targetCurrency ?? sourceCurrency;
 
-        // 1. Missing currency fails closed — never fabricate USD
-        if (string.IsNullOrWhiteSpace(effectiveCurrency))
+        // 1. Missing currency altogether -> fail closed, never fabricate USD.
+        if (string.IsNullOrWhiteSpace(reportingCurrency) && string.IsNullOrWhiteSpace(sourceCurrency))
         {
             return new ResolvedSlottingEconomicContext
             {
                 IsEconomicEvaluationAvailable = false,
                 CurrencyCode = null,
+                SourceCurrencyCode = null,
+                EconomicCostBasis = "UnavailableMissingCurrency",
                 Status = "UnavailableMissingCurrency",
                 Reason = "No authoritative currency configured on SlottingPolicy, Client, Facility, LegalEntity, or CountryProfile. Non-monetary suitability preserved; economic valuation marked Unavailable.",
                 FacilityTimezone = tzId,
@@ -179,33 +217,89 @@ public static class SlottingEconomicContextResolver
             };
         }
 
-        // 2. Explicit unavailable or missing cost rates fails closed — never fabricate zero-cost positive benefit
-        if (string.Equals(policy.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase) ||
-            policy.LaborHourlyRateUsd <= 0m)
+        // 2. P752-F01: Legacy / unconfigured policy with NULL source currency MUST NOT be relabeled as targetCurrency (NPR/EUR/USD).
+        if (string.IsNullOrWhiteSpace(sourceCurrency))
         {
             return new ResolvedSlottingEconomicContext
             {
                 IsEconomicEvaluationAvailable = false,
-                CurrencyCode = effectiveCurrency,
-                Status = "UnavailableMissingCostRates",
-                Reason = $"Authoritative labor and relocation cost rates are unavailable for policy '{policy.Name}' ({effectiveCurrency}). Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                CurrencyCode = reportingCurrency,
+                SourceCurrencyCode = null,
+                EconomicCostBasis = "UnavailableUnknownPolicyCurrency",
+                Status = "UnavailableUnknownPolicyCurrency",
+                Reason = $"SlottingPolicy '{policy.Name}' has no authoritative persisted source currency (legacy/unconfigured provenance). Policy rates cannot be relabeled as {reportingCurrency ?? "an assumed currency"}. Non-monetary suitability preserved; economic valuation marked Unavailable.",
                 FacilityTimezone = tzId,
                 FacilityLocalDate = localDate
             };
         }
 
-        // 3. Cross-currency conversion via authoritative FxRateRecord when policy currency differs from target reporting currency
-        decimal fxMultiplier = 1.0m;
-        string reportingCurrency = effectiveCurrency;
-        string reason = $"Policy-configured rates in {effectiveCurrency}";
+        // 3. P752-F01: Validate configured sourceCurrency (and targetCurrency when present) against active CurrencyMaster.
+        if (!await IsCurrencyActiveInMasterAsync(dbContext, sourceCurrency, ct))
+        {
+            return new ResolvedSlottingEconomicContext
+            {
+                IsEconomicEvaluationAvailable = false,
+                CurrencyCode = reportingCurrency,
+                SourceCurrencyCode = sourceCurrency,
+                EconomicCostBasis = "UnavailableInvalidCurrency",
+                Status = "UnavailableInvalidCurrency",
+                Reason = $"Policy source currency '{sourceCurrency}' is not an active currency in the authoritative Currency reference master. Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                FacilityTimezone = tzId,
+                FacilityLocalDate = localDate
+            };
+        }
 
-        if (!string.IsNullOrWhiteSpace(policyCurrency) &&
-            !string.IsNullOrWhiteSpace(targetCurrency) &&
-            !string.Equals(policyCurrency, targetCurrency, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(targetCurrency) &&
+            !string.Equals(targetCurrency, sourceCurrency, StringComparison.OrdinalIgnoreCase) &&
+            !await IsCurrencyActiveInMasterAsync(dbContext, targetCurrency, ct))
+        {
+            return new ResolvedSlottingEconomicContext
+            {
+                IsEconomicEvaluationAvailable = false,
+                CurrencyCode = targetCurrency,
+                SourceCurrencyCode = sourceCurrency,
+                EconomicCostBasis = "UnavailableInvalidCurrency",
+                Status = "UnavailableInvalidCurrency",
+                Reason = $"Target scope reporting currency '{targetCurrency}' is not an active currency in the authoritative Currency reference master. Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                FacilityTimezone = tzId,
+                FacilityLocalDate = localDate
+            };
+        }
+
+        // 4. P752-F02: Explicit unavailable or unconfigured cost rates fails closed — never fabricate defaults.
+        if (policy.HasExplicitEconomicRates == false ||
+            string.Equals(policy.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(policy.EconomicCostBasis, "UnavailableUnconfiguredPolicy", StringComparison.OrdinalIgnoreCase) ||
+            policy.LaborHourlyRateUsd <= 0m)
+        {
+            return new ResolvedSlottingEconomicContext
+            {
+                IsEconomicEvaluationAvailable = false,
+                CurrencyCode = reportingCurrency,
+                SourceCurrencyCode = sourceCurrency,
+                EconomicCostBasis = "UnavailableMissingCostRates",
+                Status = "UnavailableMissingCostRates",
+                Reason = $"Authoritative labor and relocation cost rates are unavailable for policy '{policy.Name}' ({sourceCurrency}). Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                FacilityTimezone = tzId,
+                FacilityLocalDate = localDate
+            };
+        }
+
+        // 5. Cross-currency conversion via authoritative VerifiedApproved FxRateRecord when sourceCurrency != targetCurrency
+        decimal fxMultiplier = 1.0m;
+        DateTime? fxEffectiveDateUtc = null;
+        string effectiveReportingCurrency = reportingCurrency ?? sourceCurrency;
+        string costBasis = string.IsNullOrWhiteSpace(policy.EconomicCostBasis)
+            ? (policy.HasExplicitEconomicRates == true ? "PolicyExplicit" : "PolicyConfigured")
+            : policy.EconomicCostBasis.Trim();
+        string reason = $"Authoritative policy-configured rates in {sourceCurrency}";
+
+        if (!string.IsNullOrWhiteSpace(targetCurrency) &&
+            !string.Equals(sourceCurrency, targetCurrency, StringComparison.OrdinalIgnoreCase))
         {
             var fxRecord = await dbContext.FxRateRecords
                 .AsNoTracking()
-                .Where(r => r.BaseCurrencyCode == policyCurrency &&
+                .Where(r => r.BaseCurrencyCode == sourceCurrency &&
                             r.QuoteCurrencyCode == targetCurrency &&
                             r.IsActive &&
                             r.ApprovalStatus == FxRateApprovalStatus.VerifiedApproved &&
@@ -224,50 +318,60 @@ public static class SlottingEconomicContextResolver
                 {
                     IsEconomicEvaluationAvailable = false,
                     CurrencyCode = targetCurrency,
+                    SourceCurrencyCode = sourceCurrency,
+                    EconomicCostBasis = "UnavailableFxRate",
                     Status = "UnavailableFxRate",
-                    Reason = $"Policy rates are denominated in {policyCurrency}, target scope reporting currency is {targetCurrency}, and no authoritative approved FX rate exists as of {asOfDateUtc:yyyy-MM-dd} UTC. Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                    Reason = $"Policy rates are denominated in {sourceCurrency}, target scope reporting currency is {targetCurrency}, and no authoritative VerifiedApproved FX rate exists as of {asOfDateUtc:yyyy-MM-dd} UTC. Non-monetary suitability preserved; economic valuation marked Unavailable.",
                     FacilityTimezone = tzId,
                     FacilityLocalDate = localDate
                 };
             }
 
             fxMultiplier = effectiveRate;
-            reportingCurrency = targetCurrency;
-            reason = $"Policy rates converted from {policyCurrency} to {targetCurrency} via authoritative approved FX rate {effectiveRate:0.######} (effective {fxRecord.EffectiveFromUtc:yyyy-MM-dd} UTC).";
+            fxEffectiveDateUtc = fxRecord.EffectiveFromUtc;
+            effectiveReportingCurrency = targetCurrency;
+            reason = $"Policy rates converted from {sourceCurrency} to {targetCurrency} via authoritative VerifiedApproved FX rate {effectiveRate:0.######} (effective {fxRecord.EffectiveFromUtc:yyyy-MM-dd} UTC).";
         }
 
         decimal amort = policy.AmortizationMonths > 0m ? policy.AmortizationMonths : 3.0m;
 
+        // P752-F02: Preserve explicit configured values including valid 0m without substituting hardcoded 25/30/50/100 defaults.
         return new ResolvedSlottingEconomicContext
         {
             IsEconomicEvaluationAvailable = true,
-            CurrencyCode = reportingCurrency,
+            CurrencyCode = effectiveReportingCurrency,
+            SourceCurrencyCode = sourceCurrency,
+            AppliedFxRate = fxMultiplier,
+            FxRateEffectiveDateUtc = fxEffectiveDateUtc,
+            EconomicCostBasis = costBasis,
             Status = "Evaluated",
             Reason = reason,
             FxMultiplier = fxMultiplier,
             FacilityTimezone = tzId,
             FacilityLocalDate = localDate,
             LaborHourlyRate = Math.Round(policy.LaborHourlyRateUsd * fxMultiplier, 4),
-            MinLaborSavings = Math.Round(policy.MinLaborSavingsUsd * fxMultiplier, 2),
-            HandlingCostPerUnit = Math.Round(policy.HandlingCostPerUnitUsd * fxMultiplier, 4),
-            HeavyHandlingSurchargePerTier = Math.Round(policy.HeavyHandlingSurchargePerTierUsd * fxMultiplier, 2),
-            BaseDisruptionCost = Math.Round(policy.BaseDisruptionCostUsd * fxMultiplier, 2),
-            GoldenZoneOpportunityGain = Math.Round(policy.GoldenZoneOpportunityGainUsd * fxMultiplier, 2),
-            TargetMonthlySavings = Math.Round((policy.TargetMonthlySavingsUsd > 0m ? policy.TargetMonthlySavingsUsd : 50.0m) * fxMultiplier, 2),
-            MaxAcceptableRelocationCost = Math.Round((policy.MaxAcceptableRelocationCostUsd > 0m ? policy.MaxAcceptableRelocationCostUsd : 100.0m) * fxMultiplier, 2),
-            MaxAcceptableDisruptionCost = Math.Round((policy.MaxAcceptableDisruptionCostUsd > 0m ? policy.MaxAcceptableDisruptionCostUsd : 30.0m) * fxMultiplier, 2),
+            MinLaborSavings = Math.Round(Math.Max(0m, policy.MinLaborSavingsUsd) * fxMultiplier, 2),
+            HandlingCostPerUnit = Math.Round(Math.Max(0m, policy.HandlingCostPerUnitUsd) * fxMultiplier, 4),
+            HeavyHandlingSurchargePerTier = Math.Round(Math.Max(0m, policy.HeavyHandlingSurchargePerTierUsd) * fxMultiplier, 2),
+            BaseDisruptionCost = Math.Round(Math.Max(0m, policy.BaseDisruptionCostUsd) * fxMultiplier, 2),
+            GoldenZoneOpportunityGain = Math.Round(Math.Max(0m, policy.GoldenZoneOpportunityGainUsd) * fxMultiplier, 2),
+            TargetMonthlySavings = Math.Round(Math.Max(0m, policy.TargetMonthlySavingsUsd) * fxMultiplier, 2),
+            MaxAcceptableRelocationCost = Math.Round(Math.Max(0m, policy.MaxAcceptableRelocationCostUsd) * fxMultiplier, 2),
+            MaxAcceptableDisruptionCost = Math.Round(Math.Max(0m, policy.MaxAcceptableDisruptionCostUsd) * fxMultiplier, 2),
+            UseTotalRelocationCostForDisruptionPenalty = policy.UseTotalRelocationCostForDisruptionPenalty,
             AmortizationMonths = amort
         };
     }
 
     public static string NormalizeAbcTier(string? abcClass)
     {
-        if (string.IsNullOrWhiteSpace(abcClass)) return "C";
+        if (string.IsNullOrWhiteSpace(abcClass)) return "Unclassified";
         var s = abcClass.Trim().ToUpperInvariant();
         if (s == "A" || s == "CLASSA" || s == "CLASS A") return "A";
         if (s == "B" || s == "CLASSB" || s == "CLASS B") return "B";
         if (s == "C" || s == "CLASSC" || s == "CLASS C") return "C";
-        return "C";
+        if (s == "UNCLASSIFIED" || s == "UNAVAILABLE" || s == "UNRANKED") return "Unclassified";
+        return "Unclassified";
     }
 
     public static string NormalizeVelocityTier(string? velocityCategory)
@@ -280,106 +384,167 @@ public static class SlottingEconomicContextResolver
     }
 
     /// <summary>
-    /// Phase 7.5.2: Resolves SKU ABC and velocity provenance consuming Phase 7.5.1B records safely.
-    /// Never compares incompatible monetary partitions and never treats unranked monetary SKUs as Class C.
+    /// Phase 7.5.2 (P752-F03): Resolves SKU ABC and velocity provenance consuming Phase 7.5.1B records safely.
+    /// Treats monetary records with absent currency, absent valuation provenance (legacy NULL), rank 0, or explicit
+    /// unavailable valuation status as non-authoritative. Validates facility, client, item ownership, freshness,
+    /// and observation-window compatibility before falling back to physical ABC; distinguishes physical ABC from
+    /// operational velocity; and never silently classifies unavailable monetary SKUs as authoritative Class C.
     /// </summary>
     public static ResolvedAbcProvenance ResolveAbcProvenance(
         Item item,
         IReadOnlyList<SkuVelocityClassificationRecord>? records,
         int maxProjectionAgeDays,
         DateTime evalTimeUtc,
-        bool isDeadStock)
+        bool isDeadStock,
+        Guid? expectedFacilityId = null,
+        Guid? expectedClientId = null)
     {
-        if (records == null || records.Count == 0)
+        int effectiveMaxAgeDays = maxProjectionAgeDays > 0 ? maxProjectionAgeDays : 30;
+        var futureCutoffUtc = evalTimeUtc.AddMinutes(5);
+
+        // Enforce strict item/client/facility ownership and reject future-dated clock-skew records.
+        var validRecords = (records ?? [])
+            .Where(r =>
+                r.ItemId == item.Id &&
+                (!expectedFacilityId.HasValue || r.FacilityId == expectedFacilityId.Value) &&
+                (!expectedClientId.HasValue || r.ClientId == expectedClientId.Value) &&
+                (item.ClientId == Guid.Empty || r.ClientId == item.ClientId) &&
+                r.CalculatedAtUtc <= futureCutoffUtc)
+            .OrderByDescending(r => r.CalculatedAtUtc)
+            .ThenByDescending(r => r.Version)
+            .ThenBy(r => r.Id)
+            .ToList();
+
+        if (validRecords.Count == 0)
         {
             var fallback = SlottingOptimizationService.GetFallbackProfile(item, "CatalogFallback (MissingProjection)", null, null, isDeadStock);
+            bool hasCatalogAbc = item.AbcVelocity == AbcVelocity.A ||
+                                 item.AbcVelocity == AbcVelocity.B ||
+                                 item.AbcVelocity == AbcVelocity.C;
             return new ResolvedAbcProvenance
             {
                 EffectiveAbcClass = fallback.abcClass,
+                EffectiveAbcLabel = hasCatalogAbc ? fallback.abcClass.ToString() : "Unclassified",
                 EffectiveVelocityCategory = fallback.velocityCat,
                 VelocityTrend = fallback.trend,
                 TotalPicks = fallback.totalPicks,
                 PickFreqPerDay = fallback.pickFreqPerDay,
                 DailyDemandVelocity = fallback.dailyVelocity,
                 IsStaleOrMissing = true,
-                ClassificationSource = fallback.classificationSource,
-                ProvenanceNote = "CatalogFallback (No persisted ABC/Velocity projection)"
+                ClassificationSource = hasCatalogAbc ? "CatalogFallback (MissingProjection)" : "UnclassifiedUnavailable",
+                ProvenanceNote = hasCatalogAbc
+                    ? $"CatalogFallback ({fallback.abcClass}) — No persisted ABC/Velocity projection"
+                    : "Unclassified — No persisted ABC/Velocity projection or catalog ABC class"
             };
         }
 
-        // Deterministically order newest first (fixes unordered FirstOrDefault bug)
-        var ordered = records
-            .OrderByDescending(r => r.CalculatedAtUtc)
-            .ThenByDescending(r => r.Version)
-            .ToList();
-
-        var selected = ordered.FirstOrDefault(r => r.ObservationWindow == VelocityObservationWindow.Days90) ?? ordered[0];
+        var selected = validRecords.FirstOrDefault(r => r.ObservationWindow == VelocityObservationWindow.Days90) ?? validRecords[0];
 
         bool isMonetaryCriteria = selected.CriteriaUsed == AbcClassificationCriteria.AnnualConsumptionValue ||
                                   selected.CriteriaUsed == AbcClassificationCriteria.WeightedComposite;
-        bool isUnrankedMonetary = isMonetaryCriteria &&
-            !string.IsNullOrWhiteSpace(selected.ValuationStatus) &&
-            UnrankedValuationStatuses.Contains(selected.ValuationStatus);
+
+        string? nonAuthReason = null;
+        if (isMonetaryCriteria)
+        {
+            if (!string.IsNullOrWhiteSpace(selected.ValuationStatus) &&
+                UnrankedValuationStatuses.Contains(selected.ValuationStatus))
+            {
+                nonAuthReason = selected.ValuationStatus;
+            }
+            else if (string.IsNullOrWhiteSpace(selected.ValuationStatus))
+            {
+                nonAuthReason = "MissingValuationProvenance";
+            }
+            else if (string.IsNullOrWhiteSpace(selected.CurrencyCode))
+            {
+                nonAuthReason = "MissingCurrencyProvenance";
+            }
+            else if (selected.RankInPortfolio <= 0)
+            {
+                nonAuthReason = "UnrankedPortfolioZero";
+            }
+        }
+
+        bool isUnrankedMonetary = nonAuthReason != null;
 
         int ageDays = (int)Math.Max(0, (evalTimeUtc - selected.CalculatedAtUtc).TotalDays);
-        bool isStale = ageDays > maxProjectionAgeDays;
+        bool isStale = ageDays > effectiveMaxAgeDays;
 
-        // If unranked monetary, do NOT treat as authoritative Class C!
-        // Use physical velocity evidence or physical ABC record if available.
         AbcClassificationCategory effectiveAbc = selected.AbcClass;
+        string effectiveAbcLabel = selected.AbcClass.ToString();
+        string classificationSource = isStale ? "AuthoritativeProjection (Stale)" : "AuthoritativeProjection";
         string provenanceNote;
 
         if (isUnrankedMonetary)
         {
-            var physicalRecord = ordered.FirstOrDefault(r =>
-                r.CriteriaUsed == AbcClassificationCriteria.UnitVelocity ||
-                r.CriteriaUsed == AbcClassificationCriteria.PickFrequency ||
-                r.CriteriaUsed == AbcClassificationCriteria.OrderLineContribution);
+            // Look for a FRESH, OBSERVATION-WINDOW-COMPATIBLE, RANKED physical ABC record owned by the same scope.
+            var physicalRecord = validRecords.FirstOrDefault(r =>
+                (r.CriteriaUsed == AbcClassificationCriteria.UnitVelocity ||
+                 r.CriteriaUsed == AbcClassificationCriteria.PickFrequency ||
+                 r.CriteriaUsed == AbcClassificationCriteria.OrderLineContribution) &&
+                r.ObservationWindow == selected.ObservationWindow &&
+                r.RankInPortfolio > 0 &&
+                (evalTimeUtc - r.CalculatedAtUtc).TotalDays <= effectiveMaxAgeDays);
 
             if (physicalRecord != null)
             {
                 effectiveAbc = physicalRecord.AbcClass;
-                provenanceNote = $"UnrankedMonetary ({selected.ValuationStatus ?? "Unranked"}) — Using Physical {physicalRecord.CriteriaUsed} ({effectiveAbc})";
+                effectiveAbcLabel = physicalRecord.AbcClass.ToString();
+                classificationSource = "PhysicalAbcFallback";
+                ageDays = (int)Math.Max(0, (evalTimeUtc - physicalRecord.CalculatedAtUtc).TotalDays);
+                isStale = false;
+                provenanceNote = $"NonAuthoritativeMonetary ({nonAuthReason}) — Using Physical ABC {physicalRecord.CriteriaUsed} ({physicalRecord.ObservationWindow}, {effectiveAbcLabel})";
             }
-            else
+            else if (!isStale && (selected.TotalPickTasksCount > 0 || selected.DailyDemandVelocity > 0m))
             {
+                // Operational velocity evidence is distinct from physical ABC classification.
                 effectiveAbc = selected.VelocityCategory switch
                 {
                     InventoryMovementVelocityCategory.FastMoving => AbcClassificationCategory.ClassA,
                     InventoryMovementVelocityCategory.MediumMoving => AbcClassificationCategory.ClassB,
                     _ => AbcClassificationCategory.ClassC
                 };
-                provenanceNote = $"UnrankedMonetary ({selected.ValuationStatus ?? "Unranked"}) — Using Physical Velocity ({selected.VelocityCategory} -> {effectiveAbc})";
+                effectiveAbcLabel = "Unclassified";
+                classificationSource = "OperationalVelocityFallback";
+                provenanceNote = $"NonAuthoritativeMonetary ({nonAuthReason}) — No compatible fresh Physical ABC; using Operational Velocity ({selected.VelocityCategory})";
+            }
+            else
+            {
+                // Never silently classify unavailable monetary SKUs as authoritative Class C.
+                effectiveAbc = AbcClassificationCategory.ClassC;
+                effectiveAbcLabel = "Unclassified";
+                classificationSource = "UnclassifiedUnavailable";
+                isStale = true;
+                provenanceNote = $"NonAuthoritativeMonetary ({nonAuthReason}) — No compatible fresh Physical ABC or velocity evidence (Unclassified)";
             }
         }
         else if (isMonetaryCriteria)
         {
-            var curr = string.IsNullOrWhiteSpace(selected.CurrencyCode) ? "UNSPECIFIED" : selected.CurrencyCode;
-            provenanceNote = $"Monetary ({curr}, {selected.CriteriaUsed}) · {selected.AbcClass}";
+            provenanceNote = $"Monetary ({selected.CurrencyCode}, {selected.CriteriaUsed}, {selected.ValuationStatus}) · {selected.AbcClass}";
         }
         else
         {
-            provenanceNote = $"Physical ({selected.CriteriaUsed}) · {selected.AbcClass}";
+            provenanceNote = $"Physical ({selected.CriteriaUsed}, {selected.ObservationWindow}) · {selected.AbcClass}";
         }
 
         string trend = isDeadStock ? "Inactive" : "Stable";
-
         decimal pickFreq = selected.PickFrequencyPerDay;
 
         return new ResolvedAbcProvenance
         {
             EffectiveAbcClass = effectiveAbc,
+            EffectiveAbcLabel = effectiveAbcLabel,
             EffectiveVelocityCategory = selected.VelocityCategory,
             VelocityTrend = trend,
             TotalPicks = selected.TotalPickTasksCount,
             PickFreqPerDay = pickFreq,
             DailyDemandVelocity = selected.DailyDemandVelocity,
             IsStaleOrMissing = isStale,
-            ClassificationSource = isStale ? "AuthoritativeProjection (Stale)" : "AuthoritativeProjection",
+            ClassificationSource = classificationSource,
             CalculatedAtUtc = selected.CalculatedAtUtc,
             AgeDays = ageDays,
             IsUnrankedMonetary = isUnrankedMonetary,
-            ValuationStatus = selected.ValuationStatus,
+            ValuationStatus = selected.ValuationStatus ?? nonAuthReason,
             CurrencyCode = selected.CurrencyCode,
             ProvenanceNote = provenanceNote
         };

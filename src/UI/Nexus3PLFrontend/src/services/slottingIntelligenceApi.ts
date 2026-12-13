@@ -597,6 +597,39 @@ export interface ProductAffinityClusterDto {
   members: ProductAffinityClusterMemberDto[];
 }
 
+export interface ProductAffinityMiningRunProvenanceDto {
+  runId: string;
+  miningBatchId: string;
+  facilityId: string;
+  clientId: string;
+  policyId?: string | null;
+  policyName: string;
+  policyVersion: number;
+  windowStartUtc: string;
+  windowEndUtc: string;
+  analysisWindowDays: number;
+  effectiveAlphaFdr: number;
+  minOrderCount: number;
+  minCoOccurrenceCount: number;
+  minSupport: number;
+  minConfidence: number;
+  minLift: number;
+  minClusterLift: number;
+  maxClusterSize: number;
+  totalQualifyingOrders: number;
+  candidatePairsEvaluated: number;
+  significantPairsCount: number;
+  clustersFormedCount: number;
+  outcomeStatus: string;
+  outcomeReason?: string | null;
+  methodologyNote: string;
+  calculatedAtUtc: string;
+  isPersistedAsActive: boolean;
+  activePolicyAlphaFdr?: number | null;
+  isStale: boolean;
+  staleReason?: string | null;
+}
+
 export interface ProductAffinityPairsPageDto {
   facilityId: string;
   clientId?: string | null;
@@ -610,6 +643,15 @@ export interface ProductAffinityPairsPageDto {
   isInsufficientEvidence: boolean;
   insufficientEvidenceReason?: string | null;
   methodologyNote: string;
+  lastRunStatus?: string;
+  lastRunCalculatedAtUtc?: string | null;
+  lastRunOutcomeReason?: string | null;
+  isStale?: boolean;
+  staleReason?: string | null;
+  persistedAlphaFdr?: number | null;
+  activePolicyAlphaFdr?: number | null;
+  persistedRunProvenance?: ProductAffinityMiningRunProvenanceDto | null;
+  clientRunProvenances?: ProductAffinityMiningRunProvenanceDto[];
 }
 
 export interface ProductAffinityClustersResponseDto {
@@ -622,6 +664,15 @@ export interface ProductAffinityClustersResponseDto {
   isInsufficientEvidence: boolean;
   insufficientEvidenceReason?: string | null;
   methodologyNote: string;
+  lastRunStatus?: string;
+  lastRunCalculatedAtUtc?: string | null;
+  lastRunOutcomeReason?: string | null;
+  isStale?: boolean;
+  staleReason?: string | null;
+  persistedAlphaFdr?: number | null;
+  activePolicyAlphaFdr?: number | null;
+  persistedRunProvenance?: ProductAffinityMiningRunProvenanceDto | null;
+  clientRunProvenances?: ProductAffinityMiningRunProvenanceDto[];
 }
 
 export interface ProductAffinityMiningResultDto {

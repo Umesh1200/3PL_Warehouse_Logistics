@@ -249,6 +249,10 @@ public class SlottingPolicyConfiguration : IEntityTypeConfiguration<SlottingPoli
             .HasMaxLength(64)
             .IsRequired(false);
 
+        builder.Property(p => p.HasExplicitEconomicRates)
+            .HasColumnName("has_explicit_economic_rates")
+            .IsRequired(false);
+
         builder.HasIndex(p => new { p.FacilityId, p.ClientId, p.IsActive });
     }
 }

@@ -133,6 +133,11 @@ public class SlottingAbcAndVelocityRulesTests
 
         context.Facilities.Add(facility);
         context.Clients.Add(client);
+        var defaultUsdPolicy = SlottingPolicy.Create("Midwest Default USD Policy", fix.FacilityId);
+        defaultUsdPolicy.CurrencyCode = "USD";
+        defaultUsdPolicy.EconomicCostBasis = "PolicyExplicit";
+        defaultUsdPolicy.HasExplicitEconomicRates = true;
+        context.SlottingPolicies.Add(defaultUsdPolicy);
         context.WarehouseZones.AddRange(pickZone, reserveZone);
 
         // Seed Locations
@@ -681,6 +686,9 @@ public class SlottingAbcAndVelocityRulesTests
             AbcClass = AbcClassificationCategory.ClassC,
             VelocityCategory = InventoryMovementVelocityCategory.MediumMoving,
             ObservationWindow = VelocityObservationWindow.Days90,
+            CurrencyCode = "USD",
+            ValuationStatus = "CatalogPriceAuthoritative",
+            RankInPortfolio = 10,
             CalculationPeriodStartUtc = now.AddDays(-90),
             CalculationPeriodEndUtc = now,
             TotalUnitsDemanded = 450m, // 5/day
@@ -1662,6 +1670,9 @@ public class SlottingAbcAndVelocityRulesTests
             AbcClass = AbcClassificationCategory.ClassA, // Stale projection had Class A
             VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
             ObservationWindow = VelocityObservationWindow.Days90,
+            CurrencyCode = "USD",
+            ValuationStatus = "CatalogPriceAuthoritative",
+            RankInPortfolio = 1,
             CalculationPeriodStartUtc = calcDate.AddDays(-90),
             CalculationPeriodEndUtc = calcDate,
             TotalUnitsDemanded = 900m,
@@ -1994,6 +2005,9 @@ public class SlottingAbcAndVelocityRulesTests
             ObservationWindow = VelocityObservationWindow.Days90,
             CalculationPeriodStartUtc = evalTime.AddDays(-120),
             CalculationPeriodEndUtc = evalTime.AddDays(-30),
+            CurrencyCode = "USD",
+            ValuationStatus = "CatalogPriceAuthoritative",
+            RankInPortfolio = 1,
             TotalUnitsDemanded = 500m,
             CalculatedAtUtc = evalTime - TimeSpan.FromDays(29.95) // 29 days 23 hours old
         });
@@ -2018,6 +2032,9 @@ public class SlottingAbcAndVelocityRulesTests
             AbcClass = AbcClassificationCategory.ClassA,
             VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
             ObservationWindow = VelocityObservationWindow.Days90,
+            CurrencyCode = "USD",
+            ValuationStatus = "CatalogPriceAuthoritative",
+            RankInPortfolio = 1,
             CalculationPeriodStartUtc = evalTime.AddDays(-121),
             CalculationPeriodEndUtc = evalTime.AddDays(-31),
             TotalUnitsDemanded = 500m,
@@ -2474,6 +2491,9 @@ public class SlottingAbcAndVelocityRulesTests
         );
 
         var policy = SlottingPolicy.Create("Same Size Batch Policy", fix.FacilityId, targetClassAPickFace: true);
+        policy.CurrencyCode = "USD";
+        policy.EconomicCostBasis = "PolicyExplicit";
+        policy.HasExplicitEconomicRates = true;
         context.SlottingPolicies.Add(policy);
         await context.SaveChangesAsync();
 

@@ -122,6 +122,7 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         var rec = new SkuVelocityClassificationRecord
         {
             Id = Guid.NewGuid(),
+            ClientId = item.ClientId,
             ItemId = item.Id,
             CriteriaUsed = AbcClassificationCriteria.AnnualConsumptionValue,
             ObservationWindow = VelocityObservationWindow.Days90,
@@ -129,13 +130,16 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
             RankInPortfolio = 0,
             ValuationStatus = "CostUnavailable",
             VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
+            TotalPickTasksCount = 60,
             CalculatedAtUtc = DateTime.UtcNow.AddHours(-2)
         };
 
         var prov = SlottingEconomicContextResolver.ResolveAbcProvenance(item, [rec], 30, DateTime.UtcNow, isDeadStock: false);
         Assert.True(prov.IsUnrankedMonetary);
         Assert.Equal(AbcClassificationCategory.ClassA, prov.EffectiveAbcClass);
-        Assert.Contains("UnrankedMonetary", prov.ProvenanceNote);
+        Assert.Equal("Unclassified", prov.EffectiveAbcLabel);
+        Assert.Equal("OperationalVelocityFallback", prov.ClassificationSource);
+        Assert.Contains("NonAuthoritativeMonetary", prov.ProvenanceNote);
 
         Assert.Equal("A", SlottingEconomicContextResolver.NormalizeAbcTier("ClassA"));
         Assert.Equal("B", SlottingEconomicContextResolver.NormalizeAbcTier("ClassB"));
@@ -181,6 +185,14 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         var clientA = Guid.NewGuid();
         var clientB = Guid.NewGuid();
         var now = DateTime.UtcNow;
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-AFF-1", Name = "Affinity Hub", CountryCode = "NP", DefaultCurrencyCode = "NPR", IsActive = true });
+        db.Clients.AddRange(
+            new Client { Id = clientA, AccountCode = "CLI-A", CompanyName = "Client A", Status = ClientStatus.Active },
+            new Client { Id = clientB, AccountCode = "CLI-B", CompanyName = "Client B", Status = ClientStatus.Active });
+        db.ClientFacilityAccesses.AddRange(
+            new ClientFacilityAccess { ClientId = clientA, FacilityId = facId, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = clientB, FacilityId = facId, Status = FacilityAccessStatus.Active });
 
         var itemA1 = new Item { Id = Guid.NewGuid(), ClientId = clientA, Sku = "CLI-A-TEA", ShortName = "Tea" };
         var itemA2 = new Item { Id = Guid.NewGuid(), ClientId = clientA, Sku = "CLI-A-SUGAR", ShortName = "Sugar" };
@@ -306,5 +318,404 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         var stockAfter = await db.StockOnHand.AsNoTracking().FirstAsync(s => s.Id == stock.Id);
         Assert.Equal(loc1.Id, stockAfter.LocationId);
         Assert.Equal(50m, stockAfter.QtyAvailable);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // P752-F01..F06 Consolidated Remediation Regression Tests
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task P752_F01_AuthoritativeEconomicSourceCurrency_RejectsLegacyNullRelabeling_ValidatesCurrencyMaster_AndSupportsEurAndFx()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F01_AuthoritativeEconomicSourceCurrency_RejectsLegacyNullRelabeling_ValidatesCurrencyMaster_AndSupportsEurAndFx));
+        var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+
+        db.Currencies.AddRange(
+            new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true },
+            new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs", MinorUnits = 2, IsActive = true },
+            new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "EUR", NumericCode = "978", Name = "Euro", Symbol = "€", MinorUnits = 2, IsActive = true },
+            new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "XXX", NumericCode = "999", Name = "Inactive Test", Symbol = "X", MinorUnits = 2, IsActive = false });
+
+        var facNpr = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NP-F01", Name = "KTM Hub", CountryCode = "NP", DefaultCurrencyCode = "NPR", Timezone = "Asia/Kathmandu", IsActive = true };
+        var facEur = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-DE-F01", Name = "Berlin Hub", CountryCode = "DE", DefaultCurrencyCode = "EUR", Timezone = "Europe/Berlin", IsActive = true };
+        db.Facilities.AddRange(facNpr, facEur);
+        await db.SaveChangesAsync();
+
+        // 1. Legacy policy with NULL CurrencyCode in NPR facility -> MUST NOT relabel USD defaults as NPR
+        var legacyNullPolicy = SlottingPolicy.Create("Legacy Null Currency", facNpr.Id, laborHourlyRateUsd: 25m);
+        var ctxLegacy = await SlottingEconomicContextResolver.ResolveAsync(db, legacyNullPolicy, facNpr.Id, null, now, CancellationToken.None);
+        Assert.False(ctxLegacy.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableUnknownPolicyCurrency", ctxLegacy.Status);
+        Assert.Null(ctxLegacy.SourceCurrencyCode);
+        Assert.Equal("NPR", ctxLegacy.CurrencyCode);
+        Assert.Equal(0m, ctxLegacy.LaborHourlyRate);
+
+        // 2. Inactive currency code "XXX" fails closed against CurrencyMaster
+        var invalidCurrPolicy = SlottingPolicy.Create("Invalid Currency Policy", facNpr.Id, laborHourlyRateUsd: 25m);
+        invalidCurrPolicy.CurrencyCode = "XXX";
+        invalidCurrPolicy.HasExplicitEconomicRates = true;
+        var ctxInvalid = await SlottingEconomicContextResolver.ResolveAsync(db, invalidCurrPolicy, facNpr.Id, null, now, CancellationToken.None);
+        Assert.False(ctxInvalid.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableInvalidCurrency", ctxInvalid.Status);
+
+        // 3. Explicit NPR policy -> Evaluated with exact NPR rates
+        var explicitNprPolicy = SlottingPolicy.Create("Explicit NPR", facNpr.Id, laborHourlyRateUsd: 550m);
+        explicitNprPolicy.CurrencyCode = "NPR";
+        explicitNprPolicy.EconomicCostBasis = "PolicyExplicit";
+        explicitNprPolicy.HasExplicitEconomicRates = true;
+        var ctxNpr = await SlottingEconomicContextResolver.ResolveAsync(db, explicitNprPolicy, facNpr.Id, null, now, CancellationToken.None);
+        Assert.True(ctxNpr.IsEconomicEvaluationAvailable);
+        Assert.Equal("NPR", ctxNpr.SourceCurrencyCode);
+        Assert.Equal("NPR", ctxNpr.CurrencyCode);
+        Assert.Equal(1.0m, ctxNpr.AppliedFxRate);
+        Assert.Equal(550m, ctxNpr.LaborHourlyRate);
+
+        // 4. USD policy in NPR facility without approved FX -> UnavailableFxRate
+        var usdPolicy = SlottingPolicy.Create("USD Policy", facNpr.Id, laborHourlyRateUsd: 25m);
+        usdPolicy.CurrencyCode = "USD";
+        usdPolicy.EconomicCostBasis = "PolicyExplicit";
+        usdPolicy.HasExplicitEconomicRates = true;
+        var ctxNoFx = await SlottingEconomicContextResolver.ResolveAsync(db, usdPolicy, facNpr.Id, null, now, CancellationToken.None);
+        Assert.False(ctxNoFx.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableFxRate", ctxNoFx.Status);
+
+        // 5. USD policy in NPR facility WITH VerifiedApproved FX (134.50) -> exact converted rates & provenance
+        db.FxRateRecords.Add(new Warehouse3PL.Domain.Entities.Reference.FxRateRecord
+        {
+            Id = Guid.NewGuid(),
+            BaseCurrencyCode = "USD",
+            QuoteCurrencyCode = "NPR",
+            MidRate = 134.50m,
+            UnitMultiplier = 1,
+            ApprovalStatus = FxRateApprovalStatus.VerifiedApproved,
+            EffectiveFromUtc = now.AddDays(-2),
+            IsActive = true
+        });
+        await db.SaveChangesAsync();
+
+        var ctxFx = await SlottingEconomicContextResolver.ResolveAsync(db, usdPolicy, facNpr.Id, null, now, CancellationToken.None);
+        Assert.True(ctxFx.IsEconomicEvaluationAvailable);
+        Assert.Equal("USD", ctxFx.SourceCurrencyCode);
+        Assert.Equal("NPR", ctxFx.CurrencyCode);
+        Assert.Equal(134.50m, ctxFx.AppliedFxRate);
+        Assert.Equal(3362.50m, ctxFx.LaborHourlyRate);
+
+        // 6. Third-country EUR configuration
+        var eurPolicy = SlottingPolicy.Create("Berlin EUR Policy", facEur.Id, laborHourlyRateUsd: 28m);
+        eurPolicy.CurrencyCode = "EUR";
+        eurPolicy.EconomicCostBasis = "PolicyExplicit";
+        eurPolicy.HasExplicitEconomicRates = true;
+        var ctxEur = await SlottingEconomicContextResolver.ResolveAsync(db, eurPolicy, facEur.Id, null, now, CancellationToken.None);
+        Assert.True(ctxEur.IsEconomicEvaluationAvailable);
+        Assert.Equal("EUR", ctxEur.SourceCurrencyCode);
+        Assert.Equal("EUR", ctxEur.CurrencyCode);
+        Assert.Equal(28m, ctxEur.LaborHourlyRate);
+    }
+
+    [Fact]
+    public async Task P752_F02_UnsupportedEconomicFallbackRemoved_ExplicitZeroPreserved_AndUnavailableExcludedFromPriority()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F02_UnsupportedEconomicFallbackRemoved_ExplicitZeroPreserved_AndUnavailableExcludedFromPriority));
+        var now = DateTime.UtcNow;
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F02", Name = "F02 Hub", DefaultCurrencyCode = "EUR", IsActive = true };
+        db.Facilities.Add(fac);
+        await db.SaveChangesAsync();
+
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = fac.Id };
+        var relocSvc = new RelocationRecommendationService(db, user, NullLogger<RelocationRecommendationService>.Instance);
+
+        var locA = new Location { Id = Guid.NewGuid(), FacilityId = fac.Id, LocationCode = "A-01", XCoord = 50m, YCoord = 0m, ZCoord = 4m, ShelfLevel = 4 };
+        var locB = new Location { Id = Guid.NewGuid(), FacilityId = fac.Id, LocationCode = "B-01", XCoord = 5m, YCoord = 0m, ZCoord = 1m, ShelfLevel = 1 };
+
+        // 1. Zero labor rate returns zeroed unavailable tuple (never 25/8.50/0.10/5/15)
+        var zeroPolicy = new SlottingPolicy { LaborHourlyRateUsd = 0m, HandlingCostPerUnitUsd = 0m, BaseDisruptionCostUsd = 0m, GoldenZoneOpportunityGainUsd = 0m };
+        var zeroEcon = relocSvc.CalculateTransparentEconomics(90m, 100m, 10m, 5m, locA, locB, zeroPolicy, "Standard", true);
+        Assert.Equal((0m, 0m, 0m, 0m, 0m, 0m), zeroEcon);
+
+        // 2. Explicit configured zero values (handling=0, disruption=0, oppGain=0) with valid laborRate=20 are preserved (never replaced by 0.10/15/8.50)
+        var explicitZeroCostPolicy = new SlottingPolicy
+        {
+            CurrencyCode = "EUR",
+            LaborHourlyRateUsd = 20m,
+            HandlingCostPerUnitUsd = 0m,
+            HeavyHandlingSurchargePerTierUsd = 0m,
+            BaseDisruptionCostUsd = 0m,
+            GoldenZoneOpportunityGainUsd = 0m,
+            AmortizationMonths = 3m
+        };
+        var explicitZeroEcon = relocSvc.CalculateTransparentEconomics(0m, 100m, 10m, 35m, locA, locB, explicitZeroCostPolicy, "Standard", true);
+        Assert.Equal(0m, explicitZeroEcon.grossSavings);
+        Assert.Equal(0m, explicitZeroEcon.handlingCost);
+        Assert.Equal(0m, explicitZeroEcon.disruptionCost);
+
+        // 3. DTO-to-policy adapter preserves configured MaxAcceptableDisruptionCostUsd (42.5m, never hardcoded 30m)
+        var dto = new SlottingPolicyDto
+        {
+            Id = Guid.NewGuid(),
+            Name = "Custom Thresholds",
+            CurrencyCode = "EUR",
+            EconomicCostBasis = "PolicyExplicit",
+            HasExplicitEconomicRates = true,
+            LaborHourlyRateUsd = 20m,
+            TargetMonthlySavingsUsd = 75m,
+            MaxAcceptableRelocationCostUsd = 140m,
+            MaxAcceptableDisruptionCostUsd = 42.5m,
+            AmortizationMonths = 3m
+        };
+        var ctxDto = await SlottingEconomicContextResolver.ResolveAsync(db, dto, fac.Id, null, now, CancellationToken.None);
+        Assert.True(ctxDto.IsEconomicEvaluationAvailable);
+        Assert.Equal(42.5m, ctxDto.MaxAcceptableDisruptionCost);
+        Assert.Equal(75m, ctxDto.TargetMonthlySavings);
+        Assert.Equal(140m, ctxDto.MaxAcceptableRelocationCost);
+    }
+
+    [Fact]
+    public void P752_F03_CompleteAbcProvenanceConsumption_RejectsLegacyNullAndIncompatiblePhysicalAlternatives()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var otherClientId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        var item = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "SKU-F03-LEGACY", AbcVelocity = AbcVelocity.C };
+
+        var legacyMonetary = new SkuVelocityClassificationRecord
+        {
+            Id = Guid.NewGuid(),
+            FacilityId = facId,
+            ClientId = clientId,
+            ItemId = item.Id,
+            CriteriaUsed = AbcClassificationCriteria.AnnualConsumptionValue,
+            ObservationWindow = VelocityObservationWindow.Days90,
+            AbcClass = AbcClassificationCategory.ClassC,
+            ValuationStatus = null,
+            CurrencyCode = null,
+            RankInPortfolio = 0,
+            TotalPickTasksCount = 0,
+            CalculatedAtUtc = now.AddDays(-2)
+        };
+
+        var stalePhysical = new SkuVelocityClassificationRecord
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = item.Id,
+            CriteriaUsed = AbcClassificationCriteria.UnitVelocity, ObservationWindow = VelocityObservationWindow.Days90,
+            AbcClass = AbcClassificationCategory.ClassA, RankInPortfolio = 1, CalculatedAtUtc = now.AddDays(-45)
+        };
+        var wrongWindowPhysical = new SkuVelocityClassificationRecord
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = item.Id,
+            CriteriaUsed = AbcClassificationCriteria.UnitVelocity, ObservationWindow = VelocityObservationWindow.Days30,
+            AbcClass = AbcClassificationCategory.ClassA, RankInPortfolio = 1, CalculatedAtUtc = now.AddDays(-1)
+        };
+        var foreignPhysical = new SkuVelocityClassificationRecord
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = otherClientId, ItemId = item.Id,
+            CriteriaUsed = AbcClassificationCriteria.UnitVelocity, ObservationWindow = VelocityObservationWindow.Days90,
+            AbcClass = AbcClassificationCategory.ClassA, RankInPortfolio = 1, CalculatedAtUtc = now.AddDays(-1)
+        };
+
+        var provNoFallback = SlottingEconomicContextResolver.ResolveAbcProvenance(
+            item, [legacyMonetary, stalePhysical, wrongWindowPhysical, foreignPhysical], 30, now, false, facId, clientId);
+        Assert.True(provNoFallback.IsUnrankedMonetary);
+        Assert.Equal("Unclassified", provNoFallback.EffectiveAbcLabel);
+        Assert.Equal("UnclassifiedUnavailable", provNoFallback.ClassificationSource);
+
+        var validPhysical = new SkuVelocityClassificationRecord
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = item.Id,
+            CriteriaUsed = AbcClassificationCriteria.UnitVelocity, ObservationWindow = VelocityObservationWindow.Days90,
+            AbcClass = AbcClassificationCategory.ClassA, RankInPortfolio = 1, CalculatedAtUtc = now.AddDays(-3)
+        };
+        var provValidFallback = SlottingEconomicContextResolver.ResolveAbcProvenance(
+            item, [legacyMonetary, stalePhysical, wrongWindowPhysical, foreignPhysical, validPhysical], 30, now, false, facId, clientId);
+        Assert.True(provValidFallback.IsUnrankedMonetary);
+        Assert.Equal("PhysicalAbcFallback", provValidFallback.ClassificationSource);
+        Assert.Equal(AbcClassificationCategory.ClassA, provValidFallback.EffectiveAbcClass);
+        Assert.Equal("ClassA", provValidFallback.EffectiveAbcLabel);
+    }
+
+    [Fact]
+    public async Task P752_F04_AuthoritativeGeometricPacking_RejectsMissingDimensionsAndUnmeasuredExistingStock()
+    {
+        var noDimItem = new Item { Id = Guid.NewGuid(), Sku = "SKU-NODIMS", LengthCm = 0m, WidthCm = 0m, HeightCm = 0m };
+        Assert.False(GeometricOccupancyEngine.TryPackItem(120m, 80m, 150m, [], noDimItem, 1m, out _));
+
+        var tallItem = new Item { Id = Guid.NewGuid(), Sku = "SKU-TALL", LengthCm = 40m, WidthCm = 30m, HeightCm = 160m };
+        Assert.False(GeometricOccupancyEngine.TryPackItem(120m, 80m, 150m, [], tallItem, 1m, out _));
+
+        var noRotItem = new Item { Id = Guid.NewGuid(), Sku = "SKU-NOROT", LengthCm = 70m, WidthCm = 90m, HeightCm = 40m, AllowPlanarRotation = false };
+        Assert.False(GeometricOccupancyEngine.TryPackItem(100m, 80m, 150m, [], noRotItem, 1m, out _));
+
+        var rotItem = new Item { Id = Guid.NewGuid(), Sku = "SKU-ROT", LengthCm = 70m, WidthCm = 90m, HeightCm = 40m, AllowPlanarRotation = true };
+        Assert.True(GeometricOccupancyEngine.TryPackItem(100m, 80m, 150m, [], rotItem, 1m, out var rotPlacements));
+        Assert.Equal(PlanarOrientation.Rotated, rotPlacements[0].Orientation);
+
+        using var db = CreateInMemoryDb(nameof(P752_F04_AuthoritativeGeometricPacking_RejectsMissingDimensionsAndUnmeasuredExistingStock));
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var loc = new Location { Id = Guid.NewGuid(), FacilityId = facId, LocationCode = "A-01", LengthCm = 120m, WidthCm = 80m, HeightCm = 150m, IsActive = true };
+        var existingNoDims = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "SKU-EXIST-NODIMS", LengthCm = 0m, WidthCm = 0m, HeightCm = 0m };
+        var candGood = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "SKU-CAND-GOOD", LengthCm = 30m, WidthCm = 20m, HeightCm = 20m };
+        db.Locations.Add(loc);
+        db.Items.AddRange(existingNoDims, candGood);
+        db.StockOnHand.Add(new StockOnHand { Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, LocationId = loc.Id, ItemId = existingNoDims.Id, QtyAvailable = 5m });
+        await db.SaveChangesAsync();
+
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = facId };
+        var slotSvc = new SlottingOptimizationService(db, user, NullLogger<SlottingOptimizationService>.Instance);
+        var packEval = await slotSvc.EvaluateGeometricPackingAsync(candGood.Id, loc.Id, 1m);
+        Assert.False(packEval.IsGeometryAvailable);
+        Assert.False(packEval.CanFit);
+        Assert.Contains("SKU-EXIST-NODIMS", packEval.UnavailableReason ?? string.Empty);
+    }
+
+    [Fact]
+    public async Task P752_F05_ProductAffinity_FailClosedScopeIsolation_AllRevoked_Inactive_AndForeignClient()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F05_ProductAffinity_FailClosedScopeIsolation_AllRevoked_Inactive_AndForeignClient));
+        var facId = Guid.NewGuid();
+        var clientA = Guid.NewGuid();
+        var clientB = Guid.NewGuid();
+        var clientInactive = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-F05", Name = "F05 Hub", IsActive = true });
+        db.Clients.AddRange(
+            new Client { Id = clientA, AccountCode = "F05-A", CompanyName = "Client A", Status = ClientStatus.Active },
+            new Client { Id = clientB, AccountCode = "F05-B", CompanyName = "Client B", Status = ClientStatus.Active },
+            new Client { Id = clientInactive, AccountCode = "F05-INACT", CompanyName = "Inactive Client", Status = ClientStatus.Suspended });
+        var accessA = new ClientFacilityAccess { ClientId = clientA, FacilityId = facId, Status = FacilityAccessStatus.Active };
+        var accessB = new ClientFacilityAccess { ClientId = clientB, FacilityId = facId, Status = FacilityAccessStatus.Active };
+        var accessInactive = new ClientFacilityAccess { ClientId = clientInactive, FacilityId = facId, Status = FacilityAccessStatus.Active };
+        db.ClientFacilityAccesses.AddRange(accessA, accessB, accessInactive);
+
+        db.ProductAffinityPairs.AddRange(
+            new ProductAffinityPair { Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientA, ItemAId = Guid.NewGuid(), ItemASku = "A-1", ItemBId = Guid.NewGuid(), ItemBSku = "A-2", Lift = 1.6m, Support = 0.4m, MaxConfidence = 0.8m, IsStatisticallySignificant = true, TotalOrdersEvaluated = 40, CalculatedAtUtc = now },
+            new ProductAffinityPair { Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientB, ItemAId = Guid.NewGuid(), ItemASku = "B-1", ItemBId = Guid.NewGuid(), ItemBSku = "B-2", Lift = 1.8m, Support = 0.4m, MaxConfidence = 0.8m, IsStatisticallySignificant = true, TotalOrdersEvaluated = 40, CalculatedAtUtc = now },
+            new ProductAffinityPair { Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientInactive, ItemAId = Guid.NewGuid(), ItemASku = "I-1", ItemBId = Guid.NewGuid(), ItemBSku = "I-2", Lift = 2.0m, Support = 0.5m, MaxConfidence = 0.9m, IsStatisticallySignificant = true, TotalOrdersEvaluated = 40, CalculatedAtUtc = now });
+        await db.SaveChangesAsync();
+
+        var staffUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = facId };
+        var svc = new ProductAffinityMiningService(db, staffUser, NullLogger<ProductAffinityMiningService>.Instance);
+
+        var pageBoth = await svc.GetAffinityPairsPageAsync(facId, null);
+        Assert.Equal(2, pageBoth.TotalCount);
+        Assert.DoesNotContain(pageBoth.Items, p => p.ClientId == clientInactive);
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+            svc.GetAffinityPairsPageAsync(facId, clientInactive));
+
+        accessB.Status = FacilityAccessStatus.Revoked;
+        accessB.RevokedAtUtc = now;
+        await db.SaveChangesAsync();
+
+        var pageOnlyA = await svc.GetAffinityPairsPageAsync(facId, null);
+        Assert.Single(pageOnlyA.Items);
+        Assert.Equal(clientA, pageOnlyA.Items[0].ClientId);
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+            svc.GetAffinityPairsPageAsync(facId, clientB));
+
+        accessA.Status = FacilityAccessStatus.Revoked;
+        accessA.RevokedAtUtc = now;
+        await db.SaveChangesAsync();
+
+        var pageAllRevoked = await svc.GetAffinityPairsPageAsync(facId, null);
+        Assert.Empty(pageAllRevoked.Items);
+        Assert.Equal(0, pageAllRevoked.TotalCount);
+        var clustersAllRevoked = await svc.GetAffinityClustersWithMetaAsync(facId, null);
+        Assert.Empty(clustersAllRevoked.Clusters);
+    }
+
+    [Fact]
+    public async Task P752_F06_ProductAffinity_ExactStats_PersistedRunProvenance_PolicyDrift_InsufficientStale_AndOverrideValidation()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F06_ProductAffinity_ExactStats_PersistedRunProvenance_PolicyDrift_InsufficientStale_AndOverrideValidation));
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-F06", Name = "F06 Hub", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "F06-C", CompanyName = "F06 Client", Status = ClientStatus.Active });
+        db.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facId, Status = FacilityAccessStatus.Active });
+
+        var a1 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "F06-A1" };
+        var a2 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "F06-A2" };
+        var a3 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "F06-A3" };
+        db.Items.AddRange(a1, a2, a3);
+
+        for (int i = 0; i < 40; i++)
+        {
+            var ord = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OrderNumber = $"F06-{i:D3}", Status = OutboundOrderStatus.Completed, OrderDateUtc = now.AddDays(-3) };
+            db.OutboundOrders.Add(ord);
+            if (i < 16)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a1.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a2.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else if (i < 20)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a1.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else if (i < 24)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a2.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+        }
+
+        var pol = new ProductAffinityPolicy
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, Name = "F06 Policy",
+            MinOrderCount = 30, MinCoOccurrenceCount = 3, MinSupport = 0.05m, MinConfidence = 0.10m,
+            MinLift = 1.10m, MinClusterLift = 1.25m, MaxClusterSize = 8, AlphaFdr = 0.05m, IsActive = true, Version = 1
+        };
+        db.ProductAffinityPolicies.Add(pol);
+        await db.SaveChangesAsync();
+
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = facId };
+        var svc = new ProductAffinityMiningService(db, user, NullLogger<ProductAffinityMiningService>.Instance);
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            svc.MineAffinityAsync(new MineProductAffinityRequestDto { FacilityId = facId, ClientId = clientId, AlphaFdr = 0.90m }));
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            svc.MineAffinityAsync(new MineProductAffinityRequestDto { FacilityId = facId, ClientId = clientId, AnalysisWindowDays = 0 }));
+
+        var run1 = await svc.MineAffinityAsync(new MineProductAffinityRequestDto { FacilityId = facId, ClientId = clientId, SaveMinedAffinity = true, AsOfDateUtc = now });
+        Assert.True(run1.SampleSizeSufficient);
+        var pair = Assert.Single(run1.SignificantPairs);
+        Assert.Equal(0.40m, Math.Round(pair.Support, 2));
+        Assert.Equal(0.80m, Math.Round(pair.ConfidenceAtoB, 2));
+        Assert.Equal(0.80m, Math.Round(pair.ConfidenceBtoA, 2));
+        Assert.Equal(0.80m, Math.Round(pair.KulczynskiMeasure, 2));
+        Assert.Equal(1.60m, Math.Round(pair.Lift, 2));
+        Assert.Single(run1.Clusters);
+
+        pol.AlphaFdr = 0.01m;
+        pol.Version = 2;
+        await db.SaveChangesAsync();
+
+        var pageAfterPolicyDrift = await svc.GetAffinityPairsPageAsync(facId, clientId);
+        Assert.Equal(0.05m, pageAfterPolicyDrift.PersistedAlphaFdr);
+        Assert.Equal(0.01m, pageAfterPolicyDrift.ActivePolicyAlphaFdr);
+        Assert.True(pageAfterPolicyDrift.IsStale);
+        Assert.Contains("0.01", pageAfterPolicyDrift.StaleReason ?? string.Empty);
+        Assert.Contains("0.05", pageAfterPolicyDrift.StaleReason ?? string.Empty);
+
+        var runInsufficient = await svc.MineAffinityAsync(new MineProductAffinityRequestDto
+        {
+            FacilityId = facId, ClientId = clientId, MinOrderCount = 100, SaveMinedAffinity = true, AsOfDateUtc = now.AddMinutes(5)
+        });
+        Assert.False(runInsufficient.SampleSizeSufficient);
+
+        var pageAfterInsufficient = await svc.GetAffinityPairsPageAsync(facId, clientId);
+        Assert.Equal(3, pageAfterInsufficient.Items.Count);
+        Assert.Single(pageAfterInsufficient.Items, p => p.IsStatisticallySignificant);
+        Assert.Equal("InsufficientEvidence", pageAfterInsufficient.LastRunStatus);
+        Assert.True(pageAfterInsufficient.IsStale);
+        Assert.Contains("InsufficientEvidence", pageAfterInsufficient.StaleReason ?? string.Empty);
     }
 }

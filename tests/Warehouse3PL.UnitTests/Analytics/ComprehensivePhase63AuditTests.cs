@@ -642,28 +642,32 @@ public class ComprehensivePhase63AuditTests
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = fastItem1.Id, Sku = fastItem1.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 1,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 150, TotalUnitsDemanded = 600m, TotalDemandValue = 30000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = fastItem2.Id, Sku = fastItem2.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 2,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 100, TotalUnitsDemanded = 400m, TotalDemandValue = 20000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = tieItemA.Id, Sku = tieItemA.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 3,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 80, TotalUnitsDemanded = 300m, TotalDemandValue = 15000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = tieItemZ.Id, Sku = tieItemZ.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 4,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 80, TotalUnitsDemanded = 300m, TotalDemandValue = 15000m
             }
         );

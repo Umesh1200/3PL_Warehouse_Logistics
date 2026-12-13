@@ -46,36 +46,43 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             string shiftType = "Standard",
             bool isOpportunityGain = false)
     {
-        decimal laborRate = policy.LaborHourlyRateUsd > 0 ? policy.LaborHourlyRateUsd : 25.00m;
+        // P752-F02: Never substitute hardcoded USD defaults (25, 8.50, 0.10, 5.00, 15.00).
+        // Preserve explicit configured zero values where zero is valid; return zeroed unavailable tuple when laborRate <= 0.
+        if (policy.LaborHourlyRateUsd <= 0m)
+        {
+            return (0m, 0m, 0m, 0m, 0m, 0m);
+        }
+
+        decimal laborRate = policy.LaborHourlyRateUsd;
         decimal walkingSpeedMps = 1.0m;
 
-        // 1. Gross monthly travel savings ($S_travel)
+        // 1. Gross monthly travel savings
         decimal secondsSaved = (roundTripTravelSavedMeters * monthlyPicks) / walkingSpeedMps;
         decimal hoursSaved = secondsSaved / 3600.0m;
         decimal travelSavingsUsd = Math.Round(hoursSaved * laborRate, 2);
 
-        // Opportunity gain ($G_opp)
+        // Opportunity gain (explicitly configured value, including valid 0m)
         decimal oppGain = isOpportunityGain
-            ? (policy.GoldenZoneOpportunityGainUsd > 0 ? policy.GoldenZoneOpportunityGainUsd : 8.50m)
+            ? Math.Max(0m, policy.GoldenZoneOpportunityGainUsd)
             : 0.0m;
 
         decimal grossSavings = Math.Round(travelSavingsUsd + oppGain, 2);
 
-        // 2. Handling cost ($C_handling)
-        decimal unitHandlingRate = policy.HandlingCostPerUnitUsd > 0 ? policy.HandlingCostPerUnitUsd : 0.10m;
-        decimal heavySurcharge = policy.HeavyHandlingSurchargePerTierUsd > 0 ? policy.HeavyHandlingSurchargePerTierUsd : 5.00m;
+        // 2. Handling cost (explicitly configured values, including valid 0m)
+        decimal unitHandlingRate = Math.Max(0m, policy.HandlingCostPerUnitUsd);
+        decimal heavySurcharge = Math.Max(0m, policy.HeavyHandlingSurchargePerTierUsd);
         decimal excessTiers = Math.Max(0m, (weightKg - 20.0m) / 10.0m);
         decimal handlingCost = Math.Round((quantity * unitHandlingRate) + (excessTiers * heavySurcharge), 2);
 
-        // 3. Movement transit labor cost ($C_movement)
+        // 3. Movement transit labor cost
         decimal transitDistMeters = SlottingOptimizationService.Calculate3DDistance(currentLocation, destinationLocation);
         decimal transitSpeedMps = 2.0m;
         decimal setupMinutes = 2.0m;
         decimal transitMinutes = (transitDistMeters / (transitSpeedMps * 60.0m)) + setupMinutes;
         decimal movementCost = Math.Round((transitMinutes / 60.0m) * laborRate, 2);
 
-        // 4. Disruption cost ($C_disrupt)
-        decimal baseDisrupt = policy.BaseDisruptionCostUsd > 0 ? policy.BaseDisruptionCostUsd : 15.00m;
+        // 4. Disruption cost (explicitly configured value, including valid 0m)
+        decimal baseDisrupt = Math.Max(0m, policy.BaseDisruptionCostUsd);
         bool isPickFace = destinationLocation.Zone?.ZoneType == WarehouseZoneType.PickFace ||
                           (destinationLocation.Zone == null && destinationLocation.ShelfLevel.HasValue && (destinationLocation.ShelfLevel.Value == 1 || destinationLocation.ShelfLevel.Value == 2));
         decimal zoneFactor = isPickFace ? 1.5m : 1.0m;
@@ -204,28 +211,24 @@ public class RelocationRecommendationService : IRelocationRecommendationService
         decimal ws = policy.WeightPlacementSuitability > 0 ? policy.WeightPlacementSuitability : 0.20m;
         decimal wd = policy.WeightDisruptionPenalty > 0 ? policy.WeightDisruptionPenalty : 0.15m;
 
-        decimal targetSavings = policy.TargetMonthlySavingsUsd > 0 ? policy.TargetMonthlySavingsUsd : 50.0m;
+        decimal targetSavings = policy.TargetMonthlySavingsUsd;
 
-        // Cost denominator:
-        // By default, pure operational disruption cost (disruptionCostUsd) is evaluated to avoid double-counting
-        // handling and transit labor which are already deducted in netMonthlyBenefitUsd.
-        // When policy.UseTotalRelocationCostForDisruptionPenalty is enabled, total relocation cost is evaluated
-        // as a deliberate conservative capital sensitivity constraint.
+        // P752-F02: Never substitute hardcoded 50/100/30 USD denominators.
+        // When denominators are <= 0, the corresponding monetary component contributes 0 rather than fabricating a threshold.
         decimal maxCost = policy.UseTotalRelocationCostForDisruptionPenalty
-            ? (policy.MaxAcceptableRelocationCostUsd > 0 ? policy.MaxAcceptableRelocationCostUsd : 100.0m)
-            : (policy.MaxAcceptableDisruptionCostUsd > 0 ? policy.MaxAcceptableDisruptionCostUsd : 30.0m);
+            ? policy.MaxAcceptableRelocationCostUsd
+            : policy.MaxAcceptableDisruptionCostUsd;
 
-        decimal sBenefit = netMonthlyBenefitUsd > 0
+        decimal sBenefit = netMonthlyBenefitUsd > 0m && targetSavings > 0m
             ? Math.Clamp((netMonthlyBenefitUsd / targetSavings) * 100.0m, 0.0m, 100.0m)
             : 0.0m;
 
         decimal sSuit = Math.Clamp(suitabilityScore, 0.0m, 100.0m);
         decimal u = Math.Clamp(urgencyScore, 0.0m, 100.0m);
-        decimal sDisrupt = Math.Clamp((costPenaltyUsd / maxCost) * 100.0m, 0.0m, 100.0m);
-        decimal sMitigation = 100.0m - sDisrupt;
+        decimal sDisrupt = maxCost > 0m ? Math.Clamp((costPenaltyUsd / maxCost) * 100.0m, 0.0m, 100.0m) : 0.0m;
+        decimal sMitigation = maxCost > 0m ? 100.0m - sDisrupt : 0.0m;
 
         // Normalized 0.0 to 100.0 convex combination:
-        // P = w_b * S_b + w_u * U + w_s * S_suit + w_d * (100 - S_disrupt)
         decimal composite = (wb * sBenefit) + (wu * u) + (ws * sSuit) + (wd * sMitigation);
         return Math.Round(Math.Clamp(composite, 0.0m, 100.0m), 1);
     }
@@ -292,7 +295,26 @@ public class RelocationRecommendationService : IRelocationRecommendationService
 
             if (existingPolicy == null)
             {
-                policy = SlottingPolicy.Create("DefaultRelocationPolicy", request.FacilityId, request.ClientId);
+                // P752-F01/F02: Auto-created default policy carries NO fabricated currency or USD defaults.
+                policy = new SlottingPolicy
+                {
+                    Name = "DefaultRelocationPolicy",
+                    FacilityId = request.FacilityId,
+                    ClientId = request.ClientId,
+                    CurrencyCode = null,
+                    EconomicCostBasis = "UnavailableUnconfiguredPolicy",
+                    HasExplicitEconomicRates = false,
+                    LaborHourlyRateUsd = 0m,
+                    MinLaborSavingsUsd = 0m,
+                    HandlingCostPerUnitUsd = 0m,
+                    HeavyHandlingSurchargePerTierUsd = 0m,
+                    BaseDisruptionCostUsd = 0m,
+                    GoldenZoneOpportunityGainUsd = 0m,
+                    TargetMonthlySavingsUsd = 0m,
+                    MaxAcceptableRelocationCostUsd = 0m,
+                    MaxAcceptableDisruptionCostUsd = 0m,
+                    IsActive = true
+                };
                 _dbContext.SlottingPolicies.Add(policy);
             }
             else
@@ -311,12 +333,10 @@ public class RelocationRecommendationService : IRelocationRecommendationService
         DateTime evalTime = request.AsOfDateUtc?.ToUniversalTime() ?? DateTime.UtcNow;
         var asOf = evalTime.Date;
 
-        // Phase 7.5.2: Authoritative multi-country economic context
+        // Phase 7.5.2 (P752-F01/F02): Authoritative multi-country economic context — ZERO fallback to 25/30/50/100
         var econCtx = await SlottingEconomicContextResolver.ResolveAsync(
             _dbContext, policy, request.FacilityId, request.ClientId, evalTime, cancellationToken);
-        decimal laborRate = econCtx.IsEconomicEvaluationAvailable && econCtx.LaborHourlyRate > 0m
-            ? econCtx.LaborHourlyRate
-            : (policy.LaborHourlyRateUsd > 0m ? policy.LaborHourlyRateUsd : 25.00m);
+        decimal laborRate = econCtx.IsEconomicEvaluationAvailable ? econCtx.LaborHourlyRate : 0m;
 
         // Effective converted policy copy for CalculateTransparentEconomics (never mutates persisted policy)
         var effectiveEconPolicy = new SlottingPolicy
@@ -330,9 +350,9 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             HeavyHandlingSurchargePerTierUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.HeavyHandlingSurchargePerTier : 0m,
             BaseDisruptionCostUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.BaseDisruptionCost : 0m,
             GoldenZoneOpportunityGainUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.GoldenZoneOpportunityGain : 0m,
-            TargetMonthlySavingsUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.TargetMonthlySavings : 50m,
-            MaxAcceptableRelocationCostUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.MaxAcceptableRelocationCost : 100m,
-            MaxAcceptableDisruptionCostUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.MaxAcceptableDisruptionCost : 30m,
+            TargetMonthlySavingsUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.TargetMonthlySavings : 0m,
+            MaxAcceptableRelocationCostUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.MaxAcceptableRelocationCost : 0m,
+            MaxAcceptableDisruptionCostUsd = econCtx.IsEconomicEvaluationAvailable ? econCtx.MaxAcceptableDisruptionCost : 0m,
             AmortizationMonths = econCtx.AmortizationMonths,
             UseTotalRelocationCostForDisruptionPenalty = policy.UseTotalRelocationCostForDisruptionPenalty,
             WeightFinancialBenefit = policy.WeightFinancialBenefit,
@@ -418,6 +438,10 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             policyVersion: policy.Version,
             policySnapshotJson: JsonSerializer.Serialize(policy));
         batch.CurrencyCode = econCtx.CurrencyCode;
+        batch.SourceCurrencyCode = econCtx.SourceCurrencyCode;
+        batch.AppliedFxRate = econCtx.AppliedFxRate;
+        batch.FxRateEffectiveDateUtc = econCtx.FxRateEffectiveDateUtc;
+        batch.EconomicCostBasis = econCtx.EconomicCostBasis;
         batch.EconomicEvaluationStatus = econCtx.Status;
         batch.EconomicEvaluationReason = econCtx.Reason;
 
@@ -464,18 +488,24 @@ public class RelocationRecommendationService : IRelocationRecommendationService
 
             velocityByItem.TryGetValue(item.Id, out var recs);
             var provenance = SlottingEconomicContextResolver.ResolveAbcProvenance(
-                item, recs, policy.MaxProjectionAgeDays, evalTime, isDead);
+                item, recs, policy.MaxProjectionAgeDays, evalTime, isDead, request.FacilityId, item.ClientId);
             var profile = recs != null && recs.Count > 0
-                ? SlottingOptimizationService.GetProfileFromRecords(item, recs, null, evalTime, isDead)
+                ? SlottingOptimizationService.GetProfileFromRecords(item, recs, new SlottingPolicyDto { MaxProjectionAgeDays = policy.MaxProjectionAgeDays }, evalTime, isDead)
                 : SlottingOptimizationService.GetFallbackProfile(item, "CatalogFallback", null, null, isDead);
 
             string abcClass = provenance.IsUnrankedMonetary
-                ? SlottingEconomicContextResolver.NormalizeAbcTier(provenance.EffectiveAbcClass.ToString())
+                ? SlottingEconomicContextResolver.NormalizeAbcTier(provenance.EffectiveAbcLabel)
                 : SlottingEconomicContextResolver.NormalizeAbcTier(profile.abcClass.ToString());
             string velCat = profile.velocityCat.ToString();
             string velTrend = profile.trend;
             int totalPicks = profile.totalPicks;
             decimal pickFreqPerDay = profile.pickFreqPerDay;
+
+            // P752-F04: Items missing authoritative physical dimensions cannot produce actionable relocation recommendations
+            if (item.LengthCm <= 0m || item.WidthCm <= 0m || item.HeightCm <= 0m)
+            {
+                continue;
+            }
 
             bool currInGolden = SlottingOptimizationService.IsInGoldenZone(currLoc, policy);
 
@@ -577,40 +607,61 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                     violations.Add("Cross-tenant co-mingling prohibited: location occupied by another client");
                 }
 
-                // Weight & volume limits
-                decimal candMaxW = cand.MaxWeightKg ?? decimal.MaxValue;
-                decimal candMaxV = (cand.LengthCm ?? 100m) * (cand.WidthCm ?? 100m) * (cand.HeightCm ?? 100m) * 0.85m;
-                decimal existW = existingWeightByLoc.TryGetValue(cand.Id, out var ew) ? ew : 0m;
-                decimal existV = existingVolumeByLoc.TryGetValue(cand.Id, out var ev) ? ev : 0m;
-
-                if (existW + proposedWeightKg > candMaxW)
+                // Weight & volume limits (P752-F04: fail closed on missing location/item dimensions — NEVER fabricate 100/120/80/150/30/20/20)
+                bool hasCandDims = cand.LengthCm.HasValue && cand.LengthCm.Value > 0m &&
+                                   cand.WidthCm.HasValue && cand.WidthCm.Value > 0m &&
+                                   cand.HeightCm.HasValue && cand.HeightCm.Value > 0m;
+                if (!hasCandDims)
                 {
                     feasible = false;
-                    violations.Add("Exceeds location maximum weight rating");
+                    violations.Add("Destination location lacks authoritative physical dimensions (L/W/H); geometric fit unavailable");
                 }
-                if (existV + proposedVolumeCm3 > candMaxV)
+                else
                 {
-                    feasible = false;
-                    violations.Add("Exceeds location volumetric capacity");
-                }
+                    decimal candMaxW = cand.MaxWeightKg ?? decimal.MaxValue;
+                    decimal candMaxV = cand.LengthCm!.Value * cand.WidthCm!.Value * cand.HeightCm!.Value * 0.85m;
+                    decimal existW = existingWeightByLoc.TryGetValue(cand.Id, out var ew) ? ew : 0m;
+                    decimal existV = existingVolumeByLoc.TryGetValue(cand.Id, out var ev) ? ev : 0m;
 
-                // Planar footprint check
-                int candStackFactor = Math.Max(1, item.StackabilityFactor);
-                decimal cLocL = cand.LengthCm ?? 120m;
-                decimal cLocW = cand.WidthCm ?? 80m;
-                decimal cLocH = cand.HeightCm ?? 150m;
-                decimal cItemL = item.LengthCm > 0 ? item.LengthCm : 30m;
-                decimal cItemW = item.WidthCm > 0 ? item.WidthCm : 20m;
-                decimal cItemH = item.HeightCm > 0 ? item.HeightCm : 20m;
-                int cUTier = Math.Max((int)(cLocL / cItemL) * (int)(cLocW / cItemW), (int)(cLocL / cItemW) * (int)(cLocW / cItemL));
-                if (cUTier <= 0) cUTier = 1;
-                int cMaxTiers = candStackFactor <= 1 ? 1 : Math.Min(candStackFactor, Math.Max(1, (int)(cLocH / cItemH)));
-                decimal cCandStacks = Math.Ceiling(qtyToMove / (decimal)cMaxTiers);
-                decimal cCandFootprint = cCandStacks / (decimal)cUTier;
-                if (cCandFootprint > 1.000001m)
-                {
-                    feasible = false;
-                    violations.Add("Planar floor footprint capacity exceeded");
+                    if (existW + proposedWeightKg > candMaxW)
+                    {
+                        feasible = false;
+                        violations.Add("Exceeds location maximum weight rating");
+                    }
+                    if (existV + proposedVolumeCm3 > candMaxV)
+                    {
+                        feasible = false;
+                        violations.Add("Exceeds location volumetric capacity");
+                    }
+
+                    // Planar footprint check using authoritative dimensions only
+                    int candStackFactor = Math.Max(1, item.StackabilityFactor);
+                    decimal cLocL = cand.LengthCm.Value;
+                    decimal cLocW = cand.WidthCm.Value;
+                    decimal cLocH = cand.HeightCm.Value;
+                    decimal cItemL = item.LengthCm;
+                    decimal cItemW = item.WidthCm;
+                    decimal cItemH = item.HeightCm;
+                    int cTierNormal = (int)(cLocL / cItemL) * (int)(cLocW / cItemW);
+                    int cTierRotated = item.AllowPlanarRotation ? (int)(cLocL / cItemW) * (int)(cLocW / cItemL) : 0;
+                    int cUTier = Math.Max(cTierNormal, cTierRotated);
+                    int cVertTiers = (int)(cLocH / cItemH);
+                    int cMaxTiers = candStackFactor <= 1 ? 1 : Math.Min(candStackFactor, cVertTiers);
+                    if (cUTier <= 0 || cMaxTiers <= 0)
+                    {
+                        feasible = false;
+                        violations.Add("Item dimensions cannot fit within destination location footprint or vertical clearance");
+                    }
+                    else
+                    {
+                        decimal cCandStacks = Math.Ceiling(qtyToMove / (decimal)cMaxTiers);
+                        decimal cCandFootprint = cCandStacks / (decimal)cUTier;
+                        if (cCandFootprint > 1.000001m)
+                        {
+                            feasible = false;
+                            violations.Add("Planar floor footprint capacity exceeded");
+                        }
+                    }
                 }
 
                 // Travel & Multi-Country Economics (Phase 7.5.2)
@@ -689,6 +740,12 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                     ? (econ.handlingCost + econ.movementCost + econ.disruptionCost)
                     : econ.disruptionCost;
 
+                // P752-F02: When economic evaluation is unavailable, exclude financial/disruption components completely
+                // and re-normalize strictly over non-monetary weights (WeightOperationalUrgency + WeightPlacementSuitability).
+                decimal nonMonWeightU = policy.WeightOperationalUrgency > 0m ? policy.WeightOperationalUrgency : 0.30m;
+                decimal nonMonWeightS = policy.WeightPlacementSuitability > 0m ? policy.WeightPlacementSuitability : 0.20m;
+                decimal nonMonWeightSum = nonMonWeightU + nonMonWeightS;
+
                 decimal priorityScore = econCtx.IsEconomicEvaluationAvailable
                     ? CalculatePriorityScore(
                         netMonthlyBenefitUsd: econ.netBenefit,
@@ -697,7 +754,9 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                         costPenaltyUsd: costForPenalty,
                         policy: effectiveEconPolicy,
                         isFeasible: feasible)
-                    : (feasible ? Math.Round(Math.Clamp(0.45m * urgencyScore + 0.55m * suitabilityScore, 0m, 100m), 1) : 0m);
+                    : (feasible && nonMonWeightSum > 0m
+                        ? Math.Round(Math.Clamp(((nonMonWeightU * urgencyScore) + (nonMonWeightS * suitabilityScore)) / nonMonWeightSum, 0m, 100m), 1)
+                        : 0m);
 
                 string disruptionLevel = econCtx.IsEconomicEvaluationAvailable
                     ? SlottingEconomicContextResolver.DetermineRelativeDisruptionLevel(econ.disruptionCost, econCtx.MaxAcceptableDisruptionCost)
@@ -742,6 +801,9 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                     HandlingCostUsd = econ.handlingCost,
                     MovementCostUsd = econ.movementCost,
                     CurrencyCode = econCtx.CurrencyCode,
+                    SourceCurrencyCode = econCtx.SourceCurrencyCode,
+                    AppliedFxRate = econCtx.AppliedFxRate,
+                    EconomicCostBasis = econCtx.EconomicCostBasis,
                     EconomicEvaluationStatus = econCtx.Status,
                     EconomicEvaluationReason = econCtx.Reason,
                     Quantity = qtyToMove,
@@ -813,20 +875,30 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                 var hazStock = locStocks.FirstOrDefault(s => s.Item != null && !string.IsNullOrWhiteSpace(s.Item.HazardClass));
                 var tempStock = locStocks.FirstOrDefault(s => s.Item != null);
 
-                decimal locL = loc.LengthCm ?? 120m;
-                decimal locW = loc.WidthCm ?? 80m;
-                decimal locH = loc.HeightCm ?? 150m;
+                decimal locL = loc.LengthCm ?? 0m;
+                decimal locW = loc.WidthCm ?? 0m;
+                decimal locH = loc.HeightCm ?? 0m;
+                bool hasMissingLocGeometry = locL <= 0m || locW <= 0m || locH <= 0m;
+                bool hasUnmeasuredExistingStock = false;
 
                 var existingPlacements = new List<VirtualPlacement>();
-                foreach (var grp in locStocks.GroupBy(s => s.ItemId))
+                if (!hasMissingLocGeometry)
                 {
-                    var eItem = grp.First().Item;
-                    if (eItem == null) continue;
-                    decimal eQty = grp.Sum(s => s.TotalQuantity);
-                    if (GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                    foreach (var grp in locStocks.GroupBy(s => s.ItemId))
                     {
-                        foreach (var p in ePlacements) p.IsExistingPhysicalStock = true;
-                        existingPlacements.AddRange(ePlacements);
+                        var eItem = grp.First().Item;
+                        if (eItem == null) continue;
+                        decimal eQty = grp.Sum(s => s.TotalQuantity);
+                        if (eItem.LengthCm <= 0m || eItem.WidthCm <= 0m || eItem.HeightCm <= 0m)
+                        {
+                            hasUnmeasuredExistingStock = true;
+                            continue;
+                        }
+                        if (GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                        {
+                            foreach (var p in ePlacements) p.IsExistingPhysicalStock = true;
+                            existingPlacements.AddRange(ePlacements);
+                        }
                     }
                 }
 
@@ -836,12 +908,14 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                     LocationLengthCm = locL,
                     LocationWidthCm = locW,
                     LocationHeightCm = locH,
+                    HasMissingLocationGeometry = hasMissingLocGeometry,
+                    HasUnmeasuredExistingStock = hasUnmeasuredExistingStock,
                     InitialPhysicalWeightKg = existingWeightByLoc.TryGetValue(loc.Id, out var ew) ? ew : 0m,
                     InitialPhysicalVolumeCm3 = existingVolumeByLoc.TryGetValue(loc.Id, out var ev) ? ev : 0m,
                     CumulativeProposedWeightKg = 0m,
                     CumulativeProposedVolumeCm3 = 0m,
                     MaxWeightKg = loc.MaxWeightKg ?? decimal.MaxValue,
-                    UsableVolumeCm3 = (loc.LengthCm ?? 100m) * (loc.WidthCm ?? 100m) * (loc.HeightCm ?? 100m) * 0.85m,
+                    UsableVolumeCm3 = hasMissingLocGeometry ? 0m : locL * locW * locH * 0.85m,
                     ActiveClientId = primaryClient,
                     HasExistingPhysicalStock = locStocks.Count > 0,
                     HasNonStackableOrCrushSensitiveItem = hasNonStackable,
@@ -896,10 +970,13 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                 continue;
             }
 
-            // 5. 2D Rectangular Geometric Non-Overlap Check
-            decimal candItemL = cand.Item.LengthCm > 0 ? cand.Item.LengthCm : 30m;
-            decimal candItemW = cand.Item.WidthCm > 0 ? cand.Item.WidthCm : 20m;
-            decimal candItemH = cand.Item.HeightCm > 0 ? cand.Item.HeightCm : 20m;
+            // 5. 2D Rectangular Geometric Non-Overlap Check (P752-F04: fail closed on missing dimensions)
+            if (vDest.HasMissingLocationGeometry || vDest.HasUnmeasuredExistingStock) continue;
+            if (cand.Item.LengthCm <= 0m || cand.Item.WidthCm <= 0m || cand.Item.HeightCm <= 0m) continue;
+
+            decimal candItemL = cand.Item.LengthCm;
+            decimal candItemW = cand.Item.WidthCm;
+            decimal candItemH = cand.Item.HeightCm;
 
             if (candItemH > vDest.LocationHeightCm) continue;
             bool fitsNormal = candItemL <= vDest.LocationLengthCm && candItemW <= vDest.LocationWidthCm;
@@ -962,16 +1039,23 @@ public class RelocationRecommendationService : IRelocationRecommendationService
 
             persistedRecommendations.Add(cand.Recommendation);
 
-            decimal maxCostForPenalty = policy.UseTotalRelocationCostForDisruptionPenalty
-                ? (policy.MaxAcceptableRelocationCostUsd > 0 ? policy.MaxAcceptableRelocationCostUsd : 100.0m)
-                : (policy.MaxAcceptableDisruptionCostUsd > 0 ? policy.MaxAcceptableDisruptionCostUsd : 30.0m);
+            // P752-F02: Use FX-converted effective denominators (never raw policy.*Usd or hardcoded 100/30)
+            decimal maxCostForPenalty = econCtx.IsEconomicEvaluationAvailable
+                ? (policy.UseTotalRelocationCostForDisruptionPenalty
+                    ? econCtx.MaxAcceptableRelocationCost
+                    : econCtx.MaxAcceptableDisruptionCost)
+                : 0m;
 
             decimal costForPenaltyDto = policy.UseTotalRelocationCostForDisruptionPenalty
                 ? cand.TotalRelocationCostUsd
                 : cand.DisruptionCostUsd;
 
-            decimal sDisruptPenalty = Math.Clamp((costForPenaltyDto / maxCostForPenalty) * 100.0m, 0.0m, 100.0m);
-            decimal sMitigation = 100.0m - sDisruptPenalty;
+            decimal sDisruptPenalty = econCtx.IsEconomicEvaluationAvailable && maxCostForPenalty > 0m
+                ? Math.Clamp((costForPenaltyDto / maxCostForPenalty) * 100.0m, 0.0m, 100.0m)
+                : 0m;
+            decimal sMitigation = econCtx.IsEconomicEvaluationAvailable && maxCostForPenalty > 0m
+                ? 100.0m - sDisruptPenalty
+                : 0m;
 
             acceptedRecommendations.Add(new PrioritizedRelocationRecommendationDto
             {
@@ -1002,6 +1086,9 @@ public class RelocationRecommendationService : IRelocationRecommendationService
                 RankingRank = rank++,
                 ReasonCode = cand.ReasonCode,
                 CurrencyCode = econCtx.CurrencyCode,
+                SourceCurrencyCode = econCtx.SourceCurrencyCode,
+                AppliedFxRate = econCtx.AppliedFxRate,
+                EconomicCostBasis = econCtx.EconomicCostBasis,
                 EconomicEvaluationStatus = econCtx.Status,
                 EconomicEvaluationReason = econCtx.Reason,
                 AbcProvenanceNote = cand.Recommendation.AbcProvenanceNote,
@@ -1049,6 +1136,10 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             PhysicalInventoryTransfersTriggered = 0,
             LedgerMutationsOccurred = 0,
             CurrencyCode = econCtx.CurrencyCode,
+            SourceCurrencyCode = econCtx.SourceCurrencyCode,
+            AppliedFxRate = econCtx.AppliedFxRate,
+            FxRateEffectiveDateUtc = econCtx.FxRateEffectiveDateUtc,
+            EconomicCostBasis = econCtx.EconomicCostBasis,
             EconomicEvaluationStatus = econCtx.Status,
             EconomicEvaluationReason = econCtx.Reason,
             FacilityTimezone = econCtx.FacilityTimezone,
@@ -1242,8 +1333,13 @@ public class RelocationRecommendationService : IRelocationRecommendationService
         ValidateFacilityAccess(batch.FacilityId);
         ValidateTenantAccess(batch.ClientId);
 
-        var policy = batch.Policy ?? SlottingPolicy.Create("Default", batch.FacilityId, batch.ClientId);
-        decimal maxCost = policy.MaxAcceptableRelocationCostUsd > 0 ? policy.MaxAcceptableRelocationCostUsd : 100.0m;
+        var policy = batch.Policy ?? new SlottingPolicy { Name = "Default", FacilityId = batch.FacilityId, ClientId = batch.ClientId };
+        decimal batchFx = batch.AppliedFxRate ?? 1.0m;
+        bool batchEconEvaluated = string.Equals(batch.EconomicEvaluationStatus, "Evaluated", StringComparison.OrdinalIgnoreCase);
+        decimal baseMaxCost = policy.UseTotalRelocationCostForDisruptionPenalty
+            ? policy.MaxAcceptableRelocationCostUsd
+            : policy.MaxAcceptableDisruptionCostUsd;
+        decimal maxCost = batchEconEvaluated && baseMaxCost > 0m ? Math.Round(baseMaxCost * batchFx, 2) : 0m;
 
         int rank = 1;
         var dtos = batch.Recommendations
@@ -1252,38 +1348,50 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             .ThenByDescending(r => r.UrgencyScore)
             .ThenBy(r => r.ItemSku, StringComparer.Ordinal)
             .ThenBy(r => r.ProposedLocationCode, StringComparer.Ordinal)
-            .Select(r => new PrioritizedRelocationRecommendationDto
+            .Select(r =>
             {
-                RecommendationId = r.Id,
-                ItemId = r.ItemId,
-                ItemSku = r.ItemSku,
-                ClientId = r.ClientId,
-                CurrentLocationId = r.CurrentLocationId,
-                CurrentLocationCode = r.CurrentLocationCode,
-                ProposedLocationId = r.ProposedLocationId,
-                ProposedLocationCode = r.ProposedLocationCode,
-                Quantity = r.Quantity ?? 1m,
-                GrossMonthlySavingsUsd = r.GrossMonthlySavingsUsd,
-                HandlingCostUsd = r.HandlingCostUsd,
-                MovementCostUsd = r.MovementCostUsd,
-                DisruptionCostUsd = r.DisruptionCostUsd,
-                TotalRelocationCostUsd = r.TotalRelocationCostUsd,
-                AmortizedMonthlyCostUsd = policy.AmortizationMonths > 0 ? Math.Round(r.TotalRelocationCostUsd / policy.AmortizationMonths, 2) : 0m,
-                NetMonthlyBenefitUsd = r.EstimatedMonthlyNetSavingsUsd,
-                UrgencyScore = r.UrgencyScore,
-                UrgencyReason = r.UrgencyReason ?? string.Empty,
-                SuitabilityScore = r.SuitabilityScore,
-                DisruptionPenaltyScore = Math.Clamp((r.TotalRelocationCostUsd / maxCost) * 100.0m, 0.0m, 100.0m),
-                PriorityScore = r.PriorityScore,
-                DisruptionLevel = r.DisruptionLevel,
-                IsOperationallyFeasible = r.IsOperationallyFeasible,
-                RankingRank = rank++,
-                ReasonCode = r.ReasonCode,
-                CurrencyCode = r.CurrencyCode ?? batch.CurrencyCode,
-                EconomicEvaluationStatus = r.EconomicEvaluationStatus ?? batch.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(r.CurrencyCode ?? batch.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
-                EconomicEvaluationReason = r.EconomicEvaluationReason ?? batch.EconomicEvaluationReason,
-                AbcProvenanceNote = r.AbcProvenanceNote,
-                ViolatedConstraints = !string.IsNullOrEmpty(r.ViolatedConstraintsSummary) ? r.ViolatedConstraintsSummary.Split(';').Select(s => s.Trim()).ToList() : []
+                bool recEval = string.Equals(r.EconomicEvaluationStatus ?? batch.EconomicEvaluationStatus, "Evaluated", StringComparison.OrdinalIgnoreCase);
+                decimal recFx = r.AppliedFxRate ?? batchFx;
+                decimal recMaxCost = recEval && baseMaxCost > 0m ? Math.Round(baseMaxCost * recFx, 2) : 0m;
+                decimal recCostForPenalty = policy.UseTotalRelocationCostForDisruptionPenalty ? r.TotalRelocationCostUsd : r.DisruptionCostUsd;
+                decimal sPen = recEval && recMaxCost > 0m ? Math.Clamp((recCostForPenalty / recMaxCost) * 100.0m, 0.0m, 100.0m) : 0m;
+                return new PrioritizedRelocationRecommendationDto
+                {
+                    RecommendationId = r.Id,
+                    ItemId = r.ItemId,
+                    ItemSku = r.ItemSku,
+                    ClientId = r.ClientId,
+                    CurrentLocationId = r.CurrentLocationId,
+                    CurrentLocationCode = r.CurrentLocationCode,
+                    ProposedLocationId = r.ProposedLocationId,
+                    ProposedLocationCode = r.ProposedLocationCode,
+                    Quantity = r.Quantity ?? 1m,
+                    GrossMonthlySavingsUsd = r.GrossMonthlySavingsUsd,
+                    HandlingCostUsd = r.HandlingCostUsd,
+                    MovementCostUsd = r.MovementCostUsd,
+                    DisruptionCostUsd = r.DisruptionCostUsd,
+                    TotalRelocationCostUsd = r.TotalRelocationCostUsd,
+                    AmortizedMonthlyCostUsd = recEval && policy.AmortizationMonths > 0 ? Math.Round(r.TotalRelocationCostUsd / policy.AmortizationMonths, 2) : 0m,
+                    NetMonthlyBenefitUsd = r.EstimatedMonthlyNetSavingsUsd,
+                    UrgencyScore = r.UrgencyScore,
+                    UrgencyReason = r.UrgencyReason ?? string.Empty,
+                    SuitabilityScore = r.SuitabilityScore,
+                    DisruptionPenaltyScore = sPen,
+                    DisruptionMitigationScore = recEval && recMaxCost > 0m ? 100.0m - sPen : 0m,
+                    PriorityScore = r.PriorityScore,
+                    DisruptionLevel = r.DisruptionLevel,
+                    IsOperationallyFeasible = r.IsOperationallyFeasible,
+                    RankingRank = rank++,
+                    ReasonCode = r.ReasonCode,
+                    CurrencyCode = r.CurrencyCode ?? batch.CurrencyCode,
+                    SourceCurrencyCode = r.SourceCurrencyCode ?? batch.SourceCurrencyCode,
+                    AppliedFxRate = r.AppliedFxRate ?? batch.AppliedFxRate,
+                    EconomicCostBasis = r.EconomicCostBasis ?? batch.EconomicCostBasis,
+                    EconomicEvaluationStatus = r.EconomicEvaluationStatus ?? batch.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(r.CurrencyCode ?? batch.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
+                    EconomicEvaluationReason = r.EconomicEvaluationReason ?? batch.EconomicEvaluationReason,
+                    AbcProvenanceNote = r.AbcProvenanceNote,
+                    ViolatedConstraints = !string.IsNullOrEmpty(r.ViolatedConstraintsSummary) ? r.ViolatedConstraintsSummary.Split(';').Select(s => s.Trim()).ToList() : []
+                };
             }).ToList();
 
         return new RelocationPrioritizationResultDto
@@ -1305,6 +1413,10 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             PhysicalInventoryTransfersTriggered = 0,
             LedgerMutationsOccurred = 0,
             CurrencyCode = batch.CurrencyCode,
+            SourceCurrencyCode = batch.SourceCurrencyCode,
+            AppliedFxRate = batch.AppliedFxRate,
+            FxRateEffectiveDateUtc = batch.FxRateEffectiveDateUtc,
+            EconomicCostBasis = batch.EconomicCostBasis,
             EconomicEvaluationStatus = batch.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(batch.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
             EconomicEvaluationReason = batch.EconomicEvaluationReason,
             PrioritizedRecommendations = dtos
@@ -1355,6 +1467,10 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             ApprovedAtUtc = b.ApprovedAtUtc,
             Notes = b.Notes,
             CurrencyCode = b.CurrencyCode,
+            SourceCurrencyCode = b.SourceCurrencyCode,
+            AppliedFxRate = b.AppliedFxRate,
+            FxRateEffectiveDateUtc = b.FxRateEffectiveDateUtc,
+            EconomicCostBasis = b.EconomicCostBasis,
             EconomicEvaluationStatus = b.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(b.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
             EconomicEvaluationReason = b.EconomicEvaluationReason
         }).ToList();
@@ -1397,13 +1513,17 @@ public class RelocationRecommendationService : IRelocationRecommendationService
 
         decimal currOccupiedW = currLocStocks.Sum(s => s.TotalQuantity * (s.Item?.WeightKg ?? 0m));
         decimal currOccupiedV = currLocStocks.Sum(s => s.TotalQuantity * (s.Item?.VolumeCm3 > 0 ? s.Item.VolumeCm3 : (s.Item?.LengthCm ?? 0m) * (s.Item?.WidthCm ?? 0m) * (s.Item?.HeightCm ?? 0m)));
-        decimal currMaxW = rec.CurrentLocation.MaxWeightKg ?? 1000m;
-        decimal currMaxV = (rec.CurrentLocation.LengthCm ?? 120m) * (rec.CurrentLocation.WidthCm ?? 80m) * (rec.CurrentLocation.HeightCm ?? 150m) * 0.85m;
+        decimal currMaxW = rec.CurrentLocation.MaxWeightKg ?? 0m;
+        decimal currMaxV = (rec.CurrentLocation.LengthCm.HasValue && rec.CurrentLocation.WidthCm.HasValue && rec.CurrentLocation.HeightCm.HasValue)
+            ? rec.CurrentLocation.LengthCm.Value * rec.CurrentLocation.WidthCm.Value * rec.CurrentLocation.HeightCm.Value * 0.85m
+            : 0m;
 
         decimal destOccupiedW = destLocStocks.Sum(s => s.TotalQuantity * (s.Item?.WeightKg ?? 0m));
         decimal destOccupiedV = destLocStocks.Sum(s => s.TotalQuantity * (s.Item?.VolumeCm3 > 0 ? s.Item.VolumeCm3 : (s.Item?.LengthCm ?? 0m) * (s.Item?.WidthCm ?? 0m) * (s.Item?.HeightCm ?? 0m)));
-        decimal destMaxW = rec.ProposedLocation.MaxWeightKg ?? 1000m;
-        decimal destMaxV = (rec.ProposedLocation.LengthCm ?? 120m) * (rec.ProposedLocation.WidthCm ?? 80m) * (rec.ProposedLocation.HeightCm ?? 150m) * 0.85m;
+        decimal destMaxW = rec.ProposedLocation.MaxWeightKg ?? 0m;
+        decimal destMaxV = (rec.ProposedLocation.LengthCm.HasValue && rec.ProposedLocation.WidthCm.HasValue && rec.ProposedLocation.HeightCm.HasValue)
+            ? rec.ProposedLocation.LengthCm.Value * rec.ProposedLocation.WidthCm.Value * rec.ProposedLocation.HeightCm.Value * 0.85m
+            : 0m;
 
         var currComp = new LocationComparisonDetailDto
         {
@@ -1459,16 +1579,21 @@ public class RelocationRecommendationService : IRelocationRecommendationService
         decimal z = rec.CurrentLocation.ZCoord ?? 1.0m;
         if (weight >= 20m && (z > 1.5m || (rec.CurrentLocation.ShelfLevel ?? 1) >= 3 || z < 0.4m)) uErgo = 30m;
 
-        decimal maxDisrupt = policy.UseTotalRelocationCostForDisruptionPenalty
-            ? (policy.MaxAcceptableRelocationCostUsd > 0 ? policy.MaxAcceptableRelocationCostUsd : 100m)
-            : (policy.MaxAcceptableDisruptionCostUsd > 0 ? policy.MaxAcceptableDisruptionCostUsd : 30m);
+        bool recEvaluated = string.Equals(rec.EconomicEvaluationStatus ?? rec.Batch.EconomicEvaluationStatus, "Evaluated", StringComparison.OrdinalIgnoreCase);
+        decimal recFx = rec.AppliedFxRate ?? rec.Batch.AppliedFxRate ?? 1.0m;
+        decimal rawMaxDisrupt = policy.UseTotalRelocationCostForDisruptionPenalty
+            ? policy.MaxAcceptableRelocationCostUsd
+            : policy.MaxAcceptableDisruptionCostUsd;
+        decimal maxDisrupt = recEvaluated && rawMaxDisrupt > 0m ? Math.Round(rawMaxDisrupt * recFx, 2) : 0m;
 
         decimal costForPenalty = policy.UseTotalRelocationCostForDisruptionPenalty
             ? rec.TotalRelocationCostUsd
             : rec.DisruptionCostUsd;
 
-        decimal sDisruptPenalty = Math.Clamp((costForPenalty / maxDisrupt) * 100.0m, 0.0m, 100.0m);
-        decimal sMitigation = 100.0m - sDisruptPenalty;
+        decimal sDisruptPenalty = recEvaluated && maxDisrupt > 0m
+            ? Math.Clamp((costForPenalty / maxDisrupt) * 100.0m, 0.0m, 100.0m)
+            : 0m;
+        decimal sMitigation = recEvaluated && maxDisrupt > 0m ? 100.0m - sDisruptPenalty : 0m;
 
         return new SlottingRecommendationDetailDto
         {
@@ -1511,6 +1636,9 @@ public class RelocationRecommendationService : IRelocationRecommendationService
             PriorityScore = rec.PriorityScore,
             DisruptionLevel = rec.DisruptionLevel,
             CurrencyCode = rec.CurrencyCode ?? rec.Batch.CurrencyCode,
+            SourceCurrencyCode = rec.SourceCurrencyCode ?? rec.Batch.SourceCurrencyCode,
+            AppliedFxRate = rec.AppliedFxRate ?? rec.Batch.AppliedFxRate,
+            EconomicCostBasis = rec.EconomicCostBasis ?? rec.Batch.EconomicCostBasis,
             EconomicEvaluationStatus = rec.EconomicEvaluationStatus ?? rec.Batch.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(rec.CurrencyCode ?? rec.Batch.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
             EconomicEvaluationReason = rec.EconomicEvaluationReason ?? rec.Batch.EconomicEvaluationReason,
             AbcProvenanceNote = rec.AbcProvenanceNote,

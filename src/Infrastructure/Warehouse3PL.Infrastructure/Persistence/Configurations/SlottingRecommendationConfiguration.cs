@@ -221,6 +221,21 @@ public class SlottingRecommendationConfiguration : IEntityTypeConfiguration<Slot
             .HasMaxLength(16)
             .IsRequired(false);
 
+        builder.Property(r => r.SourceCurrencyCode)
+            .HasColumnName("source_currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(r => r.AppliedFxRate)
+            .HasColumnName("applied_fx_rate")
+            .HasPrecision(18, 8)
+            .IsRequired(false);
+
+        builder.Property(r => r.EconomicCostBasis)
+            .HasColumnName("economic_cost_basis")
+            .HasMaxLength(64)
+            .IsRequired(false);
+
         builder.Property(r => r.EconomicEvaluationStatus)
             .HasColumnName("economic_evaluation_status")
             .HasMaxLength(32)

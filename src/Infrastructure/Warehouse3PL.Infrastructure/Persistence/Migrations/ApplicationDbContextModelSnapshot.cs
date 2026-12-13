@@ -3257,6 +3257,156 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("product_affinity_cluster_members", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.ProductAffinityMiningRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("run_id");
+
+                    b.Property<int>("AnalysisWindowDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("analysis_window_days");
+
+                    b.Property<DateTime>("CalculatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("calculated_at_utc");
+
+                    b.Property<int>("CandidatePairsEvaluated")
+                        .HasColumnType("integer")
+                        .HasColumnName("candidate_pairs_evaluated");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<int>("ClustersFormedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("clusters_formed_count");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<decimal>("EffectiveAlphaFdr")
+                        .HasPrecision(6, 4)
+                        .HasColumnType("numeric(6,4)")
+                        .HasColumnName("effective_alpha_fdr");
+
+                    b.Property<Guid>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<bool>("IsPersistedAsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_persisted_as_active");
+
+                    b.Property<int>("MaxClusterSize")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_cluster_size");
+
+                    b.Property<string>("MethodologyNote")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("methodology_note");
+
+                    b.Property<decimal>("MinClusterLift")
+                        .HasPrecision(10, 4)
+                        .HasColumnType("numeric(10,4)")
+                        .HasColumnName("min_cluster_lift");
+
+                    b.Property<int>("MinCoOccurrenceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("min_co_occurrence_count");
+
+                    b.Property<decimal>("MinConfidence")
+                        .HasPrecision(8, 6)
+                        .HasColumnType("numeric(8,6)")
+                        .HasColumnName("min_confidence");
+
+                    b.Property<decimal>("MinLift")
+                        .HasPrecision(10, 4)
+                        .HasColumnType("numeric(10,4)")
+                        .HasColumnName("min_lift");
+
+                    b.Property<int>("MinOrderCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("min_order_count");
+
+                    b.Property<decimal>("MinSupport")
+                        .HasPrecision(8, 6)
+                        .HasColumnType("numeric(8,6)")
+                        .HasColumnName("min_support");
+
+                    b.Property<Guid>("MiningBatchId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("mining_batch_id");
+
+                    b.Property<string>("OutcomeReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("outcome_reason");
+
+                    b.Property<string>("OutcomeStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome_status");
+
+                    b.Property<Guid?>("PolicyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("policy_id");
+
+                    b.Property<string>("PolicyName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("policy_name");
+
+                    b.Property<int>("PolicyVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("policy_version");
+
+                    b.Property<int>("SignificantPairsCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("significant_pairs_count");
+
+                    b.Property<int>("TotalQualifyingOrders")
+                        .HasColumnType("integer")
+                        .HasColumnName("total_qualifying_orders");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<DateTime>("WindowEndUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_end_utc");
+
+                    b.Property<DateTime>("WindowStartUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_start_utc");
+
+                    b.HasKey("Id")
+                        .HasName("pk_product_affinity_mining_runs");
+
+                    b.HasIndex("FacilityId", "ClientId", "CalculatedAtUtc")
+                        .HasDatabaseName("ix_product_affinity_mining_runs_facility_id_client_id_calculat");
+
+                    b.HasIndex("FacilityId", "ClientId", "IsPersistedAsActive", "CalculatedAtUtc")
+                        .HasDatabaseName("ix_product_affinity_mining_runs_facility_id_client_id_is_persi");
+
+                    b.ToTable("product_affinity_mining_runs", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.ProductAffinityPair", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3962,6 +4112,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("handling_cost_per_unit_usd");
 
+                    b.Property<bool?>("HasExplicitEconomicRates")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_explicit_economic_rates");
+
                     b.Property<decimal>("HeavyHandlingSurchargePerTierUsd")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
@@ -4164,6 +4318,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("abc_provenance_note");
 
+                    b.Property<decimal?>("AppliedFxRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("numeric(18,8)")
+                        .HasColumnName("applied_fx_rate");
+
                     b.Property<Guid>("BatchId")
                         .HasColumnType("uuid")
                         .HasColumnName("batch_id");
@@ -4227,6 +4386,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("disruption_level");
+
+                    b.Property<string>("EconomicCostBasis")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("economic_cost_basis");
 
                     b.Property<string>("EconomicEvaluationReason")
                         .HasMaxLength(500)
@@ -4340,6 +4504,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("sku_velocity");
 
+                    b.Property<string>("SourceCurrencyCode")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("source_currency_code");
+
                     b.Property<string>("SourceZoneCode")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -4427,6 +4596,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("batch_id");
 
+                    b.Property<decimal?>("AppliedFxRate")
+                        .HasPrecision(18, 8)
+                        .HasColumnType("numeric(18,8)")
+                        .HasColumnName("applied_fx_rate");
+
                     b.Property<DateTime?>("ApprovedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("approved_at_utc");
@@ -4466,6 +4640,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)")
                         .HasColumnName("currency_code");
+
+                    b.Property<string>("EconomicCostBasis")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("economic_cost_basis");
 
                     b.Property<string>("EconomicEvaluationReason")
                         .HasMaxLength(500)
@@ -4508,6 +4687,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
 
+                    b.Property<DateTime?>("FxRateEffectiveDateUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("fx_rate_effective_date_utc");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)")
@@ -4532,6 +4715,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("SnapshotDateUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("snapshot_date_utc");
+
+                    b.Property<string>("SourceCurrencyCode")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("source_currency_code");
 
                     b.Property<string>("Status")
                         .IsRequired()

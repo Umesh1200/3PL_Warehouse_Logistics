@@ -205,6 +205,7 @@ public interface IApplicationDbContext
     DbSet<ProductAffinityPair> ProductAffinityPairs { get; }
     DbSet<ProductAffinityCluster> ProductAffinityClusters { get; }
     DbSet<ProductAffinityClusterMember> ProductAffinityClusterMembers { get; }
+    DbSet<ProductAffinityMiningRun> ProductAffinityMiningRuns { get; }
 
     DbSet<MonitoringRule> MonitoringRules { get; }
     DbSet<MonitoringAlert> MonitoringAlerts { get; }

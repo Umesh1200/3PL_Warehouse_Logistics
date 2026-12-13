@@ -71,10 +71,16 @@ public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
     public string? CurrencyCode { get; set; }
 
     /// <summary>
-    /// Phase 7.5.2: Provenance of economic cost rates ("PolicyConfigured" or "Unavailable").
+    /// Phase 7.5.2: Provenance of economic cost rates ("PolicyConfigured", "PolicyExplicit", or "Unavailable").
     /// When "Unavailable", non-monetary suitability recommendations are preserved while economic valuation is marked Unavailable.
     /// </summary>
     public string? EconomicCostBasis { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.2 (P752-F01/F02): Distinguishes explicitly configured economic rates (true)
+    /// from unconfigured/legacy policies carrying inherited numerical defaults (null or false).
+    /// </summary>
+    public bool? HasExplicitEconomicRates { get; set; }
 
     public string NegativeNetBenefitPolicy { get; set; } = "AllowIfHighUrgency";
     public decimal UrgencyThresholdForNegativeBenefit { get; set; } = 70.0m;

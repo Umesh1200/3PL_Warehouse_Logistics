@@ -1322,6 +1322,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<ProductAffinityPair> ProductAffinityPairs => Set<ProductAffinityPair>();
     public DbSet<ProductAffinityCluster> ProductAffinityClusters => Set<ProductAffinityCluster>();
     public DbSet<ProductAffinityClusterMember> ProductAffinityClusterMembers => Set<ProductAffinityClusterMember>();
+    public DbSet<ProductAffinityMiningRun> ProductAffinityMiningRuns => Set<ProductAffinityMiningRun>();
 
     public DbSet<MonitoringRule> MonitoringRules => Set<MonitoringRule>();
     public DbSet<MonitoringAlert> MonitoringAlerts => Set<MonitoringAlert>();

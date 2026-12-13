@@ -1886,12 +1886,14 @@ public record SlottingPolicyDto
     public decimal WeightDisruptionPenalty { get; init; } = 0.15m;
     public string NegativeNetBenefitPolicy { get; init; } = "AllowIfHighUrgency";
     public decimal UrgencyThresholdForNegativeBenefit { get; init; } = 70.0m;
-    public decimal TargetMonthlySavingsUsd { get; init; } = 50.0m;
-    public decimal MaxAcceptableRelocationCostUsd { get; init; } = 100.0m;
-    public decimal HandlingCostPerUnitUsd { get; init; } = 0.10m;
-    public decimal HeavyHandlingSurchargePerTierUsd { get; init; } = 5.00m;
-    public decimal BaseDisruptionCostUsd { get; init; } = 15.00m;
-    public decimal GoldenZoneOpportunityGainUsd { get; init; } = 8.50m;
+    public decimal TargetMonthlySavingsUsd { get; init; }
+    public decimal MaxAcceptableRelocationCostUsd { get; init; }
+    public decimal MaxAcceptableDisruptionCostUsd { get; init; }
+    public bool UseTotalRelocationCostForDisruptionPenalty { get; init; }
+    public decimal HandlingCostPerUnitUsd { get; init; }
+    public decimal HeavyHandlingSurchargePerTierUsd { get; init; }
+    public decimal BaseDisruptionCostUsd { get; init; }
+    public decimal GoldenZoneOpportunityGainUsd { get; init; }
     public decimal AmortizationMonths { get; init; } = 3.0m;
     public int MaxProjectionAgeDays { get; init; } = 30;
     public int Version { get; init; }
@@ -1900,6 +1902,7 @@ public record SlottingPolicyDto
     public bool IsActive { get; init; }
     public string? CurrencyCode { get; init; }
     public string? EconomicCostBasis { get; init; }
+    public bool? HasExplicitEconomicRates { get; init; }
 }
 
 public record SlottingConstraintEvaluationDto
@@ -1990,6 +1993,9 @@ public record SlottingRecommendationDto
     public SlottingRecommendationStatus Status { get; init; }
     public string? RejectionReason { get; init; }
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
     public decimal? Quantity { get; init; }
@@ -2020,6 +2026,10 @@ public record SlottingRecommendationBatchDto
     public DateTime? ApprovedAtUtc { get; init; }
     public string? Notes { get; init; }
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public DateTime? FxRateEffectiveDateUtc { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
     public string? FacilityTimezone { get; init; }
@@ -2342,6 +2352,9 @@ public record PrioritizedRelocationRecommendationDto
     public int RankingRank { get; init; }
     public string ReasonCode { get; init; } = string.Empty;
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
     public string? AbcProvenanceNote { get; init; }
@@ -2367,6 +2380,10 @@ public record RelocationPrioritizationResultDto
     public int PhysicalInventoryTransfersTriggered { get; init; } = 0;
     public int LedgerMutationsOccurred { get; init; } = 0;
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public DateTime? FxRateEffectiveDateUtc { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
     public string? FacilityTimezone { get; init; }
@@ -2497,6 +2514,9 @@ public record SlottingRecommendationDetailDto
     public decimal PriorityScore { get; init; }
     public string DisruptionLevel { get; init; } = "Low";
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
     public string? AbcProvenanceNote { get; init; }
@@ -2525,6 +2545,10 @@ public record SlottingBatchSummaryDto
     public DateTime? ApprovedAtUtc { get; init; }
     public string? Notes { get; init; }
     public string? CurrencyCode { get; init; }
+    public string? SourceCurrencyCode { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public DateTime? FxRateEffectiveDateUtc { get; init; }
+    public string? EconomicCostBasis { get; init; }
     public string? EconomicEvaluationStatus { get; init; }
     public string? EconomicEvaluationReason { get; init; }
 }
@@ -2576,6 +2600,40 @@ public record GeometricPackingEvaluationDto
     public string ScopeDisclaimer { get; init; } = "2D planar surface fit only — does not by itself prove complete 3D, weight, stacking, thermal, or hazmat compatibility.";
 }
 
+public record ProductAffinityMiningRunProvenanceDto
+{
+    public Guid RunId { get; init; }
+    public Guid MiningBatchId { get; init; }
+    public Guid FacilityId { get; init; }
+    public Guid ClientId { get; init; }
+    public Guid? PolicyId { get; init; }
+    public string PolicyName { get; init; } = string.Empty;
+    public int PolicyVersion { get; init; }
+    public DateTime WindowStartUtc { get; init; }
+    public DateTime WindowEndUtc { get; init; }
+    public int AnalysisWindowDays { get; init; }
+    public decimal EffectiveAlphaFdr { get; init; }
+    public int MinOrderCount { get; init; }
+    public int MinCoOccurrenceCount { get; init; }
+    public decimal MinSupport { get; init; }
+    public decimal MinConfidence { get; init; }
+    public decimal MinLift { get; init; }
+    public decimal MinClusterLift { get; init; }
+    public int MaxClusterSize { get; init; }
+    public int TotalQualifyingOrders { get; init; }
+    public int CandidatePairsEvaluated { get; init; }
+    public int SignificantPairsCount { get; init; }
+    public int ClustersFormedCount { get; init; }
+    public string OutcomeStatus { get; init; } = "Succeeded";
+    public string? OutcomeReason { get; init; }
+    public string MethodologyNote { get; init; } = string.Empty;
+    public DateTime CalculatedAtUtc { get; init; }
+    public bool IsPersistedAsActive { get; init; }
+    public decimal? ActivePolicyAlphaFdr { get; init; }
+    public bool IsStale { get; init; }
+    public string? StaleReason { get; init; }
+}
+
 public record ProductAffinityPairsPageDto
 {
     public Guid FacilityId { get; init; }
@@ -2590,6 +2648,15 @@ public record ProductAffinityPairsPageDto
     public bool IsInsufficientEvidence { get; init; }
     public string? InsufficientEvidenceReason { get; init; }
     public string MethodologyNote { get; init; } = string.Empty;
+    public string LastRunStatus { get; init; } = "NeverRun";
+    public DateTime? LastRunCalculatedAtUtc { get; init; }
+    public string? LastRunOutcomeReason { get; init; }
+    public bool IsStale { get; init; }
+    public string? StaleReason { get; init; }
+    public decimal? PersistedAlphaFdr { get; init; }
+    public decimal? ActivePolicyAlphaFdr { get; init; }
+    public ProductAffinityMiningRunProvenanceDto? PersistedRunProvenance { get; init; }
+    public IReadOnlyList<ProductAffinityMiningRunProvenanceDto> ClientRunProvenances { get; init; } = [];
 }
 
 public record ProductAffinityClustersResponseDto
@@ -2603,6 +2670,15 @@ public record ProductAffinityClustersResponseDto
     public bool IsInsufficientEvidence { get; init; }
     public string? InsufficientEvidenceReason { get; init; }
     public string MethodologyNote { get; init; } = string.Empty;
+    public string LastRunStatus { get; init; } = "NeverRun";
+    public DateTime? LastRunCalculatedAtUtc { get; init; }
+    public string? LastRunOutcomeReason { get; init; }
+    public bool IsStale { get; init; }
+    public string? StaleReason { get; init; }
+    public decimal? PersistedAlphaFdr { get; init; }
+    public decimal? ActivePolicyAlphaFdr { get; init; }
+    public ProductAffinityMiningRunProvenanceDto? PersistedRunProvenance { get; init; }
+    public IReadOnlyList<ProductAffinityMiningRunProvenanceDto> ClientRunProvenances { get; init; } = [];
 }
 
 public record MineFacilityProductAffinityHttpRequestDto

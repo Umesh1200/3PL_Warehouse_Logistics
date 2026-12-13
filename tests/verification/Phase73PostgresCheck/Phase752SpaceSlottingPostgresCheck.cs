@@ -345,6 +345,53 @@ public static class Phase752SpaceSlottingPostgresCheck
             throw new InvalidOperationException("PG-137.5 CLIENT ISOLATION VIOLATION: Client B saw Client A affinity pairs!");
 
         Console.WriteLine("PASS PG-137.5: Product Affinity mining, strict client isolation & RBAC 403 verified on PostgreSQL 16.");
+
+        // PG-137.6: Real PostgreSQL concurrent overlapping MineAffinityAsync (pg_advisory_xact_lock) & persisted run provenance
+        var concurrentTasks = new[]
+        {
+            http.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/affinity/facility/{facId}/mine", staffUserId, "Staff", staffPerms, facId, body: new { clientId = clientAId, alphaFdr = 0.05m })),
+            http.SendAsync(Req(HttpMethod.Post, $"/api/v1/analytics/affinity/facility/{facId}/mine", staffUserId, "Staff", staffPerms, facId, body: new { clientId = clientAId, alphaFdr = 0.05m }))
+        };
+        var concResults = await Task.WhenAll(concurrentTasks);
+        foreach (var cr in concResults) cr.EnsureSuccessStatusCode();
+
+        using (var runCheckScope = app.Services.CreateScope())
+        {
+            var db = runCheckScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            int runCount = await db.ProductAffinityMiningRuns.IgnoreQueryFilters().CountAsync(r => r.FacilityId == facId && r.ClientId == clientAId);
+            if (runCount < 3)
+                throw new InvalidOperationException($"PG-137.6 expected >= 3 persisted ProductAffinityMiningRuns, got {runCount}");
+            var activePairs = await db.ProductAffinityPairs.IgnoreQueryFilters().Where(p => p.FacilityId == facId && p.ClientId == clientAId).ToListAsync();
+            var distinctBatchIds = activePairs.Select(p => p.MiningBatchId).Distinct().Count();
+            if (activePairs.Count > 0 && distinctBatchIds != 1)
+                throw new InvalidOperationException($"PG-137.6 CONCURRENCY VIOLATION: Expected atomic single-batch pair replacement, found {distinctBatchIds} distinct batch IDs.");
+        }
+        Console.WriteLine("PASS PG-137.6: PostgreSQL concurrent overlapping affinity mining serialized via pg_advisory_xact_lock with atomic batch replacement.");
+
+        // PG-137.7: Fail-closed all-revoked client affinity isolation on PostgreSQL 16
+        using (var revokeScope = app.Services.CreateScope())
+        {
+            var db = revokeScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var accesses = await db.ClientFacilityAccesses.Where(a => a.FacilityId == facId).ToListAsync();
+            foreach (var a in accesses)
+            {
+                a.Status = FacilityAccessStatus.Revoked;
+                a.RevokedAtUtc = DateTime.UtcNow;
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var revokedFacPairsRes = await http.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/affinity/facility/{facId}/pairs", staffUserId, "Staff", staffPerms, facId));
+        revokedFacPairsRes.EnsureSuccessStatusCode();
+        var revokedFacPairs = await revokedFacPairsRes.Content.ReadFromJsonAsync<ProductAffinityPairsPageDto>(jsonOpts);
+        if (revokedFacPairs == null || revokedFacPairs.Items.Count != 0 || revokedFacPairs.TotalCount != 0)
+            throw new InvalidOperationException($"PG-137.7 FAIL-OPEN VIOLATION: Expected 0 affinity pairs when all client access revoked, got {revokedFacPairs?.TotalCount}");
+
+        var revokedExplicitRes = await http.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/affinity/facility/{facId}/pairs?clientId={clientAId}", staffUserId, "Staff", staffPerms, facId));
+        if (revokedExplicitRes.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-137.7 expected 403 for explicit revoked client, got {(int)revokedExplicitRes.StatusCode}");
+
+        Console.WriteLine("PASS PG-137.7: Fail-closed all-revoked client Product Affinity isolation verified on PostgreSQL 16.");
         await app.StopAsync();
     }
 }

@@ -159,14 +159,25 @@ public class ProductAffinityAnalyticsController : BaseApiController
             return Ok(singleResult);
         }
 
-        // Facility-wide Staff trigger: mine each active client at this facility INDEPENDENTLY.
+        // Facility-wide Staff trigger: mine each active non-deleted client with active unrevoked access at this active facility INDEPENDENTLY.
         // Invariant: NEVER combine or cross-contaminate order baskets across different clients.
-        var activeClientIds = await _dbContext.ClientFacilityAccesses
+        bool facilityActive = await _dbContext.Facilities
             .AsNoTracking()
-            .Where(a => a.FacilityId == effFacilityId &&
-                        a.Status == FacilityAccessStatus.Active &&
-                        a.RevokedAtUtc == null)
-            .Select(a => a.ClientId)
+            .AnyAsync(f => f.Id == effFacilityId && f.IsActive && !f.IsDeleted, ct);
+        if (!facilityActive)
+        {
+            return Forbid();
+        }
+
+        var activeClientIds = await (
+            from a in _dbContext.ClientFacilityAccesses.AsNoTracking()
+            join c in _dbContext.Clients.AsNoTracking() on a.ClientId equals c.Id
+            where a.FacilityId == effFacilityId
+                  && a.Status == FacilityAccessStatus.Active
+                  && a.RevokedAtUtc == null
+                  && !c.IsDeleted
+                  && c.Status == ClientStatus.Active
+            select a.ClientId)
             .Distinct()
             .ToListAsync(ct);
 
@@ -192,10 +203,10 @@ public class ProductAffinityAnalyticsController : BaseApiController
         int totalUniqueItems = 0;
         int totalCandidatePairs = 0;
         bool anySufficient = false;
-        decimal alphaUsed = req.AlphaFdr ?? 0.05m;
+        var distinctAlphas = new HashSet<decimal>();
         DateTime evaluatedAt = DateTime.UtcNow;
-        DateTime windowStart = evaluatedAt.AddDays(-(req.AnalysisWindowDays ?? 90));
-        DateTime windowEnd = evaluatedAt;
+        DateTime? minWindowStart = null;
+        DateTime? maxWindowEnd = null;
 
         foreach (var cid in activeClientIds)
         {
@@ -222,12 +233,17 @@ public class ProductAffinityAnalyticsController : BaseApiController
             totalUniqueItems += res.TotalUniqueItems;
             totalCandidatePairs += res.TotalCandidatePairs;
             anySufficient |= res.SampleSizeSufficient;
-            alphaUsed = res.AlphaFdrUsed;
-            windowStart = res.WindowStartUtc;
-            windowEnd = res.WindowEndUtc;
+            distinctAlphas.Add(res.AlphaFdrUsed);
+            minWindowStart = !minWindowStart.HasValue || res.WindowStartUtc < minWindowStart.Value ? res.WindowStartUtc : minWindowStart;
+            maxWindowEnd = !maxWindowEnd.HasValue || res.WindowEndUtc > maxWindowEnd.Value ? res.WindowEndUtc : maxWindowEnd;
             allSigPairs.AddRange(res.SignificantPairs);
             allClusters.AddRange(res.Clusters);
         }
+
+        decimal reportedAlpha = distinctAlphas.Count == 1 ? distinctAlphas.First() : 0m;
+        string facilityMethodology = distinctAlphas.Count > 1
+            ? $"Independent per-client frequentist BY-FDR runs with heterogeneous client policies (α values: {string.Join(", ", distinctAlphas.OrderBy(a => a).Select(a => a.ToString("0.####")))}). Query client-level ClientRunProvenances for exact per-client provenance."
+            : $"Independent per-client Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (α = {reportedAlpha:0.####}) — deterministic statistics, not trained ML.";
 
         return Ok(new ProductAffinityMiningResultDto
         {
@@ -235,8 +251,8 @@ public class ProductAffinityAnalyticsController : BaseApiController
             FacilityId = effFacilityId,
             ClientId = Guid.Empty,
             EvaluatedAtUtc = evaluatedAt,
-            WindowStartUtc = windowStart,
-            WindowEndUtc = windowEnd,
+            WindowStartUtc = minWindowStart ?? evaluatedAt.AddDays(-(req.AnalysisWindowDays ?? 90)),
+            WindowEndUtc = maxWindowEnd ?? evaluatedAt,
             TotalOrdersScanned = totalOrdersScanned,
             TotalQualifyingOrders = totalQualifyingOrders,
             TotalUniqueItems = totalUniqueItems,
@@ -244,7 +260,8 @@ public class ProductAffinityAnalyticsController : BaseApiController
             StatisticallySignificantPairsCount = allSigPairs.Count,
             ClustersFormedCount = allClusters.Count,
             SampleSizeSufficient = anySufficient,
-            AlphaFdrUsed = alphaUsed,
+            AlphaFdrUsed = reportedAlpha,
+            MethodologyNote = facilityMethodology,
             StatusMessage = anySufficient
                 ? $"Independently mined {activeClientIds.Count} active client(s): {allSigPairs.Count} significant pairs and {allClusters.Count} co-location clusters (zero cross-client basket mixing)."
                 : $"Insufficient qualifying order history across {activeClientIds.Count} active client(s) for statistically significant affinity mining.",
