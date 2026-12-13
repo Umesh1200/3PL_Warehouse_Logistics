@@ -245,7 +245,7 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
       )
       SELECT
         '${randomUUID()}', 'USD', 'NPR', ('${todayIso}'::timestamp - INTERVAL '30 days'), 1,
-        134.5, 135.5, 135.0, 'Direct', 'NRB', 'NRB-E2E-${suffix}', ('${todayIso}'::timestamp - INTERVAL '30 days'),
+        134.5, 135.5, 135.0, 'QuotePerUnitBase', 'NRB', 'NRB-E2E-${suffix}', ('${todayIso}'::timestamp - INTERVAL '30 days'),
         'VerifiedApproved', ('${todayIso}'::timestamp - INTERVAL '30 days'), 'E2E approved FX', 1, true, NOW() AT TIME ZONE 'utc'
       WHERE NOT EXISTS (
         SELECT 1 FROM fx_rates
