@@ -154,7 +154,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
       ON CONFLICT (currency_code) DO NOTHING;
 
       INSERT INTO facility_calendars (
-        calendar_id, facility_id, effective_from_utc, weekly_rest_days_csv,
+        facility_calendar_id, facility_id, effective_from_utc, weekly_rest_days_csv,
         workday_start_local_time, workday_end_local_time, default_cutoff_local_time, config_revision, is_active, created_at
       ) VALUES
         ('${randomUUID()}', '${npFacId}', '2025-01-01T00:00:00Z', 'Saturday', '09:00:00', '17:30:00', '16:00:00', 1, true, NOW() AT TIME ZONE 'utc'),
@@ -165,13 +165,13 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
         (${selfRoleId}, 'WF_SelfOnly_${suffix}', 'Self-view only', false, NOW() AT TIME ZONE 'utc'),
         (${mgrRoleId}, 'WF_MgrNoCost_${suffix}', 'WorkforceView without CostView', false, NOW() AT TIME ZONE 'utc');
 
-      INSERT INTO role_permissions (role_permission_id, role_id, permission_key, access_level, created_at) VALUES
+      INSERT INTO role_permissions (role_perm_id, role_id, permission_key, access_level, created_at) VALUES
         (${rpBase + 1}, ${selfRoleId}, 'analytics:workforce:self-view', 'Read', NOW() AT TIME ZONE 'utc'),
         (${rpBase + 2}, ${mgrRoleId}, 'analytics:workforce:view', 'Read', NOW() AT TIME ZONE 'utc');
 
-      INSERT INTO user_roles (user_id, role_id) VALUES
-        ('${selfUser.id}', ${selfRoleId}),
-        ('${mgrNoCostUser.id}', ${mgrRoleId});
+      INSERT INTO user_roles (user_id, role_id, assigned_at) VALUES
+        ('${selfUser.id}', ${selfRoleId}, NOW() AT TIME ZONE 'utc'),
+        ('${mgrNoCostUser.id}', ${mgrRoleId}, NOW() AT TIME ZONE 'utc');
 
       INSERT INTO labor_standard_profiles (
         profile_id, facility_id, activity_type, department,
