@@ -219,8 +219,18 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
               Excluded Scheduled Breaks: <strong>{costAnalysis.excludedScheduledBreakMinutes.toFixed(1)} min</strong>
             </span>
             <span className="analytics-context-pill" data-testid="cost-idle-method-pill">
-              Idle Allocation: <strong>{costAnalysis.idleCostAllocationMethod ?? 'WorkerSpecificEventWage'}</strong>
+              Idle Allocation: <strong>{costAnalysis.idleCostAllocationMethod ?? 'AuthoritativeIntervalWage'}</strong>
             </span>
+            {(costAnalysis.estimatedIdleMinutes ?? 0) > 0 && (
+              <span className="analytics-context-pill" data-testid="cost-estimated-idle-pill">
+                Estimated Idle (Separate): <strong>{(costAnalysis.estimatedIdleMinutes ?? 0).toFixed(1)} min</strong> ({costAnalysis.estimatedIdleIntervalCount ?? 0})
+              </span>
+            )}
+            {(costAnalysis.ambiguousIdleMinutes ?? 0) > 0 && (
+              <span className="analytics-context-pill" data-testid="cost-ambiguous-idle-pill">
+                Ambiguous Idle Excluded: <strong>{(costAnalysis.ambiguousIdleMinutes ?? 0).toFixed(1)} min</strong> ({costAnalysis.ambiguousIdleIntervalCount ?? 0})
+              </span>
+            )}
             {(costAnalysis.unpricedIdleMinutes ?? 0) > 0 && (
               <span className="analytics-context-pill" data-testid="cost-unpriced-idle-pill">
                 Unpriced Idle: <strong>{(costAnalysis.unpricedIdleMinutes ?? 0).toFixed(1)} min</strong> ({costAnalysis.unpricedIdleIntervalCount ?? 0})
@@ -267,14 +277,18 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                   testId="kpi-direct-labor-cost"
                 />
                 <AnalyticsKpiCard
-                  title="Non-Break Idle Cost"
+                  title="Non-Break Idle Cost (Authoritative)"
                   value={
                     costAnalysis.authoritativeIdleTimeCost != null && costAnalysis.currencyCode
                       ? `${costAnalysis.currencyCode} ${costAnalysis.authoritativeIdleTimeCost.toFixed(2)}`
                       : null
                   }
                   unavailableLabel={costAnalysis.isMixedCurrency ? 'See Partitions' : 'Unavailable'}
-                  subtitle="Authorized breaks excluded"
+                  subtitle={
+                    costAnalysis.estimatedIdleTimeCost != null && costAnalysis.estimatedIdleTimeCost > 0 && costAnalysis.currencyCode
+                      ? `Estimated Idle (Separate): ${costAnalysis.currencyCode} ${costAnalysis.estimatedIdleTimeCost.toFixed(2)} | Est. Total: ${costAnalysis.currencyCode} ${(costAnalysis.estimatedTotalLaborCost ?? 0).toFixed(2)}`
+                      : 'Authorized breaks excluded'
+                  }
                   testId="kpi-idle-labor-cost"
                 />
                 <AnalyticsKpiCard
@@ -312,8 +326,9 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                           <th>Currency</th>
                           <th>Costed Tasks</th>
                           <th>Direct Cost</th>
-                          <th>Idle Cost</th>
-                          <th>Total Cost</th>
+                          <th>Auth. Idle</th>
+                          <th>Est. Idle (Sep.)</th>
+                          <th>Auth. Total</th>
                           <th>Std Cost</th>
                           <th>Variance</th>
                           <th>Cost / Pick Unit</th>
@@ -327,8 +342,9 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                             <td><strong>{p.currencyCode}</strong></td>
                             <td>{p.costedTaskCount}</td>
                             <td>{p.currencyCode} {p.directProductiveCost.toFixed(2)}</td>
-                            <td>{p.currencyCode} {p.idleTimeCost.toFixed(2)}</td>
-                            <td><strong>{p.currencyCode} {p.totalLaborCost.toFixed(2)}</strong></td>
+                            <td>{p.currencyCode} {(p.authoritativeIdleTimeCost ?? p.idleTimeCost).toFixed(2)}</td>
+                            <td>{p.estimatedIdleTimeCost != null && p.estimatedIdleTimeCost > 0 ? `${p.currencyCode} ${p.estimatedIdleTimeCost.toFixed(2)}` : '—'}</td>
+                            <td><strong>{p.currencyCode} {(p.authoritativeTotalLaborCost ?? p.totalLaborCost).toFixed(2)}</strong></td>
                             <td>{p.standardLaborCost != null ? `${p.currencyCode} ${p.standardLaborCost.toFixed(2)}` : '—'}</td>
                             <td>{p.costVariance != null ? `${p.currencyCode} ${p.costVariance >= 0 ? '+' : ''}${p.costVariance.toFixed(2)}` : '—'}</td>
                             <td>{p.averageCostPerPickUnit != null ? `${p.currencyCode} ${p.averageCostPerPickUnit.toFixed(4)}` : '—'}</td>

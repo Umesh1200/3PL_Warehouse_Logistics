@@ -96,12 +96,15 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
                     OR (table_name = 'labor_standard_profiles' AND column_name IN (
                         'default_shift_minutes','default_scheduled_break_minutes','currency_code','standard_hourly_wage_rate'
                     ))
+                    OR (table_name = 'worker_idle_interval_records' AND column_name IN (
+                        'hourly_wage_rate','currency_code','wage_provenance_status'
+                    ))
                 );", conn);
             var colCount = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-            if (colCount != 32)
-                throw new InvalidOperationException($"PG-138.1 failed: expected 32 nullable workforce provenance columns, found {colCount}.");
+            if (colCount != 35)
+                throw new InvalidOperationException($"PG-138.1 failed: expected 35 nullable workforce provenance columns, found {colCount}.");
         }
-        Console.WriteLine("  [PASS] PG-138.1: All 32 additive nullable workforce provenance columns verified in PostgreSQL.");
+        Console.WriteLine("  [PASS] PG-138.1: All 35 additive nullable workforce provenance columns verified in PostgreSQL.");
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -432,6 +435,102 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
             throw new InvalidOperationException($"PG-138.9 failed: legacy NULL schedule was treated as authoritative: {legacyJson}");
         }
         Console.WriteLine("  [PASS] PG-138.8 & PG-138.9: Consumed standard immutability and legacy NULL schedule provenance verified on PostgreSQL.");
+
+        // PG-138.10 (P753-F02-R01): Real PostgreSQL cross-date overnight shift invariance, reverse order, concurrent overlapping recalculations & tomorrow rejection
+        var nightFacId = Guid.NewGuid();
+        var nightDay1 = new DateTime(2026, 6, 8, 0, 0, 0, DateTimeKind.Utc);
+        var nightDay2 = new DateTime(2026, 6, 9, 0, 0, 0, DateTimeKind.Utc);
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Facilities.Add(new Facility { Id = nightFacId, FacilityCode = $"PG138-NGT-{Guid.NewGuid():N}"[..16], Name = "PG138 Night Hub", CountryCode = "US", Timezone = "UTC", DefaultCurrencyCode = "USD", IsActive = true });
+            db.FacilityCalendars.Add(FacilityCalendar.Create(nightFacId, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), null, "Saturday,Sunday", new TimeSpan(22, 0, 0), new TimeSpan(6, 0, 0), new TimeSpan(5, 0, 0), allowOvernight: true));
+            db.LaborStandardProfiles.Add(LaborStandardProfile.Create(WarehouseLaborActivityType.Picking, "Outbound", 0m, secondsPerUnit: 36m, facilityId: nightFacId, effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), defaultShiftMinutes: 480m, defaultScheduledBreakMinutes: 30m, currencyCode: "USD", standardHourlyWageRate: 25m));
+            await db.SaveChangesAsync();
+
+            var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 101, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 8, 22, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 8, 23, 0, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
+            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 102, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 9, 1, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 9, 2, 0, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
+        }
+
+        async Task VerifyOvernightPostgresAsync(string stage)
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var rows = await db.DailyWorkerProductivitySummaries.AsNoTracking()
+                .Where(x => x.FacilityId == nightFacId && x.WorkerUserId == selfOnlyId)
+                .OrderBy(x => x.DateUtc)
+                .ToListAsync();
+            if (rows.Count != 2 ||
+                rows[0].TotalShiftMinutes != 480m || rows[0].HasAuthoritativeSchedule != true || rows[0].ProductiveWorkMinutes != 60m ||
+                rows[1].TotalShiftMinutes != 0m || rows[1].HasAuthoritativeSchedule != false || rows[1].ShiftMinutesSource != "OvernightContinuationSplit" || rows[1].ProductiveWorkMinutes != 60m)
+            {
+                throw new InvalidOperationException($"PG-138.10 failed at stage '{stage}': shift denominators or productive minutes drifted.");
+            }
+        }
+
+        async Task RecalcRangeAsync(DateTime a, DateTime b)
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            await s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>().RecalculateFacilityWorkforceSummariesAsync(nightFacId, a, b);
+        }
+
+        await RecalcRangeAsync(nightDay1, nightDay2);
+        await VerifyOvernightPostgresAsync("both-dates");
+        await RecalcRangeAsync(nightDay2, nightDay2);
+        await VerifyOvernightPostgresAsync("day2-only");
+        await RecalcRangeAsync(nightDay1, nightDay1);
+        await VerifyOvernightPostgresAsync("day1-only");
+        await RecalcRangeAsync(nightDay2, nightDay2);
+        await RecalcRangeAsync(nightDay1, nightDay1);
+        await VerifyOvernightPostgresAsync("reverse-order");
+        await Task.WhenAll(
+            Task.Run(() => RecalcRangeAsync(nightDay1, nightDay2)),
+            Task.Run(() => RecalcRangeAsync(nightDay2, nightDay2)));
+        await VerifyOvernightPostgresAsync("concurrent-overlapping");
+
+        // Verify tomorrow is rejected on PostgreSQL
+        var tomorrowRejected = false;
+        try
+        {
+            var tomorrowUtc = DateTime.UtcNow.Date.AddDays(1);
+            await RecalcRangeAsync(tomorrowUtc, tomorrowUtc);
+        }
+        catch (Warehouse3PL.Domain.Exceptions.ValidationException)
+        {
+            tomorrowRejected = true;
+        }
+        if (!tomorrowRejected)
+            throw new InvalidOperationException("PG-138.10 failed: tomorrow UTC date was not rejected.");
+        Console.WriteLine("  [PASS] PG-138.10: Cross-date overnight shift invariance, reverse/overlapping/concurrent recalculation, and tomorrow rejection verified on PostgreSQL.");
+
+        // PG-138.11 (P753-F03-R01): Authoritative vs Estimated vs Ambiguous idle wage evidence on PostgreSQL
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.WorkerIdleIntervalRecords.AddRange(
+                WorkerIdleIntervalRecord.Create(selfOnlyId, nightFacId, "Outbound", new DateTime(2026, 6, 8, 23, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 8, 23, 30, 0, DateTimeKind.Utc), LaborIdleTimeReason.WaitingForReplenishment, hourlyWageRate: 30m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeIntervalWage"),
+                WorkerIdleIntervalRecord.Create(selfOnlyId, nightFacId, "Outbound", new DateTime(2026, 6, 9, 2, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 9, 2, 30, 0, DateTimeKind.Utc), LaborIdleTimeReason.SystemDowntime));
+            await db.SaveChangesAsync();
+        }
+        var nightCostResp = await client.SendAsync(Req(HttpMethod.Get,
+            $"/api/v1/analytics/workforce/facility/{nightFacId}/cost-analysis?startDateUtc=2026-06-08T00:00:00Z&endDateUtc=2026-06-09T23:59:59Z",
+            superId, Permissions.Analytics.WorkforceCostView, facId: nightFacId));
+        var nightCostJson = JsonDocument.Parse(await nightCostResp.Content.ReadAsStringAsync()).RootElement;
+        if (nightCostJson.GetProperty("idleCostAllocationMethod").GetString() != "MixedAuthoritativeAndEstimated" ||
+            nightCostJson.GetProperty("authoritativeDirectProductiveCost").GetDecimal() != 50.00m ||
+            nightCostJson.GetProperty("authoritativeIdleTimeCost").GetDecimal() != 15.00m ||
+            nightCostJson.GetProperty("authoritativeTotalLaborCost").GetDecimal() != 65.00m ||
+            nightCostJson.GetProperty("estimatedIdleTimeCost").GetDecimal() != 12.50m ||
+            nightCostJson.GetProperty("estimatedTotalLaborCost").GetDecimal() != 77.50m)
+        {
+            throw new InvalidOperationException($"PG-138.11 failed: unexpected authoritative vs estimated idle cost response: {nightCostJson}");
+        }
+        Console.WriteLine("  [PASS] PG-138.11: Authoritative vs Estimated idle wage separation verified over PostgreSQL HTTP.");
 
         await app.StopAsync();
     }

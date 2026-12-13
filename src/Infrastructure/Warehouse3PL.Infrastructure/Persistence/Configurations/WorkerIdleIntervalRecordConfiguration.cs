@@ -38,6 +38,11 @@ public class WorkerIdleIntervalRecordConfiguration : IEntityTypeConfiguration<Wo
         builder.Property(r => r.SupervisorApproved).HasColumnName("supervisor_approved").IsRequired();
         builder.Property(r => r.Notes).HasColumnName("notes").HasMaxLength(500).IsRequired(false);
 
+        // Phase 7.5.3 (P753-F03-R01): Additive nullable interval-time wage provenance
+        builder.Property(r => r.HourlyWageRate).HasColumnName("hourly_wage_rate").HasPrecision(18, 4).IsRequired(false);
+        builder.Property(r => r.CurrencyCode).HasColumnName("currency_code").HasMaxLength(10).IsRequired(false);
+        builder.Property(r => r.WageProvenanceStatus).HasColumnName("wage_provenance_status").HasMaxLength(64).IsRequired(false);
+
         builder.Property(r => r.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(r => r.CreatedBy).HasColumnName("created_by").IsRequired(false);
         builder.Property(r => r.UpdatedAt).HasColumnName("updated_at").IsRequired(false);

@@ -182,8 +182,12 @@ public class Phase753WorkforceAnalyticsTests
         var npCost = await query.GetLaborCostAnalysisAsync(npFacId, new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 7, 23, 59, 59, DateTimeKind.Utc));
         Assert.Equal("NPR", npCost.CurrencyCode);
         Assert.Equal(500.00m, npCost.AuthoritativeDirectProductiveCost);
-        Assert.Equal(250.00m, npCost.AuthoritativeIdleTimeCost); // Only 30m non-break idle * 500 NPR/hr = 250 NPR (ScheduledBreak excluded!)
-        Assert.Equal(750.00m, npCost.AuthoritativeTotalLaborCost);
+        // P753-F03-R01: Idle without immutable interval-time wage is explicitly separated as EstimatedIdleTimeCost (NOT merged into AuthoritativeTotalLaborCost!)
+        Assert.Equal(0.00m, npCost.AuthoritativeIdleTimeCost);
+        Assert.Equal(500.00m, npCost.AuthoritativeTotalLaborCost);
+        Assert.Equal(250.00m, npCost.EstimatedIdleTimeCost); // Only 30m non-break idle * 500 NPR/hr = 250 NPR (ScheduledBreak excluded!)
+        Assert.Equal(750.00m, npCost.EstimatedTotalLaborCost);
+        Assert.Equal("EstimatedWorkerNearestTask12h", npCost.IdleCostAllocationMethod);
         Assert.Equal(30.00m, npCost.ExcludedScheduledBreakMinutes);
 
         var deSummary = await query.GetFacilityWorkforceSummaryAsync(deFacId, new DateTime(2026, 6, 8, 0, 0, 0, DateTimeKind.Utc));
@@ -680,10 +684,12 @@ public class Phase753WorkforceAnalyticsTests
             NullLogger<AnalyticsQueryService>.Instance);
 
         var cost = await query.GetLaborCostAnalysisAsync(npFacId, t0.AddHours(-1), t0.AddHours(4));
-        Assert.Equal("WorkerSpecificEventWage", cost.IdleCostAllocationMethod);
+        Assert.Equal("EstimatedWorkerNearestTask12h", cost.IdleCostAllocationMethod);
         Assert.Equal(900.00m, cost.AuthoritativeDirectProductiveCost); // 600 + 300
-        Assert.Equal(300.00m, cost.AuthoritativeIdleTimeCost);         // 0.5h * 600 NPR (Worker A's own wage!)
-        Assert.Equal(1200.00m, cost.AuthoritativeTotalLaborCost);      // 900 + 300
+        Assert.Equal(0.00m, cost.AuthoritativeIdleTimeCost);           // No immutable interval-time wage on idle records
+        Assert.Equal(900.00m, cost.AuthoritativeTotalLaborCost);       // Authoritative total NEVER includes estimated idle!
+        Assert.Equal(300.00m, cost.EstimatedIdleTimeCost);             // 0.5h * 600 NPR (Worker A's own wage, NOT facility average 450!)
+        Assert.Equal(1200.00m, cost.EstimatedTotalLaborCost);          // 900 + 300 explicitly labeled as estimated
         Assert.Equal(30.00m, cost.UnpricedIdleMinutes);                // Worker C's 30m idle stays unpriced!
         Assert.Equal(1, cost.UnpricedIdleIntervalCount);
         Assert.Equal("PartialCoverage", cost.ValuationStatus);
@@ -806,5 +812,198 @@ public class Phase753WorkforceAnalyticsTests
         var deactivated = Assert.IsType<OkObjectResult>(await opsController.UpdateStandardProfile(
             opsStd.Id, new UpdateLaborStandardProfileRequest(IsActive: false), CancellationToken.None));
         Assert.False(Assert.IsType<LaborStandardProfileDto>(deactivated.Value).IsActive);
+    }
+
+    [Fact]
+    public async Task P753_F02_R01_OvernightShift_DateRangeIndependent_ReverseOrder_MissingProvenance_AndTomorrowRejection()
+    {
+        var (dbName, _, _, _, workerId, _, _) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var nightFac = new Facility
+        {
+            Id = Guid.NewGuid(),
+            FacilityCode = "FAC-NIGHT-R01",
+            Name = "Overnight Invariance Hub",
+            CountryCode = "US",
+            Timezone = "UTC",
+            DefaultCurrencyCode = "USD",
+            IsActive = true
+        };
+        ctx.Facilities.Add(nightFac);
+        ctx.FacilityCalendars.Add(FacilityCalendar.Create(
+            nightFac.Id, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), null,
+            "Saturday,Sunday", new TimeSpan(22, 0, 0), new TimeSpan(6, 0, 0), new TimeSpan(5, 0, 0), allowOvernight: true));
+        ctx.LaborStandardProfiles.Add(LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 0m, secondsPerUnit: 36m,
+            facilityId: nightFac.Id, effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: 480m, defaultScheduledBreakMinutes: 30m,
+            currencyCode: "USD", standardHourlyWageRate: 25m));
+        await ctx.SaveChangesAsync();
+
+        var proj = new AnalyticsProjectionService(ctx, NullLogger<AnalyticsProjectionService>.Instance);
+        var query = new AnalyticsQueryService(ctx, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] }, NullLogger<AnalyticsQueryService>.Instance);
+
+        var day1 = new DateTime(2026, 6, 8, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 6, 9, 0, 0, 0, DateTimeKind.Utc);
+
+        // Two tasks in ONE overnight shift (22:00-06:00 UTC) spanning UTC Day 1 and UTC Day 2
+        await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 1, Guid.NewGuid(), WarehouseLaborActivityType.Picking,
+            workerId, nightFac.Id, "Outbound", 100, 10, 0, 0,
+            new DateTime(2026, 6, 8, 22, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 8, 23, 0, 0, DateTimeKind.Utc),
+            hourlyWageRate: 25m, wageCurrencyCode: "USD");
+        await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 2, Guid.NewGuid(), WarehouseLaborActivityType.Picking,
+            workerId, nightFac.Id, "Outbound", 100, 10, 0, 0,
+            new DateTime(2026, 6, 9, 1, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 9, 2, 0, 0, DateTimeKind.Utc),
+            hourlyWageRate: 25m, wageCurrencyCode: "USD");
+
+        async Task AssertInvarianceAsync()
+        {
+            var sums = await ctx.DailyWorkerProductivitySummaries.AsNoTracking()
+                .Where(s => s.FacilityId == nightFac.Id && s.WorkerUserId == workerId)
+                .OrderBy(s => s.DateUtc)
+                .ToListAsync();
+            Assert.Equal(2, sums.Count);
+            Assert.Equal(480m, sums[0].TotalShiftMinutes);
+            Assert.True(sums[0].HasAuthoritativeSchedule);
+            Assert.Equal(60m, sums[0].ProductiveWorkMinutes);
+            Assert.Equal(0m, sums[1].TotalShiftMinutes);
+            Assert.False(sums[1].HasAuthoritativeSchedule);
+            Assert.Equal("OvernightContinuationSplit", sums[1].ShiftMinutesSource);
+            Assert.Equal(60m, sums[1].ProductiveWorkMinutes);
+
+            // Aggregated roster across [Day 1, Day 2]: numerator = 60 + 60 = 120m, single denominator = 450m -> 26.67%!
+            var roster = await query.GetFacilityWorkersAsync(nightFac.Id, day1, day2);
+            var w = Assert.Single(roster);
+            Assert.True(w.IsUtilizationAvailable);
+            Assert.Equal(26.67m, w.UtilizationPercent);
+
+            // Querying Day 2 alone: denominator is unavailable (0m), productive time remains intact!
+            var day2Sum = await query.GetFacilityWorkforceSummaryAsync(nightFac.Id, day2);
+            Assert.False(day2Sum.IsUtilizationAvailable);
+            Assert.Equal(1.0m, day2Sum.TotalProductiveHours);
+        }
+
+        // 1. Both dates together
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day1, day2);
+        await AssertInvarianceAsync();
+
+        // 2. Day 2 independently MUST NOT duplicate the 480m denominator!
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day2, day2);
+        await AssertInvarianceAsync();
+
+        // 3. Day 1 independently
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day1, day1);
+        await AssertInvarianceAsync();
+
+        // 4. Reverse order (Day 2 then Day 1)
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day2, day2);
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day1, day1);
+        await AssertInvarianceAsync();
+
+        // 5. Missing overnight shift identity (FacilityLocalDate = null) -> fail closed!
+        var day3 = new DateTime(2026, 6, 12, 0, 0, 0, DateTimeKind.Utc);
+        ctx.WorkerTaskExecutionLogs.Add(WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerId, nightFac.Id, "Outbound", 50, 5, 0, 0,
+            day3.AddHours(1), day3.AddHours(2), 1800m, 25m, currencyCode: "USD",
+            facilityLocalDate: null, eventShiftMinutes: 480m, eventScheduledBreakMinutes: 30m,
+            eventHasAuthoritativeSchedule: true, eventShiftMinutesSource: "LaborStandardProfile",
+            eventFacilityTimezone: "UTC", eventIsWorkingDay: true, eventCalendarStatus: "WorkingDay",
+            eventIsOvernightShift: true));
+        await ctx.SaveChangesAsync();
+        await proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, day3, day3);
+        var missingProvSum = await ctx.DailyWorkerProductivitySummaries.AsNoTracking()
+            .SingleAsync(s => s.FacilityId == nightFac.Id && s.DateUtc == day3);
+        Assert.False(missingProvSum.HasAuthoritativeSchedule);
+        Assert.Equal(0m, missingProvSum.TotalShiftMinutes);
+        Assert.Equal("UnavailableOvernightShiftProvenance", missingProvSum.ShiftMinutesSource);
+
+        // 6. Tomorrow and future UTC dates MUST be rejected!
+        var tomorrow = DateTime.UtcNow.Date.AddDays(1);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            proj.RecalculateFacilityWorkforceSummariesAsync(nightFac.Id, tomorrow, tomorrow));
+    }
+
+    [Fact]
+    public async Task P753_F03_R01_AuthoritativeVsEstimatedIdle_WageAndCurrencyChanges_EqualDistanceConflicts_BoundarySpanning()
+    {
+        var (dbName, npFacId, _, _, workerA, workerB, workerC) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var t0 = new DateTime(2026, 6, 15, 4, 0, 0, DateTimeKind.Utc);
+        var query = new AnalyticsQueryService(
+            ctx,
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            NullLogger<AnalyticsQueryService>.Instance);
+
+        // 1. Authoritative interval-time wage (Worker A: 1h @ NPR 200 direct + 30m authoritative idle @ NPR 240 = NPR 120 auth idle)
+        //    + ScheduledBreak (30m -> MUST be excluded!)
+        ctx.WorkerTaskExecutionLogs.Add(WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerA, npFacId, "Outbound", 100, 10, 0, 0,
+            t0, t0.AddHours(1), 3600m, hourlyWageRate: 200m, currencyCode: "NPR"));
+        ctx.WorkerIdleIntervalRecords.AddRange(
+            WorkerIdleIntervalRecord.Create(workerA, npFacId, "Outbound", t0.AddHours(1), t0.AddHours(1.5),
+                LaborIdleTimeReason.WaitingForReplenishment, hourlyWageRate: 240m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeIntervalWage"),
+            WorkerIdleIntervalRecord.Create(workerA, npFacId, "Outbound", t0.AddHours(1.5), t0.AddHours(2.0),
+                LaborIdleTimeReason.ScheduledBreak, hourlyWageRate: 240m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeIntervalWage"));
+
+        // 2. Worker B: wage changes within window (NPR 300 before idle, NPR 500 after idle) -> interval spanning wage boundary MUST be Ambiguous!
+        //    Plus equal-distance same-currency conflict (30m gap before @ NPR 300, 30m gap after @ NPR 500) -> Ambiguous!
+        ctx.WorkerTaskExecutionLogs.AddRange(
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerB, npFacId, "Outbound", 100, 10, 0, 0,
+                t0, t0.AddHours(1), 3600m, hourlyWageRate: 300m, currencyCode: "NPR"),
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerB, npFacId, "Outbound", 100, 10, 0, 0,
+                t0.AddHours(2.5), t0.AddHours(3.5), 3600m, hourlyWageRate: 500m, currencyCode: "NPR"));
+        ctx.WorkerIdleIntervalRecords.Add(
+            WorkerIdleIntervalRecord.Create(workerB, npFacId, "Outbound", t0.AddHours(1.5), t0.AddHours(2.0), LaborIdleTimeReason.SystemDowntime));
+
+        // 3. Worker C: currency change across equal distance (NPR 400 before, USD 20 after) -> Ambiguous, ZERO duplicate cross-currency attribution!
+        ctx.WorkerTaskExecutionLogs.AddRange(
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerC, npFacId, "Outbound", 100, 10, 0, 0,
+                t0, t0.AddHours(1), 3600m, hourlyWageRate: 400m, currencyCode: "NPR"),
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerC, npFacId, "Outbound", 100, 10, 0, 0,
+                t0.AddHours(2.5), t0.AddHours(3.5), 3600m, hourlyWageRate: 20m, currencyCode: "USD"));
+        ctx.WorkerIdleIntervalRecords.Add(
+            WorkerIdleIntervalRecord.Create(workerC, npFacId, "Outbound", t0.AddHours(1.5), t0.AddHours(2.0), LaborIdleTimeReason.SystemDowntime));
+
+        // 4. Worker A: idle interval 20 hours later (outside +/- 12h applicability window) -> Unpriced (not extrapolated!)
+        ctx.WorkerIdleIntervalRecords.Add(
+            WorkerIdleIntervalRecord.Create(workerA, npFacId, "Outbound", t0.AddHours(22), t0.AddHours(22.5), LaborIdleTimeReason.WaitingForReplenishment));
+
+        // 5. Worker A: unambiguous non-waged idle within +/- 12h (at t0+2.5h, 1.5h after t0+1h task, no conflicting later log) -> Estimated NPR 100 (0.5h * 200)
+        ctx.WorkerIdleIntervalRecords.Add(
+            WorkerIdleIntervalRecord.Create(workerA, npFacId, "Outbound", t0.AddHours(2.5), t0.AddHours(3.0), LaborIdleTimeReason.WaitingForReplenishment));
+
+        await ctx.SaveChangesAsync();
+
+        var cost = await query.GetLaborCostAnalysisAsync(npFacId, t0.AddHours(-1), t0.AddHours(24));
+        Assert.True(cost.IsMixedCurrency);
+        Assert.Equal("MixedAuthoritativeAndEstimated", cost.IdleCostAllocationMethod);
+        Assert.Equal(30.00m, cost.ExcludedScheduledBreakMinutes);
+        Assert.Equal(30.00m, cost.EstimatedIdleMinutes);
+        Assert.Equal(1, cost.EstimatedIdleIntervalCount);
+        Assert.Equal(60.00m, cost.AmbiguousIdleMinutes);       // Worker B (30m) + Worker C (30m)
+        Assert.Equal(2, cost.AmbiguousIdleIntervalCount);
+        Assert.Equal(90.00m, cost.UnpricedIdleMinutes);        // Worker B (30m) + Worker C (30m) + Worker A >12h (30m)
+        Assert.Equal(3, cost.UnpricedIdleIntervalCount);
+
+        var nprPart = Assert.Single(cost.CurrencyPartitions, p => p.CurrencyCode == "NPR");
+        Assert.Equal(1400.00m, nprPart.DirectProductiveCost);       // 200 + 300 + 500 + 400
+        Assert.Equal(120.00m, nprPart.AuthoritativeIdleTimeCost);   // Worker A authoritative 30m @ 240
+        Assert.Equal(1520.00m, nprPart.AuthoritativeTotalLaborCost);// 1400 + 120 (NO estimated idle merged!)
+        Assert.Equal(100.00m, nprPart.EstimatedIdleTimeCost);       // Worker A estimated 30m @ 200
+        Assert.Equal(1620.00m, nprPart.EstimatedTotalLaborCost);    // 1520 + 100
+
+        var usdPart = Assert.Single(cost.CurrencyPartitions, p => p.CurrencyCode == "USD");
+        Assert.Equal(20.00m, usdPart.DirectProductiveCost);
+        Assert.Equal(0.00m, usdPart.AuthoritativeIdleTimeCost);
+        Assert.Equal(0.00m, usdPart.EstimatedIdleTimeCost);         // Zero duplicate cross-currency attribution!
+        Assert.Equal(20.00m, usdPart.AuthoritativeTotalLaborCost);
     }
 }

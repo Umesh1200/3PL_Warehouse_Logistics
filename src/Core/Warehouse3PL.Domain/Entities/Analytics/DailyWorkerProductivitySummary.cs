@@ -410,4 +410,21 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
             LaborCostPerTask = 0m;
         }
     }
+
+    /// <summary>
+    /// Phase 7.5.3 (P753-F02-R01): Demotes a later UTC snapshot date of an overnight shift to an
+    /// overnight continuation split so the shift denominator is owned strictly once by the earliest
+    /// canonical UTC snapshot date regardless of ingestion or recalculation order.
+    /// </summary>
+    public void MarkAsOvernightContinuationSplit(DateTime? calculatedAtUtc = null)
+    {
+        HasAuthoritativeSchedule = false;
+        TotalShiftMinutes = 0m;
+        ScheduledBreakMinutes = 0m;
+        ShiftMinutesSource = "OvernightContinuationSplit";
+        ScheduleBasis = "OvernightContinuationSplit";
+        IsOvernightShift = true;
+        LastCalculatedAtUtc = calculatedAtUtc ?? DateTime.UtcNow;
+        RecalculateMetrics();
+    }
 }

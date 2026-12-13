@@ -305,11 +305,17 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     await expect(page.getByTestId('workforce-idle-intervals-panel')).toContainText('WaitingForReplenishment');
     await expect(page.getByTestId('workforce-idle-intervals-panel')).toContainText('ScheduledBreak');
 
-    // Scenario 8 & 9 & 15 & P753-F03 & P753-F07: Labor Costs (NPR 900 = 800 direct [200 + 600] + 100 worker-specific non-break idle for selfUser @ NPR 200/hr, NOT facility-avg NPR 200! ScheduledBreak excluded!)
+    // Scenario 8 & 9 & 15 & P753-F03-R01 & P753-F07:
+    // Authoritative Total = NPR 800.00 (direct 200 + 600, auth idle 0.00);
+    // Estimated Idle (Separate) = NPR 100.00 (selfUser 30m @ NPR 200/hr, NOT facility avg NPR 200/hr; ScheduledBreak excluded!), Est. Total = NPR 900.00!
     await page.getByTestId('workforce-tab-costs-standards').click();
     await expect(page.getByTestId('workforce-cost-analysis-section')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId('kpi-total-labor-cost')).toContainText('NPR 900.00');
-    await expect(page.getByTestId('cost-idle-method-pill')).toContainText('WorkerSpecificEventWage');
+    await expect(page.getByTestId('kpi-total-labor-cost')).toContainText('NPR 800.00');
+    await expect(page.getByTestId('kpi-idle-labor-cost')).toContainText('NPR 0.00');
+    await expect(page.getByTestId('kpi-idle-labor-cost')).toContainText('Estimated Idle (Separate): NPR 100.00');
+    await expect(page.getByTestId('kpi-idle-labor-cost')).toContainText('Est. Total: NPR 900.00');
+    await expect(page.getByTestId('cost-idle-method-pill')).toContainText('EstimatedWorkerNearestTask12h');
+    await expect(page.getByTestId('cost-estimated-idle-pill')).toContainText('30.0 min');
     await expect(page.getByTestId('currency-partition-NPR')).toBeVisible();
 
     // P753-F06 & F07: Consumed standard cannot be materially mutated via PUT (HTTP 400/409/422)

@@ -460,7 +460,7 @@ public static class WorkforceScheduleContextResolver
 
             if (calShiftMins > 0m)
             {
-                if (matchingStandard?.DefaultScheduledBreakMinutes.HasValue != true)
+                if (matchingStandard?.DefaultScheduledBreakMinutes is not decimal calBreakMins)
                 {
                     return new ResolvedWorkforceScheduleContext(
                         facilityId,
@@ -490,7 +490,7 @@ public static class WorkforceScheduleContextResolver
                     HasAuthoritativeSchedule: true,
                     HasAuthoritativeBreakConfig: true,
                     TotalShiftMinutes: calShiftMins,
-                    ScheduledBreakMinutes: matchingStandard.DefaultScheduledBreakMinutes.Value,
+                    ScheduledBreakMinutes: calBreakMins,
                     ShiftMinutesSource: "FacilityCalendar",
                     ScheduleBasis: "FacilityCalendarPolicyEstimate",
                     IsOvernightShift: calOvernight,

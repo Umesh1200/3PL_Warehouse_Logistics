@@ -457,6 +457,10 @@ public record WorkforceCurrencyCostPartitionDto
     public decimal DirectProductiveCost { get; init; }
     public decimal IdleTimeCost { get; init; }
     public decimal TotalLaborCost { get; init; }
+    public decimal? AuthoritativeIdleTimeCost { get; init; }
+    public decimal? EstimatedIdleTimeCost { get; init; }
+    public decimal? AuthoritativeTotalLaborCost { get; init; }
+    public decimal? EstimatedTotalLaborCost { get; init; }
     public decimal? StandardLaborCost { get; init; }
     public decimal? CostVariance { get; init; }
     public decimal? ConfiguredStandardWageCost { get; init; }
@@ -478,6 +482,8 @@ public record WorkforceDepartmentCostDto
     public decimal? DirectProductiveCost { get; init; }
     public decimal? IdleTimeCost { get; init; }
     public decimal? TotalLaborCost { get; init; }
+    public decimal? EstimatedIdleTimeCost { get; init; }
+    public decimal? EstimatedTotalLaborCost { get; init; }
     public decimal? StandardLaborCost { get; init; }
     public decimal? CostVariance { get; init; }
     public int CostedTaskCount { get; init; }
@@ -579,7 +585,12 @@ public record LaborCostAnalysisDto
     public decimal ExcludedScheduledBreakMinutes { get; init; }
     public decimal UnpricedIdleMinutes { get; init; }
     public int UnpricedIdleIntervalCount { get; init; }
-    public string IdleCostAllocationMethod { get; init; } = "WorkerSpecificEventWage";
+    public decimal EstimatedIdleMinutes { get; init; }
+    public int EstimatedIdleIntervalCount { get; init; }
+    public decimal AmbiguousIdleMinutes { get; init; }
+    public int AmbiguousIdleIntervalCount { get; init; }
+    public string IdleCostAllocationMethod { get; init; } = "AuthoritativeIntervalWage";
+    public string? IdleCostEstimationContract { get; init; }
 
     public decimal TotalLaborCost { get; init; }
     public decimal DirectProductiveCost { get; init; }
@@ -587,6 +598,8 @@ public record LaborCostAnalysisDto
     public decimal? AuthoritativeTotalLaborCost { get; init; }
     public decimal? AuthoritativeDirectProductiveCost { get; init; }
     public decimal? AuthoritativeIdleTimeCost { get; init; }
+    public decimal? EstimatedIdleTimeCost { get; init; }
+    public decimal? EstimatedTotalLaborCost { get; init; }
     public decimal? StandardLaborCost { get; init; }
     public decimal? CostVariance { get; init; }
     public decimal? ConfiguredStandardWageCost { get; init; }
