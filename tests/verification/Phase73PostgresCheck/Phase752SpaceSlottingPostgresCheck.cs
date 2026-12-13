@@ -397,6 +397,8 @@ public static class Phase752SpaceSlottingPostgresCheck
         using (var scopeOlder = app.Services.CreateScope())
         using (var scopeNewer = app.Services.CreateScope())
         {
+            scopeOlder.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            scopeNewer.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var dbOlder = scopeOlder.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var dbNewer = scopeNewer.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var logger = scopeOlder.ServiceProvider.GetRequiredService<ILogger<ProductAffinityMiningService>>();
