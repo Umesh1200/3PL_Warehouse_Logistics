@@ -110,9 +110,25 @@ public interface IAnalyticsQueryService
         Guid? facilityId = null,
         WarehouseLaborActivityType? activityType = null,
         Guid? zoneId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool includeInactive = false);
 
     Task<LaborCostAnalysisDto> GetLaborCostAnalysisAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
+
+    Task<IReadOnlyList<FacilityWorkerRosterItemDto>> GetFacilityWorkersAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        string? department = null,
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
+
+    Task<IReadOnlyList<WorkforceDailyTrendPointDto>> GetFacilityWorkforceTrendsAsync(
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,

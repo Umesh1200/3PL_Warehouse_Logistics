@@ -70,6 +70,20 @@ public class DailyWorkerProductivitySummaryConfiguration : IEntityTypeConfigurat
 
         builder.Property(s => s.LastTaskCompletedAtUtc).HasColumnName("last_task_completed_at_utc").IsRequired(false);
 
+        // Phase 7.5.3 Additive Nullable Provenance Columns
+        builder.Property(s => s.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3).IsRequired(false);
+        builder.Property(s => s.WageProvenanceStatus).HasColumnName("wage_provenance_status").HasMaxLength(64).IsRequired(false);
+        builder.Property(s => s.ShiftMinutesSource).HasColumnName("shift_minutes_source").HasMaxLength(64).IsRequired(false);
+        builder.Property(s => s.HasAuthoritativeSchedule).HasColumnName("has_authoritative_schedule").IsRequired(false);
+        builder.Property(s => s.FacilityLocalDate).HasColumnName("facility_local_date").HasMaxLength(16).IsRequired(false);
+        builder.Property(s => s.FacilityTimezone).HasColumnName("facility_timezone").HasMaxLength(64).IsRequired(false);
+        builder.Property(s => s.IsWorkingDay).HasColumnName("is_working_day").IsRequired(false);
+        builder.Property(s => s.CalendarStatus).HasColumnName("calendar_status").HasMaxLength(64).IsRequired(false);
+        builder.Property(s => s.ObservedBreakMinutes).HasColumnName("observed_break_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(s => s.OvertimeMinutes).HasColumnName("overtime_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(s => s.UnobservedMinutes).HasColumnName("unobserved_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(s => s.LastCalculatedAtUtc).HasColumnName("last_calculated_at_utc").IsRequired(false);
+
         builder.Property(s => s.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(s => s.CreatedBy).HasColumnName("created_by").IsRequired(false);
         builder.Property(s => s.UpdatedAt).HasColumnName("updated_at").IsRequired(false);

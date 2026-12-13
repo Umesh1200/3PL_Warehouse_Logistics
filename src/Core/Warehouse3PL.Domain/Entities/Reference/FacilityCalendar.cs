@@ -41,7 +41,8 @@ public class FacilityCalendar : AuditableEntity<Guid>
         TimeSpan workdayStartLocalTime,
         TimeSpan workdayEndLocalTime,
         TimeSpan defaultCutoffLocalTime,
-        Guid? id = null)
+        Guid? id = null,
+        bool allowOvernight = false)
     {
         if (facilityId == Guid.Empty)
         {
@@ -66,16 +67,23 @@ public class FacilityCalendar : AuditableEntity<Guid>
             }
         }
 
-        if (workdayEndLocalTime <= workdayStartLocalTime)
+        if (!allowOvernight)
         {
-            throw new DomainException("WorkdayEndLocalTime must be strictly later than WorkdayStartLocalTime.", "FACILITY_CALENDAR_INVALID_HOURS");
-        }
+            if (workdayEndLocalTime <= workdayStartLocalTime)
+            {
+                throw new DomainException("WorkdayEndLocalTime must be strictly later than WorkdayStartLocalTime.", "FACILITY_CALENDAR_INVALID_HOURS");
+            }
 
-        if (defaultCutoffLocalTime < workdayStartLocalTime || defaultCutoffLocalTime > workdayEndLocalTime)
+            if (defaultCutoffLocalTime < workdayStartLocalTime || defaultCutoffLocalTime > workdayEndLocalTime)
+            {
+                throw new DomainException(
+                    "DefaultCutoffLocalTime must fall within [WorkdayStartLocalTime, WorkdayEndLocalTime].",
+                    "FACILITY_CALENDAR_INVALID_CUTOFF");
+            }
+        }
+        else if (workdayEndLocalTime == workdayStartLocalTime)
         {
-            throw new DomainException(
-                "DefaultCutoffLocalTime must fall within [WorkdayStartLocalTime, WorkdayEndLocalTime].",
-                "FACILITY_CALENDAR_INVALID_CUTOFF");
+            throw new DomainException("WorkdayEndLocalTime cannot equal WorkdayStartLocalTime.", "FACILITY_CALENDAR_INVALID_HOURS");
         }
 
         var canonicalCsv = NormalizeWeeklyRestDaysCsv(weeklyRestDaysCsv);

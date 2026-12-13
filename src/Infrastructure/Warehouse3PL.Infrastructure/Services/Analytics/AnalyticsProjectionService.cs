@@ -796,7 +796,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         WarehouseEquipmentType equipment = WarehouseEquipmentType.ManualCart,
         Guid? zoneId = null,
         decimal travelDistanceMeters = 0m,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? wageCurrencyCode = null)
     {
         if (await HasEventBeenProcessedAsync(WorkforceProductivityProjection, eventId, cancellationToken))
         {
@@ -804,26 +805,39 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             return;
         }
 
+        var completedUtc = completedAtUtc.Kind == DateTimeKind.Utc
+            ? completedAtUtc
+            : DateTime.SpecifyKind(completedAtUtc, DateTimeKind.Utc);
+        var startedUtc = startedAtUtc.Kind == DateTimeKind.Utc
+            ? startedAtUtc
+            : DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+
         decimal standardSeconds;
         Guid? standardProfileId = null;
         int standardProfileVersion = 1;
+        string standardEvaluationSource;
 
         if (overrideStandardSeconds.HasValue && overrideStandardSeconds.Value > 0m)
         {
             standardSeconds = overrideStandardSeconds.Value;
+            standardEvaluationSource = "ExplicitOverrideStandard";
         }
         else
         {
             var equipMultiplier = GetEquipmentFactor(equipment);
             var compMultiplier = GetComplexityMultiplier(complexity);
 
-            // Deterministic Precedence Resolution:
+            // Deterministic Precedence Resolution with Effective-Date Filtering:
             // Rank 1: Specific Facility + Specific Zone
             // Rank 2: Specific Facility + General Zone
             // Rank 3: Platform Default + Specific Zone
             // Rank 4: Platform Default + General Zone
             var profilesQuery = _dbContext.LaborStandardProfiles
-                .Where(p => p.IsActive && p.ActivityType == activityType && (p.FacilityId == facilityId || p.FacilityId == null));
+                .Where(p => p.IsActive &&
+                            p.ActivityType == activityType &&
+                            (p.FacilityId == facilityId || p.FacilityId == null) &&
+                            p.EffectiveFromUtc <= completedUtc &&
+                            (p.EffectiveToUtc == null || p.EffectiveToUtc >= completedUtc));
 
             if (zoneId.HasValue)
             {
@@ -839,6 +853,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                                p.FacilityId.HasValue ? 1 :
                                p.ZoneId.HasValue ? 2 : 3)
                 .ThenByDescending(p => p.Version)
+                .ThenByDescending(p => p.EffectiveFromUtc)
                 .FirstOrDefaultAsync(cancellationToken);
 
             if (profile != null)
@@ -847,14 +862,46 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     units, lines, cartons, pallets, travelDistanceMeters, equipMultiplier, compMultiplier);
                 standardProfileId = profile.Id;
                 standardProfileVersion = profile.Version;
+                standardEvaluationSource = "ConfiguredLaborStandard";
             }
             else
             {
-                // Default engineered baseline fallback
+                // Default engineered baseline fallback (explicitly tagged as unconfigured standard)
                 var baseSetup = 30.0m;
                 var raw = baseSetup + (units * 5.0m) + (lines * 10.0m) + (cartons * 15.0m) + (pallets * 60.0m) + (travelDistanceMeters * 0.5m);
                 standardSeconds = Math.Max(1.0m, Math.Round(raw * equipMultiplier * compMultiplier, 2, MidpointRounding.AwayFromZero));
+                standardEvaluationSource = "FallbackUnconfiguredStandard";
             }
+        }
+
+        // Resolve authoritative facility schedule, timezone, and working calendar context
+        var scheduleContext = await WorkforceScheduleContextResolver.ResolveAsync(
+            _dbContext, facilityId, completedUtc, department, activityType, zoneId, cancellationToken);
+
+        // Validate explicitly supplied event-time wage currency (never infer from mutable facility config)
+        string? validatedCurrency = null;
+        string wageProvenanceStatus;
+        if (hourlyWageRate <= 0m)
+        {
+            wageProvenanceStatus = "UnavailableMissingWage";
+        }
+        else if (!string.IsNullOrWhiteSpace(wageCurrencyCode))
+        {
+            var isValidCurrency = await WorkforceScheduleContextResolver.IsCurrencyActiveInMasterAsync(
+                _dbContext, wageCurrencyCode, cancellationToken);
+            if (isValidCurrency)
+            {
+                validatedCurrency = wageCurrencyCode.Trim().ToUpperInvariant();
+                wageProvenanceStatus = "AuthoritativeEventWage";
+            }
+            else
+            {
+                wageProvenanceStatus = "UnavailableInvalidCurrency";
+            }
+        }
+        else
+        {
+            wageProvenanceStatus = "UnavailableUnknownLegacyCurrency";
         }
 
         var executionLog = WorkerTaskExecutionLog.Create(
@@ -867,8 +914,8 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             lines,
             cartons,
             pallets,
-            startedAtUtc,
-            completedAtUtc,
+            startedUtc,
+            completedUtc,
             standardSeconds,
             hourlyWageRate,
             complexity,
@@ -876,18 +923,24 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             zoneId,
             travelDistanceMeters,
             standardProfileId,
-            standardProfileVersion);
+            standardProfileVersion,
+            validatedCurrency,
+            wageProvenanceStatus,
+            standardEvaluationSource,
+            scheduleContext.FacilityLocalDate);
 
         await _dbContext.WorkerTaskExecutionLogs.AddAsync(executionLog, cancellationToken);
 
-        var summary = await GetOrCreateWorkerSummaryAsync(workerUserId, facilityId, department, completedAtUtc, cancellationToken);
+        var summary = await GetOrCreateWorkerSummaryAsync(
+            workerUserId, facilityId, department, completedUtc, scheduleContext, cancellationToken);
         summary.RecordTaskExecution(
             units, lines, cartons, pallets,
             executionLog.ActualDurationSeconds, executionLog.StandardDurationSeconds,
-            hourlyWageRate, startedAtUtc, completedAtUtc);
+            hourlyWageRate, startedUtc, completedUtc,
+            validatedCurrency, wageProvenanceStatus, DateTime.UtcNow);
 
         await RecordEventDeduplicationAsync(WorkforceProductivityProjection, eventId, nameof(ProcessWorkerTaskExecutionAsync), cancellationToken);
-        await UpdateCheckpointWatermarkAsync(WorkforceProductivityProjection, eventId, sequenceNumber, completedAtUtc, cancellationToken);
+        await UpdateCheckpointWatermarkAsync(WorkforceProductivityProjection, eventId, sequenceNumber, completedUtc, cancellationToken);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
@@ -911,23 +964,34 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             return;
         }
 
+        var startedUtc = startedAtUtc.Kind == DateTimeKind.Utc
+            ? startedAtUtc
+            : DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+        var endedUtc = endedAtUtc.Kind == DateTimeKind.Utc
+            ? endedAtUtc
+            : DateTime.SpecifyKind(endedAtUtc, DateTimeKind.Utc);
+
         var idleRecord = WorkerIdleIntervalRecord.Create(
             workerUserId,
             facilityId,
             department,
-            startedAtUtc,
-            endedAtUtc,
+            startedUtc,
+            endedUtc,
             reasonCode,
             supervisorApproved,
             notes);
 
         await _dbContext.WorkerIdleIntervalRecords.AddAsync(idleRecord, cancellationToken);
 
-        var summary = await GetOrCreateWorkerSummaryAsync(workerUserId, facilityId, department, startedAtUtc, cancellationToken);
+        var scheduleContext = await WorkforceScheduleContextResolver.ResolveAsync(
+            _dbContext, facilityId, startedUtc, department, null, null, cancellationToken);
+
+        var summary = await GetOrCreateWorkerSummaryAsync(
+            workerUserId, facilityId, department, startedUtc, scheduleContext, cancellationToken);
         summary.RecordIdleInterval(idleRecord.DurationMinutes, reasonCode);
 
         await RecordEventDeduplicationAsync(WorkforceProductivityProjection, eventId, nameof(ProcessWorkerIdleIntervalAsync), cancellationToken);
-        await UpdateCheckpointWatermarkAsync(WorkforceProductivityProjection, eventId, sequenceNumber, endedAtUtc, cancellationToken);
+        await UpdateCheckpointWatermarkAsync(WorkforceProductivityProjection, eventId, sequenceNumber, endedUtc, cancellationToken);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
@@ -956,6 +1020,10 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             existing.EffectiveFromUtc = profile.EffectiveFromUtc;
             existing.EffectiveToUtc = profile.EffectiveToUtc;
             existing.IsActive = profile.IsActive;
+            existing.DefaultShiftMinutes = profile.DefaultShiftMinutes;
+            existing.DefaultScheduledBreakMinutes = profile.DefaultScheduledBreakMinutes;
+            existing.CurrencyCode = profile.CurrencyCode;
+            existing.StandardHourlyWageRate = profile.StandardHourlyWageRate;
         }
         else
         {
@@ -963,6 +1031,155 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Phase 7.5.3: Authorized analytical recalculation of DailyWorkerProductivitySummaries for a facility
+    /// and UTC date range from persisted WorkerTaskExecutionLog and WorkerIdleIntervalRecord evidence,
+    /// using PostgreSQL advisory-lock concurrency protection without mutating historical event logs.
+    /// </summary>
+    public async Task<WorkforceRecalculationResultDto> RecalculateFacilityWorkforceSummariesAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var startDay = DateTime.SpecifyKind(startDateUtc.Date, DateTimeKind.Utc);
+        var endDay = DateTime.SpecifyKind(endDateUtc.Date, DateTimeKind.Utc);
+        if (endDay < startDay)
+            throw new Warehouse3PL.Domain.Exceptions.InvalidDomainStateException("EndDateUtc cannot be earlier than StartDateUtc.");
+
+        var endExclusive = endDay.AddDays(1);
+        var nowUtc = DateTime.UtcNow;
+
+        async Task<WorkforceRecalculationResultDto> ExecuteCoreAsync()
+        {
+            var logs = await _dbContext.WorkerTaskExecutionLogs
+                .AsNoTracking()
+                .Where(l => l.FacilityId == facilityId && l.CompletedAtUtc >= startDay && l.CompletedAtUtc < endExclusive)
+                .OrderBy(l => l.CompletedAtUtc)
+                .ThenBy(l => l.Id)
+                .ToListAsync(cancellationToken);
+
+            var idles = await _dbContext.WorkerIdleIntervalRecords
+                .AsNoTracking()
+                .Where(i => i.FacilityId == facilityId && i.StartedAtUtc >= startDay && i.StartedAtUtc < endExclusive)
+                .OrderBy(i => i.StartedAtUtc)
+                .ThenBy(i => i.Id)
+                .ToListAsync(cancellationToken);
+
+            var existingSummaries = await _dbContext.DailyWorkerProductivitySummaries
+                .Where(s => s.FacilityId == facilityId && s.DateUtc >= startDay && s.DateUtc <= endDay)
+                .ToListAsync(cancellationToken);
+
+            var workerDayKeys = logs.Select(l => (l.WorkerUserId, DateUtc: DateTime.SpecifyKind(l.CompletedAtUtc.Date, DateTimeKind.Utc)))
+                .Concat(idles.Select(i => (i.WorkerUserId, DateUtc: DateTime.SpecifyKind(i.StartedAtUtc.Date, DateTimeKind.Utc))))
+                .Distinct()
+                .ToList();
+
+            var recalculatedCount = 0;
+            ResolvedWorkforceScheduleContext? latestSchedule = null;
+
+            foreach (var key in workerDayKeys)
+            {
+                var dayLogs = logs.Where(l => l.WorkerUserId == key.WorkerUserId && l.CompletedAtUtc.Date == key.DateUtc.Date).ToList();
+                var dayIdles = idles.Where(i => i.WorkerUserId == key.WorkerUserId && i.StartedAtUtc.Date == key.DateUtc.Date).ToList();
+                var dept = dayLogs.FirstOrDefault()?.Department ?? dayIdles.FirstOrDefault()?.Department ?? "General";
+                var sampleTimestamp = dayLogs.FirstOrDefault()?.CompletedAtUtc ?? dayIdles.FirstOrDefault()?.StartedAtUtc ?? key.DateUtc;
+                var activityType = dayLogs.FirstOrDefault()?.ActivityType;
+                var zoneId = dayLogs.FirstOrDefault()?.ZoneId;
+
+                var schedule = await WorkforceScheduleContextResolver.ResolveAsync(
+                    _dbContext, facilityId, sampleTimestamp, dept, activityType, zoneId, cancellationToken);
+                latestSchedule = schedule;
+
+                var existing = existingSummaries.FirstOrDefault(s => s.WorkerUserId == key.WorkerUserId && s.DateUtc.Date == key.DateUtc.Date);
+                if (existing != null)
+                {
+                    _dbContext.DailyWorkerProductivitySummaries.Remove(existing);
+                }
+
+                var rebuilt = DailyWorkerProductivitySummary.CreateWithScheduleContext(
+                    workerUserId: key.WorkerUserId,
+                    facilityId: facilityId,
+                    department: dept,
+                    dateUtc: key.DateUtc,
+                    hasAuthoritativeSchedule: schedule.HasAuthoritativeSchedule,
+                    totalShiftMinutes: schedule.TotalShiftMinutes,
+                    scheduledBreakMinutes: schedule.ScheduledBreakMinutes,
+                    shiftMinutesSource: schedule.ShiftMinutesSource,
+                    facilityLocalDate: schedule.FacilityLocalDate,
+                    facilityTimezone: schedule.FacilityTimezone,
+                    isWorkingDay: schedule.IsWorkingDay,
+                    calendarStatus: schedule.CalendarStatus,
+                    hourlyWageRate: 0m,
+                    currencyCode: null,
+                    wageProvenanceStatus: "UnavailableMissingWage",
+                    calculatedAtUtc: nowUtc);
+
+                foreach (var log in dayLogs)
+                {
+                    rebuilt.RecordTaskExecution(
+                        log.UnitsProcessed,
+                        log.LinesProcessed,
+                        log.CartonsProcessed,
+                        log.PalletsProcessed,
+                        log.ActualDurationSeconds,
+                        log.StandardDurationSeconds,
+                        log.HourlyWageRate > 0m ? log.HourlyWageRate : null,
+                        log.StartedAtUtc,
+                        log.CompletedAtUtc,
+                        log.CurrencyCode,
+                        log.WageProvenanceStatus,
+                        nowUtc);
+                }
+
+                foreach (var idle in dayIdles)
+                {
+                    rebuilt.RecordIdleInterval(idle.DurationMinutes, idle.ReasonCode);
+                }
+
+                await _dbContext.DailyWorkerProductivitySummaries.AddAsync(rebuilt, cancellationToken);
+                recalculatedCount++;
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            latestSchedule ??= await WorkforceScheduleContextResolver.ResolveAsync(
+                _dbContext, facilityId, endDay, null, null, null, cancellationToken);
+
+            return new WorkforceRecalculationResultDto
+            {
+                FacilityId = facilityId,
+                StartDateUtc = startDay,
+                EndDateUtc = endDay,
+                SummariesRecalculated = recalculatedCount,
+                TaskLogsProcessed = logs.Count,
+                IdleIntervalsProcessed = idles.Count,
+                CalculatedAtUtc = nowUtc,
+                ShiftMinutesSource = latestSchedule.ShiftMinutesSource,
+                HasAuthoritativeSchedule = latestSchedule.HasAuthoritativeSchedule,
+                FacilityTimezone = latestSchedule.FacilityTimezone
+            };
+        }
+
+        if (_dbContext is Microsoft.EntityFrameworkCore.DbContext efDb && efDb.Database.IsNpgsql())
+        {
+            var strategy = efDb.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await efDb.Database.BeginTransactionAsync(cancellationToken);
+                var lockKey = $"workforce_recalc:{facilityId:N}";
+                await efDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+                var result = await ExecuteCoreAsync();
+                await tx.CommitAsync(cancellationToken);
+                return result;
+            });
+        }
+
+        return await ExecuteCoreAsync();
     }
 
     // Phase 6.3 Inventory Health & Space Utilization Projections
@@ -2914,15 +3131,32 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         Guid facilityId,
         string department,
         DateTime timestampUtc,
+        ResolvedWorkforceScheduleContext scheduleContext,
         CancellationToken cancellationToken)
     {
-        var dateUtc = timestampUtc.Date;
+        var dateUtc = DateTime.SpecifyKind(timestampUtc.Date, DateTimeKind.Utc);
         var summary = await _dbContext.DailyWorkerProductivitySummaries
             .FirstOrDefaultAsync(s => s.WorkerUserId == workerUserId && s.DateUtc == dateUtc, cancellationToken);
 
         if (summary == null)
         {
-            summary = DailyWorkerProductivitySummary.Create(workerUserId, facilityId, department, dateUtc);
+            summary = DailyWorkerProductivitySummary.CreateWithScheduleContext(
+                workerUserId,
+                facilityId,
+                department,
+                dateUtc,
+                scheduleContext.HasAuthoritativeSchedule,
+                scheduleContext.TotalShiftMinutes,
+                scheduleContext.ScheduledBreakMinutes,
+                scheduleContext.ShiftMinutesSource,
+                scheduleContext.FacilityLocalDate,
+                scheduleContext.FacilityTimezone,
+                scheduleContext.IsWorkingDay,
+                scheduleContext.CalendarStatus,
+                hourlyWageRate: 0m,
+                currencyCode: null,
+                wageProvenanceStatus: "UnavailableMissingWage",
+                calculatedAtUtc: DateTime.UtcNow);
             await _dbContext.DailyWorkerProductivitySummaries.AddAsync(summary, cancellationToken);
         }
 

@@ -68,7 +68,8 @@ public interface IAnalyticsProjectionService
         WarehouseEquipmentType equipment = WarehouseEquipmentType.ManualCart,
         Guid? zoneId = null,
         decimal travelDistanceMeters = 0m,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? wageCurrencyCode = null);
 
     Task ProcessWorkerIdleIntervalAsync(
         Guid eventId,
@@ -84,6 +85,12 @@ public interface IAnalyticsProjectionService
         CancellationToken cancellationToken = default);
 
     Task UpsertLaborStandardProfileAsync(LaborStandardProfile profile, CancellationToken cancellationToken = default);
+
+    Task<WorkforceRecalculationResultDto> RecalculateFacilityWorkforceSummariesAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        CancellationToken cancellationToken = default);
 
     // Phase 6.3 Inventory Health & Space Utilization Projections
     Task UpsertInventoryAgingPolicyAsync(InventoryAgingPolicy policy, CancellationToken cancellationToken = default);

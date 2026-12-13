@@ -62,6 +62,12 @@ public class WorkerTaskExecutionLogConfiguration : IEntityTypeConfiguration<Work
         builder.Property(l => l.HourlyWageRate).HasColumnName("hourly_wage_rate").HasPrecision(18, 2).IsRequired();
         builder.Property(l => l.CalculatedLaborCost).HasColumnName("calculated_labor_cost").HasPrecision(18, 4).IsRequired();
 
+        // Phase 7.5.3 Additive Nullable Provenance Columns
+        builder.Property(l => l.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3).IsRequired(false);
+        builder.Property(l => l.WageProvenanceStatus).HasColumnName("wage_provenance_status").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.StandardEvaluationSource).HasColumnName("standard_evaluation_source").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.FacilityLocalDate).HasColumnName("facility_local_date").HasMaxLength(16).IsRequired(false);
+
         builder.Property(l => l.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(l => l.CreatedBy).HasColumnName("created_by").IsRequired(false);
         builder.Property(l => l.UpdatedAt).HasColumnName("updated_at").IsRequired(false);

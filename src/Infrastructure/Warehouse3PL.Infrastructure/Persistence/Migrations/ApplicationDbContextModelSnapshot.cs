@@ -2053,6 +2053,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,4)")
                         .HasColumnName("actual_labor_hours");
 
+                    b.Property<string>("CalendarStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("calendar_status");
+
                     b.Property<int>("CartonsCompleted")
                         .HasColumnType("integer")
                         .HasColumnName("cartons_completed");
@@ -2070,6 +2075,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
 
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
                     b.Property<DateTime>("DateUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("date_utc");
@@ -2084,6 +2094,20 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
 
+                    b.Property<string>("FacilityLocalDate")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("facility_local_date");
+
+                    b.Property<string>("FacilityTimezone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("facility_timezone");
+
+                    b.Property<bool?>("HasAuthoritativeSchedule")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_authoritative_schedule");
+
                     b.Property<decimal>("HourlyWageRate")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
@@ -2093,6 +2117,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("idle_minutes");
+
+                    b.Property<bool?>("IsWorkingDay")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_working_day");
 
                     b.Property<decimal>("LaborCostPerTask")
                         .HasPrecision(18, 4)
@@ -2114,6 +2142,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("labor_utilization_percent");
 
+                    b.Property<DateTime?>("LastCalculatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_calculated_at_utc");
+
                     b.Property<DateTime?>("LastTaskCompletedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_task_completed_at_utc");
@@ -2126,6 +2158,16 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("lines_per_hour");
+
+                    b.Property<decimal?>("ObservedBreakMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("observed_break_minutes");
+
+                    b.Property<decimal?>("OvertimeMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("overtime_minutes");
 
                     b.Property<int>("PalletsCompleted")
                         .HasColumnType("integer")
@@ -2146,6 +2188,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("scheduled_break_minutes");
+
+                    b.Property<string>("ShiftMinutesSource")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("shift_minutes_source");
 
                     b.Property<decimal>("StandardLaborHours")
                         .HasPrecision(18, 4)
@@ -2186,6 +2233,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("units_per_hour");
 
+                    b.Property<decimal?>("UnobservedMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("unobserved_minutes");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -2193,6 +2245,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("UpdatedBy")
                         .HasColumnType("uuid")
                         .HasColumnName("updated_by");
+
+                    b.Property<string>("WageProvenanceStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("wage_provenance_status");
 
                     b.Property<Guid>("WorkerUserId")
                         .HasColumnType("uuid")
@@ -2749,6 +2806,21 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
 
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<decimal?>("DefaultScheduledBreakMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("default_scheduled_break_minutes");
+
+                    b.Property<decimal?>("DefaultShiftMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("default_shift_minutes");
+
                     b.Property<string>("Department")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -2800,6 +2872,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("seconds_per_unit");
+
+                    b.Property<decimal?>("StandardHourlyWageRate")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("standard_hourly_wage_rate");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -4880,6 +4957,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("created_by");
 
+                    b.Property<string>("CurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
                     b.Property<string>("Department")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -4901,6 +4983,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
 
+                    b.Property<string>("FacilityLocalDate")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("facility_local_date");
+
                     b.Property<decimal>("HourlyWageRate")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
@@ -4918,6 +5005,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("standard_duration_seconds");
+
+                    b.Property<string>("StandardEvaluationSource")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("standard_evaluation_source");
 
                     b.Property<Guid?>("StandardProfileId")
                         .HasColumnType("uuid")
@@ -4956,6 +5048,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("variance_seconds");
+
+                    b.Property<string>("WageProvenanceStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("wage_provenance_status");
 
                     b.Property<Guid>("WorkerUserId")
                         .HasColumnType("uuid")

@@ -214,7 +214,8 @@ public partial class AnalyticsProjectionService
         WarehouseEquipmentType equipment = WarehouseEquipmentType.ManualCart,
         Guid? zoneId = null,
         decimal travelDistanceMeters = 0m,
-        CancellationToken cancellationToken = default) => JournalIngestAsync(WorkforceProductivityProjection, nameof(ProcessWorkerTaskExecutionAsync), eventId, sequenceNumber, completedAtUtc, new { eventId, sequenceNumber, taskId, activityType, workerUserId, facilityId, department, units, lines, cartons, pallets, startedAtUtc, completedAtUtc, overrideStandardSeconds, hourlyWageRate, complexity, equipment, zoneId, travelDistanceMeters }, () => ProcessWorkerTaskExecutionAsyncCore(eventId, sequenceNumber, taskId, activityType, workerUserId, facilityId, department, units, lines, cartons, pallets, startedAtUtc, completedAtUtc, overrideStandardSeconds, hourlyWageRate, complexity, equipment, zoneId, travelDistanceMeters, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken = default,
+        string? wageCurrencyCode = null) => JournalIngestAsync(WorkforceProductivityProjection, nameof(ProcessWorkerTaskExecutionAsync), eventId, sequenceNumber, completedAtUtc, new { eventId, sequenceNumber, taskId, activityType, workerUserId, facilityId, department, units, lines, cartons, pallets, startedAtUtc, completedAtUtc, overrideStandardSeconds, hourlyWageRate, complexity, equipment, zoneId, travelDistanceMeters, wageCurrencyCode }, () => ProcessWorkerTaskExecutionAsyncCore(eventId, sequenceNumber, taskId, activityType, workerUserId, facilityId, department, units, lines, cartons, pallets, startedAtUtc, completedAtUtc, overrideStandardSeconds, hourlyWageRate, complexity, equipment, zoneId, travelDistanceMeters, cancellationToken, wageCurrencyCode), cancellationToken);
     public Task ProcessWorkerIdleIntervalAsync(
         Guid eventId,
         long sequenceNumber,

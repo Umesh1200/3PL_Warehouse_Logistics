@@ -129,6 +129,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff],
           icon: 'Layers',
         },
+        {
+          label: 'Workforce Intelligence',
+          path: '/app/analytics/workforce',
+          permissions: [
+            'analytics:workforce:view',
+            'analytics:workforce:self-view',
+            'analytics:workforce:cost-view',
+            'analytics:workforce:manage-standards',
+          ],
+          allowedUserTypes: [UserType.Staff],
+          icon: 'Users',
+        },
       ],
     },
     {

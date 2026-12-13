@@ -1,6 +1,6 @@
 # Phase 7.5.2 — Consolidated Space Utilization, Slotting Optimization & Product Affinity Acceptance Remediation Report (P752-F01–F07)
 
-**Status:** Consolidated remediation (`P752-F01` through `P752-F07`) implemented, verified across `.NET`, PostgreSQL 16 (`PG-137.1–PG-137.7`), Vitest, production build, and live-backend Playwright E2E, and ready for **Phase 7.5.2 Independent Acceptance Review**.
+**Status:** **FORMALLY ACCEPTED AND CLOSED** following independent acceptance review. All identified findings (`P752-F01` through `P752-F07`, `P752-F01-R01`, `P752-F02-R01`, and `P752-F06-R01`) are closed and verified across `.NET`, PostgreSQL 16 (`PG-1–PG-137.9`), Vitest, production build, and live-backend Playwright E2E. Phase 7.5.3 (Workforce Analytics) has been formally authorized.
 
 ---
 
@@ -223,4 +223,14 @@
      - Selects published provenance strictly by `IsPersistedAsActive == true` (never inferred solely by timestamp) while ignoring `SupersededObsolete` when computing latest valid attempt status.
    - Verified in `P752_F06_R01_AuthoritativeAffinityPublication_OutOfOrderFencing_MidFlightRevocation_AndFailureLifecycle` and real PostgreSQL `PG-137.9` (two independent `ApplicationDbContext` instances with deterministic out-of-order coordination, single active run, `MiningBatchId` consistency across pairs/clusters, and `Failed` stale preservation).
 
-Stopping here at the **Phase 7.5.2 Final Residual Acceptance Gate**. Phase 7.5.3 and Phase 8 have not been started.
+---
+
+## 6. Formal Acceptance & Closure Record
+
+- **Formal Decision:** **ACCEPTED AND CLOSED** (independent acceptance review).
+- **Closed Findings:** `P752-F01`, `P752-F02`, `P752-F03`, `P752-F04`, `P752-F05`, `P752-F06`, `P752-F07`, `P752-F01-R01`, `P752-F02-R01`, and `P752-F06-R01`.
+- **Accepted Implementation SHA:** `17e9b3a481b0e8e501d62e1a26d06128cee43538`
+- **Accepted Documentation Baseline:** `c28ec83db19c0519bb1a00f39d3cf7652f39b06e`
+- **Verified CI Evidence:** Workflow **#493**, Run **`49082019379`**, Attempt 1 — 3/3 jobs passed (`.NET` `1,684/1,684`, PostgreSQL `PG-1` through `PG-137.9`, Live Backend Playwright `16/16`; local Vitest `154/154`).
+- **Preserved Invariants:** Accepted economic provenance, authoritative geometry, advisory-only relocation semantics, active-client affinity isolation, and deterministic mining publication fencing remain locked and preserved.
+- **Next Authorized Stage:** **Phase 7.5.3 — Workforce Analytics**.

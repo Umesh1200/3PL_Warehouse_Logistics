@@ -1,12 +1,15 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
+using Warehouse3PL.Infrastructure.Services.Analytics;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
@@ -18,15 +21,18 @@ public class WorkforceAnalyticsController : BaseApiController
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
     private readonly AnalyticsAuthorization _auth;
+    private readonly IApplicationDbContext _dbContext;
 
     public WorkforceAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
-        AnalyticsAuthorization auth)
+        AnalyticsAuthorization auth,
+        IApplicationDbContext dbContext)
     {
         _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
         _analyticsProjectionService = analyticsProjectionService ?? throw new ArgumentNullException(nameof(analyticsProjectionService));
         _auth = auth ?? throw new ArgumentNullException(nameof(auth));
+        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
     }
 
     [HttpGet("worker/{workerUserId}")]
@@ -104,16 +110,17 @@ public class WorkforceAnalyticsController : BaseApiController
     }
 
     [HttpGet("standards")]
-    [HasPermission(Permissions.Analytics.WorkforceView)]
+    [HasAnyPermission(Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards)]
     [ProducesResponseType(typeof(IReadOnlyList<LaborStandardProfileDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetLaborStandardProfiles(
         [FromQuery] Guid? facilityId,
         [FromQuery] WarehouseLaborActivityType? activityType,
         [FromQuery] Guid? zoneId,
-        CancellationToken ct)
+        [FromQuery] bool includeInactive = false,
+        CancellationToken ct = default)
     {
         var scope = await _auth.AuthorizeReadAsync(
-            [Permissions.Analytics.WorkforceView], facilityId, null,
+            [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards], facilityId, null,
             allowClient: false, allowNullFacilityForMultiFacility: true, ct: ct);
 
         if (zoneId.HasValue)
@@ -121,7 +128,8 @@ public class WorkforceAnalyticsController : BaseApiController
             await _auth.ValidateZoneOwnershipAsync(zoneId, scope.FacilityId, ct);
         }
 
-        var result = await _analyticsQueryService.GetLaborStandardProfilesAsync(scope.FacilityId, activityType, zoneId, ct);
+        var result = await _analyticsQueryService.GetLaborStandardProfilesAsync(
+            scope.FacilityId, activityType, zoneId, ct, includeInactive);
         return Ok(result);
     }
 
@@ -138,6 +146,16 @@ public class WorkforceAnalyticsController : BaseApiController
 
         await _auth.ValidateZoneOwnershipAsync(request.ZoneId, scope.FacilityId, ct);
 
+        if (!string.IsNullOrWhiteSpace(request.CurrencyCode))
+        {
+            var isValidCurrency = await WorkforceScheduleContextResolver.IsCurrencyActiveInMasterAsync(
+                _dbContext, request.CurrencyCode, ct);
+            if (!isValidCurrency)
+            {
+                throw new ValidationException("CurrencyCode", $"Currency '{request.CurrencyCode}' is not an active ISO-4217 currency in CurrencyMaster.");
+            }
+        }
+
         var profile = LaborStandardProfile.Create(
             request.ActivityType,
             request.Department,
@@ -153,33 +171,150 @@ public class WorkforceAnalyticsController : BaseApiController
             request.EquipmentFactor,
             request.ComplexityMultiplier,
             request.Version,
-            request.EffectiveFromUtc);
+            request.EffectiveFromUtc,
+            request.EffectiveToUtc,
+            request.IsActive,
+            request.DefaultShiftMinutes,
+            request.DefaultScheduledBreakMinutes,
+            request.CurrencyCode,
+            request.StandardHourlyWageRate);
 
         await _analyticsProjectionService.UpsertLaborStandardProfileAsync(profile, ct);
 
-        var dto = new LaborStandardProfileDto
-        {
-            Id = profile.Id,
-            FacilityId = profile.FacilityId,
-            ZoneId = profile.ZoneId,
-            ZoneType = profile.ZoneType,
-            ActivityType = profile.ActivityType,
-            Department = profile.Department,
-            BaseSetupSeconds = profile.BaseSetupSeconds,
-            SecondsPerUnit = profile.SecondsPerUnit,
-            SecondsPerLine = profile.SecondsPerLine,
-            SecondsPerCarton = profile.SecondsPerCarton,
-            SecondsPerPallet = profile.SecondsPerPallet,
-            SecondsPerTravelMeter = profile.SecondsPerTravelMeter,
-            EquipmentFactor = profile.EquipmentFactor,
-            ComplexityMultiplier = profile.ComplexityMultiplier,
-            Version = profile.Version,
-            EffectiveFromUtc = profile.EffectiveFromUtc,
-            EffectiveToUtc = profile.EffectiveToUtc,
-            IsActive = profile.IsActive
-        };
+        var includeCosts = scope.IsSuperAdmin || scope.Permissions.Contains(Permissions.Analytics.WorkforceCostView);
+        var dto = MapProfileToDto(profile, includeCosts);
 
         return CreatedAtAction(nameof(GetLaborStandardProfiles), new { facilityId = profile.FacilityId }, dto);
+    }
+
+    [HttpPut("standards/{standardId:guid}")]
+    [HasPermission(Permissions.Analytics.WorkforceManageStandards)]
+    [ProducesResponseType(typeof(LaborStandardProfileDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateStandardProfile(
+        [FromRoute] Guid standardId,
+        [FromBody] UpdateLaborStandardProfileRequest request,
+        CancellationToken ct)
+    {
+        var existing = await _dbContext.LaborStandardProfiles
+            .FirstOrDefaultAsync(p => p.Id == standardId, ct);
+
+        if (existing == null)
+        {
+            return NotFound(new { error = "Labor standard profile not found." });
+        }
+
+        // Authorize mutation against BOTH existing record scope and requested target scope
+        var existingScope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.WorkforceManageStandards], existing.FacilityId, null,
+            allowClient: false, allowGlobalScope: true, ct: ct);
+
+        var targetFacilityId = request.FacilityId ?? existing.FacilityId;
+        var targetScope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.WorkforceManageStandards], targetFacilityId, null,
+            allowClient: false, allowGlobalScope: true, ct: ct);
+
+        await _auth.ValidateZoneOwnershipAsync(request.ZoneId ?? existing.ZoneId, targetScope.FacilityId, ct);
+
+        var effectiveCurrency = request.CurrencyCode ?? existing.CurrencyCode;
+        if (!string.IsNullOrWhiteSpace(effectiveCurrency))
+        {
+            var isValidCurrency = await WorkforceScheduleContextResolver.IsCurrencyActiveInMasterAsync(
+                _dbContext, effectiveCurrency, ct);
+            if (!isValidCurrency)
+            {
+                throw new ValidationException("CurrencyCode", $"Currency '{effectiveCurrency}' is not an active ISO-4217 currency in CurrencyMaster.");
+            }
+        }
+
+        // Validate domain invariants via factory before applying updates (preserves historical WorkerTaskExecutionLogs)
+        var validated = LaborStandardProfile.Create(
+            request.ActivityType ?? existing.ActivityType,
+            request.Department ?? existing.Department,
+            request.BaseSetupSeconds ?? existing.BaseSetupSeconds,
+            request.SecondsPerUnit ?? existing.SecondsPerUnit,
+            request.SecondsPerLine ?? existing.SecondsPerLine,
+            request.SecondsPerCarton ?? existing.SecondsPerCarton,
+            request.SecondsPerPallet ?? existing.SecondsPerPallet,
+            request.SecondsPerTravelMeter ?? existing.SecondsPerTravelMeter,
+            targetScope.FacilityId,
+            request.ZoneId ?? existing.ZoneId,
+            request.ZoneType ?? existing.ZoneType,
+            request.EquipmentFactor ?? existing.EquipmentFactor,
+            request.ComplexityMultiplier ?? existing.ComplexityMultiplier,
+            request.Version ?? existing.Version,
+            request.EffectiveFromUtc ?? existing.EffectiveFromUtc,
+            request.EffectiveToUtc ?? existing.EffectiveToUtc,
+            request.IsActive ?? existing.IsActive,
+            request.DefaultShiftMinutes ?? existing.DefaultShiftMinutes,
+            request.DefaultScheduledBreakMinutes ?? existing.DefaultScheduledBreakMinutes,
+            effectiveCurrency,
+            request.StandardHourlyWageRate ?? existing.StandardHourlyWageRate);
+
+        validated.Id = existing.Id;
+        await _analyticsProjectionService.UpsertLaborStandardProfileAsync(validated, ct);
+
+        var includeCosts = existingScope.IsSuperAdmin || existingScope.Permissions.Contains(Permissions.Analytics.WorkforceCostView);
+        return Ok(MapProfileToDto(validated, includeCosts));
+    }
+
+    [HttpGet("facility/{facilityId}/workers")]
+    [HasPermission(Permissions.Analytics.WorkforceView)]
+    [ProducesResponseType(typeof(IReadOnlyList<FacilityWorkerRosterItemDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFacilityWorkers(
+        [FromRoute] Guid facilityId,
+        [FromQuery] DateTime? startDateUtc,
+        [FromQuery] DateTime? endDateUtc,
+        [FromQuery] string? department,
+        CancellationToken ct)
+    {
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WorkforceView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
+
+        var start = startDateUtc ?? DateTime.UtcNow.Date.AddDays(-7);
+        var end = endDateUtc ?? DateTime.UtcNow;
+        var result = await _analyticsQueryService.GetFacilityWorkersAsync(
+            scope.FacilityId ?? facilityId, start, end, department, ct, authorizedScope: scope);
+        return Ok(result);
+    }
+
+    [HttpGet("facility/{facilityId}/trends")]
+    [HasPermission(Permissions.Analytics.WorkforceView)]
+    [ProducesResponseType(typeof(IReadOnlyList<WorkforceDailyTrendPointDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetFacilityWorkforceTrends(
+        [FromRoute] Guid facilityId,
+        [FromQuery] DateTime? startDateUtc,
+        [FromQuery] DateTime? endDateUtc,
+        CancellationToken ct)
+    {
+        var scope = await _auth.AuthorizeReadAsync(
+            [Permissions.Analytics.WorkforceView], facilityId, null,
+            allowClient: false, allowNullFacilityForMultiFacility: false, ct: ct);
+
+        var start = startDateUtc ?? DateTime.UtcNow.Date.AddDays(-14);
+        var end = endDateUtc ?? DateTime.UtcNow;
+        var result = await _analyticsQueryService.GetFacilityWorkforceTrendsAsync(
+            scope.FacilityId ?? facilityId, start, end, ct, authorizedScope: scope);
+        return Ok(result);
+    }
+
+    [HttpPost("facility/{facilityId}/recalculate")]
+    [HasPermission(Permissions.Analytics.WorkforceManageStandards)]
+    [ProducesResponseType(typeof(WorkforceRecalculationResultDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> RecalculateFacilityWorkforce(
+        [FromRoute] Guid facilityId,
+        [FromBody] RecalculateWorkforceRequest? request,
+        CancellationToken ct)
+    {
+        var scope = await _auth.AuthorizeMutationAsync(
+            [Permissions.Analytics.WorkforceManageStandards], facilityId, null,
+            allowClient: false, allowGlobalScope: false, ct: ct);
+
+        var start = request?.StartDateUtc ?? DateTime.UtcNow.Date.AddDays(-7);
+        var end = request?.EndDateUtc ?? DateTime.UtcNow.Date;
+        var result = await _analyticsProjectionService.RecalculateFacilityWorkforceSummariesAsync(
+            scope.FacilityId ?? facilityId, start, end, ct);
+        return Ok(result);
     }
 
     [HttpGet("facility/{facilityId}/cost-analysis")]
@@ -200,6 +335,37 @@ public class WorkforceAnalyticsController : BaseApiController
             scope.FacilityId ?? facilityId, start, end, ct, authorizedScope: scope);
         return Ok(result);
     }
+
+    private static LaborStandardProfileDto MapProfileToDto(LaborStandardProfile profile, bool includeCosts) => new()
+    {
+        Id = profile.Id,
+        FacilityId = profile.FacilityId,
+        ZoneId = profile.ZoneId,
+        ZoneType = profile.ZoneType,
+        ActivityType = profile.ActivityType,
+        Department = profile.Department,
+        BaseSetupSeconds = profile.BaseSetupSeconds,
+        SecondsPerUnit = profile.SecondsPerUnit,
+        SecondsPerLine = profile.SecondsPerLine,
+        SecondsPerCarton = profile.SecondsPerCarton,
+        SecondsPerPallet = profile.SecondsPerPallet,
+        SecondsPerTravelMeter = profile.SecondsPerTravelMeter,
+        EquipmentFactor = profile.EquipmentFactor,
+        ComplexityMultiplier = profile.ComplexityMultiplier,
+        Version = profile.Version,
+        EffectiveFromUtc = profile.EffectiveFromUtc,
+        EffectiveToUtc = profile.EffectiveToUtc,
+        IsActive = profile.IsActive,
+        DefaultShiftMinutes = profile.DefaultShiftMinutes,
+        DefaultScheduledBreakMinutes = profile.DefaultScheduledBreakMinutes,
+        CurrencyCode = includeCosts ? profile.CurrencyCode : null,
+        StandardHourlyWageRate = includeCosts ? profile.StandardHourlyWageRate : null,
+        EconomicCostBasis = includeCosts
+            ? (profile.StandardHourlyWageRate.HasValue && !string.IsNullOrWhiteSpace(profile.CurrencyCode)
+                ? "ConfiguredStandardWageRate"
+                : "UnavailableUnconfiguredStandardWage")
+            : null
+    };
 }
 
 public record CreateLaborStandardProfileRequest(
@@ -217,4 +383,37 @@ public record CreateLaborStandardProfileRequest(
     decimal EquipmentFactor = 1.0m,
     decimal ComplexityMultiplier = 1.0m,
     int Version = 1,
-    DateTime? EffectiveFromUtc = null);
+    DateTime? EffectiveFromUtc = null,
+    DateTime? EffectiveToUtc = null,
+    bool IsActive = true,
+    decimal? DefaultShiftMinutes = null,
+    decimal? DefaultScheduledBreakMinutes = null,
+    string? CurrencyCode = null,
+    decimal? StandardHourlyWageRate = null);
+
+public record UpdateLaborStandardProfileRequest(
+    WarehouseLaborActivityType? ActivityType = null,
+    string? Department = null,
+    decimal? BaseSetupSeconds = null,
+    decimal? SecondsPerUnit = null,
+    decimal? SecondsPerLine = null,
+    decimal? SecondsPerCarton = null,
+    decimal? SecondsPerPallet = null,
+    decimal? SecondsPerTravelMeter = null,
+    Guid? FacilityId = null,
+    Guid? ZoneId = null,
+    WarehouseZoneType? ZoneType = null,
+    decimal? EquipmentFactor = null,
+    decimal? ComplexityMultiplier = null,
+    int? Version = null,
+    DateTime? EffectiveFromUtc = null,
+    DateTime? EffectiveToUtc = null,
+    bool? IsActive = null,
+    decimal? DefaultShiftMinutes = null,
+    decimal? DefaultScheduledBreakMinutes = null,
+    string? CurrencyCode = null,
+    decimal? StandardHourlyWageRate = null);
+
+public record RecalculateWorkforceRequest(
+    DateTime? StartDateUtc = null,
+    DateTime? EndDateUtc = null);

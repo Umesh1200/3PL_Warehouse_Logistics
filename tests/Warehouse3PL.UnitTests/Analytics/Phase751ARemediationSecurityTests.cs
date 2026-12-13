@@ -256,19 +256,19 @@ public sealed class Phase751ARemediationSecurityTests
             // Seed multi-facility historical records for WorkerSelfId in BOTH FacA and FacB!
             // Day -2 in FacA (first chronologically), Day -1 in FacB (second chronologically), Today in FacA and FacB
             var sumA = DailyWorkerProductivitySummary.Create(WorkerSelfId, FacAId, "Picking", TodayUtc.AddDays(-2), hourlyWageRate: 25.00m);
-            sumA.RecordTaskExecution(40, 8, 2, 0, 1800m, 1800m);
+            sumA.RecordTaskExecution(40, 8, 2, 0, 1800m, 1800m, hourlyWageRate: 25.00m, currencyCode: "USD");
             var sumB = DailyWorkerProductivitySummary.Create(WorkerSelfId, FacBId, "Picking", TodayUtc.AddDays(-1), hourlyWageRate: 30.00m);
-            sumB.RecordTaskExecution(60, 12, 3, 0, 1800m, 1800m);
+            sumB.RecordTaskExecution(60, 12, 3, 0, 1800m, 1800m, hourlyWageRate: 30.00m, currencyCode: "USD");
             var sumTodayA = DailyWorkerProductivitySummary.Create(WorkerSelfId, FacAId, "Picking", TodayUtc, hourlyWageRate: 25.00m);
-            sumTodayA.RecordTaskExecution(50, 10, 2, 0, 3600m, 3600m);
+            sumTodayA.RecordTaskExecution(50, 10, 2, 0, 3600m, 3600m, hourlyWageRate: 25.00m, currencyCode: "USD");
             db.DailyWorkerProductivitySummaries.AddRange(sumA, sumB, sumTodayA);
 
             var logA = WorkerTaskExecutionLog.Create(
                 Guid.NewGuid(), WarehouseLaborActivityType.Picking, WorkerSelfId, FacAId, "Picking",
-                20, 4, 1, 0, TodayUtc.AddHours(1), TodayUtc.AddHours(2), 3600m, hourlyWageRate: 25.00m, zoneId: ZoneA1Id);
+                20, 4, 1, 0, TodayUtc.AddHours(1), TodayUtc.AddHours(2), 3600m, hourlyWageRate: 25.00m, zoneId: ZoneA1Id, currencyCode: "USD");
             var logB = WorkerTaskExecutionLog.Create(
                 Guid.NewGuid(), WarehouseLaborActivityType.Picking, WorkerSelfId, FacBId, "Picking",
-                30, 6, 1, 0, TodayUtc.AddHours(-3), TodayUtc.AddHours(-2), 3600m, hourlyWageRate: 30.00m, zoneId: ZoneB1Id);
+                30, 6, 1, 0, TodayUtc.AddHours(-3), TodayUtc.AddHours(-2), 3600m, hourlyWageRate: 30.00m, zoneId: ZoneB1Id, currencyCode: "USD");
             db.WorkerTaskExecutionLogs.AddRange(logA, logB);
 
             var idleA = WorkerIdleIntervalRecord.Create(WorkerSelfId, FacAId, "Picking", TodayUtc.AddHours(2), TodayUtc.AddHours(2).AddMinutes(15), LaborIdleTimeReason.WaitingForTask);

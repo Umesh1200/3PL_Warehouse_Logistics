@@ -345,6 +345,21 @@ public record WorkerProductivityDto
     public decimal? TotalLaborCost { get; init; }
     public decimal? LaborCostPerUnit { get; init; }
     public decimal? LaborCostPerTask { get; init; }
+
+    // Phase 7.5.3 Schedule, Calendar, Freshness & Monetary Provenance
+    public string? CurrencyCode { get; init; }
+    public string? WageProvenanceStatus { get; init; }
+    public bool HasAuthoritativeSchedule { get; init; }
+    public bool IsUtilizationAvailable { get; init; }
+    public string? ShiftMinutesSource { get; init; }
+    public string? FacilityLocalDate { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public bool? IsWorkingDay { get; init; }
+    public string? CalendarStatus { get; init; }
+    public decimal? ObservedBreakMinutes { get; init; }
+    public decimal? OvertimeMinutes { get; init; }
+    public decimal? UnobservedMinutes { get; init; }
+    public DateTime? LastCalculatedAtUtc { get; init; }
 }
 
 public record WorkerTaskExecutionLogDto
@@ -378,6 +393,10 @@ public record WorkerTaskExecutionLogDto
 
     public decimal? HourlyWageRate { get; init; }
     public decimal? CalculatedLaborCost { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? WageProvenanceStatus { get; init; }
+    public string? StandardEvaluationSource { get; init; }
+    public string? FacilityLocalDate { get; init; }
 }
 
 public record WorkerIdleIntervalDto
@@ -421,8 +440,51 @@ public record LaborStandardProfileDto
     public DateTime EffectiveFromUtc { get; init; }
     public DateTime? EffectiveToUtc { get; init; }
     public bool IsActive { get; init; }
+    public decimal? DefaultShiftMinutes { get; init; }
+    public decimal? DefaultScheduledBreakMinutes { get; init; }
     public string? CurrencyCode { get; init; }
+    public decimal? StandardHourlyWageRate { get; init; }
     public string? EconomicCostBasis { get; init; }
+}
+
+public record WorkforceCurrencyCostPartitionDto
+{
+    public string CurrencyCode { get; init; } = string.Empty;
+    public decimal DirectProductiveCost { get; init; }
+    public decimal IdleTimeCost { get; init; }
+    public decimal TotalLaborCost { get; init; }
+    public decimal? StandardLaborCost { get; init; }
+    public decimal? CostVariance { get; init; }
+    public decimal? AverageCostPerTask { get; init; }
+    public decimal? AverageCostPerUnit { get; init; }
+    public decimal? AverageCostPerPickUnit { get; init; }
+    public decimal? AverageCostPerPackCarton { get; init; }
+    public decimal? AverageCostPerPutawayPallet { get; init; }
+    public int CostedTaskCount { get; init; }
+    public int UnitsProcessed { get; init; }
+}
+
+public record WorkforceDepartmentCostDto
+{
+    public string Department { get; init; } = string.Empty;
+    public string? CurrencyCode { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public decimal? DirectProductiveCost { get; init; }
+    public decimal? IdleTimeCost { get; init; }
+    public decimal? TotalLaborCost { get; init; }
+    public decimal? StandardLaborCost { get; init; }
+    public decimal? CostVariance { get; init; }
+    public int CostedTaskCount { get; init; }
+    public int MissingWageTaskCount { get; init; }
+}
+
+public record WorkforceBottleneckDto
+{
+    public string Category { get; init; } = string.Empty;
+    public string Department { get; init; } = string.Empty;
+    public string Severity { get; init; } = "Info";
+    public string EvidenceSummary { get; init; } = string.Empty;
+    public decimal MetricValue { get; init; }
 }
 
 public record DepartmentWorkforceDto
@@ -433,16 +495,34 @@ public record DepartmentWorkforceDto
     public decimal StandardHours { get; init; }
     public decimal EfficiencyPercent { get; init; }
     public decimal UtilizationPercent { get; init; }
+    public bool IsUtilizationAvailable { get; init; } = true;
     public decimal UnitsPerHour { get; init; }
     public decimal LinesPerHour { get; init; }
     public decimal CartonsPerHour { get; init; }
+    public decimal TotalIdleMinutes { get; init; }
+    public int TotalTasksCompleted { get; init; }
+    public int TotalUnitsProcessed { get; init; }
     public decimal? TotalLaborCost { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? WageProvenanceStatus { get; init; }
+    public bool IsMixedCurrency { get; init; }
 }
 
 public record FacilityWorkforceSummaryDto
 {
     public Guid FacilityId { get; init; }
     public DateTime DateUtc { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public string? FacilityLocalDate { get; init; }
+    public string? CountryCode { get; init; }
+    public bool? IsWorkingDay { get; init; }
+    public string? CalendarStatus { get; init; }
+    public string? ShiftMinutesSource { get; init; }
+    public bool HasAuthoritativeSchedule { get; init; }
+    public bool IsUtilizationAvailable { get; init; }
+    public DateTime? LastCalculatedAtUtc { get; init; }
+    public bool IsStale { get; init; }
+
     public int ActiveWorkersCount { get; init; }
     public decimal TotalProductiveHours { get; init; }
     public decimal TotalStandardHours { get; init; }
@@ -461,6 +541,11 @@ public record FacilityWorkforceSummaryDto
 
     public decimal? TotalLaborCost { get; init; }
     public decimal? AverageCostPerUnit { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? WageProvenanceStatus { get; init; }
+    public bool IsMixedCurrency { get; init; }
+    public IReadOnlyList<WorkforceCurrencyCostPartitionDto> CurrencyPartitions { get; init; } = [];
+    public IReadOnlyList<WorkforceBottleneckDto> Bottlenecks { get; init; } = [];
 
     public IReadOnlyList<DepartmentWorkforceDto> DepartmentBreakdowns { get; init; } = [];
 }
@@ -470,14 +555,96 @@ public record LaborCostAnalysisDto
     public Guid FacilityId { get; init; }
     public DateTime ReportingPeriodStartUtc { get; init; }
     public DateTime ReportingPeriodEndUtc { get; init; }
+    public string? FacilityTimezone { get; init; }
+    public string? ReportingCurrencyCode { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string ValuationStatus { get; init; } = "Available";
+    public bool IsMonetaryDataAvailable { get; init; } = true;
+    public bool IsMixedCurrency { get; init; }
+
+    public int TotalTasksEvaluated { get; init; }
+    public int CostedTaskCount { get; init; }
+    public int MissingWageTaskCount { get; init; }
+    public int UnknownCurrencyTaskCount { get; init; }
+    public decimal ValuationCoveragePercent { get; init; }
+    public decimal ExcludedScheduledBreakMinutes { get; init; }
 
     public decimal TotalLaborCost { get; init; }
     public decimal DirectProductiveCost { get; init; }
     public decimal IdleTimeCost { get; init; }
+    public decimal? AuthoritativeTotalLaborCost { get; init; }
+    public decimal? AuthoritativeDirectProductiveCost { get; init; }
+    public decimal? AuthoritativeIdleTimeCost { get; init; }
+    public decimal? StandardLaborCost { get; init; }
+    public decimal? CostVariance { get; init; }
+    public decimal? AverageCostPerTask { get; init; }
+    public decimal? AverageCostPerUnit { get; init; }
+    public decimal? ConvertedTotalLaborCost { get; init; }
+    public string? FxRateProvenance { get; init; }
 
     public decimal AverageCostPerPickUnit { get; init; }
     public decimal AverageCostPerPackCarton { get; init; }
     public decimal AverageCostPerPutawayPallet { get; init; }
+
+    public IReadOnlyList<WorkforceCurrencyCostPartitionDto> CurrencyPartitions { get; init; } = [];
+    public IReadOnlyList<WorkforceDepartmentCostDto> DepartmentCosts { get; init; } = [];
+}
+
+public record FacilityWorkerRosterItemDto
+{
+    public Guid WorkerUserId { get; init; }
+    public string WorkerName { get; init; } = string.Empty;
+    public Guid FacilityId { get; init; }
+    public string Department { get; init; } = string.Empty;
+    public int DaysActive { get; init; }
+    public int TasksCompleted { get; init; }
+    public int UnitsCompleted { get; init; }
+    public decimal ActualLaborHours { get; init; }
+    public decimal StandardLaborHours { get; init; }
+    public decimal EfficiencyPercent { get; init; }
+    public decimal UtilizationPercent { get; init; }
+    public bool IsUtilizationAvailable { get; init; }
+    public decimal UnitsPerHour { get; init; }
+    public decimal TasksPerHour { get; init; }
+    public decimal IdleMinutes { get; init; }
+    public LaborPerformanceTier PerformanceTier { get; init; }
+    public decimal? TotalLaborCost { get; init; }
+    public string? CurrencyCode { get; init; }
+    public string? WageProvenanceStatus { get; init; }
+    public DateTime? LastCalculatedAtUtc { get; init; }
+}
+
+public record WorkforceDailyTrendPointDto
+{
+    public DateTime DateUtc { get; init; }
+    public string? FacilityLocalDate { get; init; }
+    public int ActiveWorkersCount { get; init; }
+    public int TotalTasksCompleted { get; init; }
+    public int TotalUnitsProcessed { get; init; }
+    public decimal ProductiveHours { get; init; }
+    public decimal StandardHours { get; init; }
+    public decimal EfficiencyPercent { get; init; }
+    public decimal UtilizationPercent { get; init; }
+    public bool IsUtilizationAvailable { get; init; }
+    public decimal TotalIdleMinutes { get; init; }
+    public bool? IsWorkingDay { get; init; }
+    public string? CalendarStatus { get; init; }
+    public decimal? TotalLaborCost { get; init; }
+    public string? CurrencyCode { get; init; }
+}
+
+public record WorkforceRecalculationResultDto
+{
+    public Guid FacilityId { get; init; }
+    public DateTime StartDateUtc { get; init; }
+    public DateTime EndDateUtc { get; init; }
+    public int SummariesRecalculated { get; init; }
+    public int TaskLogsProcessed { get; init; }
+    public int IdleIntervalsProcessed { get; init; }
+    public DateTime CalculatedAtUtc { get; init; }
+    public string ShiftMinutesSource { get; init; } = string.Empty;
+    public bool HasAuthoritativeSchedule { get; init; }
+    public string? FacilityTimezone { get; init; }
 }
 
 public record InventoryAgingPolicyDto

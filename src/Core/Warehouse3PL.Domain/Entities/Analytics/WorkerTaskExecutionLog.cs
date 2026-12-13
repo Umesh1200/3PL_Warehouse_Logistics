@@ -48,6 +48,12 @@ public class WorkerTaskExecutionLog : AuditableEntity<Guid>
     public decimal HourlyWageRate { get; set; }
     public decimal CalculatedLaborCost { get; set; }
 
+    // Phase 7.5.3 Authoritative Currency, Standard & Local-Date Provenance (additive nullable)
+    public string? CurrencyCode { get; set; }
+    public string? WageProvenanceStatus { get; set; }
+    public string? StandardEvaluationSource { get; set; }
+    public string? FacilityLocalDate { get; set; }
+
     public WorkerTaskExecutionLog()
     {
         Id = Guid.NewGuid();
@@ -72,7 +78,11 @@ public class WorkerTaskExecutionLog : AuditableEntity<Guid>
         Guid? zoneId = null,
         decimal travelDistanceMeters = 0m,
         Guid? standardProfileId = null,
-        int standardProfileVersion = 1)
+        int standardProfileVersion = 1,
+        string? currencyCode = null,
+        string? wageProvenanceStatus = null,
+        string? standardEvaluationSource = null,
+        string? facilityLocalDate = null)
     {
         if (taskId == Guid.Empty || workerUserId == Guid.Empty || facilityId == Guid.Empty)
             throw new InvalidDomainStateException("TaskId, WorkerUserId, and FacilityId are required.");
@@ -90,6 +100,14 @@ public class WorkerTaskExecutionLog : AuditableEntity<Guid>
         var variance = Math.Round(actualSeconds - standardSeconds, 2, MidpointRounding.AwayFromZero);
         var efficiency = Math.Round((standardSeconds / actualSeconds) * 100m, 2, MidpointRounding.AwayFromZero);
         var laborCost = Math.Round((actualSeconds / 3600m) * Math.Max(0m, hourlyWageRate), 4, MidpointRounding.AwayFromZero);
+
+        var normalizedCurrency = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant();
+        var effectiveWageStatus = wageProvenanceStatus ?? (hourlyWageRate <= 0m
+            ? "UnavailableMissingWage"
+            : normalizedCurrency != null ? "AuthoritativeEventWage" : "UnavailableUnknownLegacyCurrency");
+        var effectiveStandardSource = standardEvaluationSource ?? (standardProfileId.HasValue
+            ? "ConfiguredLaborStandard"
+            : "FallbackUnconfiguredStandard");
 
         return new WorkerTaskExecutionLog
         {
@@ -115,7 +133,11 @@ public class WorkerTaskExecutionLog : AuditableEntity<Guid>
             Complexity = complexity,
             Equipment = equipment,
             HourlyWageRate = Math.Max(0m, hourlyWageRate),
-            CalculatedLaborCost = laborCost
+            CalculatedLaborCost = laborCost,
+            CurrencyCode = normalizedCurrency,
+            WageProvenanceStatus = effectiveWageStatus,
+            StandardEvaluationSource = effectiveStandardSource,
+            FacilityLocalDate = facilityLocalDate
         };
     }
 }
