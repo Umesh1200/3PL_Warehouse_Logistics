@@ -1110,7 +1110,7 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             var laneMap = new Dictionary<(string Country, string State, string Carrier, CarrierServiceLevel Svc, DateTime Date), LaneTransitSummary>();
             foreach (var comp in complianceRecords.Where(c => c.DeliveredAtUtc.HasValue && c.DeliveredAtUtc.Value >= start && c.DeliveredAtUtc.Value < endExclusive))
             {
-                var country = string.IsNullOrWhiteSpace(comp.DestinationCountry) ? "UNSPECIFIED" : comp.DestinationCountry.Trim().ToUpperInvariant();
+                var country = string.IsNullOrWhiteSpace(comp.DestinationCountry) ? "UNKNOWN" : comp.DestinationCountry.Trim().ToUpperInvariant();
                 var state = comp.DestinationStateOrRegion?.Trim().ToUpperInvariant() ?? string.Empty;
                 var cCode = comp.CarrierCode.Trim().ToUpperInvariant();
                 var dt = DateTime.SpecifyKind(comp.DeliveredAtUtc!.Value.Date, DateTimeKind.Utc);

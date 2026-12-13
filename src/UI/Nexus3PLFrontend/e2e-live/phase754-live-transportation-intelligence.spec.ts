@@ -237,15 +237,19 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
         77, 0, 77, 0, 0, 0, 0, 0, 0, 0, NOW() AT TIME ZONE 'utc'
       );
 
-      -- Seed VerifiedApproved USD -> NPR FX rate (1 USD = 135 NPR) for approved FX browser verification
-      INSERT INTO fx_rate_records (
+      -- Seed VerifiedApproved USD -> NPR FX rate (1 USD = 135 NPR) if not already seeded
+      INSERT INTO fx_rates (
         fx_rate_id, base_currency_code, quote_currency_code, effective_from_utc, unit_multiplier,
-        buy_rate, sell_rate, mid_rate, source_authority, bulletin_version, published_at_utc,
-        verification_status, approved_at_utc, approval_notes, is_active, created_at
-      ) VALUES (
+        buy_rate, sell_rate, mid_rate, rate_direction, source_authority, bulletin_version, published_at_utc,
+        approval_status, approved_at_utc, verification_notes, config_revision, is_active, created_at
+      )
+      SELECT
         '${randomUUID()}', 'USD', 'NPR', ('${todayIso}'::timestamp - INTERVAL '30 days'), 1,
-        134.5, 135.5, 135.0, 'NRB', 'NRB-E2E-${suffix}', ('${todayIso}'::timestamp - INTERVAL '30 days'),
-        'VerifiedApproved', ('${todayIso}'::timestamp - INTERVAL '30 days'), 'E2E approved FX', true, NOW() AT TIME ZONE 'utc'
+        134.5, 135.5, 135.0, 'Direct', 'NRB', 'NRB-E2E-${suffix}', ('${todayIso}'::timestamp - INTERVAL '30 days'),
+        'VerifiedApproved', ('${todayIso}'::timestamp - INTERVAL '30 days'), 'E2E approved FX', 1, true, NOW() AT TIME ZONE 'utc'
+      WHERE NOT EXISTS (
+        SELECT 1 FROM fx_rates
+        WHERE base_currency_code = 'USD' AND quote_currency_code = 'NPR' AND is_active = true AND approval_status = 'VerifiedApproved'
       );
 
       -- Seed Shipments rows for FK on carrier_cost_records
