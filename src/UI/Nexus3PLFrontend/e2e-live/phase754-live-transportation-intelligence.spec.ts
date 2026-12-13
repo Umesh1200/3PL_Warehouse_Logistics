@@ -316,21 +316,48 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
     await expect(page.getByTestId('freight-partition-EUR')).toContainText('FxUnavailable');
     await expect(page.getByTestId('freight-reconciliation-panel')).toContainText(`TRK-NP1-${suffix}`);
     await expect(page.getByTestId('freight-reconciliation-panel')).toContainText(`TRK-NP3-${suffix}`);
+    await expect(page.getByTestId(`recon-row-TRK-NP1-${suffix}`)).toContainText('AuthoritativeQuote');
+    await expect(page.getByTestId(`recon-row-TRK-NP2-${suffix}`)).toContainText('Unavailable');
 
-    // P754-F07: Trigger authorized scoped recalculation via live UI button, verify persisted DB rebuild & Facility B isolation!
+    // P754-F07: Trigger authorized scoped recalculation via live UI button, verify persisted cross-date DB rebuild & Facility B isolation!
     await page.getByTestId('transport-tab-overview').click();
     await expect(page.getByTestId('transport-recalculate-btn')).toBeVisible({ timeout: 15000 });
     await page.getByTestId('transport-recalculate-btn').click();
     await expect(page.getByTestId('transport-recalc-banner')).toContainText('Completed', { timeout: 15000 });
     const sentinelAfterRecalc = execSql(`SELECT dispatched_shipments_count FROM daily_carrier_performance_records WHERE facility_id = '${usFacId}' AND carrier_code = 'SENTINEL-B' LIMIT 1;`);
     expect(sentinelAfterRecalc).toBe('77'); // Facility B completely untouched!
+    const npDeliveredRebuilt = execSql(`SELECT COALESCE(SUM(delivered_shipments_count), 0) FROM daily_carrier_performance_records WHERE facility_id = '${npFacId}' AND carrier_code = 'NPLEXP';`);
+    expect(Number(npDeliveredRebuilt)).toBeGreaterThanOrEqual(2);
+    const npLaneRebuilt = execSql(`SELECT COALESCE(SUM(delivered_shipments_count), 0) FROM lane_transit_summaries WHERE origin_facility_id = '${npFacId}' AND carrier_code = 'NPLEXP';`);
+    expect(Number(npLaneRebuilt)).toBeGreaterThanOrEqual(2);
 
-    // Switch to US/USD facility & verify >= 30 statistically reliable transit distribution + USD partition!
+    // Switch to US/USD facility & verify >= 30 statistically reliable transit distribution WITH EXACT P50/P75/P90/P95 percentiles + USD partition!
     await switchHeaderFacility(page, usFac.facilityCode);
     await expect(page.getByTestId('transport-sample-pill')).toContainText('Reliable', { timeout: 15000 });
     await page.getByTestId('transport-tab-transit').click();
     await expect(page.getByTestId('transit-percentile-chart')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('transit-percentile-chart-insufficient-sample')).toHaveCount(0);
+
+    // Assert exact P50/P75/P90/P95 percentile values on UPS754 (n = 31: [1, 2, 2, 3..30] -> P50=15.00, P75=22.50, P90=27.00, P95=28.50)
+    const usDistResp = await request.get(
+      `${API_BASE}/api/v1/analytics/transportation/carriers/UPS754/transit-time-distribution?facilityId=${usFacId}&startDateUtc=2025-01-01T00:00:00Z&endDateUtc=${todayIso}T00:00:00Z`,
+      { headers: adminHeaders },
+    );
+    expect(usDistResp.ok()).toBe(true);
+    const usDist = await usDistResp.json();
+    expect(usDist.sampleSize).toBe(31);
+    expect(usDist.isStatisticallyReliable).toBe(true);
+    expect(usDist.medianDays).toBe(15);
+    expect(usDist.p75Days).toBe(22.5);
+    expect(usDist.p90Days).toBe(27);
+    expect(usDist.p95Days).toBe(28.5);
+
+    await page.getByTestId('transit-percentile-chart').getByRole('button', { name: /Toggle percentile chart and table view/i }).click();
+    await expect(page.getByTestId('transit-percentile-chart')).toContainText('15.00');
+    await expect(page.getByTestId('transit-percentile-chart')).toContainText('22.50');
+    await expect(page.getByTestId('transit-percentile-chart')).toContainText('27.00');
+    await expect(page.getByTestId('transit-percentile-chart')).toContainText('28.50');
+
     await page.getByTestId('transport-tab-freight').click();
     await expect(page.getByTestId('freight-partition-USD')).toContainText('USD 25.00', { timeout: 15000 });
 

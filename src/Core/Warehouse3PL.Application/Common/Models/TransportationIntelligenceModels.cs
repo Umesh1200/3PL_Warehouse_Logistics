@@ -120,6 +120,7 @@ public record TransportationFreightSummaryDto
 
     public int TotalShipmentsEvaluated { get; init; }
     public int ShipmentsWithExpectedCost { get; init; }
+    public int ShipmentsWithEstimatedReevaluation { get; init; }
     public int ShipmentsWithActualCost { get; init; }
     public int ShipmentsWithReconciledCost { get; init; }
     public int ShipmentsWithMissingCost { get; init; }
@@ -145,11 +146,13 @@ public record TransportationFreightCurrencyPartitionDto
     public int MonetaryComponentCount { get; init; }
     public int CostedRecordCount { get; init; }
     public decimal? ExpectedFreightCost { get; init; }
+    public decimal? ReconstructedEstimatedFreightCost { get; init; }
     public decimal? EstimatedFreightCost { get; init; }
     public decimal? ActualRecordedFreightCost { get; init; }
     public decimal? ReconciledFreightCost { get; init; }
     public decimal? AccessorialCost { get; init; }
     public decimal? FreightVariance { get; init; }
+    public decimal? EstimatedFreightVariance { get; init; }
     public decimal? CostPerShipment { get; init; }
     public decimal? CostPerKg { get; init; }
     public int UnreconciledCount { get; init; }
@@ -192,7 +195,13 @@ public record TransportationReconciliationRowDto
 
     public decimal? ExpectedCharge { get; init; }
     public string? ExpectedCurrency { get; init; }
+    public string ExpectedChargeBasis { get; init; } = "Unavailable";
     public string ExpectedChargeProvenance { get; init; } = "Unavailable";
+    public string? AgreementCode { get; init; }
+    public int? AgreementVersion { get; init; }
+
+    public decimal? EstimatedReevaluatedCharge { get; init; }
+    public string? EstimatedReevaluatedCurrency { get; init; }
 
     public decimal? ActualCharge { get; init; }
     public string? ActualCurrency { get; init; }
@@ -202,6 +211,8 @@ public record TransportationReconciliationRowDto
     public string? AccessorialCurrency { get; init; }
     public decimal? VarianceAmount { get; init; }
     public string? VarianceCurrency { get; init; }
+    public decimal? EstimatedVarianceAmount { get; init; }
+    public string? EstimatedVarianceCurrency { get; init; }
     public bool HasCurrencyMismatch { get; init; }
     public string ReconciliationStatus { get; init; } = "Unreconciled";
     public string? ExceptionReason { get; init; }
@@ -216,6 +227,10 @@ public record TransportationRecalculationResultDto
     public DateTime EndDateUtc { get; init; }
     public DateTime CalculatedAtUtc { get; init; }
     public int ComplianceRecordsProcessed { get; init; }
+    public int DispatchedRecordsProcessed { get; init; }
+    public int DeliveredRecordsProcessed { get; init; }
+    public int ExceptionsAttributed { get; init; }
+    public int UnattributedHistoricalExceptionsCount { get; init; }
     public int DailyPerformanceRecordsRebuilt { get; init; }
     public int LaneSummariesRebuilt { get; init; }
     public int CostRecordsEvaluated { get; init; }

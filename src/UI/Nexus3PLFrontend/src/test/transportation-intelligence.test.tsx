@@ -349,4 +349,133 @@ describe('Phase 7.5.4: Transportation & Carrier Intelligence Frontend', () => {
     expect(screen.getByTestId('freight-partition-USD').textContent).toContain('Not available');
     expect(screen.getByTestId('freight-partition-NPR').textContent).toContain('NPR 13500.00');
   });
+
+  it('distinguishes AuthoritativeQuote, EstimatedReevaluation, and Unavailable expected charges in reconciliation ledger', async () => {
+    vi.mocked(authCtx.useAuth).mockReturnValue({
+      user: { id: 'u-fin', userType: UserType.Staff, assignedFacilityId: 'fac-np-1' },
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    } as never);
+    vi.mocked(transportApi.getTransportationOverview).mockResolvedValue(sampleOverview);
+    vi.mocked(transportApi.getTransportationFreightSummary).mockResolvedValue({
+      facilityId: 'fac-np-1',
+      clientId: null,
+      facilityTimezone: 'Asia/Kathmandu',
+      countryCode: 'NP',
+      reportingCurrencyCode: 'USD',
+      requestedReportingCurrency: 'USD',
+      valuationStatus: 'Available',
+      isMonetaryDataAvailable: true,
+      isMixedCurrency: false,
+      startDateUtc: '2026-06-01T00:00:00Z',
+      endDateUtc: '2026-06-15T00:00:00Z',
+      asOfUtc: '2026-06-15T23:59:59Z',
+      calculatedAtUtc: '2026-06-15T10:00:00Z',
+      totalShipmentsEvaluated: 2,
+      shipmentsWithExpectedCost: 1,
+      shipmentsWithEstimatedReevaluation: 1,
+      shipmentsWithActualCost: 2,
+      shipmentsWithReconciledCost: 1,
+      shipmentsWithMissingCost: 0,
+      shipmentsWithExplicitZeroCost: 0,
+      unreconciledShipmentCount: 1,
+      discrepancyCount: 1,
+      currencyMismatchCount: 0,
+      costCoveragePercent: 100,
+      currencyPartitions: [
+        {
+          currencyCode: 'USD',
+          shipmentCount: 2,
+          monetaryComponentCount: 4,
+          costedRecordCount: 2,
+          expectedFreightCost: 40,
+          reconstructedEstimatedFreightCost: 60,
+          estimatedFreightCost: 40,
+          actualRecordedFreightCost: 120,
+          reconciledFreightCost: 45,
+          accessorialCost: 0,
+          freightVariance: 5,
+          estimatedFreightVariance: 15,
+          costPerShipment: 60,
+          costPerKg: null,
+          unreconciledCount: 1,
+          discrepancyCount: 1,
+          fxStatus: 'SameCurrency',
+          convertedReportingCurrencyCode: 'USD',
+          convertedActualFreightCost: 120,
+          convertedExpectedFreightCost: 40,
+          appliedFxRate: 1,
+          fxRateEffectiveDateUtc: '2026-06-15T00:00:00Z',
+          fxRateSource: 'SameCurrencyIdentity',
+          fxRateProvenance: 'SameCurrencyIdentity',
+        },
+      ],
+      carrierBreakdowns: [],
+      reconciliationRecords: [
+        {
+          shipmentId: 's-auth',
+          carrierCostRecordId: 'c-auth',
+          trackingNumber: 'TRK-AUTH-1',
+          carrierCode: 'UPS',
+          serviceLevel: 'StandardGround',
+          costStatus: 'Reconciled',
+          carrierInvoiceNumber: 'INV-1',
+          expectedCharge: 40,
+          expectedCurrency: 'USD',
+          expectedChargeBasis: 'AuthoritativeQuote',
+          expectedChargeProvenance: 'CarrierQuoteEstimate',
+          actualCharge: 45,
+          actualCurrency: 'USD',
+          actualChargeProvenance: 'ReconciledCarrierInvoice',
+          accessorialCharge: 0,
+          varianceAmount: 5,
+          varianceCurrency: 'USD',
+          hasCurrencyMismatch: false,
+          reconciliationStatus: 'ReconciledWithVariance',
+          exceptionReason: null,
+          assessedAtUtc: '2026-06-10T00:00:00Z',
+          reconciledAtUtc: '2026-06-11T00:00:00Z',
+        },
+        {
+          shipmentId: 's-est',
+          carrierCostRecordId: 'c-est',
+          trackingNumber: 'TRK-EST-2',
+          carrierCode: 'UPS',
+          serviceLevel: 'StandardGround',
+          costStatus: 'Invoiced',
+          carrierInvoiceNumber: 'INV-2',
+          expectedCharge: null,
+          expectedCurrency: null,
+          expectedChargeBasis: 'EstimatedReevaluation',
+          expectedChargeProvenance: 'EstimatedReevaluation:CarrierRateAgreement:AGR1:v1:SubsequentInvoiceWeight',
+          estimatedReevaluatedCharge: 60,
+          estimatedReevaluatedCurrency: 'USD',
+          actualCharge: 75,
+          actualCurrency: 'USD',
+          actualChargeProvenance: 'CarrierInvoice',
+          accessorialCharge: 0,
+          varianceAmount: null,
+          varianceCurrency: null,
+          estimatedVarianceAmount: 15,
+          estimatedVarianceCurrency: 'USD',
+          hasCurrencyMismatch: false,
+          reconciliationStatus: 'Unreconciled',
+          exceptionReason: null,
+          assessedAtUtc: '2026-06-10T00:00:00Z',
+          reconciledAtUtc: null,
+        },
+      ],
+    });
+
+    render(<TransportationIntelligencePage />);
+    await waitFor(() => expect(screen.getByTestId('transport-overview-kpis')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('transport-tab-freight'));
+    await waitFor(() => expect(screen.getByTestId('freight-partition-USD')).toBeTruthy());
+
+    expect(screen.getByTestId('freight-partition-USD').textContent).toContain('Reconstructed (Estimated): USD 60.00');
+    expect(screen.getByTestId('freight-partition-USD').textContent).toContain('Est. Variance (Reevaluated): USD +15.00');
+    expect(screen.getByTestId('recon-row-TRK-AUTH-1').textContent).toContain('AuthoritativeQuote');
+    expect(screen.getByTestId('recon-row-TRK-EST-2').textContent).toContain('EstimatedReevaluation');
+    expect(screen.getByTestId('recon-row-TRK-EST-2').textContent).toContain('Est. USD 60.00 (Reevaluated)');
+  });
 });

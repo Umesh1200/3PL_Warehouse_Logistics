@@ -153,11 +153,13 @@ export interface TransportationFreightCurrencyPartitionDto {
   monetaryComponentCount?: number;
   costedRecordCount: number;
   expectedFreightCost: number | null;
+  reconstructedEstimatedFreightCost?: number | null;
   estimatedFreightCost: number | null;
   actualRecordedFreightCost: number | null;
   reconciledFreightCost: number | null;
   accessorialCost: number | null;
   freightVariance: number | null;
+  estimatedFreightVariance?: number | null;
   costPerShipment: number | null;
   costPerKg: number | null;
   unreconciledCount: number;
@@ -195,7 +197,12 @@ export interface TransportationReconciliationRowDto {
   carrierInvoiceNumber: string | null;
   expectedCharge: number | null;
   expectedCurrency: string | null;
+  expectedChargeBasis?: string;
   expectedChargeProvenance: string;
+  agreementCode?: string | null;
+  agreementVersion?: number | null;
+  estimatedReevaluatedCharge?: number | null;
+  estimatedReevaluatedCurrency?: string | null;
   actualCharge: number | null;
   actualCurrency: string | null;
   actualChargeProvenance: string;
@@ -203,6 +210,8 @@ export interface TransportationReconciliationRowDto {
   accessorialCurrency?: string | null;
   varianceAmount: number | null;
   varianceCurrency: string | null;
+  estimatedVarianceAmount?: number | null;
+  estimatedVarianceCurrency?: string | null;
   hasCurrencyMismatch: boolean;
   reconciliationStatus: string;
   exceptionReason: string | null;
@@ -226,6 +235,7 @@ export interface TransportationFreightSummaryDto {
   calculatedAtUtc: string;
   totalShipmentsEvaluated: number;
   shipmentsWithExpectedCost: number;
+  shipmentsWithEstimatedReevaluation?: number;
   shipmentsWithActualCost: number;
   shipmentsWithReconciledCost: number;
   shipmentsWithMissingCost: number;
@@ -268,6 +278,10 @@ export interface TransportationRecalculationResultDto {
   endDateUtc: string;
   calculatedAtUtc: string;
   complianceRecordsProcessed: number;
+  dispatchedRecordsProcessed?: number;
+  deliveredRecordsProcessed?: number;
+  exceptionsAttributed?: number;
+  unattributedHistoricalExceptionsCount?: number;
   dailyPerformanceRecordsRebuilt?: number;
   laneSummariesRebuilt?: number;
   costRecordsEvaluated: number;

@@ -240,11 +240,17 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
                     </span>
                   </div>
                   <div style={{ fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                    <div>Expected: <strong>{p.expectedFreightCost != null ? `${p.currencyCode} ${p.expectedFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
+                    <div>Expected (Authoritative): <strong>{p.expectedFreightCost != null ? `${p.currencyCode} ${p.expectedFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
+                    {p.reconstructedEstimatedFreightCost != null && (
+                      <div>Reconstructed (Estimated): <strong>{p.currencyCode} {p.reconstructedEstimatedFreightCost.toFixed(2)}</strong></div>
+                    )}
                     <div>Actual Recorded: <strong>{p.actualRecordedFreightCost != null ? `${p.currencyCode} ${p.actualRecordedFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
                     <div>Reconciled: <strong>{p.reconciledFreightCost != null ? `${p.currencyCode} ${p.reconciledFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
                     <div>Accessorials: {p.accessorialCost != null ? `${p.currencyCode} ${p.accessorialCost.toFixed(2)}` : 'Not available'}</div>
-                    <div>Variance: {p.freightVariance != null ? `${p.currencyCode} ${p.freightVariance >= 0 ? '+' : ''}${p.freightVariance.toFixed(2)}` : 'Not available'}</div>
+                    <div>Variance (Authoritative): {p.freightVariance != null ? `${p.currencyCode} ${p.freightVariance >= 0 ? '+' : ''}${p.freightVariance.toFixed(2)}` : 'Not available'}</div>
+                    {p.estimatedFreightVariance != null && (
+                      <div>Est. Variance (Reevaluated): {p.currencyCode} {p.estimatedFreightVariance >= 0 ? '+' : ''}{p.estimatedFreightVariance.toFixed(2)}</div>
+                    )}
                     <div style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', marginTop: '4px' }}>
                       FX: {p.fxStatus === 'ConvertedApprovedFx' && (p.convertedActualFreightCost != null || p.convertedExpectedFreightCost != null)
                         ? `${p.convertedReportingCurrencyCode} ${(p.convertedActualFreightCost ?? p.convertedExpectedFreightCost)!.toFixed(2)} (Rate ${p.appliedFxRate}, ${p.fxRateSource ?? 'VerifiedApproved'})`
@@ -287,10 +293,25 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
                     <tr key={r.carrierCostRecordId} data-testid={`recon-row-${r.trackingNumber || r.shipmentId}`}>
                       <td><code>{r.trackingNumber || r.shipmentId.slice(0, 8)}</code></td>
                       <td>{r.carrierCode} / {r.serviceLevel}</td>
-                      <td>{r.expectedCharge != null && r.expectedCurrency ? `${r.expectedCurrency} ${r.expectedCharge.toFixed(2)}` : 'Not available'}</td>
+                      <td>
+                        {r.expectedCharge != null && r.expectedCurrency
+                          ? `${r.expectedCurrency} ${r.expectedCharge.toFixed(2)}`
+                          : r.estimatedReevaluatedCharge != null && r.estimatedReevaluatedCurrency
+                            ? `Est. ${r.estimatedReevaluatedCurrency} ${r.estimatedReevaluatedCharge.toFixed(2)} (Reevaluated)`
+                            : 'Not available'}
+                        {r.expectedChargeBasis && (
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)' }}>{r.expectedChargeBasis}</div>
+                        )}
+                      </td>
                       <td>{r.actualCharge != null && r.actualCurrency ? `${r.actualCurrency} ${r.actualCharge.toFixed(2)}` : 'Not available'}</td>
                       <td>{r.accessorialCharge != null ? `${r.accessorialCurrency ?? r.actualCurrency ?? r.expectedCurrency ?? ''} ${r.accessorialCharge.toFixed(2)}` : 'Not available'}</td>
-                      <td>{r.varianceAmount != null && r.varianceCurrency ? `${r.varianceCurrency} ${r.varianceAmount >= 0 ? '+' : ''}${r.varianceAmount.toFixed(2)}` : 'Unavailable'}</td>
+                      <td>
+                        {r.varianceAmount != null && r.varianceCurrency
+                          ? `${r.varianceCurrency} ${r.varianceAmount >= 0 ? '+' : ''}${r.varianceAmount.toFixed(2)}`
+                          : r.estimatedVarianceAmount != null && r.estimatedVarianceCurrency
+                            ? `Est. ${r.estimatedVarianceCurrency} ${r.estimatedVarianceAmount >= 0 ? '+' : ''}${r.estimatedVarianceAmount.toFixed(2)}`
+                            : 'Unavailable'}
+                      </td>
                       <td><strong>{r.reconciliationStatus}</strong></td>
                       <td style={{ fontSize: '12px' }}>{r.exceptionReason ?? `${r.expectedChargeProvenance} vs ${r.actualChargeProvenance}`}</td>
                     </tr>
@@ -303,8 +324,8 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
       )}
 
       <AnalyticsMethodologyNotice
-        title="Multi-Currency Freight & FX Provenance Contract"
-        methodology="Expected, estimated, actual, and reconciled freight amounts are tracked separately in their immutable source currency. Reporting-currency conversion uses only effective-dated VerifiedApproved FX rates; missing FX rates are explicitly marked FxUnavailable."
+        title="Multi-Currency Freight & Historical Provenance Contract"
+        methodology="Original persisted quotes (AuthoritativeQuote) and dispatch-time historical contract ratings (AuthoritativeHistoricalContract) are strictly separated from subsequent-invoice-weight reevaluations (EstimatedReevaluation) and Unavailable states. Estimated reevaluations are never mixed into authoritative Expected Freight or Authoritative Variance totals. Reporting-currency conversion uses only effective-dated VerifiedApproved FX rates."
         provenance={`AsOfUtc: ${data.asOfUtc}. Read-only analytical reconciliation — invoices are never automatically mutated.`}
       />
     </div>

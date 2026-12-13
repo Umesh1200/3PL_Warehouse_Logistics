@@ -528,4 +528,178 @@ public class Phase754TransportationAnalyticsTests
         Assert.Equal("v1-original", npCompAfter.SlaPolicyVersion);
         Assert.Equal(true, npCompAfter.IsOnTime);
     }
+
+    [Fact]
+    public async Task P754_F04_R01_HistoricalAgreementSupersession_NoRetroactiveApplication_AndEstimatedReevaluationSeparation()
+    {
+        var (dbName, npFacId, _, _, clientA, _) = await SeedMultiCountryTransportEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var t0 = new DateTime(2026, 6, 10, 6, 0, 0, DateTimeKind.Utc);
+
+        // Historical agreement v1 (effective June 1..June 12, BaseRate = 4.00 USD/kg, NOW INACTIVE/superseded!)
+        var agrV1 = CarrierRateAgreement.Create("HIST-CAR", "AGR-HIST", "Historical v1", baseRate: 4.00m, currency: "USD",
+            unitOfMeasure: "KG", rateModel: RateModelType.PerUnit,
+            effectiveFromUtc: new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc),
+            effectiveToUtc: new DateTime(2026, 6, 12, 0, 0, 0, DateTimeKind.Utc),
+            serviceLevel: CarrierServiceLevel.StandardGround, facilityId: npFacId, clientId: clientA, version: 1);
+        agrV1.IsActive = false; // Superseded!
+
+        // Superseding agreement v2 (effective June 12 onward, BaseRate = 10.00 USD/kg, ACTIVE) — MUST NOT apply retroactively to June 10!
+        var agrV2 = CarrierRateAgreement.Create("HIST-CAR", "AGR-HIST", "Superseding v2", baseRate: 10.00m, currency: "USD",
+            unitOfMeasure: "KG", rateModel: RateModelType.PerUnit,
+            effectiveFromUtc: new DateTime(2026, 6, 12, 0, 0, 0, DateTimeKind.Utc),
+            effectiveToUtc: null,
+            serviceLevel: CarrierServiceLevel.StandardGround, facilityId: npFacId, clientId: clientA, version: 2);
+
+        ctx.CarrierRateAgreements.AddRange(agrV1, agrV2);
+
+        // 1. Original persisted quote preserved unchanged after v1->v2 supersession
+        var shipQuoted = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-H1", ClientId = clientA, FacilityId = npFacId,
+            CarrierCode = "HIST-CAR", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 10m
+        };
+        // 2. No quote, original dispatch weight = 10kg, later invoice BilledWeightKg = 15kg -> MUST rate with original 10kg under historical v1 (40.00 USD AuthoritativeHistoricalContract)!
+        var shipHistWeight = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-H2", ClientId = clientA, FacilityId = npFacId,
+            CarrierCode = "HIST-CAR", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 10m
+        };
+        // 3. No quote, missing original weight (0kg), ONLY subsequent invoice BilledWeightKg = 15kg -> MUST be EstimatedReevaluation (60.00 USD), NOT folded into authoritative Expected/Variance!
+        var shipSubseqWeight = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-H3", ClientId = clientA, FacilityId = npFacId,
+            CarrierCode = "HIST-CAR", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 0m
+        };
+        ctx.Shipments.AddRange(shipQuoted, shipHistWeight, shipSubseqWeight);
+
+        var recH2 = CarrierCostRecord.Create(clientA, npFacId, shipHistWeight.Id, "HIST-CAR", CarrierServiceLevel.StandardGround, 55m, 0m, 0m, "USD", "k-h2", t0.AddHours(2), trackingNumber: "TRK-H2", status: CarrierCostStatus.Invoiced);
+        recH2.BilledWeightKg = 15m;
+        var recH3 = CarrierCostRecord.Create(clientA, npFacId, shipSubseqWeight.Id, "HIST-CAR", CarrierServiceLevel.StandardGround, 75m, 0m, 0m, "USD", "k-h3", t0.AddHours(2), trackingNumber: "TRK-H3", status: CarrierCostStatus.Invoiced);
+        recH3.BilledWeightKg = 15m;
+
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientA, npFacId, shipQuoted.Id, "HIST-CAR", CarrierServiceLevel.StandardGround, 35m, 0m, 0m, "USD", "k-h1-est", t0, trackingNumber: "TRK-H1", status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientA, npFacId, shipQuoted.Id, "HIST-CAR", CarrierServiceLevel.StandardGround, 38m, 0m, 0m, "USD", "k-h1-act", t0.AddHours(2), trackingNumber: "TRK-H1", status: CarrierCostStatus.Invoiced),
+            recH2,
+            recH3);
+        await ctx.SaveChangesAsync();
+
+        var proj = new TransportationProjectionService(ctx, NullLogger<TransportationProjectionService>.Instance, new WorkingCalendarService(ctx));
+        var svc = new TransportationIntelligenceService(ctx, proj);
+
+        var summary = await svc.GetTransportationFreightSummaryAsync(t0.Date, t0.Date.AddDays(5), npFacId, clientA);
+        Assert.Equal(2, summary.ShipmentsWithExpectedCost);            // shipQuoted + shipHistWeight ONLY!
+        Assert.Equal(1, summary.ShipmentsWithEstimatedReevaluation);   // shipSubseqWeight!
+
+        var usdPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "USD");
+        Assert.Equal(75.00m, usdPart.ExpectedFreightCost);               // 35 (quote) + 40 (v1 historical 10kg * 4) — v2 (10/kg) NOT applied!
+        Assert.Equal(60.00m, usdPart.ReconstructedEstimatedFreightCost); // 15kg * 4 = 60.00 strictly separate!
+        Assert.Equal(18.00m, usdPart.FreightVariance);                   // (38 - 35) + (55 - 40) = 18.00 authoritative ONLY!
+        Assert.Equal(15.00m, usdPart.EstimatedFreightVariance);          // 75 - 60 = 15.00 separate estimated variance!
+
+        var row1 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipQuoted.Id);
+        Assert.Equal("AuthoritativeQuote", row1.ExpectedChargeBasis);
+        Assert.Equal(35.00m, row1.ExpectedCharge);
+
+        var row2 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipHistWeight.Id);
+        Assert.Equal("AuthoritativeHistoricalContract", row2.ExpectedChargeBasis);
+        Assert.Equal(1, row2.AgreementVersion);
+        Assert.Equal(40.00m, row2.ExpectedCharge);
+        Assert.Equal(15.00m, row2.VarianceAmount);
+
+        var row3 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipSubseqWeight.Id);
+        Assert.Equal("EstimatedReevaluation", row3.ExpectedChargeBasis);
+        Assert.Null(row3.ExpectedCharge);
+        Assert.Null(row3.VarianceAmount);
+        Assert.Equal(60.00m, row3.EstimatedReevaluatedCharge);
+        Assert.Equal(15.00m, row3.EstimatedVarianceAmount);
+    }
+
+    [Fact]
+    public async Task P754_F06_R01_CrossDateRecalculation_DispatchDeliveryExceptionDateBoundaries_AndReverseOrderConsistency()
+    {
+        var (dbName, npFacId, _, _, clientA, _) = await SeedMultiCountryTransportEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day1 = new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 6, 11, 0, 0, 0, DateTimeKind.Utc);
+        var shipId = Guid.NewGuid();
+
+        // Deterministic cross-date shipment: dispatched UTC Day 1, delivered UTC Day 2, exception on UTC Day 2!
+        var comp = CarrierSlaComplianceRecord.Create(shipId, "TRK-XD1", "NPL-EXP", CarrierServiceLevel.StandardGround,
+            npFacId, clientA, day1.AddHours(8), day2.AddHours(18), 2, "v1", destinationCountry: "NP", destinationStateOrRegion: "BAGMATI");
+        comp.RecordDeliveryAttempt(day2.AddHours(10), true);
+        comp.RecordDelivery(day2.AddHours(10));
+        comp.RecordException(CanonicalDeliveryExceptionCategory.WeatherDisruption);
+        ctx.CarrierSlaComplianceRecords.Add(comp);
+
+        ctx.ShipmentDeliveryExceptions.Add(new Warehouse3PL.Domain.Entities.Outbound.ShipmentDeliveryException
+        {
+            Id = Guid.NewGuid(),
+            ClientId = clientA,
+            FacilityId = npFacId,
+            ShipmentId = shipId,
+            TrackingNumber = "TRK-XD1",
+            CarrierCode = "NPL-EXP",
+            ExceptionType = DeliveryExceptionType.WeatherOrNaturalDisaster,
+            CarrierDescription = "Monsoon road delay",
+            OccurredAtUtc = day2.AddHours(6),
+            Status = DeliveryExceptionStatus.Open
+        });
+        await ctx.SaveChangesAsync();
+
+        var proj = new TransportationProjectionService(ctx, NullLogger<TransportationProjectionService>.Instance, new WorkingCalendarService(ctx));
+        var svc = new TransportationIntelligenceService(ctx, proj);
+
+        // 1. Recalculate Day 2 FIRST (reverse order!) -> MUST capture delivery, lane transit, and Day 2 exception even though dispatch was Day 1!
+        var resDay2 = await svc.RecalculateTransportationAnalyticsAsync(npFacId, day2, day2);
+        Assert.Equal(0, resDay2.DispatchedRecordsProcessed);
+        Assert.Equal(1, resDay2.DeliveredRecordsProcessed);
+        Assert.Equal(1, resDay2.ExceptionsAttributed);
+        Assert.Equal(1, resDay2.LaneSummariesRebuilt);
+
+        // 2. Recalculate Day 1 -> MUST capture dispatch (1), zero deliveries, zero exceptions (no duplicate exception on Day 1!)
+        var resDay1 = await svc.RecalculateTransportationAnalyticsAsync(npFacId, day1, day1);
+        Assert.Equal(1, resDay1.DispatchedRecordsProcessed);
+        Assert.Equal(0, resDay1.DeliveredRecordsProcessed);
+        Assert.Equal(0, resDay1.ExceptionsAttributed);
+
+        var d1Row = await ctx.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
+        var d2Row = await ctx.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.DateUtc == day2);
+        Assert.Equal(1, d1Row.DispatchedShipmentsCount);
+        Assert.Equal(0, d1Row.DeliveredShipmentsCount);
+        Assert.Equal(0, d1Row.DeliveryExceptionsCount);
+        Assert.Equal(0, d2Row.DispatchedShipmentsCount);
+        Assert.Equal(1, d2Row.DeliveredShipmentsCount);
+        Assert.Equal(1, d2Row.OnTimeDeliveredCount);
+        Assert.Equal(1, d2Row.DeliveryExceptionsCount);
+
+        var laneDay2 = await ctx.LaneTransitSummaries.AsNoTracking().SingleAsync(l => l.OriginFacilityId == npFacId && l.DateUtc == day2);
+        Assert.Equal(1, laneDay2.DeliveredShipmentsCount);
+
+        // 3. Recalculate Day 1 + Day 2 combined -> produces IDENTICAL Day 1 and Day 2 totals (zero duplication!)
+        var resBoth = await svc.RecalculateTransportationAnalyticsAsync(npFacId, day1, day2);
+        Assert.Equal(1, resBoth.DispatchedRecordsProcessed);
+        Assert.Equal(1, resBoth.DeliveredRecordsProcessed);
+        Assert.Equal(1, resBoth.ExceptionsAttributed);
+        Assert.Equal(1, resBoth.LaneSummariesRebuilt);
+
+        var d1After = await ctx.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
+        var d2After = await ctx.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.DateUtc == day2);
+        Assert.Equal(1, d1After.DispatchedShipmentsCount);
+        Assert.Equal(0, d1After.DeliveryExceptionsCount);
+        Assert.Equal(1, d2After.DeliveredShipmentsCount);
+        Assert.Equal(1, d2After.DeliveryExceptionsCount);
+    }
 }

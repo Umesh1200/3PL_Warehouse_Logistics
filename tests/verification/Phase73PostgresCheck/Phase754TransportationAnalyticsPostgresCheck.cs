@@ -405,6 +405,134 @@ public static class Phase754TransportationAnalyticsPostgresCheck
             throw new InvalidOperationException($"PG-139.5 failed: expected 400/422 for future recalculation, got {(int)recalcFuture.StatusCode}");
         Console.WriteLine("  [PASS] PG-139.5–PG-139.7: Scoped advisory-locked recalculation, Facility B isolation, read-only 403, client-scope 400, scorecard parity, and future-date rejection verified on PostgreSQL.");
 
+        // PG-139.8: P754-F04-R01 Historical Freight Provenance & Estimated Reevaluation on real PostgreSQL
+        var histDay = new DateTime(2026, 7, 5, 6, 0, 0, DateTimeKind.Utc);
+        var shipHistV1Id = Guid.NewGuid();
+        var shipEstReevalId = Guid.NewGuid();
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+            var agrV1 = CarrierRateAgreement.Create("PGHIST", $"AGR139-V1-{suffix}", "Historical v1", 4.00m, "USD", "KG",
+                RateModelType.PerUnit, effectiveFromUtc: new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc),
+                effectiveToUtc: new DateTime(2026, 7, 8, 0, 0, 0, DateTimeKind.Utc),
+                serviceLevel: CarrierServiceLevel.StandardGround, facilityId: npFacId, clientId: clientAId, version: 1);
+            agrV1.IsActive = false; // Superseded historical contract!
+
+            var agrV2 = CarrierRateAgreement.Create("PGHIST", $"AGR139-V2-{suffix}", "Superseding v2", 12.00m, "USD", "KG",
+                RateModelType.PerUnit, effectiveFromUtc: new DateTime(2026, 7, 8, 0, 0, 0, DateTimeKind.Utc),
+                effectiveToUtc: null,
+                serviceLevel: CarrierServiceLevel.StandardGround, facilityId: npFacId, clientId: clientAId, version: 2);
+            db.CarrierRateAgreements.AddRange(agrV1, agrV2);
+
+            db.Shipments.AddRange(
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = shipHistV1Id, ShipmentNumber = $"SHP139-HV1-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGHIST", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = histDay, TotalWeightKg = 10m },
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = shipEstReevalId, ShipmentNumber = $"SHP139-HEST-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGHIST", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = histDay, TotalWeightKg = 0m });
+
+            var cV1 = CarrierCostRecord.Create(clientAId, npFacId, shipHistV1Id, "PGHIST", CarrierServiceLevel.StandardGround, 50m, 0m, 0m, "USD", $"pg139-hv1-{suffix}", histDay.AddHours(2), trackingNumber: $"TRK139-HV1-{suffix}", status: CarrierCostStatus.Invoiced);
+            cV1.BilledWeightKg = 20m; // Later invoice weight differs from original 10kg!
+            var cEst = CarrierCostRecord.Create(clientAId, npFacId, shipEstReevalId, "PGHIST", CarrierServiceLevel.StandardGround, 70m, 0m, 0m, "USD", $"pg139-hest-{suffix}", histDay.AddHours(2), trackingNumber: $"TRK139-HEST-{suffix}", status: CarrierCostStatus.Invoiced);
+            cEst.BilledWeightKg = 15m; // Missing original weight -> EstimatedReevaluation (15 * 4 = 60 USD)!
+            db.CarrierCostRecords.AddRange(cV1, cEst);
+            await db.SaveChangesAsync();
+        }
+
+        var histResp = await client.SendAsync(Req(HttpMethod.Get,
+            $"/api/v1/analytics/transportation/freight/summary?facilityId={npFacId}&clientId={clientAId}&carrierCode=PGHIST&startDateUtc=2026-07-04T00:00:00Z&endDateUtc=2026-07-10T00:00:00Z",
+            superId, Permissions.Analytics.TransportationFinancialView, facId: npFacId, cliId: clientAId));
+        if (!histResp.IsSuccessStatusCode)
+            throw new InvalidOperationException($"PG-139.8 failed: HTTP {(int)histResp.StatusCode}: {await histResp.Content.ReadAsStringAsync()}");
+        var histJson = JsonDocument.Parse(await histResp.Content.ReadAsStringAsync()).RootElement;
+        var histUsd = histJson.GetProperty("currencyPartitions").EnumerateArray().Single(p => p.GetProperty("currencyCode").GetString() == "USD");
+        if (histUsd.GetProperty("expectedFreightCost").GetDecimal() != 40.00m ||
+            histUsd.GetProperty("reconstructedEstimatedFreightCost").GetDecimal() != 60.00m ||
+            histUsd.GetProperty("freightVariance").GetDecimal() != 10.00m ||
+            histUsd.GetProperty("estimatedFreightVariance").GetDecimal() != 10.00m)
+        {
+            throw new InvalidOperationException($"PG-139.8 failed: historical provenance / estimated reevaluation mismatch: {histUsd}");
+        }
+        Console.WriteLine("  [PASS] PG-139.8: Historical superseded agreement resolution, no retroactive v2 application, and authoritative vs estimated reevaluation separation verified on PostgreSQL.");
+
+        // PG-139.9: P754-F06-R01 Cross-date (Day 1 dispatch -> Day 2 delivery + Day 2 exception) recalculation & concurrent live projection serialization on real PostgreSQL!
+        var xdDay1 = new DateTime(2026, 7, 15, 0, 0, 0, DateTimeKind.Utc);
+        var xdDay2 = new DateTime(2026, 7, 16, 0, 0, 0, DateTimeKind.Utc);
+        var xdShipId = Guid.NewGuid();
+        var liveShipId = Guid.NewGuid();
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var xdComp = CarrierSlaComplianceRecord.Create(xdShipId, $"TRK139-XD-{suffix}", "PGXD", CarrierServiceLevel.StandardGround,
+                npFacId, clientAId, xdDay1.AddHours(9), xdDay2.AddHours(18), 2, "v1", destinationCountry: "NP", destinationStateOrRegion: "BAGMATI");
+            xdComp.RecordDeliveryAttempt(xdDay2.AddHours(11), true);
+            xdComp.RecordDelivery(xdDay2.AddHours(11));
+            xdComp.RecordException(CanonicalDeliveryExceptionCategory.WeatherDisruption);
+
+            var liveComp = CarrierSlaComplianceRecord.Create(liveShipId, $"TRK139-LIVE-{suffix}", "PGXD", CarrierServiceLevel.StandardGround,
+                npFacId, clientAId, xdDay1.AddHours(10), xdDay2.AddHours(18), 2, "v1", destinationCountry: "NP", destinationStateOrRegion: "BAGMATI");
+            db.CarrierSlaComplianceRecords.AddRange(xdComp, liveComp);
+
+            db.Shipments.AddRange(
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = xdShipId, ShipmentNumber = $"SHP139-XD-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGXD", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = xdDay1.AddHours(9) },
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = liveShipId, ShipmentNumber = $"SHP139-LIVE-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGXD", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = xdDay1.AddHours(10) });
+
+            db.ShipmentDeliveryExceptions.Add(new Warehouse3PL.Domain.Entities.Outbound.ShipmentDeliveryException
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = xdShipId,
+                TrackingNumber = $"TRK139-XD-{suffix}", CarrierCode = "PGXD",
+                ExceptionType = DeliveryExceptionType.WeatherOrNaturalDisaster, CarrierDescription = "Day 2 delay",
+                OccurredAtUtc = xdDay2.AddHours(7), Status = DeliveryExceptionStatus.Open
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Recalculate Day 2 alone (reverse order!) -> MUST include Day 1->Day 2 delivery, lane transit, and Day 2 exception!
+        var rDay2 = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+            superId, Permissions.Analytics.TransportationManage, facId: npFacId,
+            body: new { facilityId = npFacId, startDateUtc = "2026-07-16T00:00:00Z", endDateUtc = "2026-07-16T00:00:00Z" }));
+        if (!rDay2.IsSuccessStatusCode)
+            throw new InvalidOperationException($"PG-139.9 failed: Day 2 recalc returned {(int)rDay2.StatusCode}: {await rDay2.Content.ReadAsStringAsync()}");
+        var rDay2Json = JsonDocument.Parse(await rDay2.Content.ReadAsStringAsync()).RootElement;
+        if (rDay2Json.GetProperty("deliveredRecordsProcessed").GetInt32() != 1 ||
+            rDay2Json.GetProperty("exceptionsAttributed").GetInt32() != 1 ||
+            rDay2Json.GetProperty("laneSummariesRebuilt").GetInt32() != 1)
+        {
+            throw new InvalidOperationException($"PG-139.9 failed: Day 2 cross-date delivery/exception/lane missing: {rDay2Json}");
+        }
+
+        // Concurrent live ProcessShipmentDeliveredAsync + RecalculateTransportationAnalyticsAsync on Day 2 (shared facility advisory lock!)
+        var liveDeliveryTask = Task.Run(async () =>
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var projSvc = s.ServiceProvider.GetRequiredService<ITransportationProjectionService>();
+            await projSvc.ProcessShipmentDeliveredAsync(new Warehouse3PL.Domain.Events.Transportation.ShipmentDeliveredEvent
+            {
+                EventId = Guid.NewGuid(), FacilityId = npFacId, ClientId = clientAId, ShipmentId = liveShipId,
+                TrackingNumber = $"TRK139-LIVE-{suffix}", CarrierCode = "PGXD",
+                DeliveredAtUtc = xdDay2.AddHours(14), SequenceNumber = 10, SourceStreamId = $"pg139-live-{suffix}"
+            });
+        });
+        var concurrentRecalcTask = client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+            superId, Permissions.Analytics.TransportationManage, facId: npFacId,
+            body: new { facilityId = npFacId, startDateUtc = "2026-07-15T00:00:00Z", endDateUtc = "2026-07-16T00:00:00Z" }));
+        await Task.WhenAll(liveDeliveryTask, concurrentRecalcTask);
+        if (!concurrentRecalcTask.Result.IsSuccessStatusCode)
+            throw new InvalidOperationException($"PG-139.9 failed: concurrent recalc returned {(int)concurrentRecalcTask.Result.StatusCode}");
+
+        // Final verification after concurrent live projection + recalculation: Day 2 MUST have exactly 2 deliveries (zero lost, zero duplicated)!
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var d1 = await db.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.CarrierCode == "PGXD" && d.DateUtc == xdDay1);
+            var d2 = await db.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.FacilityId == npFacId && d.CarrierCode == "PGXD" && d.DateUtc == xdDay2);
+            if (d1.DispatchedShipmentsCount != 2 || d1.DeliveryExceptionsCount != 0 || d2.DeliveredShipmentsCount != 2 || d2.DeliveryExceptionsCount != 1)
+                throw new InvalidOperationException($"PG-139.9 failed: cross-date/concurrent counts drifted: Day1(D={d1.DispatchedShipmentsCount},Ex={d1.DeliveryExceptionsCount}) Day2(Del={d2.DeliveredShipmentsCount},Ex={d2.DeliveryExceptionsCount})");
+        }
+        Console.WriteLine("  [PASS] PG-139.9: Cross-date Day1->Day2 dispatch/delivery/exception/lane reconstruction and concurrent live-projection serialization verified on PostgreSQL.");
+
         await app.StopAsync();
     }
 }
