@@ -477,9 +477,30 @@ public static class Phase754TransportationAnalyticsPostgresCheck
                 new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = xdShipId, ShipmentNumber = $"SHP139-XD-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGXD", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = xdDay1.AddHours(9) },
                 new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = liveShipId, ShipmentNumber = $"SHP139-LIVE-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "PGXD", CarrierServiceLevel = CarrierServiceLevel.StandardGround, Status = ShipmentStatus.Dispatched, DispatchedAtUtc = xdDay1.AddHours(10) });
 
+            var xdOrder = new Warehouse3PL.Domain.Entities.Outbound.OutboundOrder
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, OrderNumber = $"ORD139-XD-{suffix}",
+                CustomerName = "PG139 Customer", Status = OutboundOrderStatus.InProgress
+            };
+            var xdHu = new Warehouse3PL.Domain.Entities.Outbound.HandlingUnit
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, LpnCode = $"LPN139-XD-{suffix}",
+                UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse
+            };
+            var xdPkg = new Warehouse3PL.Domain.Entities.Outbound.Package
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = xdOrder.Id,
+                ShipmentId = xdShipId, HandlingUnitId = xdHu.Id, PackageNumber = $"PKG139-XD-{suffix}",
+                CarrierCode = "PGXD", TrackingNumber = $"TRK139-XD-{suffix}", Status = PackageStatus.Loaded,
+                GrossWeightKg = 2m, LengthCm = 20, WidthCm = 20, HeightCm = 20
+            };
+            db.OutboundOrders.Add(xdOrder);
+            db.HandlingUnits.Add(xdHu);
+            db.Packages.Add(xdPkg);
+
             db.ShipmentDeliveryExceptions.Add(new Warehouse3PL.Domain.Entities.Outbound.ShipmentDeliveryException
             {
-                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = xdShipId,
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = xdShipId, PackageId = xdPkg.Id,
                 TrackingNumber = $"TRK139-XD-{suffix}", CarrierCode = "PGXD",
                 ExceptionType = DeliveryExceptionType.WeatherOrNaturalDisaster, CarrierDescription = "Day 2 delay",
                 OccurredAtUtc = xdDay2.AddHours(7), Status = DeliveryExceptionStatus.Open

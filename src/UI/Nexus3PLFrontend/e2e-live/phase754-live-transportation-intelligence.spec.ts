@@ -339,11 +339,12 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
     await expect(page.getByTestId('transit-percentile-chart-insufficient-sample')).toHaveCount(0);
 
     // Assert exact P50/P75/P90/P95 percentile values on UPS754 (n = 31: [1, 2, 2, 3..30] -> P50=15.00, P75=22.50, P90=27.00, P95=28.50)
+    const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString().slice(0, 10);
     const usDistResp = await request.get(
-      `${API_BASE}/api/v1/analytics/transportation/carriers/UPS754/transit-time-distribution?facilityId=${usFacId}&startDateUtc=2025-01-01T00:00:00Z&endDateUtc=${todayIso}T00:00:00Z`,
+      `${API_BASE}/api/v1/analytics/transportation/carriers/UPS754/transit-time-distribution?facilityId=${usFacId}&startDateUtc=${thirtyDaysAgoIso}T00:00:00Z&endDateUtc=${todayIso}T00:00:00Z`,
       { headers: adminHeaders },
     );
-    expect(usDistResp.ok()).toBe(true);
+    expect(usDistResp.ok(), `Transit distribution failed: HTTP ${usDistResp.status()} ${await usDistResp.text()}`).toBe(true);
     const usDist = await usDistResp.json();
     expect(usDist.sampleSize).toBe(31);
     expect(usDist.isStatisticallyReliable).toBe(true);
