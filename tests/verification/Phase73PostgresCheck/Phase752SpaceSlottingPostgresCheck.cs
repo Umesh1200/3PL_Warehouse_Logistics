@@ -197,6 +197,8 @@ public static class Phase752SpaceSlottingPostgresCheck
 
             var slotPolicy = SlottingPolicy.Create($"Nepal NPR Policy {suffix}", facId, clientAId, laborHourlyRateUsd: 450m, minLaborSavingsUsd: 50m);
             slotPolicy.CurrencyCode = "NPR";
+            slotPolicy.EconomicCostBasis = "PolicyExplicit";
+            slotPolicy.HasExplicitEconomicRates = true;
             slotPolicy.PolicyScope = PolicyScope.ClientOverride;
 
             // Seed 32 qualifying orders for Client A (co-occurring A1 & A2)

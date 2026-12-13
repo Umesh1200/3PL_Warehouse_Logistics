@@ -787,22 +787,26 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             var existingTx = efDb.Database.CurrentTransaction;
             if (existingTx == null)
             {
-                await using var tx = await efDb.Database.BeginTransactionAsync(ct);
-                if (isPostgres)
+                var strategy = efDb.Database.CreateExecutionStrategy();
+                await strategy.ExecuteAsync(async () =>
                 {
-                    string lockKey = $"{facilityId:N}:{clientId:N}";
-                    await efDb.Database.ExecuteSqlInterpolatedAsync(
-                        $"SELECT pg_advisory_xact_lock(hashtext('affinity_mine'), hashtext({lockKey}))", ct);
-                }
-                await action(ct);
-                await tx.CommitAsync(ct);
+                    await using var tx = await efDb.Database.BeginTransactionAsync(ct);
+                    if (isPostgres)
+                    {
+                        string lockKey = $"affinity_mine:{facilityId:N}:{clientId:N}";
+                        await efDb.Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))", ct);
+                    }
+                    await action(ct);
+                    await tx.CommitAsync(ct);
+                });
                 return;
             }
             if (isPostgres)
             {
-                string lockKey = $"{facilityId:N}:{clientId:N}";
+                string lockKey = $"affinity_mine:{facilityId:N}:{clientId:N}";
                 await efDb.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT pg_advisory_xact_lock(hashtext('affinity_mine'), hashtext({lockKey}))", ct);
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))", ct);
             }
             await action(ct);
             return;
