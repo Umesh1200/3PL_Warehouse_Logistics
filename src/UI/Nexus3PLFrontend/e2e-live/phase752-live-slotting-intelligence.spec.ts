@@ -600,14 +600,14 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     const inspectRecBtn = page.getByRole('button', { name: /inspect/i }).first();
     await expect(inspectRecBtn).toBeVisible({ timeout: 10000 });
     await inspectRecBtn.click();
-    await expect(page.getByTestId('slotting-recommendation-detail-panel')).toBeVisible({ timeout: 10000 });
-    await expect(page.getByTestId('slotting-recommendation-detail-panel')).toContainText('NPR');
+    await expect(page.getByTestId('recommendation-detail-inspector')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('recommendation-detail-inspector')).toContainText('NPR');
 
     // Submit batch for review + Approve rec1 & Reject rec2 via live backend API (and verify zero mutations)
-    const submitRes = await apiPostJson(request, `/api/v1/analytics/slotting/batches/${npBatchId}/submit-for-review`, npHeaders, {});
+    const submitRes = await apiPostJson(request, `/api/v1/analytics/slotting/batches/${npBatchId}/submit-review`, npHeaders, {});
     expect(submitRes).toBeTruthy();
 
-    const approveRejectRes = await apiPostJson(request, `/api/v1/analytics/slotting/batches/${npBatchId}/approve`, npHeaders, {
+    const approveRejectRes = await apiPostJson(request, `/api/v1/analytics/slotting/batches/${npBatchId}/approve-plan`, npHeaders, {
       batchId: npBatchId,
       approvedRecommendationIds: [rec1Id],
       rejectedRecommendationIds: [rec2Id],
@@ -630,7 +630,7 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await apiPostJson(request, `/api/v1/analytics/slotting/batches/${batch2.batchId}/cancel`, npHeaders, {
       reason: 'E2E cancellation verification',
     });
-    const invalidApproveResp = await request.post(`${API_BASE}/api/v1/analytics/slotting/batches/${batch2.batchId}/approve`, {
+    const invalidApproveResp = await request.post(`${API_BASE}/api/v1/analytics/slotting/batches/${batch2.batchId}/approve-plan`, {
       headers: npHeaders,
       data: {
         batchId: batch2.batchId,

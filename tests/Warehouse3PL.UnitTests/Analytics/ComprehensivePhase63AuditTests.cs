@@ -1632,11 +1632,15 @@ public class ComprehensivePhase63AuditTests
         {
             Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = negItem.Id, Sku = negItem.Sku,
             AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-            ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+            ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 1,
+            CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
             CalculatedAtUtc = evalTime, TotalPickTasksCount = 1, TotalUnitsDemanded = 1m, TotalDemandValue = 250m
         });
 
         var policyDisqualify = SlottingPolicy.Create("DisqualifyPolicy", fix.FacilityId);
+        policyDisqualify.CurrencyCode = "USD";
+        policyDisqualify.EconomicCostBasis = "PolicyExplicit";
+        policyDisqualify.HasExplicitEconomicRates = true;
         policyDisqualify.NegativeNetBenefitPolicy = "DisqualifyNegativeBenefit";
         policyDisqualify.UrgencyThresholdForNegativeBenefit = 80m;
         policyDisqualify.TargetClassAPickFace = true;
@@ -1660,6 +1664,9 @@ public class ComprehensivePhase63AuditTests
         // C. Engine Candidate Execution under AllowIfHighUrgency (Urgency threshold gating)
         // Case 1: Threshold = 85m. Candidate urgency is 75m (< 85m) -> disqualified from accepted recommendations.
         var policyUrgencyBlocked = SlottingPolicy.Create("UrgencyBlockedPolicy", fix.FacilityId);
+        policyUrgencyBlocked.CurrencyCode = "USD";
+        policyUrgencyBlocked.EconomicCostBasis = "PolicyExplicit";
+        policyUrgencyBlocked.HasExplicitEconomicRates = true;
         policyUrgencyBlocked.NegativeNetBenefitPolicy = "AllowIfHighUrgency";
         policyUrgencyBlocked.UrgencyThresholdForNegativeBenefit = 85m;
         policyUrgencyBlocked.TargetClassAPickFace = true;
@@ -1681,6 +1688,9 @@ public class ComprehensivePhase63AuditTests
 
         // Case 2: Threshold = 70m. Candidate urgency is 75m (>= 70m) -> negative benefit permitted due to high urgency.
         var policyUrgencyAllowed = SlottingPolicy.Create("UrgencyAllowedPolicy", fix.FacilityId);
+        policyUrgencyAllowed.CurrencyCode = "USD";
+        policyUrgencyAllowed.EconomicCostBasis = "PolicyExplicit";
+        policyUrgencyAllowed.HasExplicitEconomicRates = true;
         policyUrgencyAllowed.NegativeNetBenefitPolicy = "AllowIfHighUrgency";
         policyUrgencyAllowed.UrgencyThresholdForNegativeBenefit = 70m;
         policyUrgencyAllowed.TargetClassAPickFace = true;
