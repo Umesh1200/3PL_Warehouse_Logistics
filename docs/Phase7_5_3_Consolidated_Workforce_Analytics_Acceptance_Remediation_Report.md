@@ -1,11 +1,12 @@
 # Phase 7.5.3 — Consolidated Workforce Analytics Acceptance Remediation Report (`P753-F01`–`P753-F07`)
 
-**Status:** Pending Independent Acceptance Gate (Implementation & CI 3/3 GREEN)  
+**Status:** Pending Final Residual Independent Acceptance Gate (Implementation & CI 3/3 GREEN)  
 **Repository:** `Umesh1200/3PL_Warehouse_Logistics`  
 **Branch:** `feature/phase-7-enterprise-frontend`  
 **Remediation Starting Baseline:** `da3e005c2ad1229d059e82391c89d519757f4b4` / Docs `263ad074fbc022db3e18c98ea8f059a53e3bae11`  
-**CI-Verified Implementation SHA:** `fe01cc31296d445c51ba2c9d11c12d894caec20e` (built atop remediation core commit `c422974a837e7e16bf385a4eb2c1e0fb2951ce61`)  
-**Verified GitHub Actions CI:** Workflow **#506**, Run **`49100081290`**, Attempt **1** — **3/3 Jobs Passed**  
+**Prior Consolidated CI-Verified SHA:** `fe01cc31296d445c51ba2c9d11c12d894caec20e` (Workflow #506, Run `49100081290`, 3/3 passed)  
+**Final Residual CI-Verified Implementation SHA:** `edbcb9bb11a48330cc2c2bcaf814cc5ea8b28f41` (built atop residual core commit `de20880295b1ded3e66e3a044d6df01864d70b78`)  
+**Verified Final Residual GitHub Actions CI:** Workflow **#509**, Run **`49107193090`**, Attempt **1** — **3/3 Jobs Passed**  
 **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4` (unchanged)
 
 ---
@@ -148,6 +149,61 @@ All seven consolidated independent acceptance findings (`P753-F01` through `P753
 
 ---
 
-## 4. Acceptance Gate Status
+## 4. Final Residual Acceptance Closure (`P753-F02-R01` & `P753-F03-R01`)
 
-All seven consolidated findings (`P753-F01`–`P753-F07`) are implemented, regression-tested, and verified 3/3 GREEN in GitHub Actions CI Run #506 (`49100081290`). Execution is **stopped at the Phase 7.5.3 Independent Acceptance Gate** awaiting formal closure review.
+Following independent review of `fe01cc31296d445c51ba2c9d11c12d894caec20e`, two targeted residual findings (`P753-F02-R01` and `P753-F03-R01`) plus residual browser/PostgreSQL verification were completed without reopening accepted findings.
+
+### 4.1 `P753-F02-R01` — Date-Range-Independent Overnight & UTC-Crossing Shift Reconstruction
+
+- **Deterministic Shift Identity & Denominator Ownership Contract:**
+  - Canonical shift identity is `(FacilityId, WorkerUserId, FacilityLocalDate)` using persisted event-time `FacilityLocalDate` on `WorkerTaskExecutionLog`.
+  - The single canonical denominator owner for any shift spanning two UTC dates (both local-overnight shifts and non-UTC shifts crossing UTC midnight, e.g., `America/New_York` `15:00–23:00` EDT spanning `19:00Z` Day 1 to `03:00Z` Day 2) is the **earliest persisted UTC snapshot date** (`MIN(CompletedAtUtc.Date)`) across **all** persisted `WorkerTaskExecutionLogs` in the database for `(FacilityId, WorkerUserId, FacilityLocalDate)` — completely independent of the requested recalculation window or execution order.
+  - Any later UTC snapshot date for that shift is deterministically marked `OvernightContinuationSplit` (`HasAuthoritativeSchedule = false`, `TotalShiftMinutes = 0m`, `ScheduledBreakMinutes = 0m`), and any stale later out-of-range summary that previously held a denominator (e.g., from out-of-order ingestion) is demoted via `DailyWorkerProductivitySummary.MarkAsOvernightContinuationSplit(...)` in the same transaction.
+  - Missing overnight shift identity (`EventIsOvernightShift == true && string.IsNullOrWhiteSpace(FacilityLocalDate)`) fails closed to `UnavailableOvernightShiftProvenance` (`0m` shift denominator, never guessed).
+  - Consistent canonical semantics are applied identically in both original event projection (`GetOrCreateWorkerSummaryAsync`) and historical recalculation (`RecalculateFacilityWorkforceSummariesAsync`).
+  - **Compatible Utilization Aggregation (`ComputeCompatibleUtilization`):** Aggregated facility, department, and worker roster utilization queries (`AnalyticsQueryService`) sum productive minutes from both authoritative scheduled rows and matching `OvernightContinuationSplit` rows whose owning `(WorkerUserId, FacilityLocalDate)` is present in the same query window, while counting the shift denominator strictly once. Querying a continuation date alone preserves productive hours intact with `IsUtilizationAvailable = false`.
+  - **Future-Date Validation:** Tightened `RecalculateFacilityWorkforceSummariesAsync` from `endDay > DateTime.UtcNow.Date.AddDays(1)` to `endDay > DateTime.UtcNow.Date`, rejecting tomorrow and all future UTC dates with `ValidationException`.
+- **Cross-Date Reconstruction & Concurrency Evidence:**
+  - **Unit Test:** `P753_F02_R01_OvernightShift_DateRangeIndependent_ReverseOrder_MissingProvenance_AndTomorrowRejection` (`Phase753WorkforceAnalyticsTests.cs`) verifies recalculating both dates together, Day 2 alone, Day 1 alone, reverse order (Day 2 then Day 1), aggregated utilization `120 / 450 = 26.67%`, Day 2 alone `IsUtilizationAvailable = false` with `1.0h` productive intact, missing shift identity fail-closed, and tomorrow rejection.
+  - **Real PostgreSQL 16 (`PG-138.10`):** Verifies cross-UTC-date shift (`America/New_York` `15:00–23:00` EDT across `2026-06-08T22:00Z` and `2026-06-09T01:30Z`) under `[Day 1, Day 2]`, `[Day 2]` alone, `[Day 1]` alone, reverse order, **concurrent overlapping recalculations** (`Task.WhenAll` across `[Day 1, Day 2]` and `[Day 2, Day 2]` via independent scopes under `pg_advisory_xact_lock`), and tomorrow rejection.
+
+### 4.2 `P753-F03-R01` — Authoritative vs Explicitly Separated Estimated Idle Wage Evidence
+
+- **Additive Nullable Schema Provenance (`20261213113315_Phase753_IdleIntervalWageProvenance`):**
+  - Added 3 nullable columns to `worker_idle_interval_records`: `hourly_wage_rate`, `currency_code`, `wage_provenance_status` (verified in `PG-138.1` — 35 additive nullable columns total; zero historical backfills).
+- **Authoritative vs Estimated Idle-Cost Contract (`AnalyticsQueryService.GetLaborCostAnalysisAsync`):**
+  1. **Authoritative Idle Cost (`AuthoritativeIntervalWage`):** Computed strictly from immutable interval-time wage evidence on `WorkerIdleIntervalRecord` (`HourlyWageRate > 0` and active ISO-4217 `CurrencyCode` in `CurrencyMaster`). Only authoritative direct cost + authoritative idle cost enter `AuthoritativeTotalLaborCost`, `TotalLaborCost`, `IdleTimeCost`, and FX-converted `ConvertedTotalLaborCost`.
+  2. **Explicit Estimated Idle Cost (`EstimatedWorkerNearestTask12h`):** When an idle interval lacks immutable interval-time wage evidence, it may be estimated **only** from that same worker's own authoritative costed task logs within a documented **`±12 hour`** applicability window (`IdleCostEstimationContract = "AuthoritativeIntervalWagePreferred;FallbackEstimatedWorkerNearestTaskWithin12h;BoundarySpanningAndEqualDistanceConflictsExcluded"`), and reported strictly in separate `EstimatedIdleTimeCost` / `EstimatedTotalLaborCost` fields — **never** merged into authoritative totals.
+  3. **Strict Ambiguity & Boundary Exclusion:**
+     - Intervals spanning an effective wage rate or currency change between immediate bounding/overlapping task logs without immutable interval-time evidence are marked **Ambiguous / Excluded** (`AmbiguousIdleMinutes`, `AmbiguousIdleIntervalCount`, `UnpricedIdleMinutes`).
+     - Equal-distance ties with conflicting wage rates (even in the same currency) or conflicting currencies are marked **Ambiguous / Excluded** with zero duplicate cross-currency attribution.
+     - Unrelated historical or future task logs beyond `±12 hours` are excluded (`UnpricedIdleMinutes`).
+     - `ScheduledBreak` intervals remain excluded from both authoritative and estimated idle costs.
+     - Another worker's wage rate is never borrowed.
+- **Frontend Presentation (`LaborCostsStandardsTab.tsx` & `workforceIntelligenceApi.ts`):**
+  - Displays dynamic `IdleCostAllocationMethod` (`AuthoritativeIntervalWage`, `EstimatedWorkerNearestTask12h`, `MixedAuthoritativeAndEstimated`, `Unavailable`, `NoNonBreakIdle`).
+  - Separates `Non-Break Idle Cost (Authoritative)` KPI from `Estimated Idle (Separate)` / `Est. Total` subtitle and separate `Auth. Idle`, `Est. Idle (Sep.)`, and `Auth. Total` columns in the Currency-Partitioned Labor Cost Ledger, plus explicit `Estimated Idle (Separate)` and `Ambiguous Idle Excluded` context pills.
+- **Exact Monetary & Browser Regression Evidence:**
+  - **Unit Test:** `P753_F03_R01_AuthoritativeVsEstimatedIdle_WageAndCurrencyChanges_EqualDistanceConflicts_BoundarySpanning` verifies authoritative interval wage (`NPR 120`), scheduled-break exclusion (`30m`), wage-change boundary spanning (`Ambiguous`), equal-distance same-currency & cross-currency conflicts (`Ambiguous`, zero cross-currency duplication), `>12h` unpriced exclusion, and bounded `±12h` worker-specific estimate (`NPR 100`, strictly separate from authoritative `NPR 1,520`).
+  - **Real PostgreSQL 16 (`PG-138.11`):** Verifies `MixedAuthoritativeAndEstimated` over PostgreSQL HTTP (`authoritativeDirect = 50.00`, `authoritativeIdle = 15.00`, `authoritativeTotal = 65.00`, `estimatedIdle = 12.50`, `estimatedTotal = 77.50`).
+  - **Live Playwright E2E (`phase753-live-workforce-intelligence.spec.ts`):** Preserves the two-worker Nepal fixture (`selfUser @ NPR 200/hr` + `30m` idle, `npWorker2User @ NPR 600/hr` + `0m` idle) and verifies in the live browser: `kpi-total-labor-cost = NPR 800.00` (Authoritative), `kpi-idle-labor-cost = NPR 0.00` + `Estimated Idle (Separate): NPR 100.00 | Est. Total: NPR 900.00`, `cost-idle-method-pill = EstimatedWorkerNearestTask12h`, and `cost-estimated-idle-pill = 30.0 min`, alongside all preserved RBAC, revocation, immutability, multi-country, and 4-viewport assertions.
+
+### 4.3 Final Residual Verification Summary (Workflow #509, Run `49107193090`, Attempt 1)
+
+| Suite / Gate | Result | Details |
+|---|---|---|
+| `.NET Unit & Security Regression Tests` (Job `151058408304`) | **PASSED** | **1,697 / 1,697** passed (0 failed, 0 skipped), including 13 `Phase753WorkforceAnalyticsTests` |
+| `rollback-retry` PostgreSQL Verification (Job `151058408066`) | **PASSED** | **PG-1 through PG-138.11** passed (including `PG-138.1` 35 columns, `PG-138.10`, `PG-138.11`) |
+| `MDM-2.6 Live Backend Playwright E2E` (Job `151058408339`) | **PASSED** | **17 / 17** passed |
+| Frontend `tsc --noEmit` + `vite build` + Vitest | **PASSED** | **0 errors**, **22/22 test files (159/159 tests)** passed |
+
+### 4.4 Remaining Known Limitations
+
+- `facility_calendars` retains its existing MDM-1.2 PostgreSQL check constraint `ck_facility_calendars_hours` (`workday_end_local_time > workday_start_local_time`); cross-UTC-date shifts driven by timezone offset (e.g. `America/New_York` evening shifts) are natively persisted via `FacilityCalendar`, while local-midnight-crossing overnight schedules rely on `LaborStandardProfile` / event-time provenance unless a future calendar schema enhancement relaxes `ck_facility_calendars_hours`.
+- Idle intervals recorded without immutable interval-time wage evidence remain explicitly classified as bounded estimates (`±12h`) or unavailable/ambiguous rather than authoritative payroll records.
+
+---
+
+## 5. Acceptance Gate Status
+
+All consolidated findings (`P753-F01`–`P753-F07`) and targeted final residuals (`P753-F02-R01`, `P753-F03-R01`, and `P753-F07` residual verification) are implemented, regression-tested, and verified 3/3 GREEN in GitHub Actions CI Run #509 (`49107193090`) on `edbcb9bb11a48330cc2c2bcaf814cc5ea8b28f41`. Execution is **stopped at the Phase 7.5.3 Final Residual Acceptance Gate** awaiting formal closure and Phase 7.5.4 authorization.
