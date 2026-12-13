@@ -1200,25 +1200,29 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     isOvernight = schedule.IsOvernightShift;
                 }
 
-                // P753-F02-R01: Date-range-independent overnight shift denominator ownership.
+                // P753-F02-R01: Date-range-independent canonical shift denominator ownership across UTC dates.
+                // Applies to both local-overnight shifts AND non-UTC shifts crossing UTC midnight (e.g. America/New_York evening shifts).
                 // - Missing shift identity (FacilityLocalDate) -> fail closed, never guess denominator.
                 // - If an earlier UTC date in DB owns this (WorkerUserId, FacilityLocalDate), mark OvernightContinuationSplit.
                 // - If this UTC date is the canonical owner, demote any later out-of-range summary that previously held the denominator.
-                if (isOvernight && hasAuthSchedule)
+                if (hasAuthSchedule)
                 {
                     if (string.IsNullOrWhiteSpace(localDate))
                     {
-                        hasAuthSchedule = false;
-                        shiftMins = 0m;
-                        breakMins = 0m;
-                        shiftSource = "UnavailableOvernightShiftProvenance";
-                        scheduleBasis = "UnavailableOvernightShiftProvenance";
+                        if (isOvernight)
+                        {
+                            hasAuthSchedule = false;
+                            shiftMins = 0m;
+                            breakMins = 0m;
+                            shiftSource = "UnavailableOvernightShiftProvenance";
+                            scheduleBasis = "UnavailableOvernightShiftProvenance";
+                        }
                     }
                     else
                     {
-                        var overnightKey = (key.WorkerUserId, localDate);
+                        var shiftKey = (key.WorkerUserId, localDate);
                         DateTime ownerUtcDate;
-                        if (canonicalShiftOwnerUtcDate.TryGetValue(overnightKey, out var cachedOwner))
+                        if (canonicalShiftOwnerUtcDate.TryGetValue(shiftKey, out var cachedOwner))
                         {
                             ownerUtcDate = cachedOwner;
                         }
@@ -1235,7 +1239,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                             ownerUtcDate = earliestInDb.HasValue
                                 ? DateTime.SpecifyKind(earliestInDb.Value.Date, DateTimeKind.Utc)
                                 : key.DateUtc;
-                            canonicalShiftOwnerUtcDate[overnightKey] = ownerUtcDate;
+                            canonicalShiftOwnerUtcDate[shiftKey] = ownerUtcDate;
                         }
 
                         if (key.DateUtc.Date > ownerUtcDate.Date)
@@ -1245,10 +1249,11 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                             breakMins = 0m;
                             shiftSource = "OvernightContinuationSplit";
                             scheduleBasis = "OvernightContinuationSplit";
+                            isOvernight = true;
                         }
                         else
                         {
-                            // Demote any later out-of-range summary for this same overnight shift that erroneously holds a denominator
+                            // Demote any later out-of-range summary for this same shift that erroneously holds a denominator
                             var staleLaterSummaries = await _dbContext.DailyWorkerProductivitySummaries
                                 .Where(s => s.FacilityId == facilityId &&
                                             s.WorkerUserId == key.WorkerUserId &&
@@ -3324,17 +3329,21 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             var shiftSource = scheduleContext.ShiftMinutesSource;
             var scheduleBasis = scheduleContext.ScheduleBasis;
 
-            // P753-F02-R01: Deterministic, order-independent overnight shift denominator ownership.
+            // P753-F02-R01: Deterministic, order-independent canonical shift denominator ownership across UTC dates.
             // Mirror historical reconstruction: earliest UTC date for (FacilityId, WorkerUserId, FacilityLocalDate) owns the denominator.
-            if (scheduleContext.IsOvernightShift && hasAuthSchedule)
+            var effectiveIsOvernight = scheduleContext.IsOvernightShift;
+            if (hasAuthSchedule)
             {
                 if (string.IsNullOrWhiteSpace(scheduleContext.FacilityLocalDate))
                 {
-                    hasAuthSchedule = false;
-                    shiftMins = 0m;
-                    breakMins = 0m;
-                    shiftSource = "UnavailableOvernightShiftProvenance";
-                    scheduleBasis = "UnavailableOvernightShiftProvenance";
+                    if (effectiveIsOvernight)
+                    {
+                        hasAuthSchedule = false;
+                        shiftMins = 0m;
+                        breakMins = 0m;
+                        shiftSource = "UnavailableOvernightShiftProvenance";
+                        scheduleBasis = "UnavailableOvernightShiftProvenance";
+                    }
                 }
                 else
                 {
@@ -3358,6 +3367,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                         breakMins = 0m;
                         shiftSource = "OvernightContinuationSplit";
                         scheduleBasis = "OvernightContinuationSplit";
+                        effectiveIsOvernight = true;
                     }
                     else
                     {
@@ -3397,7 +3407,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 evaluationMode: "EventTimeAuthoritative",
                 scheduleBasis: scheduleBasis,
                 hasAuthoritativeBreakConfig: scheduleContext.HasAuthoritativeBreakConfig,
-                isOvernightShift: scheduleContext.IsOvernightShift);
+                isOvernightShift: effectiveIsOvernight);
             await _dbContext.DailyWorkerProductivitySummaries.AddAsync(summary, cancellationToken);
         }
 

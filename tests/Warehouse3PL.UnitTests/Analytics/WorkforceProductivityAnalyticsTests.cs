@@ -517,11 +517,12 @@ public class WorkforceProductivityAnalyticsTests
             hourlyWageRate: 24.00m,
             currencyCode: "USD");
 
-        // Idle 1: 30 minutes idle
+        // Idle 1: 30 minutes idle with authoritative interval-time wage ($24/hr USD)
         var idle1 = WorkerIdleIntervalRecord.Create(
             fix.Worker1Id, fix.FacilityId, "Picking",
             DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddMinutes(-30),
-            LaborIdleTimeReason.WaitingForReplenishment);
+            LaborIdleTimeReason.WaitingForReplenishment,
+            hourlyWageRate: 24.00m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeIntervalWage");
 
         await context.WorkerTaskExecutionLogs.AddRangeAsync(log1, log2);
         await context.WorkerIdleIntervalRecords.AddAsync(idle1);

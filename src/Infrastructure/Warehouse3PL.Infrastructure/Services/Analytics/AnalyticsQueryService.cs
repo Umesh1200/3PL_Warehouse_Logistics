@@ -884,19 +884,19 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         if (availMins <= 0m)
             return (false, 0m, schedRows.Count);
 
-        var ownedOvernightKeys = schedRows
-            .Where(s => s.IsOvernightShift == true && !string.IsNullOrWhiteSpace(s.FacilityLocalDate))
+        var ownedShiftKeys = schedRows
+            .Where(s => !string.IsNullOrWhiteSpace(s.FacilityLocalDate))
             .Select(s => (s.WorkerUserId, s.FacilityLocalDate!))
             .ToHashSet();
 
         var productiveMins = schedRows.Sum(s => s.ProductiveWorkMinutes);
-        if (ownedOvernightKeys.Count > 0)
+        if (ownedShiftKeys.Count > 0)
         {
             productiveMins += list
                 .Where(s => s.HasAuthoritativeSchedule != true &&
                             string.Equals(s.ShiftMinutesSource, "OvernightContinuationSplit", StringComparison.OrdinalIgnoreCase) &&
                             !string.IsNullOrWhiteSpace(s.FacilityLocalDate) &&
-                            ownedOvernightKeys.Contains((s.WorkerUserId, s.FacilityLocalDate!)))
+                            ownedShiftKeys.Contains((s.WorkerUserId, s.FacilityLocalDate!)))
                 .Sum(s => s.ProductiveWorkMinutes);
         }
 

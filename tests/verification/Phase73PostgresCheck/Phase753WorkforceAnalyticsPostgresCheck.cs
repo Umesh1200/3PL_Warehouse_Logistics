@@ -436,7 +436,8 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         }
         Console.WriteLine("  [PASS] PG-138.8 & PG-138.9: Consumed standard immutability and legacy NULL schedule provenance verified on PostgreSQL.");
 
-        // PG-138.10 (P753-F02-R01): Real PostgreSQL cross-date overnight shift invariance, reverse order, concurrent overlapping recalculations & tomorrow rejection
+        // PG-138.10 (P753-F02-R01): Real PostgreSQL cross-UTC-date shift invariance (America/New_York 15:00-23:00 EDT spans 19:00Z Day 1 -> 03:00Z Day 2),
+        // reverse order, concurrent overlapping recalculations, missing shift provenance & tomorrow rejection
         var nightFacId = Guid.NewGuid();
         var nightDay1 = new DateTime(2026, 6, 8, 0, 0, 0, DateTimeKind.Utc);
         var nightDay2 = new DateTime(2026, 6, 9, 0, 0, 0, DateTimeKind.Utc);
@@ -444,14 +445,15 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         {
             s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            db.Facilities.Add(new Facility { Id = nightFacId, FacilityCode = $"PG138-NGT-{Guid.NewGuid():N}"[..16], Name = "PG138 Night Hub", CountryCode = "US", Timezone = "UTC", DefaultCurrencyCode = "USD", IsActive = true });
-            db.FacilityCalendars.Add(FacilityCalendar.Create(nightFacId, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), null, "Saturday,Sunday", new TimeSpan(22, 0, 0), new TimeSpan(6, 0, 0), new TimeSpan(5, 0, 0), allowOvernight: true));
+            db.Facilities.Add(new Facility { Id = nightFacId, FacilityCode = $"PG138-NGT-{Guid.NewGuid():N}"[..16], Name = "PG138 Night Hub", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true });
+            db.FacilityCalendars.Add(FacilityCalendar.Create(nightFacId, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), null, "Saturday,Sunday", new TimeSpan(15, 0, 0), new TimeSpan(23, 0, 0), new TimeSpan(22, 0, 0)));
             db.LaborStandardProfiles.Add(LaborStandardProfile.Create(WarehouseLaborActivityType.Picking, "Outbound", 0m, secondsPerUnit: 36m, facilityId: nightFacId, effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), defaultShiftMinutes: 480m, defaultScheduledBreakMinutes: 30m, currencyCode: "USD", standardHourlyWageRate: 25m));
             await db.SaveChangesAsync();
 
             var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
-            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 101, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 8, 22, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 8, 23, 0, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
-            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 102, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 9, 1, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 9, 2, 0, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
+            // Both tasks belong to local working date 2026-06-08 (18:00 EDT & 21:00 EDT) while spanning UTC 2026-06-08 and UTC 2026-06-09!
+            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 101, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 8, 21, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 8, 22, 0, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
+            await proj.ProcessWorkerTaskExecutionAsync(Guid.NewGuid(), 102, Guid.NewGuid(), WarehouseLaborActivityType.Picking, selfOnlyId, nightFacId, "Outbound", 100, 10, 0, 0, new DateTime(2026, 6, 9, 0, 30, 0, DateTimeKind.Utc), new DateTime(2026, 6, 9, 1, 30, 0, DateTimeKind.Utc), hourlyWageRate: 25m, wageCurrencyCode: "USD");
         }
 
         async Task VerifyOvernightPostgresAsync(string stage)
