@@ -17,3 +17,4 @@ export { GeometricPackingSvg } from './GeometricPackingSvg';
 export { AffinityClusterSvg } from './AffinityClusterSvg';
 export { WorkforceTrendSvg } from './WorkforceTrendSvg';
 export { WorkforceTimeBreakdownSvg } from './WorkforceTimeBreakdownSvg';
+export { PercentileRangeChartSvg } from './PercentileRangeChartSvg';

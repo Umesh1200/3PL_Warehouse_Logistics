@@ -21,9 +21,43 @@ public class TransportationAnalyticsController(
     IClaimsReadinessService claims,
     IFreightCostVarianceService freight,
     IFreightReconciliationService reconciliation,
+    ITransportationIntelligenceService intelligence,
     TransportationAnalyticsAuthorization authorization) : BaseApiController
 {
     private const string CarrierPattern = @"^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$";
+
+    [HttpGet("overview")]
+    [HasPermission(Permissions.Analytics.TransportationView)]
+    public async Task<ActionResult<TransportationOverviewDto>> GetOverview(
+        [FromQuery] TransportationOverviewQuery query, CancellationToken ct)
+    {
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationView, allowClient: true);
+        return Ok(await intelligence.GetTransportationOverviewAsync(
+            query.Start, query.End, scope.FacilityId, scope.ClientId, query.CarrierCode, query.ServiceLevel, ct));
+    }
+
+    [HttpGet("freight/summary")]
+    [HasPermission(Permissions.Analytics.TransportationFinancialView)]
+    public async Task<ActionResult<TransportationFreightSummaryDto>> GetFreightSummary(
+        [FromQuery] TransportationFreightSummaryQuery query, CancellationToken ct)
+    {
+        // Phase 7.5.4: Buy-side carrier freight cost, margin, and rate-card reconciliation intelligence is Staff-only (allowClient: false)
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        return Ok(await intelligence.GetTransportationFreightSummaryAsync(
+            query.Start, query.End, scope.FacilityId, scope.ClientId, query.CarrierCode, query.ServiceLevel,
+            query.ReportingCurrency, query.AsOfUtc?.UtcDateTime, ct));
+    }
+
+    [HttpPost("recalculate")]
+    [HasPermission(Permissions.Analytics.TransportationView)]
+    public async Task<ActionResult<TransportationRecalculationResultDto>> Recalculate(
+        [FromBody] TransportationRecalculateRequest request, CancellationToken ct)
+    {
+        var scope = await authorization.ResolveAsync(request.ClientId, request.FacilityId, ct, Permissions.Analytics.TransportationView, isMutation: true, allowClient: false);
+        if (!scope.FacilityId.HasValue)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "A specific FacilityId is required to recalculate transportation analytics." });
+        return Ok(await intelligence.RecalculateTransportationAnalyticsAsync(scope.FacilityId.Value, request.Start, request.End, ct));
+    }
 
     [HttpGet("carriers/{carrierCode}/scorecard")]
     [HasPermission(Permissions.Analytics.TransportationView)]
@@ -89,7 +123,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<FreightCostVarianceSummaryDto>> GetFreightVariance(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
         return Ok(await freight.GetFreightCostVarianceSummaryAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId, query.AsOfUtc?.UtcDateTime, ct));
     }
 
@@ -98,7 +132,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<FreightProfitabilitySummaryDto>> GetFreightProfitability(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightProfitabilityQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
         return Ok(await freight.GetFreightProfitabilitySummaryAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId,
             query.ServiceLevel, query.AsOfUtc?.UtcDateTime, ct));
     }
@@ -108,7 +142,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<AccessorialLeakageAnalysisDto>> GetAccessorials(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
         return Ok(await freight.GetAccessorialLeakageAnalysisAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId, query.AsOfUtc?.UtcDateTime, ct));
     }
 
@@ -117,7 +151,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<PagedResult<CarrierInvoiceDiscrepancyDto>>> GetDiscrepancies(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightDiscrepancyQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
         var rows = await freight.GetDiscrepancyManagementQueueAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId,
             query.StatusFilter, query.MinimumDiscrepancyUsd, query.AsOfUtc?.UtcDateTime, ct);
         var page = rows.OrderBy(r => r.ShipmentId).ThenBy(r => r.CarrierCostRecordId).ThenBy(r => r.InvoiceLineIdentifier)
@@ -130,7 +164,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<RateCardComplianceAnalysisDto>> GetRateCardCompliance(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
         return Ok(await freight.GetRateCardComplianceAnalysisAsync(carrierCode, query.Start, query.End, scope.FacilityId,
             query.AsOfUtc?.UtcDateTime, scope.ClientId, ct));
     }

@@ -120,7 +120,8 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
     public async Task<DateTime> CalculateCommittedDeliveryDateUtcAsync(
         CarrierContractualSlaPolicy policy,
         DateTime dispatchUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? fallbackOriginFacilityId = null)
     {
         var normalizedDispatch = NormalizeUtcStrict(dispatchUtc);
 
@@ -141,11 +142,17 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         string? originSubdivision = null;
         IReadOnlyList<FacilityCalendar> originFacilityCalendars = [];
 
-        if (policy.OriginFacilityId.HasValue && policy.OriginFacilityId.Value != Guid.Empty)
+        // Phase 7.5.4: Support carrier-wide policies (policy.OriginFacilityId == null) by inheriting
+        // the shipment's origin facility timezone, FacilityCalendar, and holidays when supplied.
+        Guid? effectiveOriginFacilityId = policy.OriginFacilityId.HasValue && policy.OriginFacilityId.Value != Guid.Empty
+            ? policy.OriginFacilityId
+            : (fallbackOriginFacilityId.HasValue && fallbackOriginFacilityId.Value != Guid.Empty ? fallbackOriginFacilityId : null);
+
+        if (effectiveOriginFacilityId.HasValue)
         {
             var originFacility = await _db.Facilities
                 .AsNoTracking()
-                .FirstOrDefaultAsync(f => f.Id == policy.OriginFacilityId.Value, cancellationToken);
+                .FirstOrDefaultAsync(f => f.Id == effectiveOriginFacilityId.Value, cancellationToken);
 
             if (originFacility != null)
             {
@@ -192,7 +199,7 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
 
         // Batch-load active holidays over lookahead window
         var maxDate = effectiveLocalDate.AddDays(Math.Max(60, policy.TransitCommitmentDays * 5));
-        var facilityId = policy.OriginFacilityId;
+        var facilityId = effectiveOriginFacilityId;
 
         var relevantCountries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { destinationCountry };
         if (!string.IsNullOrEmpty(originCountry))

@@ -115,6 +115,7 @@ public static class DependencyInjection
         services.AddScoped<Warehouse3PL.Infrastructure.Services.Analytics.TransportationAnalyticsAuthorization>();
         services.AddScoped<IClaimsReadinessService, Warehouse3PL.Infrastructure.Services.Analytics.ClaimsReadinessService>();
         services.AddScoped<ICarrierScorecardService, Warehouse3PL.Infrastructure.Services.Analytics.CarrierScorecardService>();
+        services.AddScoped<ITransportationIntelligenceService, Warehouse3PL.Infrastructure.Services.Analytics.TransportationIntelligenceService>();
         services.AddSingleton<IFxRateProvider>(sp =>
             new Warehouse3PL.Infrastructure.Services.Analytics.FxRateProvider(
                 sp.GetService<IServiceScopeFactory>()));

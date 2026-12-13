@@ -91,3 +91,22 @@ public class ClaimsReadinessPageQuery : TransportationScopeQuery
     [Range(1, 1000000)] public int PageNumber { get; set; } = 1;
     [Range(1, 200)] public int PageSize { get; set; } = 50;
 }
+
+public class TransportationOverviewQuery : CarrierPerformanceQuery
+{
+    [RegularExpression(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$")]
+    public string? CarrierCode { get; set; }
+}
+
+public class TransportationFreightSummaryQuery : FreightProfitabilityQuery
+{
+    [RegularExpression(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$")]
+    public string? CarrierCode { get; set; }
+
+    [StringLength(10, MinimumLength = 3)]
+    public string? ReportingCurrency { get; set; }
+}
+
+public class TransportationRecalculateRequest : TransportationAnalyticsQuery
+{
+}

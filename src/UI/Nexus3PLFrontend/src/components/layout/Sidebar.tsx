@@ -141,6 +141,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff],
           icon: 'Users',
         },
+        {
+          label: 'Transportation & Carrier Analytics',
+          path: '/app/analytics/transportation',
+          permissions: [
+            'analytics:transportation:view',
+            'analytics:transportation:claims:view',
+            'analytics:transportation:financial:view',
+          ],
+          allowedUserTypes: [UserType.Staff, UserType.Client],
+          icon: 'Truck',
+        },
       ],
     },
     {

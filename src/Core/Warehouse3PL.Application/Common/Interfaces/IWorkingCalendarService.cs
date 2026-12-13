@@ -26,5 +26,6 @@ public interface IWorkingCalendarService
     Task<DateTime> CalculateCommittedDeliveryDateUtcAsync(
         CarrierContractualSlaPolicy policy,
         DateTime dispatchUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? fallbackOriginFacilityId = null);
 }

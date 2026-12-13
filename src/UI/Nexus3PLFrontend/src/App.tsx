@@ -32,6 +32,7 @@ import { PublicTrackingPage } from './pages/transportation/PublicTrackingPage';
 import { InventoryIntelligencePage } from './pages/analytics/InventoryIntelligencePage';
 import { SlottingIntelligencePage } from './pages/analytics/SlottingIntelligencePage';
 import { WorkforceIntelligencePage } from './pages/analytics/WorkforceIntelligencePage';
+import { TransportationIntelligencePage } from './pages/analytics/Transportation/TransportationIntelligencePage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -67,6 +68,10 @@ const AppRoutes: React.FC = () => {
       content = <WorkforceIntelligencePage />;
       pageTitle = 'Workforce & Labor Productivity Intelligence';
       breadcrumb = 'INTELLIGENCE & OVERSIGHT / WORKFORCE INTELLIGENCE';
+    } else if (path === '/app/analytics/transportation' || path.startsWith('/app/analytics/transportation/')) {
+      content = <TransportationIntelligencePage />;
+      pageTitle = 'Transportation & Carrier Intelligence';
+      breadcrumb = 'INTELLIGENCE & OVERSIGHT / TRANSPORTATION & CARRIER ANALYTICS';
     } else if (path === '/app/admin/users') {
       content = <UsersPage />;
       pageTitle = 'Users & Security Identities';

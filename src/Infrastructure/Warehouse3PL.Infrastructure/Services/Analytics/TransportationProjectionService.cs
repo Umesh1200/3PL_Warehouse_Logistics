@@ -170,11 +170,22 @@ public class TransportationProjectionService : ITransportationProjectionService
             policyId = policy.Id;
             policyVersion = policy.SlaPolicyVersion;
             transitCommitmentDays = policy.TransitCommitmentDays;
-            committedEdd = await _workingCalendarService.CalculateCommittedDeliveryDateUtcAsync(
-                policy,
-                @event.DispatchedAtUtc,
-                cancellationToken);
-            evalStatus = SlaEvaluationStatus.Evaluated;
+            try
+            {
+                committedEdd = await _workingCalendarService.CalculateCommittedDeliveryDateUtcAsync(
+                    policy,
+                    @event.DispatchedAtUtc,
+                    cancellationToken,
+                    fallbackOriginFacilityId: @event.FacilityId);
+                evalStatus = SlaEvaluationStatus.Evaluated;
+            }
+            catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException or InvalidOperationException or Warehouse3PL.Domain.Exceptions.DomainException)
+            {
+                // Phase 7.5.4: Fail closed on invalid/missing timezone or calendar configuration;
+                // preserve actual shipment dispatch & delivery evidence without fabricating UTC SLA compliance.
+                committedEdd = null;
+                evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
+            }
         }
         else if (@event.InitialEstimatedDeliveryDateUtc.HasValue)
         {
@@ -336,10 +347,23 @@ public class TransportationProjectionService : ITransportationProjectionService
             }
         }
 
-        // 4. Update Daily Carrier Performance Record (Delivery Outcome)
+        // 4. Update Daily Carrier Performance Record (Delivery Outcome) — preserve actual service level!
+        var effectiveDeliveredServiceLevel = CarrierServiceLevel.StandardGround;
+        if (@event.ShipmentId.HasValue)
+        {
+            var svcFromCompliance = await _dbContext.CarrierSlaComplianceRecords
+                .AsNoTracking()
+                .Where(r => r.ShipmentId == @event.ShipmentId.Value)
+                .Select(r => (CarrierServiceLevel?)r.CarrierServiceLevel)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (svcFromCompliance.HasValue)
+            {
+                effectiveDeliveredServiceLevel = svcFromCompliance.Value;
+            }
+        }
         var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
             @event.CarrierCode,
-            CarrierServiceLevel.StandardGround,
+            effectiveDeliveredServiceLevel,
             @event.FacilityId,
             @event.ClientId,
             @event.DeliveredAtUtc.Date,
@@ -392,6 +416,7 @@ public class TransportationProjectionService : ITransportationProjectionService
         var streamId = ResolveStreamId(@event, "Tracking");
 
         // 1. Update Shipment Compliance Record
+        var effectiveExceptionServiceLevel = CarrierServiceLevel.StandardGround;
         if (@event.ShipmentId.HasValue)
         {
             var compliance = await _dbContext.CarrierSlaComplianceRecords
@@ -400,13 +425,14 @@ public class TransportationProjectionService : ITransportationProjectionService
             if (compliance != null)
             {
                 compliance.RecordException(@event.CanonicalCategory);
+                effectiveExceptionServiceLevel = compliance.CarrierServiceLevel;
             }
         }
 
         // 2. Update Daily Carrier Performance Record
         var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
             @event.CarrierCode,
-            CarrierServiceLevel.StandardGround,
+            effectiveExceptionServiceLevel,
             @event.FacilityId,
             @event.ClientId,
             @event.ExceptionTimestampUtc.Date,
