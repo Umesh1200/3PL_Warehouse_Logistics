@@ -61,18 +61,64 @@ public class Phase754TransportationAnalyticsTests
 
         var calSvc = new WorkingCalendarService(ctx);
 
-        // Carrier-wide Nepal SLA policy (OriginFacilityId == null!) -> inherits origin NP facility Saturday-only weekend via fallbackOriginFacilityId!
+        // Carrier-wide Nepal SLA policy (OriginFacilityId == null, CutoffTimeZone == null) -> inherits origin NP facility timezone & Saturday-only weekend via fallbackOriginFacilityId!
         // Friday 2026-06-05 10:00 Nepal (+05:45 = 04:15 UTC), before 17:00 cutoff, 1 business day:
         // Saturday 2026-06-06 is rest day -> Sunday 2026-06-07 IS a working day in Nepal!
         var npPolicy = CarrierContractualSlaPolicy.Create(
             "NPL-EXP", CarrierServiceLevel.StandardGround, transitCommitmentDays: 1,
             calculationType: TransitDayCalculationType.BusinessDays,
-            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: "UTC",
+            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: null,
             originFacilityId: null, destinationCountry: "NP");
         var npEdd = await calSvc.CalculateCommittedDeliveryDateUtcAsync(
-            npPolicy, new DateTime(2026, 6, 5, 4, 15, 0, DateTimeKind.Utc), CancellationToken.None, fallbackOriginFacilityId: npFacId);
+            npPolicy, new DateTime(2026, 6, 5, 4, 15, 0, DateTimeKind.Utc), CancellationToken.None,
+            fallbackOriginFacilityId: npFacId, requireAuthoritativeCalendar: true);
         var npTz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kathmandu");
         Assert.Equal(new DateOnly(2026, 6, 7), DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(npEdd, npTz)));
+
+        // P754-F01: Explicit "UTC" cutoff timezone MUST be preserved and NOT overwritten by origin facility Asia/Kathmandu!
+        var explicitUtcPolicy = CarrierContractualSlaPolicy.Create(
+            "NPL-UTC", CarrierServiceLevel.StandardGround, transitCommitmentDays: 1,
+            calculationType: TransitDayCalculationType.BusinessDays,
+            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: "UTC",
+            originFacilityId: npFacId, destinationCountry: "NP");
+        var explicitUtcEdd = await calSvc.CalculateCommittedDeliveryDateUtcAsync(
+            explicitUtcPolicy, new DateTime(2026, 6, 5, 16, 30, 0, DateTimeKind.Utc), CancellationToken.None,
+            requireAuthoritativeCalendar: true);
+        Assert.Equal(new DateTime(2026, 6, 7, 23, 59, 59, DateTimeKind.Utc), explicitUtcEdd);
+
+        // P754-F01: Missing business calendar for BusinessDays MUST fail closed (no hardcoded NP/US weekend assumption!),
+        // whereas CalendarDays MUST succeed without requiring a business calendar!
+        var noCalFac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NOCAL-754", Name = "No-Calendar Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
+        var noTzFac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NOTZ-754", Name = "No-Timezone Hub", CountryCode = "US", Timezone = "", DefaultCurrencyCode = "USD", IsActive = true };
+        ctx.Facilities.AddRange(noCalFac, noTzFac);
+        await ctx.SaveChangesAsync();
+
+        var noCalBizPolicy = CarrierContractualSlaPolicy.Create(
+            "NPL-NOCAL", CarrierServiceLevel.StandardGround, transitCommitmentDays: 1,
+            calculationType: TransitDayCalculationType.BusinessDays,
+            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: null,
+            originFacilityId: noCalFac.Id, destinationCountry: "NP");
+        var missingCalEx = await Assert.ThrowsAsync<DomainException>(() =>
+            calSvc.CalculateCommittedDeliveryDateUtcAsync(noCalBizPolicy, new DateTime(2026, 6, 5, 4, 15, 0, DateTimeKind.Utc), CancellationToken.None, requireAuthoritativeCalendar: true));
+        Assert.Equal("MISSING_BUSINESS_CALENDAR", missingCalEx.Code);
+
+        var noCalCalendarDaysPolicy = CarrierContractualSlaPolicy.Create(
+            "NPL-CALDAYS", CarrierServiceLevel.NextDayAir, transitCommitmentDays: 2,
+            calculationType: TransitDayCalculationType.CalendarDays,
+            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: null,
+            originFacilityId: noCalFac.Id, destinationCountry: "NP");
+        var noCalCalEdd = await calSvc.CalculateCommittedDeliveryDateUtcAsync(
+            noCalCalendarDaysPolicy, new DateTime(2026, 6, 5, 4, 15, 0, DateTimeKind.Utc), CancellationToken.None, requireAuthoritativeCalendar: true);
+        Assert.Equal(new DateOnly(2026, 6, 7), DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(noCalCalEdd, npTz)));
+
+        var missingTzPolicy = CarrierContractualSlaPolicy.Create(
+            "US-NOTZ", CarrierServiceLevel.NextDayAir, transitCommitmentDays: 1,
+            calculationType: TransitDayCalculationType.CalendarDays,
+            dailyCutoffTime: new TimeSpan(17, 0, 0), cutoffTimeZone: null,
+            originFacilityId: noTzFac.Id, destinationCountry: "US");
+        var missingTzEx = await Assert.ThrowsAsync<DomainException>(() =>
+            calSvc.CalculateCommittedDeliveryDateUtcAsync(missingTzPolicy, new DateTime(2026, 6, 5, 15, 0, 0, DateTimeKind.Utc), CancellationToken.None, requireAuthoritativeCalendar: true));
+        Assert.Equal("MISSING_TIMEZONE", missingTzEx.Code);
 
         // US EDT (UTC-4): Friday 2026-06-05 15:00 EDT (= 19:00 UTC), before 17:00 cutoff, 1 business day -> skips Sat & Sun -> Monday 2026-06-08!
         var usPolicy = CarrierContractualSlaPolicy.Create(
@@ -228,18 +274,21 @@ public class Phase754TransportationAnalyticsTests
         Assert.Equal(1, summary.ShipmentsWithExplicitZeroCost);
 
         var nprPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "NPR");
-        Assert.Equal(1000.00m, nprPart.ExpectedFreightCost);
+        // P754-F03: shipMismatch has Expected = 500 NPR + Actual = 10 USD -> 500 NPR is preserved in NPR Expected (1000 + 500 = 1500)!
+        Assert.Equal(1500.00m, nprPart.ExpectedFreightCost);
         Assert.Equal(1100.00m, nprPart.ActualRecordedFreightCost);
         Assert.Equal(100.00m, nprPart.FreightVariance);
         Assert.Equal("SameCurrency", nprPart.FxStatus);
 
         var usdPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "USD");
+        Assert.Null(usdPart.ExpectedFreightCost);
         Assert.Equal(30.00m, usdPart.ActualRecordedFreightCost); // 20 + 10
         Assert.Equal("ConvertedApprovedFx", usdPart.FxStatus);
         Assert.Equal(135.0m, usdPart.AppliedFxRate);
         Assert.Equal(4050.00m, usdPart.ConvertedActualFreightCost); // 30 * 135
 
         var eurPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "EUR");
+        Assert.Null(eurPart.ExpectedFreightCost);
         Assert.Equal(30.00m, eurPart.ActualRecordedFreightCost);
         Assert.Equal("FxUnavailable", eurPart.FxStatus);
         Assert.Null(eurPart.ConvertedActualFreightCost);
@@ -253,5 +302,230 @@ public class Phase754TransportationAnalyticsTests
         var tomorrow = DateTime.UtcNow.Date.AddDays(1);
         await Assert.ThrowsAsync<ValidationException>(() =>
             svc.RecalculateTransportationAnalyticsAsync(npFacId, tomorrow, tomorrow));
+    }
+
+    [Fact]
+    public async Task P754_F02_MissingCompliance_NegativeTransit_AndOverviewScorecardParity()
+    {
+        var (dbName, npFacId, _, _, clientA, _) = await SeedMultiCountryTransportEnvAsync();
+        var superId = Guid.NewGuid();
+        var userCtx = new TestCurrentUserContext { UserId = superId, UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            userCtx,
+            dbName);
+
+        var superRole = new Role { Id = 99754, RoleName = SystemRoles.SuperAdmin, Description = "SuperAdmin", IsSystemRole = true };
+        ctx.Roles.Add(superRole);
+        ctx.Users.Add(new User { Id = superId, Email = "super754@t.local", FirstName = "Super", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active, PasswordHash = "h" });
+        ctx.UserRoles.Add(new UserRole { UserId = superId, RoleId = superRole.Id });
+        await ctx.SaveChangesAsync();
+
+        var t0 = new DateTime(2026, 6, 10, 4, 0, 0, DateTimeKind.Utc);
+        var proj = new TransportationProjectionService(ctx, NullLogger<TransportationProjectionService>.Instance, new WorkingCalendarService(ctx));
+
+        // 1. Delivery event with NO prior compliance record MUST NOT fabricate OnTime=true, FirstAttempt=true, or 1.0d transit!
+        var orphanShipId = Guid.NewGuid();
+        await proj.ProcessShipmentDeliveredAsync(new Warehouse3PL.Domain.Events.Transportation.ShipmentDeliveredEvent
+        {
+            EventId = Guid.NewGuid(),
+            FacilityId = npFacId,
+            ClientId = clientA,
+            ShipmentId = orphanShipId,
+            TrackingNumber = "TRK-ORPHAN",
+            CarrierCode = "ORPHAN-CAR",
+            DeliveredAtUtc = t0.AddDays(1),
+            SequenceNumber = 1,
+            SourceStreamId = "test"
+        });
+
+        var orphanDaily = await ctx.DailyCarrierPerformanceRecords.SingleAsync(d => d.CarrierCode == "ORPHAN-CAR");
+        Assert.Equal(1, orphanDaily.DeliveredShipmentsCount);
+        Assert.Equal(0, orphanDaily.OnTimeDeliveredCount);
+        Assert.Equal(0, orphanDaily.LateDeliveredCount);
+        Assert.Equal(0, orphanDaily.FirstAttemptDeliveredCount);
+        Assert.Null(orphanDaily.OnTimeDeliveryRatePercent);
+        Assert.Null(orphanDaily.FirstAttemptDeliveryRatePercent);
+
+        // 2. Mix of on-time, late, unknown-SLA, unknown-first-attempt, and negative-transit deliveries ->
+        // Overview and CarrierScorecardService MUST agree identically!
+        var sOnTime = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-P1", "NPL-EXP", CarrierServiceLevel.StandardGround, npFacId, clientA, t0, t0.AddDays(2), 2, "v1");
+        sOnTime.RecordDeliveryAttempt(t0.AddDays(1), true);
+        sOnTime.RecordDelivery(t0.AddDays(1));
+
+        var sLateNoAttempt = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-P2", "NPL-EXP", CarrierServiceLevel.StandardGround, npFacId, clientA, t0, t0.AddDays(2), 2, "v1");
+        sLateNoAttempt.RecordDelivery(t0.AddDays(3));
+
+        var sUnknownSlaFailAttempt = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-P3", "NPL-EXP", CarrierServiceLevel.StandardGround, npFacId, clientA, t0, null, 0, "Default");
+        sUnknownSlaFailAttempt.RecordDeliveryAttempt(t0.AddDays(1), false);
+        sUnknownSlaFailAttempt.RecordDelivery(t0.AddDays(2));
+
+        // Negative transit interval (delivered BEFORE dispatched!) -> rejected, NOT clamped to 0!
+        var sNegTransit = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-P4", "NPL-EXP", CarrierServiceLevel.StandardGround, npFacId, clientA, t0, t0.AddDays(2), 2, "v1");
+        sNegTransit.RecordDelivery(t0.AddHours(-3));
+        Assert.Null(sNegTransit.ActualTransitDays);
+
+        ctx.CarrierSlaComplianceRecords.AddRange(sOnTime, sLateNoAttempt, sUnknownSlaFailAttempt, sNegTransit);
+        await ctx.SaveChangesAsync();
+
+        var intel = new TransportationIntelligenceService(ctx, proj);
+        var partnerAuth = new Warehouse3PL.Application.Common.Security.PartnerMasterAuthorization(ctx, userCtx);
+        var auth = new TransportationAnalyticsAuthorization(ctx, userCtx, new Warehouse3PL.Application.Common.Security.AnalyticsAuthorization(ctx, userCtx, partnerAuth));
+        var delaySvc = new DelayAttributionService(ctx, NullLogger<DelayAttributionService>.Instance);
+        var scorecardSvc = new CarrierScorecardService(ctx, delaySvc, NullLogger<CarrierScorecardService>.Instance, auth);
+
+        var ov = await intel.GetTransportationOverviewAsync(t0.Date, t0.Date.AddDays(5), npFacId, clientA, carrierCode: "NPL-EXP");
+        var sc = await scorecardSvc.GetCarrierScorecardAsync("NPL-EXP", t0.Date, t0.Date.AddDays(5), npFacId, clientA);
+
+        Assert.Equal(ov.OnTimeCount, sc.OnTimeCount);
+        Assert.Equal(ov.LateCount, sc.LateCount);
+        Assert.Equal(ov.UnknownSlaOutcomeCount, sc.UnknownSlaOutcomeCount);
+        Assert.Equal(ov.OnTimeDeliveryRatePercent, sc.OnTimeDeliveryRatePercent);
+        Assert.Equal(ov.FirstAttemptEligibleCount, sc.FirstAttemptEligibleCount);
+        Assert.Equal(ov.FirstAttemptSuccessCount, sc.FirstAttemptSuccessCount);
+        Assert.Equal(ov.FirstAttemptFailureCount, sc.FirstAttemptFailureCount);
+        Assert.Equal(ov.FirstAttemptUnknownCount, sc.FirstAttemptUnknownCount);
+        Assert.Equal(ov.FirstAttemptDeliveryRatePercent, sc.FirstAttemptDeliveryRatePercent);
+        Assert.Equal(ov.ExcludedInvalidTransitCount, sc.ExcludedInvalidTransitCount);
+        Assert.Equal(1, sc.ExcludedInvalidTransitCount);
+        Assert.Equal(50.00m, sc.FirstAttemptDeliveryRatePercent);
+    }
+
+    [Fact]
+    public async Task P754_F03_F04_F05_SameShipmentCrossCurrency_AuthoritativeRating_ClientAgreementIsolation_AndEmptyCurrencyMasterFailClosed()
+    {
+        var (dbName, npFacId, _, _, clientA, clientB) = await SeedMultiCountryTransportEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var t0 = new DateTime(2026, 6, 15, 6, 0, 0, DateTimeKind.Utc);
+        var proj = new TransportationProjectionService(ctx, NullLogger<TransportationProjectionService>.Instance, new WorkingCalendarService(ctx));
+        var svc = new TransportationIntelligenceService(ctx, proj);
+
+        // 1. Single shipment with USD expected (100) + NPR actual (13500) -> independent partitions, no double-counting!
+        var crossShipId = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientA, npFacId, crossShipId, "DHL-XB", CarrierServiceLevel.SecondDayAir, 100m, 0m, 0m, "USD", "k-xb-est", t0, trackingNumber: "TRK-XB", status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientA, npFacId, crossShipId, "DHL-XB", CarrierServiceLevel.SecondDayAir, 13500m, 0m, 0m, "NPR", "k-xb-act", t0.AddHours(2), trackingNumber: "TRK-XB", status: CarrierCostStatus.Invoiced));
+
+        // 2. P754-F04: PerUnit KG agreement for Client A (BaseRate = 5.00 USD/kg, 10 kg shipment -> 50.00 USD, NOT 5.00 USD!)
+        // Client B has NO agreement -> MUST NOT inherit Client A's private agreement!
+        var agrClientA = CarrierRateAgreement.Create("UPS-RATE", "AGR-A-KG", "Client A Per-KG", baseRate: 5.00m, currency: "USD",
+            unitOfMeasure: "KG", rateModel: RateModelType.PerUnit, effectiveFromUtc: t0.AddDays(-10),
+            serviceLevel: CarrierServiceLevel.StandardGround, facilityId: npFacId, clientId: clientA);
+        ctx.CarrierRateAgreements.Add(agrClientA);
+
+        var shipClientAWeighted = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-RA1", ClientId = clientA, FacilityId = npFacId,
+            CarrierCode = "UPS-RATE", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 10m
+        };
+        var shipClientAMissingWeight = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-RA2", ClientId = clientA, FacilityId = npFacId,
+            CarrierCode = "UPS-RATE", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 0m
+        };
+        var shipClientB = new Warehouse3PL.Domain.Entities.Outbound.Shipment
+        {
+            Id = Guid.NewGuid(), ShipmentNumber = "SHP-RB1", ClientId = clientB, FacilityId = npFacId,
+            CarrierCode = "UPS-RATE", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0, TotalWeightKg = 10m
+        };
+        ctx.Shipments.AddRange(shipClientAWeighted, shipClientAMissingWeight, shipClientB);
+
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientA, npFacId, shipClientAWeighted.Id, "UPS-RATE", CarrierServiceLevel.StandardGround, 55m, 0m, 0m, "USD", "k-ra1", t0, trackingNumber: "TRK-RA1", status: CarrierCostStatus.Invoiced),
+            CarrierCostRecord.Create(clientA, npFacId, shipClientAMissingWeight.Id, "UPS-RATE", CarrierServiceLevel.StandardGround, 20m, 0m, 0m, "USD", "k-ra2", t0, trackingNumber: "TRK-RA2", status: CarrierCostStatus.Invoiced),
+            CarrierCostRecord.Create(clientB, npFacId, shipClientB.Id, "UPS-RATE", CarrierServiceLevel.StandardGround, 60m, 0m, 0m, "USD", "k-rb1", t0, trackingNumber: "TRK-RB1", status: CarrierCostStatus.Invoiced));
+
+        await ctx.SaveChangesAsync();
+
+        var summary = await svc.GetTransportationFreightSummaryAsync(t0.Date, t0.Date.AddDays(1), npFacId, null);
+        Assert.Equal(4, summary.TotalShipmentsEvaluated);
+
+        var usdPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "USD");
+        Assert.Equal(150.00m, usdPart.ExpectedFreightCost); // 100 + 50
+        Assert.Equal(135.00m, usdPart.ActualRecordedFreightCost); // 55 + 20 + 60
+
+        var nprPart = Assert.Single(summary.CurrencyPartitions, p => p.CurrencyCode == "NPR");
+        Assert.Null(nprPart.ExpectedFreightCost);
+        Assert.Equal(13500.00m, nprPart.ActualRecordedFreightCost);
+
+        var ra1 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipClientAWeighted.Id);
+        Assert.Equal(50.00m, ra1.ExpectedCharge);
+        Assert.Equal(5.00m, ra1.VarianceAmount);
+        Assert.Contains("RatedPerKG", ra1.ExpectedChargeProvenance);
+
+        var ra2 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipClientAMissingWeight.Id);
+        Assert.Null(ra2.ExpectedCharge);
+        Assert.Equal("UnavailableIncompleteRatingInputs", ra2.ExpectedChargeProvenance);
+
+        var rb1 = Assert.Single(summary.ReconciliationRecords, r => r.ShipmentId == shipClientB.Id);
+        Assert.Null(rb1.ExpectedCharge);
+
+        // 3. P754-F05: Empty CurrencyMaster MUST fail closed!
+        ctx.Currencies.RemoveRange(ctx.Currencies.ToList());
+        await ctx.SaveChangesAsync();
+
+        var emptyMasterSummary = await svc.GetTransportationFreightSummaryAsync(t0.Date, t0.Date.AddDays(1), npFacId, null);
+        Assert.False(emptyMasterSummary.IsMonetaryDataAvailable);
+        Assert.Empty(emptyMasterSummary.CurrencyPartitions);
+    }
+
+    [Fact]
+    public async Task P754_F06_ScopedRecalculation_FacilityIsolation_ImmutableHistoricalSla_AndGlobalCheckpointPreservation()
+    {
+        var (dbName, npFacId, usFacId, _, clientA, _) = await SeedMultiCountryTransportEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var t0 = new DateTime(2026, 6, 10, 4, 0, 0, DateTimeKind.Utc);
+
+        var sNp = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-NP-R1", "NPL-EXP", CarrierServiceLevel.StandardGround, npFacId, clientA, t0, t0.AddDays(2), 2, "v1-original");
+        sNp.RecordDeliveryAttempt(t0.AddDays(1), true);
+        sNp.RecordDelivery(t0.AddDays(1));
+
+        var sUs = CarrierSlaComplianceRecord.Create(Guid.NewGuid(), "TRK-US-R1", "UPS", CarrierServiceLevel.StandardGround, usFacId, clientA, t0, t0.AddDays(2), 2, "v1-us");
+        sUs.RecordDeliveryAttempt(t0.AddDays(1), true);
+        sUs.RecordDelivery(t0.AddDays(1));
+        ctx.CarrierSlaComplianceRecords.AddRange(sNp, sUs);
+
+        var usDailyBefore = DailyCarrierPerformanceRecord.Create("UPS", CarrierServiceLevel.StandardGround, usFacId, t0.Date, TimeGrain.Daily, clientA);
+        usDailyBefore.RecordDispatch(7);
+        ctx.DailyCarrierPerformanceRecords.Add(usDailyBefore);
+
+        var cp = ProjectionCheckpoint.Create(TransportationProjectionService.SlaComplianceProjection, "global-stream");
+        cp.UpdateWatermark(Guid.NewGuid(), 42, t0);
+        ctx.ProjectionCheckpoints.Add(cp);
+
+        var dedup = AnalyticsEventDeduplicationRecord.Create(TransportationProjectionService.SlaComplianceProjection, Guid.NewGuid(), "OriginalEvent");
+        ctx.AnalyticsEventDeduplicationRecords.Add(dedup);
+        await ctx.SaveChangesAsync();
+
+        var proj = new TransportationProjectionService(ctx, NullLogger<TransportationProjectionService>.Instance, new WorkingCalendarService(ctx));
+        var svc = new TransportationIntelligenceService(ctx, proj);
+
+        var res = await svc.RecalculateTransportationAnalyticsAsync(npFacId, t0.Date, t0.Date.AddDays(3));
+        Assert.Equal("Completed", res.Status);
+        Assert.Equal(1, res.ComplianceRecordsProcessed);
+        Assert.True(res.DailyPerformanceRecordsRebuilt >= 1);
+        Assert.Equal(1, res.LaneSummariesRebuilt);
+
+        var usDailyAfter = await ctx.DailyCarrierPerformanceRecords.AsNoTracking().SingleAsync(d => d.Id == usDailyBefore.Id);
+        Assert.Equal(7, usDailyAfter.DispatchedShipmentsCount);
+
+        var cpAfter = await ctx.ProjectionCheckpoints.AsNoTracking().SingleAsync(c => c.Id == cp.Id);
+        Assert.Equal(42, cpAfter.LastProcessedSequenceNumber);
+        Assert.True(await ctx.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.Id == dedup.Id));
+
+        var npCompAfter = await ctx.CarrierSlaComplianceRecords.AsNoTracking().SingleAsync(c => c.Id == sNp.Id);
+        Assert.Equal("v1-original", npCompAfter.SlaPolicyVersion);
+        Assert.Equal(true, npCompAfter.IsOnTime);
     }
 }

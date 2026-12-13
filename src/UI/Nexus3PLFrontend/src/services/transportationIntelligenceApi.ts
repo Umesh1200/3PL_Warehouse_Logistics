@@ -18,6 +18,10 @@ export interface TransportationCarrierOverviewRowDto {
   onTimeCount: number;
   lateCount: number;
   unknownSlaCount: number;
+  firstAttemptEligibleCount?: number;
+  firstAttemptSuccessCount?: number;
+  firstAttemptFailureCount?: number;
+  firstAttemptUnknownCount?: number;
   exceptionCount: number;
   onTimeDeliveryRatePercent: number | null;
   firstAttemptDeliveryRatePercent: number | null;
@@ -59,6 +63,8 @@ export interface TransportationOverviewDto {
   deliveryExceptionCount: number;
   firstAttemptEligibleCount: number;
   firstAttemptSuccessCount: number;
+  firstAttemptFailureCount?: number;
+  firstAttemptUnknownCount?: number;
   excludedInvalidTransitCount: number;
   onTimeDeliveryRatePercent: number | null;
   firstAttemptDeliveryRatePercent: number | null;
@@ -142,12 +148,15 @@ export interface DeliveryExceptionIntelligenceDto {
 export interface TransportationFreightCurrencyPartitionDto {
   currencyCode: string;
   shipmentCount: number;
+  actualCostedShipmentCount?: number;
+  expectedCostedShipmentCount?: number;
+  monetaryComponentCount?: number;
   costedRecordCount: number;
-  expectedFreightCost: number;
-  estimatedFreightCost: number;
-  actualRecordedFreightCost: number;
-  reconciledFreightCost: number;
-  accessorialCost: number;
+  expectedFreightCost: number | null;
+  estimatedFreightCost: number | null;
+  actualRecordedFreightCost: number | null;
+  reconciledFreightCost: number | null;
+  accessorialCost: number | null;
   freightVariance: number | null;
   costPerShipment: number | null;
   costPerKg: number | null;
@@ -168,9 +177,10 @@ export interface TransportationCarrierFreightRowDto {
   serviceLevel: string;
   currencyCode: string;
   shipmentCount: number;
-  expectedFreightCost: number;
-  actualRecordedFreightCost: number;
-  accessorialCost: number;
+  monetaryComponentCount?: number;
+  expectedFreightCost: number | null;
+  actualRecordedFreightCost: number | null;
+  accessorialCost: number | null;
   freightVariance: number | null;
   discrepancyCount: number;
 }
@@ -189,7 +199,8 @@ export interface TransportationReconciliationRowDto {
   actualCharge: number | null;
   actualCurrency: string | null;
   actualChargeProvenance: string;
-  accessorialCharge: number;
+  accessorialCharge: number | null;
+  accessorialCurrency?: string | null;
   varianceAmount: number | null;
   varianceCurrency: string | null;
   hasCurrencyMismatch: boolean;
@@ -223,6 +234,8 @@ export interface TransportationFreightSummaryDto {
   discrepancyCount: number;
   currencyMismatchCount: number;
   costCoveragePercent: number;
+  displayComparisonTolerance?: number;
+  comparisonToleranceNote?: string;
   currencyPartitions: TransportationFreightCurrencyPartitionDto[];
   carrierBreakdowns: TransportationCarrierFreightRowDto[];
   reconciliationRecords: TransportationReconciliationRowDto[];
@@ -255,6 +268,8 @@ export interface TransportationRecalculationResultDto {
   endDateUtc: string;
   calculatedAtUtc: string;
   complianceRecordsProcessed: number;
+  dailyPerformanceRecordsRebuilt?: number;
+  laneSummariesRebuilt?: number;
   costRecordsEvaluated: number;
   status: string;
 }

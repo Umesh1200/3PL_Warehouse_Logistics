@@ -170,7 +170,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
               value={
                 data.isMixedCurrency
                   ? `${data.currencyPartitions.length} Currencies`
-                  : singlePart
+                  : singlePart && singlePart.actualRecordedFreightCost != null
                     ? `${singlePart.currencyCode} ${singlePart.actualRecordedFreightCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                     : null
               }
@@ -187,12 +187,12 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
             <AnalyticsKpiCard
               title="Expected / Contracted Freight"
               value={
-                singlePart
+                singlePart && singlePart.expectedFreightCost != null
                   ? `${singlePart.currencyCode} ${singlePart.expectedFreightCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                   : null
               }
               unavailableLabel={data.isMixedCurrency ? 'See Partitions' : 'Not available'}
-              subtitle={`Estimated: ${singlePart ? `${singlePart.currencyCode} ${singlePart.estimatedFreightCost.toFixed(2)}` : 'See Partitions'}`}
+              subtitle={`Estimated: ${singlePart ? (singlePart.estimatedFreightCost != null ? `${singlePart.currencyCode} ${singlePart.estimatedFreightCost.toFixed(2)}` : 'Not available') : 'See Partitions'}`}
               testId="kpi-freight-expected"
             />
             <AnalyticsKpiCard
@@ -204,7 +204,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
               }
               tone={singlePart?.freightVariance != null ? (singlePart.freightVariance <= 0 ? 'success' : 'warning') : 'default'}
               unavailableLabel={data.isMixedCurrency ? 'See Partitions' : 'Not available'}
-              subtitle={`Accessorials: ${singlePart ? `${singlePart.currencyCode} ${singlePart.accessorialCost.toFixed(2)}` : 'See Partitions'}`}
+              subtitle={`Accessorials: ${singlePart ? (singlePart.accessorialCost != null ? `${singlePart.currencyCode} ${singlePart.accessorialCost.toFixed(2)}` : 'Not available') : 'See Partitions'}`}
               testId="kpi-freight-variance"
             />
             <AnalyticsKpiCard
@@ -222,7 +222,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
               <div>
                 <h3>Native Currency-Partitioned Freight Ledger</h3>
                 <p className="analytics-panel-subtitle">
-                  Incompatible currencies (NPR, USD, EUR) are strictly partitioned and never summed raw.
+                  Incompatible currencies (NPR, USD, EUR) are strictly partitioned per component and never summed raw.
                 </p>
               </div>
             </div>
@@ -235,17 +235,19 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                     <strong>{p.currencyCode}</strong>
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{p.shipmentCount} shipment(s)</span>
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>
+                      {p.shipmentCount} shipment(s){p.monetaryComponentCount != null ? ` · ${p.monetaryComponentCount} component(s)` : ''}
+                    </span>
                   </div>
                   <div style={{ fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                    <div>Expected: <strong>{p.currencyCode} {p.expectedFreightCost.toFixed(2)}</strong></div>
-                    <div>Actual Recorded: <strong>{p.currencyCode} {p.actualRecordedFreightCost.toFixed(2)}</strong></div>
-                    <div>Reconciled: <strong>{p.currencyCode} {p.reconciledFreightCost.toFixed(2)}</strong></div>
-                    <div>Accessorials: {p.currencyCode} {p.accessorialCost.toFixed(2)}</div>
+                    <div>Expected: <strong>{p.expectedFreightCost != null ? `${p.currencyCode} ${p.expectedFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
+                    <div>Actual Recorded: <strong>{p.actualRecordedFreightCost != null ? `${p.currencyCode} ${p.actualRecordedFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
+                    <div>Reconciled: <strong>{p.reconciledFreightCost != null ? `${p.currencyCode} ${p.reconciledFreightCost.toFixed(2)}` : 'Not available'}</strong></div>
+                    <div>Accessorials: {p.accessorialCost != null ? `${p.currencyCode} ${p.accessorialCost.toFixed(2)}` : 'Not available'}</div>
                     <div>Variance: {p.freightVariance != null ? `${p.currencyCode} ${p.freightVariance >= 0 ? '+' : ''}${p.freightVariance.toFixed(2)}` : 'Not available'}</div>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', marginTop: '4px' }}>
-                      FX: {p.fxStatus === 'ConvertedApprovedFx' && p.convertedActualFreightCost != null
-                        ? `${p.convertedReportingCurrencyCode} ${p.convertedActualFreightCost.toFixed(2)} (Rate ${p.appliedFxRate}, ${p.fxRateSource ?? 'VerifiedApproved'})`
+                      FX: {p.fxStatus === 'ConvertedApprovedFx' && (p.convertedActualFreightCost != null || p.convertedExpectedFreightCost != null)
+                        ? `${p.convertedReportingCurrencyCode} ${(p.convertedActualFreightCost ?? p.convertedExpectedFreightCost)!.toFixed(2)} (Rate ${p.appliedFxRate}, ${p.fxRateSource ?? 'VerifiedApproved'})`
                         : p.fxStatus === 'FxUnavailable'
                           ? `FxUnavailable (${p.fxRateProvenance})`
                           : p.fxStatus}
@@ -262,7 +264,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
               <div>
                 <h3>Shipment Freight Reconciliation Ledger</h3>
                 <p className="analytics-panel-subtitle">
-                  Advisory analytical view — does not automatically alter billing invoices or financial ledgers.
+                  {data.comparisonToleranceNote ?? 'Advisory analytical view — does not automatically alter billing invoices or financial ledgers.'}
                 </p>
               </div>
             </div>
@@ -287,7 +289,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
                       <td>{r.carrierCode} / {r.serviceLevel}</td>
                       <td>{r.expectedCharge != null && r.expectedCurrency ? `${r.expectedCurrency} ${r.expectedCharge.toFixed(2)}` : 'Not available'}</td>
                       <td>{r.actualCharge != null && r.actualCurrency ? `${r.actualCurrency} ${r.actualCharge.toFixed(2)}` : 'Not available'}</td>
-                      <td>{r.actualCurrency ?? r.expectedCurrency ?? ''} {r.accessorialCharge.toFixed(2)}</td>
+                      <td>{r.accessorialCharge != null ? `${r.accessorialCurrency ?? r.actualCurrency ?? r.expectedCurrency ?? ''} ${r.accessorialCharge.toFixed(2)}` : 'Not available'}</td>
                       <td>{r.varianceAmount != null && r.varianceCurrency ? `${r.varianceCurrency} ${r.varianceAmount >= 0 ? '+' : ''}${r.varianceAmount.toFixed(2)}` : 'Unavailable'}</td>
                       <td><strong>{r.reconciliationStatus}</strong></td>
                       <td style={{ fontSize: '12px' }}>{r.exceptionReason ?? `${r.expectedChargeProvenance} vs ${r.actualChargeProvenance}`}</td>

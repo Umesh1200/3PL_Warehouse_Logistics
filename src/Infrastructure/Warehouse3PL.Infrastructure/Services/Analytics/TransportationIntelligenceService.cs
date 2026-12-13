@@ -149,6 +149,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
 
         var firstAttemptEligible = deliveredRows.Where(r => r.AttemptCount > 0 || r.FirstAttemptAtUtc.HasValue || r.IsFirstAttemptSuccess).ToList();
         var firstAttemptSuccess = firstAttemptEligible.Count(r => r.IsFirstAttemptSuccess);
+        var firstAttemptFailure = firstAttemptEligible.Count - firstAttemptSuccess;
+        var firstAttemptUnknown = deliveredCount - firstAttemptEligible.Count;
 
         // Valid transit-time observations: strictly non-negative (DeliveredAtUtc >= DispatchedAtUtc)
         var validTransitDays = new List<decimal>();
@@ -202,6 +204,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 var cSlaEval = cOnTime + cLate;
                 var cFadrElig = cDelivered.Where(x => x.AttemptCount > 0 || x.FirstAttemptAtUtc.HasValue || x.IsFirstAttemptSuccess).ToList();
                 var cFadrOk = cFadrElig.Count(x => x.IsFirstAttemptSuccess);
+                var cFadrFail = cFadrElig.Count - cFadrOk;
+                var cFadrUnknown = cDelivered.Count - cFadrElig.Count;
                 var cTransit = cDelivered
                     .Select(x => x.ActualTransitDays ?? (decimal)(x.DeliveredAtUtc!.Value - x.DispatchedAtUtc).TotalDays)
                     .Where(d => d >= 0m)
@@ -218,6 +222,10 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                     OnTimeCount = cOnTime,
                     LateCount = cLate,
                     UnknownSlaCount = cUnknown,
+                    FirstAttemptEligibleCount = cFadrElig.Count,
+                    FirstAttemptSuccessCount = cFadrOk,
+                    FirstAttemptFailureCount = cFadrFail,
+                    FirstAttemptUnknownCount = cFadrUnknown,
                     ExceptionCount = g.Count(x => x.HasDeliveryException),
                     OnTimeDeliveryRatePercent = cSlaEval > 0 ? Math.Round((decimal)cOnTime / cSlaEval * 100m, 2) : null,
                     FirstAttemptDeliveryRatePercent = cFadrElig.Count > 0 ? Math.Round((decimal)cFadrOk / cFadrElig.Count * 100m, 2) : null,
@@ -289,6 +297,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             DeliveryExceptionCount = exceptionCount,
             FirstAttemptEligibleCount = firstAttemptEligible.Count,
             FirstAttemptSuccessCount = firstAttemptSuccess,
+            FirstAttemptFailureCount = firstAttemptFailure,
+            FirstAttemptUnknownCount = firstAttemptUnknown,
             ExcludedInvalidTransitCount = excludedInvalidTransit,
             OnTimeDeliveryRatePercent = otdr,
             FirstAttemptDeliveryRatePercent = fadr,
@@ -352,7 +362,7 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             }
         }
 
-        // Validate requested reporting currency fail-closed against active CurrencyMaster
+        // P754-F05: Fail-closed currency validation against active CurrencyMaster (NO empty-master bypass!).
         string? targetReportingCurrency = !string.IsNullOrWhiteSpace(requestedReportingCurrency)
             ? requestedReportingCurrency.Trim().ToUpperInvariant()
             : (!string.IsNullOrWhiteSpace(facilityReportingCurrency) ? facilityReportingCurrency.Trim().ToUpperInvariant() : null);
@@ -366,12 +376,12 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(requestedReportingCurrency) &&
-            !activeCurrencies.Contains(targetReportingCurrency!))
+            !IsValidActiveCurrency(targetReportingCurrency, activeCurrencies))
         {
             throw new ValidationException("ReportingCurrency", $"Requested reporting currency '{requestedReportingCurrency}' is not an active ISO-4217 currency in CurrencyMaster.");
         }
 
-        if (targetReportingCurrency != null && activeCurrencies.Count > 0 && !activeCurrencies.Contains(targetReportingCurrency))
+        if (targetReportingCurrency != null && !IsValidActiveCurrency(targetReportingCurrency, activeCurrencies))
         {
             targetReportingCurrency = null;
         }
@@ -392,9 +402,25 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
         if (serviceLevel.HasValue)
             compQuery = compQuery.Where(r => r.CarrierServiceLevel == serviceLevel.Value);
 
-        var dispatchedShipments = await compQuery
-            .Select(r => new { r.ShipmentId, r.TrackingNumber, r.CarrierCode, r.CarrierServiceLevel })
+        var dispatchedCompliance = await compQuery
+            .Select(r => new
+            {
+                r.ShipmentId,
+                r.ClientId,
+                r.FacilityId,
+                r.TrackingNumber,
+                r.CarrierCode,
+                r.CarrierServiceLevel,
+                r.DispatchedAtUtc,
+                r.DestinationCountry,
+                r.DestinationStateOrRegion,
+                r.DestinationPostalCodePrefix
+            })
             .ToListAsync(cancellationToken);
+
+        var complianceByShipId = dispatchedCompliance
+            .GroupBy(r => r.ShipmentId)
+            .ToDictionary(g => g.Key, g => g.First());
 
         // Load buy-side CarrierCostRecords (preserving original source currency — NEVER relabeling!)
         var costQuery = _dbContext.CarrierCostRecords
@@ -417,10 +443,29 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             .ThenBy(c => c.Id)
             .ToListAsync(cancellationToken);
 
-        // Load matching active CarrierRateAgreements to resolve contracted/expected freight where applicable
+        // Group cost records by ShipmentId to distinguish Expected/Estimated vs Actual/Invoiced vs Reconciled
+        var costsByShipment = costRecords.GroupBy(c => c.ShipmentId).ToDictionary(g => g.Key, g => g.ToList());
+        var allShipmentIds = complianceByShipId.Keys
+            .Concat(costsByShipment.Keys)
+            .Distinct()
+            .ToList();
+
+        // P754-F04: Load authoritative Shipment & Package metadata for shipment-scoped rate-agreement rating
+        var shipmentDetails = allShipmentIds.Count > 0
+            ? await _dbContext.Shipments
+                .AsNoTracking()
+                .Include(s => s.Packages)
+                .Where(s => allShipmentIds.Contains(s.Id))
+                .ToDictionaryAsync(s => s.Id, cancellationToken)
+            : new Dictionary<Guid, Shipment>();
+
+        // Load active non-deleted CarrierRateAgreements WITH Tiers for authoritative CalculateRating(...)
         var agreementQuery = _dbContext.CarrierRateAgreements
             .AsNoTracking()
-            .Where(a => a.IsActive && a.EffectiveFromUtc <= effectiveAsOf && (a.EffectiveToUtc == null || a.EffectiveToUtc >= start));
+            .Include(a => a.Tiers)
+            .Where(a => !a.IsDeleted && a.IsActive &&
+                        a.EffectiveFromUtc <= effectiveAsOf &&
+                        (a.EffectiveToUtc == null || a.EffectiveToUtc >= start));
         if (facilityId.HasValue)
             agreementQuery = agreementQuery.Where(a => a.FacilityId == null || a.FacilityId == facilityId.Value);
         if (clientId.HasValue)
@@ -428,12 +473,7 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
 
         var agreements = await agreementQuery.ToListAsync(cancellationToken);
 
-        // Group cost records by ShipmentId to distinguish Expected/Estimated vs Actual/Invoiced vs Reconciled
-        var costsByShipment = costRecords.GroupBy(c => c.ShipmentId).ToDictionary(g => g.Key, g => g.ToList());
-        var allShipmentIds = dispatchedShipments.Select(s => s.ShipmentId)
-            .Concat(costsByShipment.Keys)
-            .Distinct()
-            .ToList();
+        const decimal displayComparisonTolerance = 0.01m;
 
         int shipmentsWithExpected = 0;
         int shipmentsWithActual = 0;
@@ -446,31 +486,72 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
 
         var reconRows = new List<TransportationReconciliationRowDto>();
 
-        // Partition accumulators by validated active source currency (NEVER combine raw NPR/USD/EUR!)
+        // P754-F03: Independent per-component native currency partition accumulators.
+        // Each monetary component (Expected, Estimated, Actual, Reconciled, Accessorial) is accumulated
+        // strictly into its OWN validated active currency partition, NEVER forced into primaryRec.Currency!
         var partShipments = new Dictionary<string, HashSet<Guid>>(StringComparer.OrdinalIgnoreCase);
+        var partActualShipments = new Dictionary<string, HashSet<Guid>>(StringComparer.OrdinalIgnoreCase);
+        var partExpectedShipments = new Dictionary<string, HashSet<Guid>>(StringComparer.OrdinalIgnoreCase);
+        var partComponentCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var partRecordCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var partExpected = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var partHasExpected = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var partEstimated = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var partHasEstimated = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var partActual = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var partHasActual = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var partReconciled = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var partHasReconciled = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var partAccessorial = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var partHasAccessorial = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var partWeightKg = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var partUnreconciled = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var partDiscrepancies = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var partVarianceSum = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var partVarianceComparable = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
-        var carrierAcc = new Dictionary<(string Carrier, string Svc, string Curr), (HashSet<Guid> Ships, decimal Exp, decimal Act, decimal Acc, decimal Var, bool HasVar, int Disc)>();
+        void EnsurePartition(string curr, Guid shipId)
+        {
+            if (!partShipments.TryGetValue(curr, out var set))
+            {
+                set = [];
+                partShipments[curr] = set;
+            }
+            set.Add(shipId);
+        }
+
+        var carrierAcc = new Dictionary<(string Carrier, string Svc, string Curr),
+            (HashSet<Guid> Ships, int Components, decimal Exp, bool HasExp, decimal Act, bool HasAct, decimal Acc, bool HasAcc, decimal Var, bool HasVar, int Disc)>();
+
+        void AddCarrierComponent(
+            string cCode, string svcLevel, string curr, Guid shipId,
+            decimal? exp = null, decimal? act = null, decimal? acc = null, decimal? varAmt = null, bool isDisc = false)
+        {
+            var cKey = (cCode, svcLevel, curr);
+            if (!carrierAcc.TryGetValue(cKey, out var cVal))
+                cVal = ([], 0, 0m, false, 0m, false, 0m, false, 0m, false, 0);
+            cVal.Ships.Add(shipId);
+            if (exp.HasValue) { cVal.Exp += exp.Value; cVal.HasExp = true; cVal.Components++; }
+            if (act.HasValue) { cVal.Act += act.Value; cVal.HasAct = true; cVal.Components++; }
+            if (acc.HasValue) { cVal.Acc += acc.Value; cVal.HasAcc = true; }
+            if (varAmt.HasValue) { cVal.Var += varAmt.Value; cVal.HasVar = true; }
+            if (isDisc) cVal.Disc++;
+            carrierAcc[cKey] = cVal;
+        }
 
         foreach (var shipId in allShipmentIds)
         {
-            if (!costsByShipment.TryGetValue(shipId, out var shipCosts) || shipCosts.Count == 0)
+            costsByShipment.TryGetValue(shipId, out var shipCosts);
+            shipCosts ??= [];
+            shipmentDetails.TryGetValue(shipId, out var shipment);
+            complianceByShipId.TryGetValue(shipId, out var compRow);
+
+            if (shipCosts.Count == 0)
             {
                 shipmentsWithMissingCost++;
                 continue;
             }
 
-            // Pick latest record per shipment for reconciliation summary; evaluate all valid active-currency records
             var estimatedRec = shipCosts.FirstOrDefault(c => c.Status == CarrierCostStatus.Estimated);
             var actualRec = shipCosts.FirstOrDefault(c =>
                 c.Status == CarrierCostStatus.ActualConfirmed ||
@@ -479,54 +560,115 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 c.Status == CarrierCostStatus.Disputed);
             var primaryRec = actualRec ?? estimatedRec ?? shipCosts[0];
 
-            var rawCurr = primaryRec.Currency?.Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(rawCurr) || (activeCurrencies.Count > 0 && !activeCurrencies.Contains(rawCurr)))
+            var effectiveClientId = shipment?.ClientId ?? compRow?.ClientId ?? primaryRec.ClientId;
+            var effectiveFacilityId = shipment?.FacilityId ?? compRow?.FacilityId ?? primaryRec.FacilityId;
+            var effectiveCarrierCode = primaryRec.CarrierCode.Trim().ToUpperInvariant();
+            var effectiveServiceLevel = primaryRec.CarrierServiceLevel;
+            var effectiveServiceLevelStr = effectiveServiceLevel.ToString();
+            var effectiveTimestamp = shipment?.DispatchedAtUtc
+                ?? compRow?.DispatchedAtUtc
+                ?? actualRec?.CostAssessedAtUtc
+                ?? estimatedRec?.CostAssessedAtUtc
+                ?? primaryRec.CostAssessedAtUtc;
+
+            // 1. Validate Estimated / Expected charge independently (P754-F03, F04, F05)
+            decimal? expectedAmount = null;
+            string? expectedCurrency = null;
+            string expectedProvenance = "Unavailable";
+            decimal? estimatedValidAmount = null;
+            string? estimatedValidCurrency = null;
+
+            if (estimatedRec != null)
             {
-                // Fail closed on absent/inactive currency
+                var estCurr = estimatedRec.Currency?.Trim().ToUpperInvariant();
+                if (IsValidActiveCurrency(estCurr, activeCurrencies))
+                {
+                    expectedAmount = estimatedRec.TotalCarrierCost;
+                    expectedCurrency = estCurr;
+                    expectedProvenance = "CarrierQuoteEstimate";
+                    estimatedValidAmount = estimatedRec.TotalCarrierCost;
+                    estimatedValidCurrency = estCurr;
+                }
+                else
+                {
+                    expectedProvenance = "UnavailableInvalidCurrency";
+                }
+            }
+            else
+            {
+                // P754-F04: Resolve authoritative contracted freight strictly scoped to shipment's ClientId, FacilityId,
+                // CarrierCode, CarrierServiceLevel, geographic selectors, and effective timestamp using CalculateRating(...).
+                var (ratedAmount, ratedCurr, ratedProv) = ResolveContractedExpectedFreight(
+                    agreements,
+                    activeCurrencies,
+                    effectiveCarrierCode,
+                    effectiveServiceLevel,
+                    effectiveClientId,
+                    effectiveFacilityId,
+                    effectiveTimestamp,
+                    shipment,
+                    actualRec,
+                    compRow?.DestinationCountry,
+                    compRow?.DestinationStateOrRegion,
+                    compRow?.DestinationPostalCodePrefix);
+
+                expectedAmount = ratedAmount;
+                expectedCurrency = ratedCurr;
+                expectedProvenance = ratedProv;
+            }
+
+            // 2. Validate Actual charge independently (P754-F03, F05)
+            decimal? actualAmount = null;
+            string? actualCurrency = null;
+            string actualProvenance = "Unavailable";
+            if (actualRec != null)
+            {
+                var actCurr = actualRec.Currency?.Trim().ToUpperInvariant();
+                if (IsValidActiveCurrency(actCurr, activeCurrencies))
+                {
+                    actualAmount = actualRec.TotalCarrierCost;
+                    actualCurrency = actCurr;
+                    actualProvenance = actualRec.Status == CarrierCostStatus.Reconciled ? "ReconciledCarrierInvoice"
+                        : actualRec.Status == CarrierCostStatus.Invoiced ? "CarrierInvoice"
+                        : actualRec.Status == CarrierCostStatus.Disputed ? "DisputedCarrierInvoice"
+                        : "ConfirmedCarrierCost";
+                }
+                else
+                {
+                    actualProvenance = "UnavailableInvalidCurrency";
+                }
+            }
+
+            // 3. Validate Accessorial component independently
+            decimal? accessorialAmount = null;
+            string? accessorialCurrency = null;
+            if (actualAmount.HasValue && actualRec != null)
+            {
+                accessorialAmount = actualRec.AccessorialCost;
+                accessorialCurrency = actualCurrency;
+            }
+            else if (estimatedValidAmount.HasValue && estimatedRec != null)
+            {
+                accessorialAmount = estimatedRec.AccessorialCost;
+                accessorialCurrency = estimatedValidCurrency;
+            }
+
+            // If NEITHER expected NOR actual has a valid active currency, fail closed as missing cost
+            if (!expectedAmount.HasValue && !actualAmount.HasValue)
+            {
                 shipmentsWithMissingCost++;
                 continue;
             }
 
-            if (primaryRec.TotalCarrierCost == 0m && primaryRec.BaseTransportationCost == 0m)
+            if ((actualAmount.HasValue && actualAmount.Value == 0m && actualRec!.BaseTransportationCost == 0m) ||
+                (!actualAmount.HasValue && expectedAmount.HasValue && expectedAmount.Value == 0m))
             {
                 shipmentsWithExplicitZero++;
             }
 
-            // Resolve expected charge: prefer Estimated cost record, else contracted agreement base rate
-            decimal? expectedAmount = null;
-            string? expectedCurrency = null;
-            string expectedProvenance = "Unavailable";
-            if (estimatedRec != null)
-            {
-                expectedAmount = estimatedRec.TotalCarrierCost;
-                expectedCurrency = estimatedRec.Currency.Trim().ToUpperInvariant();
-                expectedProvenance = "CarrierQuoteEstimate";
-            }
-            else
-            {
-                var matchingAgr = agreements.FirstOrDefault(a =>
-                    string.Equals(a.CarrierCode, primaryRec.CarrierCode, StringComparison.OrdinalIgnoreCase) &&
-                    a.CarrierServiceLevel == primaryRec.CarrierServiceLevel);
-                if (matchingAgr != null && !string.IsNullOrWhiteSpace(matchingAgr.Currency))
-                {
-                    expectedAmount = matchingAgr.BaseRate;
-                    expectedCurrency = matchingAgr.Currency.Trim().ToUpperInvariant();
-                    expectedProvenance = $"CarrierRateAgreement:{matchingAgr.Id:N}";
-                }
-            }
-
-            decimal? actualAmount = actualRec?.TotalCarrierCost;
-            string? actualCurrency = actualRec?.Currency?.Trim().ToUpperInvariant();
-            string actualProvenance = actualRec != null
-                ? (actualRec.Status == CarrierCostStatus.Reconciled ? "ReconciledCarrierInvoice"
-                    : actualRec.Status == CarrierCostStatus.Invoiced ? "CarrierInvoice"
-                    : actualRec.Status == CarrierCostStatus.Disputed ? "DisputedCarrierInvoice"
-                    : "ConfirmedCarrierCost")
-                : "Unavailable";
-
             if (expectedAmount.HasValue) shipmentsWithExpected++;
             if (actualAmount.HasValue) shipmentsWithActual++;
-            if (actualRec?.Status == CarrierCostStatus.Reconciled) shipmentsWithReconciled++;
+            if (actualAmount.HasValue && actualRec?.Status == CarrierCostStatus.Reconciled) shipmentsWithReconciled++;
 
             bool currencyMismatch = expectedCurrency != null && actualCurrency != null &&
                                     !string.Equals(expectedCurrency, actualCurrency, StringComparison.OrdinalIgnoreCase);
@@ -544,16 +686,16 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
 
             bool isDiscrepancy = actualRec?.Status == CarrierCostStatus.Disputed ||
                                  currencyMismatch ||
-                                 (variance.HasValue && Math.Abs(variance.Value) > 0.01m);
-            bool isUnreconciled = actualRec == null || actualRec.Status != CarrierCostStatus.Reconciled;
+                                 (variance.HasValue && Math.Abs(variance.Value) > displayComparisonTolerance);
+            bool isUnreconciled = !actualAmount.HasValue || actualRec == null || actualRec.Status != CarrierCostStatus.Reconciled;
             if (isUnreconciled) unreconciledCount++;
             if (isDiscrepancy) discrepancyCount++;
 
             string reconStatus = currencyMismatch
                 ? "CurrencyMismatchUnavailable"
-                : actualRec == null
-                    ? "EstimatedOnlyUnreconciled"
-                    : actualRec.Status == CarrierCostStatus.Disputed
+                : !actualAmount.HasValue
+                    ? (actualRec != null ? "UnavailableInvalidActualCurrency" : "EstimatedOnlyUnreconciled")
+                    : actualRec!.Status == CarrierCostStatus.Disputed
                         ? "Disputed"
                         : actualRec.Status == CarrierCostStatus.Reconciled
                             ? (isDiscrepancy ? "ReconciledWithVariance" : "Reconciled")
@@ -563,7 +705,7 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ? $"Expected currency ({expectedCurrency}) does not match actual currency ({actualCurrency}); variance marked unavailable."
                 : actualRec?.Status == CarrierCostStatus.Disputed
                     ? (actualRec.Notes ?? "Carrier invoice disputed.")
-                    : (variance.HasValue && Math.Abs(variance.Value) > 0.01m
+                    : (variance.HasValue && Math.Abs(variance.Value) > displayComparisonTolerance
                         ? $"Actual charge differs from expected by {varianceCurrency} {variance.Value:+0.00;-0.00}."
                         : null);
 
@@ -572,8 +714,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ShipmentId = shipId,
                 CarrierCostRecordId = primaryRec.Id,
                 TrackingNumber = primaryRec.TrackingNumber ?? string.Empty,
-                CarrierCode = primaryRec.CarrierCode.Trim().ToUpperInvariant(),
-                ServiceLevel = primaryRec.CarrierServiceLevel.ToString(),
+                CarrierCode = effectiveCarrierCode,
+                ServiceLevel = effectiveServiceLevelStr,
                 CostStatus = primaryRec.Status.ToString(),
                 CarrierInvoiceNumber = primaryRec.CarrierInvoiceNumber,
                 ExpectedCharge = expectedAmount,
@@ -582,7 +724,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ActualCharge = actualAmount,
                 ActualCurrency = actualCurrency,
                 ActualChargeProvenance = actualProvenance,
-                AccessorialCharge = primaryRec.AccessorialCost,
+                AccessorialCharge = accessorialAmount,
+                AccessorialCurrency = accessorialCurrency,
                 VarianceAmount = variance,
                 VarianceCurrency = varianceCurrency,
                 HasCurrencyMismatch = currencyMismatch,
@@ -592,52 +735,99 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ReconciledAtUtc = primaryRec.ReconciledAtUtc
             });
 
-            // Accumulate into native currency partition
-            if (!partShipments.TryGetValue(rawCurr, out var set))
+            // 4. Accumulate each valid monetary component into its OWN native currency partition (P754-F03)
+            var touchedCurrencies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Count valid cost records per their own currency
+            foreach (var rec in shipCosts)
             {
-                set = [];
-                partShipments[rawCurr] = set;
-            }
-            set.Add(shipId);
-            partRecordCount[rawCurr] = partRecordCount.GetValueOrDefault(rawCurr) + shipCosts.Count;
-            if (expectedAmount.HasValue && string.Equals(expectedCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-                partExpected[rawCurr] = partExpected.GetValueOrDefault(rawCurr) + expectedAmount.Value;
-            if (estimatedRec != null && string.Equals(estimatedRec.Currency.Trim(), rawCurr, StringComparison.OrdinalIgnoreCase))
-                partEstimated[rawCurr] = partEstimated.GetValueOrDefault(rawCurr) + estimatedRec.TotalCarrierCost;
-            if (actualAmount.HasValue && string.Equals(actualCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-                partActual[rawCurr] = partActual.GetValueOrDefault(rawCurr) + actualAmount.Value;
-            if (actualRec?.Status == CarrierCostStatus.Reconciled && string.Equals(actualCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-                partReconciled[rawCurr] = partReconciled.GetValueOrDefault(rawCurr) + actualRec.TotalCarrierCost;
-            partAccessorial[rawCurr] = partAccessorial.GetValueOrDefault(rawCurr) + primaryRec.AccessorialCost;
-            if (primaryRec.BilledWeightKg.HasValue && primaryRec.BilledWeightKg.Value > 0m)
-                partWeightKg[rawCurr] = partWeightKg.GetValueOrDefault(rawCurr) + primaryRec.BilledWeightKg.Value;
-            if (isUnreconciled)
-                partUnreconciled[rawCurr] = partUnreconciled.GetValueOrDefault(rawCurr) + 1;
-            if (isDiscrepancy)
-                partDiscrepancies[rawCurr] = partDiscrepancies.GetValueOrDefault(rawCurr) + 1;
-            if (variance.HasValue && string.Equals(varianceCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-            {
-                partVarianceSum[rawCurr] = partVarianceSum.GetValueOrDefault(rawCurr) + variance.Value;
-                partVarianceComparable[rawCurr] = true;
+                var rc = rec.Currency?.Trim().ToUpperInvariant();
+                if (IsValidActiveCurrency(rc, activeCurrencies))
+                {
+                    partRecordCount[rc!] = partRecordCount.GetValueOrDefault(rc!) + 1;
+                }
             }
 
-            // Carrier + ServiceLevel + Currency breakdown
-            var cKey = (primaryRec.CarrierCode.Trim().ToUpperInvariant(), primaryRec.CarrierServiceLevel.ToString(), rawCurr);
-            if (!carrierAcc.TryGetValue(cKey, out var cVal))
-                cVal = ([], 0m, 0m, 0m, 0m, false, 0);
-            cVal.Ships.Add(shipId);
-            if (expectedAmount.HasValue && string.Equals(expectedCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-                cVal.Exp += expectedAmount.Value;
-            if (actualAmount.HasValue && string.Equals(actualCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
-                cVal.Act += actualAmount.Value;
-            cVal.Acc += primaryRec.AccessorialCost;
-            if (variance.HasValue && string.Equals(varianceCurrency, rawCurr, StringComparison.OrdinalIgnoreCase))
+            if (expectedAmount.HasValue && expectedCurrency != null)
             {
-                cVal.Var += variance.Value;
-                cVal.HasVar = true;
+                EnsurePartition(expectedCurrency, shipId);
+                touchedCurrencies.Add(expectedCurrency);
+                if (!partExpectedShipments.TryGetValue(expectedCurrency, out var expSet))
+                {
+                    expSet = [];
+                    partExpectedShipments[expectedCurrency] = expSet;
+                }
+                expSet.Add(shipId);
+                partExpected[expectedCurrency] = partExpected.GetValueOrDefault(expectedCurrency) + expectedAmount.Value;
+                partHasExpected[expectedCurrency] = true;
+                partComponentCount[expectedCurrency] = partComponentCount.GetValueOrDefault(expectedCurrency) + 1;
+                AddCarrierComponent(effectiveCarrierCode, effectiveServiceLevelStr, expectedCurrency, shipId, exp: expectedAmount.Value);
             }
-            if (isDiscrepancy) cVal.Disc++;
-            carrierAcc[cKey] = cVal;
+
+            if (estimatedValidAmount.HasValue && estimatedValidCurrency != null)
+            {
+                EnsurePartition(estimatedValidCurrency, shipId);
+                touchedCurrencies.Add(estimatedValidCurrency);
+                partEstimated[estimatedValidCurrency] = partEstimated.GetValueOrDefault(estimatedValidCurrency) + estimatedValidAmount.Value;
+                partHasEstimated[estimatedValidCurrency] = true;
+            }
+
+            if (actualAmount.HasValue && actualCurrency != null && actualRec != null)
+            {
+                EnsurePartition(actualCurrency, shipId);
+                touchedCurrencies.Add(actualCurrency);
+                if (!partActualShipments.TryGetValue(actualCurrency, out var actSet))
+                {
+                    actSet = [];
+                    partActualShipments[actualCurrency] = actSet;
+                }
+                actSet.Add(shipId);
+                partActual[actualCurrency] = partActual.GetValueOrDefault(actualCurrency) + actualAmount.Value;
+                partHasActual[actualCurrency] = true;
+                partComponentCount[actualCurrency] = partComponentCount.GetValueOrDefault(actualCurrency) + 1;
+
+                if (actualRec.Status == CarrierCostStatus.Reconciled)
+                {
+                    partReconciled[actualCurrency] = partReconciled.GetValueOrDefault(actualCurrency) + actualAmount.Value;
+                    partHasReconciled[actualCurrency] = true;
+                }
+
+                if (actualRec.BilledWeightKg.HasValue && actualRec.BilledWeightKg.Value > 0m)
+                {
+                    partWeightKg[actualCurrency] = partWeightKg.GetValueOrDefault(actualCurrency) + actualRec.BilledWeightKg.Value;
+                }
+
+                AddCarrierComponent(effectiveCarrierCode, effectiveServiceLevelStr, actualCurrency, shipId, act: actualAmount.Value);
+            }
+
+            if (accessorialAmount.HasValue && accessorialCurrency != null)
+            {
+                EnsurePartition(accessorialCurrency, shipId);
+                touchedCurrencies.Add(accessorialCurrency);
+                partAccessorial[accessorialCurrency] = partAccessorial.GetValueOrDefault(accessorialCurrency) + accessorialAmount.Value;
+                partHasAccessorial[accessorialCurrency] = true;
+                AddCarrierComponent(effectiveCarrierCode, effectiveServiceLevelStr, accessorialCurrency, shipId, acc: accessorialAmount.Value);
+            }
+
+            if (variance.HasValue && varianceCurrency != null)
+            {
+                partVarianceSum[varianceCurrency] = partVarianceSum.GetValueOrDefault(varianceCurrency) + variance.Value;
+                partVarianceComparable[varianceCurrency] = true;
+                AddCarrierComponent(effectiveCarrierCode, effectiveServiceLevelStr, varianceCurrency, shipId, varAmt: variance.Value);
+            }
+
+            // Attribute discrepancy/unreconciled status to primary valid currency without duplicating across partitions
+            var statusCurrency = actualCurrency ?? expectedCurrency;
+            if (statusCurrency != null)
+            {
+                if (isUnreconciled)
+                    partUnreconciled[statusCurrency] = partUnreconciled.GetValueOrDefault(statusCurrency) + 1;
+                if (isDiscrepancy)
+                {
+                    partDiscrepancies[statusCurrency] = partDiscrepancies.GetValueOrDefault(statusCurrency) + 1;
+                    AddCarrierComponent(effectiveCarrierCode, effectiveServiceLevelStr, statusCurrency, shipId, isDisc: true);
+                }
+            }
         }
 
         // Build native currency partitions with optional VerifiedApproved FX conversion
@@ -646,11 +836,15 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
         foreach (var curr in partShipments.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
             var sCount = partShipments[curr].Count;
-            var exp = Math.Round(partExpected.GetValueOrDefault(curr), 2);
-            var est = Math.Round(partEstimated.GetValueOrDefault(curr), 2);
-            var act = Math.Round(partActual.GetValueOrDefault(curr), 2);
-            var rec = Math.Round(partReconciled.GetValueOrDefault(curr), 2);
-            var acc = Math.Round(partAccessorial.GetValueOrDefault(curr), 2);
+            var actShipCount = partActualShipments.TryGetValue(curr, out var aSet) ? aSet.Count : 0;
+            var expShipCount = partExpectedShipments.TryGetValue(curr, out var eSet) ? eSet.Count : 0;
+
+            // P754-F03: Preserve explicit 0.00 vs unavailable null!
+            decimal? exp = partHasExpected.GetValueOrDefault(curr) ? Math.Round(partExpected.GetValueOrDefault(curr), 2) : null;
+            decimal? est = partHasEstimated.GetValueOrDefault(curr) ? Math.Round(partEstimated.GetValueOrDefault(curr), 2) : null;
+            decimal? act = partHasActual.GetValueOrDefault(curr) ? Math.Round(partActual.GetValueOrDefault(curr), 2) : null;
+            decimal? rec = partHasReconciled.GetValueOrDefault(curr) ? Math.Round(partReconciled.GetValueOrDefault(curr), 2) : null;
+            decimal? acc = partHasAccessorial.GetValueOrDefault(curr) ? Math.Round(partAccessorial.GetValueOrDefault(curr), 2) : null;
             var wt = partWeightKg.GetValueOrDefault(curr);
             decimal? pVar = partVarianceComparable.GetValueOrDefault(curr) ? Math.Round(partVarianceSum.GetValueOrDefault(curr), 2) : null;
 
@@ -687,8 +881,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                         fxEff = effDate;
                         fxSrc = src;
                         fxProv = prov;
-                        convAct = Math.Round(act * rate.Value, 2);
-                        convExp = Math.Round(exp * rate.Value, 2);
+                        convAct = act.HasValue ? Math.Round(act.Value * rate.Value, 2) : null;
+                        convExp = exp.HasValue ? Math.Round(exp.Value * rate.Value, 2) : null;
                     }
                     else
                     {
@@ -703,6 +897,9 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             {
                 CurrencyCode = curr,
                 ShipmentCount = sCount,
+                ActualCostedShipmentCount = actShipCount,
+                ExpectedCostedShipmentCount = expShipCount,
+                MonetaryComponentCount = partComponentCount.GetValueOrDefault(curr),
                 CostedRecordCount = partRecordCount.GetValueOrDefault(curr),
                 ExpectedFreightCost = exp,
                 EstimatedFreightCost = est,
@@ -710,8 +907,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ReconciledFreightCost = rec,
                 AccessorialCost = acc,
                 FreightVariance = pVar,
-                CostPerShipment = sCount > 0 && act > 0m ? Math.Round(act / sCount, 2) : null,
-                CostPerKg = wt > 0m && act > 0m ? Math.Round(act / wt, 4) : null,
+                CostPerShipment = actShipCount > 0 && act.HasValue ? Math.Round(act.Value / actShipCount, 2) : null,
+                CostPerKg = wt > 0m && act.HasValue ? Math.Round(act.Value / wt, 4) : null,
                 UnreconciledCount = partUnreconciled.GetValueOrDefault(curr),
                 DiscrepancyCount = partDiscrepancies.GetValueOrDefault(curr),
                 FxStatus = fxStatus,
@@ -735,9 +932,10 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 ServiceLevel = kv.Key.Svc,
                 CurrencyCode = kv.Key.Curr,
                 ShipmentCount = kv.Value.Ships.Count,
-                ExpectedFreightCost = Math.Round(kv.Value.Exp, 2),
-                ActualRecordedFreightCost = Math.Round(kv.Value.Act, 2),
-                AccessorialCost = Math.Round(kv.Value.Acc, 2),
+                MonetaryComponentCount = kv.Value.Components,
+                ExpectedFreightCost = kv.Value.HasExp ? Math.Round(kv.Value.Exp, 2) : null,
+                ActualRecordedFreightCost = kv.Value.HasAct ? Math.Round(kv.Value.Act, 2) : null,
+                AccessorialCost = kv.Value.HasAcc ? Math.Round(kv.Value.Acc, 2) : null,
                 FreightVariance = kv.Value.HasVar ? Math.Round(kv.Value.Var, 2) : null,
                 DiscrepancyCount = kv.Value.Disc
             })
@@ -784,6 +982,8 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
             DiscrepancyCount = discrepancyCount,
             CurrencyMismatchCount = currencyMismatchCount,
             CostCoveragePercent = coveragePct,
+            DisplayComparisonTolerance = displayComparisonTolerance,
+            ComparisonToleranceNote = "Analytical display indicator only (0.01); does not override authoritative billing or invoice reconciliation tolerances.",
             CurrencyPartitions = partitions,
             CarrierBreakdowns = carrierBreakdowns,
             ReconciliationRecords = reconRows.OrderByDescending(r => r.AssessedAtUtc).ThenBy(r => r.ShipmentId).ToList()
@@ -796,6 +996,9 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
         DateTime endDateUtc,
         CancellationToken cancellationToken = default)
     {
+        if (facilityId == Guid.Empty)
+            throw new ValidationException("FacilityId", "A valid FacilityId is required for scoped transportation recalculation.");
+
         var start = DateTime.SpecifyKind(startDateUtc.Date, DateTimeKind.Utc);
         var end = DateTime.SpecifyKind(endDateUtc.Date, DateTimeKind.Utc);
         if (end < start)
@@ -808,14 +1011,128 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
         var endExclusive = end.AddDays(1);
         var nowUtc = DateTime.UtcNow;
 
+        // P754-F06: Strictly facility-scoped analytical recalculation!
+        // NEVER calls global ReplayTransportationProjectionsFromDurableStoresAsync, NEVER resets global checkpoints
+        // or deduplication records, NEVER mutates other facilities' records, and NEVER re-evaluates immutable
+        // dispatch-time SLA snapshots against mutable current policies.
         async Task<TransportationRecalculationResultDto> ExecuteCoreAsync()
         {
-            await _projectionService.ReplayTransportationProjectionsFromDurableStoresAsync(
-                sourceStreamId: null, fromDateUtc: start, toDateUtc: endExclusive, cancellationToken: cancellationToken);
-
-            var compCount = await _dbContext.CarrierSlaComplianceRecords
+            // 1. Load existing authoritative CarrierSlaComplianceRecords strictly for this facility & window
+            var complianceRecords = await _dbContext.CarrierSlaComplianceRecords
                 .AsNoTracking()
-                .CountAsync(r => r.FacilityId == facilityId && r.DispatchedAtUtc >= start && r.DispatchedAtUtc < endExclusive, cancellationToken);
+                .Where(r => r.FacilityId == facilityId &&
+                            r.DispatchedAtUtc >= start &&
+                            r.DispatchedAtUtc < endExclusive)
+                .ToListAsync(cancellationToken);
+
+            // 2. Load facility-scoped delivery exceptions in window
+            var exceptions = await _dbContext.ShipmentDeliveryExceptions
+                .AsNoTracking()
+                .Where(e => e.FacilityId == facilityId &&
+                            e.OccurredAtUtc >= start &&
+                            e.OccurredAtUtc < endExclusive)
+                .ToListAsync(cancellationToken);
+
+            // 3. Remove and deterministically rebuild DailyCarrierPerformanceRecords strictly for this facility & window
+            var existingDaily = await _dbContext.DailyCarrierPerformanceRecords
+                .Where(d => d.FacilityId == facilityId &&
+                            d.TimeGrain == TimeGrain.Daily &&
+                            d.DateUtc >= start &&
+                            d.DateUtc < endExclusive)
+                .ToListAsync(cancellationToken);
+
+            if (existingDaily.Count > 0)
+            {
+                _dbContext.DailyCarrierPerformanceRecords.RemoveRange(existingDaily);
+            }
+
+            var dailyMap = new Dictionary<(string Carrier, CarrierServiceLevel Svc, Guid? Client, DateTime Date), DailyCarrierPerformanceRecord>();
+
+            DailyCarrierPerformanceRecord GetOrAddDaily(string cCode, CarrierServiceLevel svc, Guid? cId, DateTime dt)
+            {
+                var key = (cCode.Trim().ToUpperInvariant(), svc, cId, DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc));
+                if (!dailyMap.TryGetValue(key, out var rec))
+                {
+                    rec = DailyCarrierPerformanceRecord.Create(key.Item1, key.Item2, facilityId, key.Item4, TimeGrain.Daily, key.Item3);
+                    dailyMap[key] = rec;
+                }
+                return rec;
+            }
+
+            foreach (var comp in complianceRecords)
+            {
+                var dispatchDaily = GetOrAddDaily(comp.CarrierCode, comp.CarrierServiceLevel, comp.ClientId, comp.DispatchedAtUtc);
+                dispatchDaily.RecordDispatch(1);
+
+                if (comp.DeliveredAtUtc.HasValue && comp.DeliveredAtUtc.Value >= start && comp.DeliveredAtUtc.Value < endExclusive)
+                {
+                    var deliverDaily = GetOrAddDaily(comp.CarrierCode, comp.CarrierServiceLevel, comp.ClientId, comp.DeliveredAtUtc.Value);
+                    bool hasAttempt = comp.AttemptCount > 0 || comp.FirstAttemptAtUtc.HasValue || comp.IsFirstAttemptSuccess;
+                    bool? firstAttempt = hasAttempt ? comp.IsFirstAttemptSuccess : null;
+                    decimal? validTransit = comp.ActualTransitDays.HasValue && comp.ActualTransitDays.Value >= 0m
+                        ? comp.ActualTransitDays.Value
+                        : null;
+                    deliverDaily.RecordDelivery(comp.IsOnTime, firstAttempt, validTransit);
+                }
+
+                if (comp.QualifyingExceptionsCount > 0)
+                {
+                    dispatchDaily.RecordException(comp.QualifyingExceptionsCount);
+                }
+            }
+
+            // Include operational ShipmentDeliveryExceptions not already reflected on compliance rows
+            var complianceShipIds = complianceRecords.Select(r => r.ShipmentId).ToHashSet();
+            foreach (var ex in exceptions.Where(e => (!e.ShipmentId.HasValue || !complianceShipIds.Contains(e.ShipmentId.Value)) && !string.IsNullOrWhiteSpace(e.CarrierCode)))
+            {
+                var exDaily = GetOrAddDaily(ex.CarrierCode!, CarrierServiceLevel.StandardGround, ex.ClientId, ex.OccurredAtUtc);
+                exDaily.RecordException(1);
+            }
+
+            if (dailyMap.Count > 0)
+            {
+                await _dbContext.DailyCarrierPerformanceRecords.AddRangeAsync(dailyMap.Values, cancellationToken);
+            }
+
+            // 4. Remove and deterministically rebuild LaneTransitSummaries strictly for this facility & window
+            var existingLanes = await _dbContext.LaneTransitSummaries
+                .Where(l => l.OriginFacilityId == facilityId &&
+                            l.TimeGrain == TimeGrain.Daily &&
+                            l.DateUtc >= start &&
+                            l.DateUtc < endExclusive)
+                .ToListAsync(cancellationToken);
+
+            if (existingLanes.Count > 0)
+            {
+                _dbContext.LaneTransitSummaries.RemoveRange(existingLanes);
+            }
+
+            var laneMap = new Dictionary<(string Country, string State, string Carrier, CarrierServiceLevel Svc, DateTime Date), LaneTransitSummary>();
+            foreach (var comp in complianceRecords.Where(c => c.DeliveredAtUtc.HasValue && c.DeliveredAtUtc.Value >= start && c.DeliveredAtUtc.Value < endExclusive))
+            {
+                var country = string.IsNullOrWhiteSpace(comp.DestinationCountry) ? "UNSPECIFIED" : comp.DestinationCountry.Trim().ToUpperInvariant();
+                var state = comp.DestinationStateOrRegion?.Trim().ToUpperInvariant() ?? string.Empty;
+                var cCode = comp.CarrierCode.Trim().ToUpperInvariant();
+                var dt = DateTime.SpecifyKind(comp.DeliveredAtUtc!.Value.Date, DateTimeKind.Utc);
+                var lKey = (country, state, cCode, comp.CarrierServiceLevel, dt);
+                if (!laneMap.TryGetValue(lKey, out var lane))
+                {
+                    lane = LaneTransitSummary.Create(facilityId, country, state, cCode, comp.CarrierServiceLevel, dt, TimeGrain.Daily);
+                    laneMap[lKey] = lane;
+                }
+                decimal? validTransit = comp.ActualTransitDays.HasValue && comp.ActualTransitDays.Value >= 0m
+                    ? comp.ActualTransitDays.Value
+                    : null;
+                lane.RecordDelivery(validTransit, comp.IsOnTime);
+            }
+
+            if (laneMap.Count > 0)
+            {
+                await _dbContext.LaneTransitSummaries.AddRangeAsync(laneMap.Values, cancellationToken);
+            }
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
             var costCount = await _dbContext.CarrierCostRecords
                 .AsNoTracking()
                 .CountAsync(c => c.FacilityId == facilityId && c.CostAssessedAtUtc >= start && c.CostAssessedAtUtc < endExclusive, cancellationToken);
@@ -826,7 +1143,9 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
                 StartDateUtc = start,
                 EndDateUtc = end,
                 CalculatedAtUtc = nowUtc,
-                ComplianceRecordsProcessed = compCount,
+                ComplianceRecordsProcessed = complianceRecords.Count,
+                DailyPerformanceRecordsRebuilt = dailyMap.Count,
+                LaneSummariesRebuilt = laneMap.Count,
                 CostRecordsEvaluated = costCount,
                 Status = "Completed"
             };
@@ -849,6 +1168,157 @@ public class TransportationIntelligenceService : ITransportationIntelligenceServ
         }
 
         return await ExecuteCoreAsync();
+    }
+
+    private static bool IsValidActiveCurrency(string? currencyCode, HashSet<string> activeCurrencies)
+    {
+        if (string.IsNullOrWhiteSpace(currencyCode)) return false;
+        var trimmed = currencyCode.Trim().ToUpperInvariant();
+        if (trimmed.Length != 3 || !trimmed.All(char.IsLetter)) return false;
+        // Fail closed when CurrencyMaster is empty or does not contain an active record for this currency!
+        return activeCurrencies.Contains(trimmed);
+    }
+
+    /// <summary>
+    /// P754-F04: Authoritative shipment-scoped CarrierRateAgreement resolution and rating.
+    /// Enforces client isolation (never borrowing another client's agreement), facility scope, service level,
+    /// geographic selectors, effective dating, active currency validation, and full rating calculation via
+    /// CarrierRateAgreement.CalculateRating(...). Never treats BaseRate of a PerUnit agreement as full shipment charge.
+    /// </summary>
+    private static (decimal? Amount, string? Currency, string Provenance) ResolveContractedExpectedFreight(
+        IReadOnlyList<CarrierRateAgreement> agreements,
+        HashSet<string> activeCurrencies,
+        string carrierCode,
+        CarrierServiceLevel serviceLevel,
+        Guid shipmentClientId,
+        Guid shipmentFacilityId,
+        DateTime effectiveTimestampUtc,
+        Shipment? shipment,
+        CarrierCostRecord? actualRec,
+        string? destinationCountry,
+        string? destinationState,
+        string? destinationPostalPrefix)
+    {
+        var candidates = agreements
+            .Where(a =>
+                !a.IsDeleted &&
+                a.IsActive &&
+                string.Equals(a.CarrierCode, carrierCode, StringComparison.OrdinalIgnoreCase) &&
+                (!a.CarrierServiceLevel.HasValue || a.CarrierServiceLevel.Value == serviceLevel) &&
+                (a.ClientId == null || a.ClientId == shipmentClientId) &&
+                (a.FacilityId == null || a.FacilityId == shipmentFacilityId) &&
+                a.EffectiveFromUtc <= effectiveTimestampUtc &&
+                (!a.EffectiveToUtc.HasValue || a.EffectiveToUtc.Value >= effectiveTimestampUtc) &&
+                (string.IsNullOrWhiteSpace(a.DestinationCountryCode) ||
+                 (!string.IsNullOrWhiteSpace(destinationCountry) &&
+                  string.Equals(a.DestinationCountryCode.Trim(), destinationCountry.Trim(), StringComparison.OrdinalIgnoreCase))) &&
+                (string.IsNullOrWhiteSpace(a.DestinationStateOrProvince) ||
+                 (!string.IsNullOrWhiteSpace(destinationState) &&
+                  string.Equals(a.DestinationStateOrProvince.Trim(), destinationState.Trim(), StringComparison.OrdinalIgnoreCase))) &&
+                (string.IsNullOrWhiteSpace(a.DestinationPostalCodePrefix) ||
+                 (!string.IsNullOrWhiteSpace(destinationPostalPrefix) &&
+                  destinationPostalPrefix.Trim().StartsWith(a.DestinationPostalCodePrefix.Trim(), StringComparison.OrdinalIgnoreCase))))
+            // Deterministic precedence: Client-specific > Facility-specific > ServiceLevel-specific > Geo-specific > Newest effective
+            .OrderByDescending(a => a.ClientId.HasValue ? 1 : 0)
+            .ThenByDescending(a => a.FacilityId.HasValue ? 1 : 0)
+            .ThenByDescending(a => a.CarrierServiceLevel.HasValue ? 1 : 0)
+            .ThenByDescending(a => !string.IsNullOrWhiteSpace(a.DestinationPostalCodePrefix) ? 3
+                : !string.IsNullOrWhiteSpace(a.DestinationStateOrProvince) ? 2
+                : !string.IsNullOrWhiteSpace(a.DestinationCountryCode) ? 1 : 0)
+            .ThenByDescending(a => a.EffectiveFromUtc)
+            .ThenByDescending(a => a.Version)
+            .ThenBy(a => a.Id)
+            .ToList();
+
+        var agr = candidates.FirstOrDefault();
+        if (agr == null)
+        {
+            return (null, null, "Unavailable");
+        }
+
+        var agrCurr = agr.Currency?.Trim().ToUpperInvariant();
+        if (!IsValidActiveCurrency(agrCurr, activeCurrencies))
+        {
+            return (null, null, "UnavailableInvalidAgreementCurrency");
+        }
+
+        try
+        {
+            if (agr.RateModel == RateModelType.FlatFee ||
+                string.Equals(agr.UnitOfMeasure, "SHIPMENT", StringComparison.OrdinalIgnoreCase))
+            {
+                var rated = agr.CalculateRating(1m, valuationTime: effectiveTimestampUtc, isQuantityAlreadyInContractUom: true);
+                return (rated.TotalAmount, agrCurr, $"CarrierRateAgreement:{agr.Id:N}:FlatFee");
+            }
+
+            // PerUnit rating: require authoritative billable quantity (weight or piece count); NEVER fall back to raw BaseRate!
+            if (string.Equals(agr.UnitOfMeasure, "KG", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(agr.UnitOfMeasure, "LB", StringComparison.OrdinalIgnoreCase))
+            {
+                decimal? billableKg = null;
+                if (actualRec?.BilledWeightKg is > 0m)
+                {
+                    billableKg = actualRec.BilledWeightKg.Value;
+                }
+                else if (shipment != null)
+                {
+                    decimal grossKg = shipment.TotalWeightKg > 0m
+                        ? shipment.TotalWeightKg
+                        : shipment.Packages.Sum(p => p.GrossWeightKg);
+                    decimal dimKg = 0m;
+                    if (agr.DimensionalWeightDivisor is > 0m)
+                    {
+                        decimal totalVolCm3 = shipment.TotalVolumeCm3 > 0m
+                            ? shipment.TotalVolumeCm3
+                            : shipment.Packages.Sum(p => p.LengthCm * p.WidthCm * p.HeightCm);
+                        if (totalVolCm3 > 0m)
+                        {
+                            dimKg = decimal.Round(totalVolCm3 / agr.DimensionalWeightDivisor.Value, 4, MidpointRounding.AwayFromZero);
+                        }
+                    }
+                    var maxW = Math.Max(grossKg, dimKg);
+                    if (maxW > 0m) billableKg = maxW;
+                }
+
+                if (!billableKg.HasValue || billableKg.Value <= 0m)
+                {
+                    return (null, null, "UnavailableIncompleteRatingInputs");
+                }
+
+                decimal qtyInContractUom = string.Equals(agr.UnitOfMeasure, "LB", StringComparison.OrdinalIgnoreCase)
+                    ? decimal.Round(billableKg.Value * 2.20462262m, 4, MidpointRounding.AwayFromZero)
+                    : billableKg.Value;
+
+                if (agr.WeightRoundingIncrement is > 0m)
+                {
+                    qtyInContractUom = Math.Ceiling(qtyInContractUom / agr.WeightRoundingIncrement.Value) * agr.WeightRoundingIncrement.Value;
+                }
+
+                var rated = agr.CalculateRating(qtyInContractUom, valuationTime: effectiveTimestampUtc, isQuantityAlreadyInContractUom: true);
+                return (rated.TotalAmount, agrCurr, $"CarrierRateAgreement:{agr.Id:N}:RatedPer{agr.UnitOfMeasure}");
+            }
+
+            if (string.Equals(agr.UnitOfMeasure, "UNIT", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(agr.UnitOfMeasure, "PIECE", StringComparison.OrdinalIgnoreCase))
+            {
+                int pieces = shipment?.TotalPackagesCount > 0
+                    ? shipment.TotalPackagesCount
+                    : (shipment?.Packages.Count ?? 0);
+                if (pieces <= 0)
+                {
+                    return (null, null, "UnavailableIncompleteRatingInputs");
+                }
+
+                var rated = agr.CalculateRating(pieces, valuationTime: effectiveTimestampUtc, isQuantityAlreadyInContractUom: true);
+                return (rated.TotalAmount, agrCurr, $"CarrierRateAgreement:{agr.Id:N}:RatedPer{agr.UnitOfMeasure}");
+            }
+
+            return (null, null, "UnavailableUnsupportedRateModel");
+        }
+        catch (ValidationException)
+        {
+            return (null, null, "UnavailableIndeterminateHistoricalRate");
+        }
     }
 
     private static decimal ComputeLinearPercentile(IReadOnlyList<decimal> sortedValues, decimal percentile)

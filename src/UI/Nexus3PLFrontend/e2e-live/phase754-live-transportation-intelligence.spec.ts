@@ -206,6 +206,48 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
          ('${todayIso}'::timestamp - INTERVAL '2 days'), NULL, ('${todayIso}'::timestamp - INTERVAL '1 day'),
          1, true, ('${todayIso}'::timestamp - INTERVAL '1 day'), 0, 1.0, NULL, NULL, false, 0, 'Default', 'IndeterminateDueToMissingPolicy', NOW() AT TIME ZONE 'utc');
 
+      -- US: 30 delivered valid observations (1.0..30.0 days -> n = 30 >= 30 statistically reliable! P50 = 15.5, P75 = 22.75, P90 = 27.1, P95 = 28.55!)
+      -- Plus 1 cross-currency shipment on NP (USD expected 100 + NPR actual 13500) + 1 explicit zero NPR charge!
+      INSERT INTO carrier_sla_compliance_records (
+        compliance_record_id, shipment_id, tracking_number, carrier_code, carrier_service_level,
+        facility_id, client_id, origin_region, destination_country, country_normalization_status,
+        destination_state_or_region, destination_postal_prefix,
+        dispatched_at_utc, estimated_delivery_date_utc, delivered_at_utc,
+        attempt_count, is_first_attempt_success, first_attempt_at_utc,
+        contractual_transit_days, actual_transit_days, transit_time_variance_days,
+        is_on_time, has_delivery_exception, qualifying_exceptions_count,
+        sla_policy_version, evaluation_status, created_at
+      )
+      SELECT
+        gen_random_uuid(), gen_random_uuid(), 'TRK-US30-' || g || '-${suffix}', 'UPS754', 'StandardGround',
+        '${usFacId}', '${clientId}', 'US', 'US', 'Normalized', 'IL', '606',
+        ('${todayIso}'::timestamp - INTERVAL '5 days'), ('${todayIso}'::timestamp + INTERVAL '35 days'), ('${todayIso}'::timestamp - INTERVAL '1 day'),
+        1, true, ('${todayIso}'::timestamp - INTERVAL '1 day'), 2, g::numeric, (g - 2)::numeric,
+        true, false, 0, 'v1', 'Evaluated', NOW() AT TIME ZONE 'utc'
+      FROM generate_series(1, 30) AS g;
+
+      -- Seed sentinel DailyCarrierPerformanceRecord on US facility (Facility B) to verify NP recalculation never touches US!
+      INSERT INTO daily_carrier_performance_records (
+        record_id, carrier_code, carrier_service_level, facility_id, client_id, date_utc, time_grain,
+        dispatched_shipments_count, delivered_shipments_count, in_transit_shipments_count, overdue_in_transit_count,
+        completed_delivery_outcomes_count, on_time_delivered_count, late_delivered_count, first_attempt_delivered_count,
+        delivery_exceptions_count, total_transit_days_sum, created_at
+      ) VALUES (
+        '${randomUUID()}', 'SENTINEL-B', 'StandardGround', '${usFacId}', '${clientId}', ('${todayIso}'::timestamp - INTERVAL '2 days'), 'Daily',
+        77, 0, 77, 0, 0, 0, 0, 0, 0, 0, NOW() AT TIME ZONE 'utc'
+      );
+
+      -- Seed VerifiedApproved USD -> NPR FX rate (1 USD = 135 NPR) for approved FX browser verification
+      INSERT INTO fx_rate_records (
+        fx_rate_id, base_currency_code, quote_currency_code, effective_from_utc, unit_multiplier,
+        buy_rate, sell_rate, mid_rate, source_authority, bulletin_version, published_at_utc,
+        verification_status, approved_at_utc, approval_notes, is_active, created_at
+      ) VALUES (
+        '${randomUUID()}', 'USD', 'NPR', ('${todayIso}'::timestamp - INTERVAL '30 days'), 1,
+        134.5, 135.5, 135.0, 'NRB', 'NRB-E2E-${suffix}', ('${todayIso}'::timestamp - INTERVAL '30 days'),
+        'VerifiedApproved', ('${todayIso}'::timestamp - INTERVAL '30 days'), 'E2E approved FX', true, NOW() AT TIME ZONE 'utc'
+      );
+
       -- Seed Shipments rows for FK on carrier_cost_records
       INSERT INTO shipments (
         shipment_id, shipment_number, client_id, facility_id, carrier_code, carrier_service_level,
@@ -213,10 +255,13 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
       ) VALUES
         ('${shipNp1}', 'SHP-NP1-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc'),
         ('${shipNp2}', 'SHP-NP2-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '4 days'), false, NOW() AT TIME ZONE 'utc'),
+        ('${shipNp3}', 'SHP-NP3-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'SecondDayAir', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '1 day'), false, NOW() AT TIME ZONE 'utc'),
         ('${shipUs1}', 'SHP-US1-${suffix}', '${clientId}', '${usFacId}', 'UPS754', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc');
 
-      -- Seed Freight Cost Records: NP has NPR (expected 1000, reconciled 1150 -> +150 variance) + EUR 40 (FxUnavailable!)
-      -- US has USD 25 reconciled
+      -- Seed Freight Cost Records:
+      -- NP: shipNp1 NPR (expected 1000, reconciled 1150 -> +150 variance), shipNp2 EUR 40 (FxUnavailable!),
+      --     shipNp3 cross-currency SAME shipment (USD expected 100 + NPR actual 13500 -> independent partitions + approved FX on USD!)
+      -- US: shipUs1 USD 25 reconciled
       INSERT INTO carrier_cost_records (
         cost_record_id, client_id, facility_id, shipment_id, carrier_code, carrier_service_level,
         tracking_number, base_transportation_cost, fuel_surcharge, insurance_cost, accessorial_cost, total_carrier_cost,
@@ -225,6 +270,8 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
         ('${randomUUID()}', '${clientId}', '${npFacId}', '${shipNp1}', 'NPLEXP', 'StandardGround', 'TRK-NP1-${suffix}', 1000, 0, 0, 0, 1000, 'NPR', 'Estimated', ('${todayIso}'::timestamp - INTERVAL '2 days'), 'e2e-np1-est-${suffix}', NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${clientId}', '${npFacId}', '${shipNp1}', 'NPLEXP', 'StandardGround', 'TRK-NP1-${suffix}', 1100, 50, 0, 0, 1150, 'NPR', 'Reconciled', ('${todayIso}'::timestamp - INTERVAL '1 day'), 'e2e-np1-rec-${suffix}', NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${clientId}', '${npFacId}', '${shipNp2}', 'NPLEXP', 'StandardGround', 'TRK-NP2-${suffix}', 40, 0, 0, 0, 40, 'EUR', 'Invoiced', ('${todayIso}'::timestamp - INTERVAL '1 day'), 'e2e-np2-eur-${suffix}', NOW() AT TIME ZONE 'utc'),
+        ('${randomUUID()}', '${clientId}', '${npFacId}', '${shipNp3}', 'NPLEXP', 'SecondDayAir', 'TRK-NP3-${suffix}', 100, 0, 0, 0, 100, 'USD', 'Estimated', ('${todayIso}'::timestamp - INTERVAL '1 day'), 'e2e-np3-usd-${suffix}', NOW() AT TIME ZONE 'utc'),
+        ('${randomUUID()}', '${clientId}', '${npFacId}', '${shipNp3}', 'NPLEXP', 'SecondDayAir', 'TRK-NP3-${suffix}', 13500, 0, 0, 0, 13500, 'NPR', 'Invoiced', ('${todayIso}'::timestamp - INTERVAL '1 day'), 'e2e-np3-npr-${suffix}', NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${clientId}', '${usFacId}', '${shipUs1}', 'UPS754', 'StandardGround', 'TRK-US1-${suffix}', 25, 0, 0, 0, 25, 'USD', 'Reconciled', ('${todayIso}'::timestamp - INTERVAL '1 day'), 'e2e-us1-rec-${suffix}', NOW() AT TIME ZONE 'utc');
     `);
 
@@ -256,15 +303,31 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
     await expect(page.getByTestId('transit-histogram-chart')).toBeVisible();
     await expect(page.getByTestId('delivery-exceptions-panel')).toBeVisible();
 
-    // Freight Costs & Reconciliation (NPR + EUR native partitions, FxUnavailable, Variance +150)
+    // Freight Costs & Reconciliation (NPR + USD + EUR native partitions, same-shipment USD expected + NPR actual, FxUnavailable, Variance +150)
     await page.getByTestId('transport-tab-freight').click();
     await expect(page.getByTestId('freight-currency-partitions-panel')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId('freight-partition-NPR')).toContainText('NPR 1150.00');
+    await expect(page.getByTestId('freight-partition-NPR')).toContainText('NPR 14650.00'); // 1150 + 13500
+    await expect(page.getByTestId('freight-partition-USD')).toContainText('USD 100.00');
+    await expect(page.getByTestId('freight-partition-USD')).toContainText('Not available'); // no USD actual
     await expect(page.getByTestId('freight-partition-EUR')).toContainText('FxUnavailable');
     await expect(page.getByTestId('freight-reconciliation-panel')).toContainText(`TRK-NP1-${suffix}`);
+    await expect(page.getByTestId('freight-reconciliation-panel')).toContainText(`TRK-NP3-${suffix}`);
 
-    // Switch to US/USD facility & verify USD partition
+    // P754-F07: Trigger authorized scoped recalculation via live UI button, verify persisted DB rebuild & Facility B isolation!
+    await page.getByTestId('transport-tab-overview').click();
+    await expect(page.getByTestId('transport-recalculate-btn')).toBeVisible({ timeout: 15000 });
+    await page.getByTestId('transport-recalculate-btn').click();
+    await expect(page.getByTestId('transport-recalc-banner')).toContainText('Completed', { timeout: 15000 });
+    const sentinelAfterRecalc = execSql(`SELECT dispatched_shipments_count FROM daily_carrier_performance_records WHERE facility_id = '${usFacId}' AND carrier_code = 'SENTINEL-B' LIMIT 1;`);
+    expect(sentinelAfterRecalc).toBe('77'); // Facility B completely untouched!
+
+    // Switch to US/USD facility & verify >= 30 statistically reliable transit distribution + USD partition!
     await switchHeaderFacility(page, usFac.facilityCode);
+    await expect(page.getByTestId('transport-sample-pill')).toContainText('Reliable', { timeout: 15000 });
+    await page.getByTestId('transport-tab-transit').click();
+    await expect(page.getByTestId('transit-percentile-chart')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('transit-percentile-chart-insufficient-sample')).toHaveCount(0);
+    await page.getByTestId('transport-tab-freight').click();
     await expect(page.getByTestId('freight-partition-USD')).toContainText('USD 25.00', { timeout: 15000 });
 
     // Switch to Missing-SLA facility & verify missing SLA notice
@@ -333,6 +396,13 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
       { headers: { Authorization: `Bearer ${staffToken}`, 'X-Facility-Id': npFacId } },
     );
     expect(finBefore.status()).toBe(200);
+
+    // P754-F06: Read-only TransportationView Staff gets 403 Forbidden on POST /recalculate!
+    const staffReadOnlyRecalc = await request.post(`${API_BASE}/api/v1/analytics/transportation/recalculate`, {
+      headers: { Authorization: `Bearer ${staffToken}`, 'X-Facility-Id': npFacId },
+      data: { facilityId: npFacId, startDateUtc: `${todayIso}T00:00:00Z`, endDateUtc: `${todayIso}T00:00:00Z` },
+    });
+    expect(staffReadOnlyRecalc.status()).toBe(403);
 
     // Revoke TransportationFinancialView in live PostgreSQL -> immediate 403 with SAME JWT!
     execSql(`DELETE FROM role_permissions WHERE role_perm_id = ${rpBase + 2};`);

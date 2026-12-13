@@ -136,8 +136,22 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
         DeliveredAtUtc = normalized;
 
         decimal totalHours = (decimal)(normalized - DispatchedAtUtc).TotalHours;
-        ActualTransitDays = Math.Round(Math.Max(0m, totalHours / 24m), 2);
-        TransitTimeVarianceDays = Math.Round(ActualTransitDays.Value - ContractualTransitDays, 2);
+        if (totalHours < 0m)
+        {
+            // P754-F02: Reject negative transit intervals rather than clamping to 0 days.
+            ActualTransitDays = null;
+            TransitTimeVarianceDays = null;
+            DataQualityNotes = string.IsNullOrWhiteSpace(DataQualityNotes)
+                ? "Invalid negative transit interval (DeliveredAtUtc < DispatchedAtUtc)."
+                : $"{DataQualityNotes}; Invalid negative transit interval (DeliveredAtUtc < DispatchedAtUtc).";
+        }
+        else
+        {
+            ActualTransitDays = Math.Round(totalHours / 24m, 2);
+            TransitTimeVarianceDays = EstimatedDeliveryDateUtc.HasValue
+                ? Math.Round(ActualTransitDays.Value - ContractualTransitDays, 2)
+                : null;
+        }
 
         if (EstimatedDeliveryDateUtc.HasValue)
         {
@@ -149,7 +163,10 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
         {
             IsOnTime = null;
             EvaluationStatus = SlaEvaluationStatus.IndeterminateDueToMissingEdd;
-            DataQualityNotes = "Missing Estimated Delivery Date (EDD)";
+            if (string.IsNullOrWhiteSpace(DataQualityNotes))
+            {
+                DataQualityNotes = "Missing Estimated Delivery Date (EDD)";
+            }
         }
     }
 

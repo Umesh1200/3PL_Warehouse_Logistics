@@ -9,11 +9,15 @@ namespace Warehouse3PL.Application.Common.Interfaces;
 /// and facility/policy IANA timezones.
 /// <para>
 /// Contractual SLA semantics:
-/// 1. Origin pickup &amp; daily cutoff timing use the configured <c>CutoffTimeZone</c> (or origin facility IANA timezone
-///    when policy cutoff timezone is unset/<c>UTC</c>) and origin facility working calendar/holidays.
+/// 1. Origin pickup &amp; daily cutoff timing use the explicitly configured <c>CutoffTimeZone</c> (including explicit <c>UTC</c>),
+///    or fall back to the origin facility IANA timezone ONLY when <c>CutoffTimeZone</c> is absent/blank.
 /// 2. Business-day transit &amp; destination delivery commitments use <c>DestinationCountry</c> (and <c>DestinationStateOrRegion</c>)
 ///    holidays/rest rules for cross-border lanes, or the bound facility calendar for domestic lanes.
-/// 3. Ambiguous <see cref="DateTimeKind.Unspecified"/> timestamps and invalid configured timezones fail closed.
+/// 3. When <paramref name="requireAuthoritativeCalendar"/> is <c>true</c> (analytical transportation SLA paths),
+///    hardcoded country weekend fallbacks are prohibited: <c>BusinessDays</c> requires an authoritative active
+///    <see cref="Domain.Entities.Reference.FacilityCalendar"/>, and missing/invalid required timezones fail closed.
+///    <c>CalendarDays</c> services do not require a business calendar.
+/// 4. Ambiguous <see cref="DateTimeKind.Unspecified"/> timestamps and invalid configured timezones fail closed.
 /// </para>
 /// </summary>
 public interface IWorkingCalendarService
@@ -27,5 +31,6 @@ public interface IWorkingCalendarService
         CarrierContractualSlaPolicy policy,
         DateTime dispatchUtc,
         CancellationToken cancellationToken = default,
-        Guid? fallbackOriginFacilityId = null);
+        Guid? fallbackOriginFacilityId = null,
+        bool requireAuthoritativeCalendar = false);
 }

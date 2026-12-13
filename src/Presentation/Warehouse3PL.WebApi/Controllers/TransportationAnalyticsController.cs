@@ -49,13 +49,21 @@ public class TransportationAnalyticsController(
     }
 
     [HttpPost("recalculate")]
-    [HasPermission(Permissions.Analytics.TransportationView)]
+    [HasPermission(Permissions.Analytics.TransportationManage)]
     public async Task<ActionResult<TransportationRecalculationResultDto>> Recalculate(
         [FromBody] TransportationRecalculateRequest request, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(request.ClientId, request.FacilityId, ct, Permissions.Analytics.TransportationView, isMutation: true, allowClient: false);
+        // P754-F06: Separate read-only TransportationView from mutation permission TransportationManage.
+        // Reject unsupported client-specific recalculation rather than silently broadening to facility-wide.
+        if (request.ClientId.HasValue)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Client-scoped transportation recalculation is not supported; recalculation operates strictly at facility scope." });
+
+        var scope = await authorization.ResolveAsync(null, request.FacilityId, ct, Permissions.Analytics.TransportationManage, isMutation: true, allowClient: false);
         if (!scope.FacilityId.HasValue)
             return BadRequest(new ProblemDetails { Status = 400, Title = "A specific FacilityId is required to recalculate transportation analytics." });
+        if (scope.ClientId.HasValue)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Client-scoped transportation recalculation is not supported; recalculation operates strictly at facility scope." });
+
         return Ok(await intelligence.RecalculateTransportationAnalyticsAsync(scope.FacilityId.Value, request.Start, request.End, ct));
     }
 

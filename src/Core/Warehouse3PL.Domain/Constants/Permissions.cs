@@ -177,6 +177,7 @@ public static class Permissions
         public const string MonitoringView = "analytics:monitoring:view";
         public const string MonitoringManage = "analytics:monitoring:manage";
         public const string TransportationView = "analytics:transportation:view";
+        public const string TransportationManage = "analytics:transportation:manage";
         public const string TransportationClaimsView = "analytics:transportation:claims:view";
         public const string TransportationFinancialView = "analytics:transportation:financial:view";
     }
@@ -241,7 +242,7 @@ public static class Permissions
         Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.SkuVelocityIngest, Analytics.WarehouseHeatmapView,
         Analytics.SlottingView, Analytics.SlottingManage,
         Analytics.MonitoringView, Analytics.MonitoringManage, Analytics.DecisionLaborView, Analytics.DecisionTransportationView,
-        Analytics.TransportationView, Analytics.TransportationClaimsView, Analytics.TransportationFinancialView,
+        Analytics.TransportationView, Analytics.TransportationManage, Analytics.TransportationClaimsView, Analytics.TransportationFinancialView,
         Global.ReferenceView, Global.NormalizationView, Global.ComplianceView, Global.ComplianceManage,
         Global.ViewLegalEntities, Global.ManageLegalEntities,
         Global.ViewFxRates, Global.ManageFxRates,

@@ -74,7 +74,7 @@ public class CarrierContractualSlaPolicy : AuditableEntity<Guid>
         string destinationStateOrRegion = "",
         string destinationPostalCodePrefix = "",
         TimeSpan? dailyCutoffTime = null,
-        string cutoffTimeZone = "UTC",
+        string? cutoffTimeZone = "UTC",
         DateTime? effectiveFromUtc = null,
         DateTime? effectiveToUtc = null)
     {
@@ -103,7 +103,7 @@ public class CarrierContractualSlaPolicy : AuditableEntity<Guid>
             DestinationStateOrRegion = destinationStateOrRegion?.Trim().ToUpperInvariant() ?? string.Empty,
             DestinationPostalCodePrefix = destinationPostalCodePrefix?.Trim() ?? string.Empty,
             DailyCutoffTime = dailyCutoffTime ?? new TimeSpan(17, 0, 0),
-            CutoffTimeZone = string.IsNullOrWhiteSpace(cutoffTimeZone) ? "UTC" : cutoffTimeZone.Trim(),
+            CutoffTimeZone = string.IsNullOrWhiteSpace(cutoffTimeZone) ? string.Empty : cutoffTimeZone.Trim(),
             EffectiveFromUtc = fromUtc.Kind == DateTimeKind.Utc ? fromUtc : DateTime.SpecifyKind(fromUtc, DateTimeKind.Utc),
             EffectiveToUtc = effectiveToUtc.HasValue ? (effectiveToUtc.Value.Kind == DateTimeKind.Utc ? effectiveToUtc : DateTime.SpecifyKind(effectiveToUtc.Value, DateTimeKind.Utc)) : null,
             IsActive = true

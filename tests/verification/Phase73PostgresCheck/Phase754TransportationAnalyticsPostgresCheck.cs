@@ -163,15 +163,19 @@ public static class Phase754TransportationAnalyticsPostgresCheck
 
             var staffFinRoleId = Random.Shared.Next(700000, 799999);
             var cliRoleId = staffFinRoleId + 1;
+            var staffManageRoleId = staffFinRoleId + 2;
+            var manageRolePermId = finRolePermId + 10;
             db.Roles.AddRange(
-                new Role { Id = staffFinRoleId, RoleName = $"PG139_StaffFin_{suffix}", Description = "Transport + Fin", IsSystemRole = false },
-                new Role { Id = cliRoleId, RoleName = $"PG139_Client_{suffix}", Description = "Client Transport", IsSystemRole = false });
+                new Role { Id = staffFinRoleId, RoleName = $"PG139_StaffFin_{suffix}", Description = "Transport + Fin (Read-Only)", IsSystemRole = false },
+                new Role { Id = cliRoleId, RoleName = $"PG139_Client_{suffix}", Description = "Client Transport", IsSystemRole = false },
+                new Role { Id = staffManageRoleId, RoleName = $"PG139_StaffMgr_{suffix}", Description = "Transport Manage", IsSystemRole = false });
 
             db.RolePermissions.AddRange(
                 new RolePermission { Id = finRolePermId - 1, RoleId = staffFinRoleId, PermissionKey = Permissions.Analytics.TransportationView, AccessLevel = AccessLevel.Read },
                 new RolePermission { Id = finRolePermId, RoleId = staffFinRoleId, PermissionKey = Permissions.Analytics.TransportationFinancialView, AccessLevel = AccessLevel.Read },
                 new RolePermission { Id = finRolePermId + 1, RoleId = cliRoleId, PermissionKey = Permissions.Analytics.TransportationView, AccessLevel = AccessLevel.Read },
-                new RolePermission { Id = finRolePermId + 2, RoleId = cliRoleId, PermissionKey = Permissions.Analytics.TransportationFinancialView, AccessLevel = AccessLevel.Read });
+                new RolePermission { Id = finRolePermId + 2, RoleId = cliRoleId, PermissionKey = Permissions.Analytics.TransportationFinancialView, AccessLevel = AccessLevel.Read },
+                new RolePermission { Id = manageRolePermId, RoleId = staffManageRoleId, PermissionKey = Permissions.Analytics.TransportationManage, AccessLevel = AccessLevel.Write });
 
             db.Users.AddRange(
                 new User { Id = superId, Email = $"super139.{suffix}@t.local", FirstName = "Super", LastName = "Admin", UserType = UserType.Staff, Status = UserStatus.Active, PasswordHash = "h" },
@@ -323,20 +327,83 @@ public static class Phase754TransportationAnalyticsPostgresCheck
             throw new InvalidOperationException($"PG-139.4 failed: live DB permission revocation did not take effect, got {(int)revokedResp.StatusCode}");
         Console.WriteLine("  [PASS] PG-139.4: Client buy-side 403, Driver 403, and live DB permission revocation verified on PostgreSQL.");
 
-        // PG-139.5: Advisory-locked recalculation + tomorrow rejection!
-        var recalcOk = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
-            superId, Permissions.Analytics.TransportationView, facId: npFacId,
+        // PG-139.5 & PG-139.6: Read-only TransportationView Staff gets 403 on recalculate; client-scoped recalculate gets 400;
+        // Authorized SuperAdmin/TransportationManage succeeds, rebuilds Facility A, leaves Facility B untouched, and rejects future dates!
+        var readOnlyRecalc = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+            staffFinId, Permissions.Analytics.TransportationView, facId: npFacId,
             body: new { facilityId = npFacId, startDateUtc = "2026-06-09T00:00:00Z", endDateUtc = "2026-06-15T00:00:00Z" }));
-        if (!recalcOk.IsSuccessStatusCode)
-            throw new InvalidOperationException($"PG-139.5 failed: recalculate returned {(int)recalcOk.StatusCode}: {await recalcOk.Content.ReadAsStringAsync()}");
+        if (readOnlyRecalc.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-139.6 failed: read-only TransportationView staff got {(int)readOnlyRecalc.StatusCode} on recalculate (expected 403).");
+
+        var clientScopedRecalc = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+            superId, Permissions.Analytics.TransportationManage, facId: npFacId,
+            body: new { facilityId = npFacId, clientId = clientAId, startDateUtc = "2026-06-09T00:00:00Z", endDateUtc = "2026-06-15T00:00:00Z" }));
+        if (clientScopedRecalc.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException($"PG-139.6 failed: expected 400 for unsupported client-scoped recalculate, got {(int)clientScopedRecalc.StatusCode}");
+
+        // Seed a sentinel DailyCarrierPerformanceRecord on Facility B (usFacId) to prove cross-facility isolation!
+        Guid usSentinelId;
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var sentinel = DailyCarrierPerformanceRecord.Create("UPS", CarrierServiceLevel.StandardGround, usFacId, t0.Date, TimeGrain.Daily, clientAId);
+            sentinel.RecordDispatch(9);
+            usSentinelId = sentinel.Id;
+            db.DailyCarrierPerformanceRecords.Add(sentinel);
+            await db.SaveChangesAsync();
+        }
+
+        // Concurrent overlapping recalculations on Facility A serialize cleanly under pg_advisory_xact_lock!
+        var recalcTasks = new[]
+        {
+            client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+                superId, Permissions.Analytics.TransportationManage, facId: npFacId,
+                body: new { facilityId = npFacId, startDateUtc = "2026-06-09T00:00:00Z", endDateUtc = "2026-06-15T00:00:00Z" })),
+            client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
+                superId, Permissions.Analytics.TransportationManage, facId: npFacId,
+                body: new { facilityId = npFacId, startDateUtc = "2026-06-09T00:00:00Z", endDateUtc = "2026-06-15T00:00:00Z" }))
+        };
+        var recalcResults = await Task.WhenAll(recalcTasks);
+        foreach (var r in recalcResults)
+        {
+            if (!r.IsSuccessStatusCode)
+                throw new InvalidOperationException($"PG-139.5 failed: concurrent recalculate returned {(int)r.StatusCode}: {await r.Content.ReadAsStringAsync()}");
+        }
+
+        // Verify Facility B sentinel untouched and Facility A daily performance records rebuilt cleanly!
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var sentinelAfter = await db.DailyCarrierPerformanceRecords.AsNoTracking().FirstOrDefaultAsync(d => d.Id == usSentinelId);
+            if (sentinelAfter == null || sentinelAfter.DispatchedShipmentsCount != 9)
+                throw new InvalidOperationException("PG-139.6 failed: Facility A recalculation mutated or removed Facility B record!");
+            var npDailyCount = await db.DailyCarrierPerformanceRecords.AsNoTracking().CountAsync(d => d.FacilityId == npFacId && d.DateUtc >= t0.Date && d.DateUtc <= t0.Date.AddDays(5));
+            if (npDailyCount < 1)
+                throw new InvalidOperationException("PG-139.6 failed: Facility A recalculation did not persist rebuilt DailyCarrierPerformanceRecords.");
+        }
+
+        // PG-139.7: Overview vs CarrierScorecardService exact population parity over PostgreSQL HTTP
+        var scResp = await client.SendAsync(Req(HttpMethod.Get,
+            $"/api/v1/analytics/transportation/carriers/NPL-EXP/scorecard?facilityId={npFacId}&startDateUtc=2026-06-09T00:00:00Z&endDateUtc=2026-06-15T00:00:00Z",
+            staffFinId, Permissions.Analytics.TransportationView, facId: npFacId));
+        if (!scResp.IsSuccessStatusCode)
+            throw new InvalidOperationException($"PG-139.7 failed: scorecard returned {(int)scResp.StatusCode}");
+        var scJson = JsonDocument.Parse(await scResp.Content.ReadAsStringAsync()).RootElement;
+        if (scJson.GetProperty("unknownSlaOutcomeCount").GetInt32() != 1 ||
+            scJson.GetProperty("onTimeDeliveryRatePercent").GetDecimal() != 66.67m)
+        {
+            throw new InvalidOperationException($"PG-139.7 failed: scorecard disagreed with overview on unknown SLA exclusion: {scJson}");
+        }
 
         var tomorrowStr = DateTime.UtcNow.Date.AddDays(1).ToString("yyyy-MM-ddT00:00:00Z");
         var recalcFuture = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/transportation/recalculate",
-            superId, Permissions.Analytics.TransportationView, facId: npFacId,
+            superId, Permissions.Analytics.TransportationManage, facId: npFacId,
             body: new { facilityId = npFacId, startDateUtc = tomorrowStr, endDateUtc = tomorrowStr }));
         if (recalcFuture.StatusCode != HttpStatusCode.BadRequest && recalcFuture.StatusCode != HttpStatusCode.UnprocessableEntity)
             throw new InvalidOperationException($"PG-139.5 failed: expected 400/422 for future recalculation, got {(int)recalcFuture.StatusCode}");
-        Console.WriteLine("  [PASS] PG-139.5: Advisory-locked transportation recalculation and future-date rejection verified on PostgreSQL.");
+        Console.WriteLine("  [PASS] PG-139.5–PG-139.7: Scoped advisory-locked recalculation, Facility B isolation, read-only 403, client-scope 400, scorecard parity, and future-date rejection verified on PostgreSQL.");
 
         await app.StopAsync();
     }

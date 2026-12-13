@@ -164,6 +164,7 @@ public class TransportationProjectionService : ITransportationProjectionService
         string policyVersion = "Default";
         Guid? policyId = null;
         var evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
+        string? slaQualityNotes = null;
 
         if (policy != null)
         {
@@ -176,15 +177,17 @@ public class TransportationProjectionService : ITransportationProjectionService
                     policy,
                     @event.DispatchedAtUtc,
                     cancellationToken,
-                    fallbackOriginFacilityId: @event.FacilityId);
+                    fallbackOriginFacilityId: @event.FacilityId,
+                    requireAuthoritativeCalendar: true);
                 evalStatus = SlaEvaluationStatus.Evaluated;
             }
             catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException or InvalidOperationException or Warehouse3PL.Domain.Exceptions.DomainException)
             {
-                // Phase 7.5.4: Fail closed on invalid/missing timezone or calendar configuration;
-                // preserve actual shipment dispatch & delivery evidence without fabricating UTC SLA compliance.
+                // P754-F01: Fail closed on invalid/missing timezone or business calendar configuration;
+                // preserve actual shipment dispatch & delivery evidence without fabricating SLA compliance.
                 committedEdd = null;
                 evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
+                slaQualityNotes = $"SLA evaluation unavailable: {ex.Message}";
             }
         }
         else if (@event.InitialEstimatedDeliveryDateUtc.HasValue)
@@ -216,6 +219,10 @@ public class TransportationProjectionService : ITransportationProjectionService
                     destinationCountry: policy?.DestinationCountry ?? string.Empty);
 
                 compliance.EvaluationStatus = evalStatus;
+                if (!string.IsNullOrWhiteSpace(slaQualityNotes))
+                {
+                    compliance.DataQualityNotes = slaQualityNotes;
+                }
                 compliance.CountryNormalizationStatus = policy != null && policy.CountryNormalizationStatus == CountryNormalizationStatus.Normalized
                     ? CountryNormalizationStatus.Normalized
                     : CountryNormalizationStatus.PendingNormalization;
@@ -305,9 +312,10 @@ public class TransportationProjectionService : ITransportationProjectionService
 
         var streamId = ResolveStreamId(@event, "Tracking");
 
-        bool isOnTime = true;
-        bool isFirstAttempt = true;
-        decimal transitDays = 1.0m;
+        // P754-F02: Missing compliance record must NOT fabricate on-time, first-attempt success, or 1.0d transit.
+        bool? isOnTime = null;
+        bool? isFirstAttempt = null;
+        decimal? transitDays = null;
 
         // 1. Update Shipment-Level Compliance Record
         if (@event.ShipmentId.HasValue)
@@ -318,9 +326,10 @@ public class TransportationProjectionService : ITransportationProjectionService
             if (compliance != null)
             {
                 compliance.RecordDelivery(@event.DeliveredAtUtc);
-                isOnTime = compliance.IsOnTime ?? false;
-                isFirstAttempt = compliance.IsFirstAttemptSuccess;
-                transitDays = compliance.ActualTransitDays ?? 1.0m;
+                isOnTime = compliance.IsOnTime;
+                bool hasAttemptEvidence = compliance.AttemptCount > 0 || compliance.FirstAttemptAtUtc.HasValue || compliance.IsFirstAttemptSuccess;
+                isFirstAttempt = hasAttemptEvidence ? compliance.IsFirstAttemptSuccess : null;
+                transitDays = compliance.ActualTransitDays;
 
                 // 2. Update Lane Transit Summary
                 var laneSummary = await GetOrCreateLaneTransitSummaryAsync(
@@ -883,8 +892,11 @@ public class TransportationProjectionService : ITransportationProjectionService
         Guid? clientId,
         CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(currency))
+            throw new ValidationException(nameof(currency), "Explicit currency code is required for freight cost summary projection.");
+
         var normalizedCarrier = carrierCode.Trim().ToUpperInvariant();
-        var normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
+        var normalizedCurrency = currency.Trim().ToUpperInvariant();
         var date = dateUtc.Date;
 
         var summary = await _dbContext.CarrierFreightCostSummaries

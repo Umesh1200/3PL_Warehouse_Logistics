@@ -121,15 +121,20 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         CarrierContractualSlaPolicy policy,
         DateTime dispatchUtc,
         CancellationToken cancellationToken = default,
-        Guid? fallbackOriginFacilityId = null)
+        Guid? fallbackOriginFacilityId = null,
+        bool requireAuthoritativeCalendar = false)
     {
         var normalizedDispatch = NormalizeUtcStrict(dispatchUtc);
 
-        string tzId = string.IsNullOrWhiteSpace(policy.CutoffTimeZone) ? "UTC" : policy.CutoffTimeZone.Trim();
-        if (!string.Equals(tzId, "UTC", StringComparison.OrdinalIgnoreCase))
+        // P754-F01: Distinguish absent policy CutoffTimeZone from explicitly configured "UTC" (or any IANA zone).
+        // Explicit "UTC" is preserved and NEVER overwritten by origin facility timezone.
+        string? explicitPolicyTz = string.IsNullOrWhiteSpace(policy.CutoffTimeZone)
+            ? null
+            : policy.CutoffTimeZone.Trim();
+        if (explicitPolicyTz != null)
         {
-            // Fail closed early if policy CutoffTimeZone is configured to an invalid ID
-            _ = ResolveTimeZone(tzId);
+            // Fail closed early if explicitly configured CutoffTimeZone is invalid
+            _ = ResolveTimeZone(explicitPolicyTz);
         }
 
         string destinationCountry = NormalizeIsoCountryFallback(policy.DestinationCountry);
@@ -140,10 +145,12 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
 
         string? originCountry = null;
         string? originSubdivision = null;
+        string? originFacilityTimezone = null;
         IReadOnlyList<FacilityCalendar> originFacilityCalendars = [];
 
         // Phase 7.5.4: Support carrier-wide policies (policy.OriginFacilityId == null) by inheriting
-        // the shipment's origin facility timezone, FacilityCalendar, and holidays when supplied.
+        // the shipment's origin facility timezone (only when policy CutoffTimeZone is absent),
+        // FacilityCalendar, and holidays when supplied.
         Guid? effectiveOriginFacilityId = policy.OriginFacilityId.HasValue && policy.OriginFacilityId.Value != Guid.Empty
             ? policy.OriginFacilityId
             : (fallbackOriginFacilityId.HasValue && fallbackOriginFacilityId.Value != Guid.Empty ? fallbackOriginFacilityId : null);
@@ -156,16 +163,11 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
 
             if (originFacility != null)
             {
-                // Validate configured facility timezone strictly if set
                 if (!string.IsNullOrWhiteSpace(originFacility.Timezone))
                 {
+                    // Validate configured facility timezone strictly if set
                     _ = ResolveTimeZone(originFacility.Timezone);
-                }
-
-                if (string.IsNullOrWhiteSpace(policy.CutoffTimeZone) ||
-                    string.Equals(policy.CutoffTimeZone, "UTC", StringComparison.OrdinalIgnoreCase))
-                {
-                    tzId = string.IsNullOrWhiteSpace(originFacility.Timezone) ? "UTC" : originFacility.Timezone.Trim();
+                    originFacilityTimezone = originFacility.Timezone.Trim();
                 }
 
                 originCountry = NormalizeIsoCountryFallback(originFacility.CountryCode);
@@ -182,12 +184,37 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
             }
         }
 
+        // Resolve effective cutoff timezone:
+        // 1. Explicit policy.CutoffTimeZone (including explicit "UTC")
+        // 2. Origin facility timezone fallback (only when policy.CutoffTimeZone is absent/blank)
+        // 3. In strict analytical mode, fail closed if neither is configured; legacy callers fall back to UTC.
+        string tzId;
+        if (explicitPolicyTz != null)
+        {
+            tzId = explicitPolicyTz;
+        }
+        else if (originFacilityTimezone != null)
+        {
+            tzId = originFacilityTimezone;
+        }
+        else if (requireAuthoritativeCalendar)
+        {
+            throw new DomainException(
+                "Cutoff timezone is required; neither policy CutoffTimeZone nor origin facility timezone is configured.",
+                "MISSING_TIMEZONE");
+        }
+        else
+        {
+            tzId = "UTC";
+        }
+
         var tz = ResolveTimeZone(tzId);
         var localDispatch = TimeZoneInfo.ConvertTimeFromUtc(normalizedDispatch, tz);
         var effectiveLocalDate = localDispatch.TimeOfDay > policy.DailyCutoffTime
             ? DateOnly.FromDateTime(localDispatch.Date).AddDays(1)
             : DateOnly.FromDateTime(localDispatch.Date);
 
+        // P754-F01: CalendarDays services do NOT require a business calendar.
         if (policy.CalculationType == TransitDayCalculationType.CalendarDays)
         {
             var calTarget = effectiveLocalDate.AddDays(policy.TransitCommitmentDays);
@@ -195,13 +222,44 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         }
 
         bool isCrossBorder = !string.IsNullOrEmpty(originCountry) &&
+                             !string.IsNullOrEmpty(destinationCountry) &&
                              !string.Equals(originCountry, destinationCountry, StringComparison.OrdinalIgnoreCase);
+
+        // For cross-border strict BusinessDays evaluation, load authoritative destination-country FacilityCalendars
+        // (never falling back to hardcoded country weekend assumptions).
+        IReadOnlyList<FacilityCalendar> destinationCountryCalendars = [];
+        if (requireAuthoritativeCalendar && isCrossBorder && !string.IsNullOrEmpty(destinationCountry))
+        {
+            var destFacilityIds = await _db.Facilities
+                .AsNoTracking()
+                .Where(f => f.IsActive && f.CountryCode != null &&
+                            (f.CountryCode.ToUpper() == destinationCountry ||
+                             (destinationCountry == "US" && f.CountryCode.ToUpper() == "USA") ||
+                             (destinationCountry == "NP" && f.CountryCode.ToUpper() == "NPL")))
+                .OrderBy(f => f.Id)
+                .Select(f => f.Id)
+                .ToListAsync(cancellationToken);
+
+            if (destFacilityIds.Count > 0)
+            {
+                destinationCountryCalendars = await _db.FacilityCalendars
+                    .AsNoTracking()
+                    .Where(fc => destFacilityIds.Contains(fc.FacilityId) && fc.IsActive)
+                    .OrderByDescending(fc => fc.EffectiveFromUtc)
+                    .ThenBy(fc => fc.FacilityId)
+                    .ToListAsync(cancellationToken);
+            }
+        }
 
         // Batch-load active holidays over lookahead window
         var maxDate = effectiveLocalDate.AddDays(Math.Max(60, policy.TransitCommitmentDays * 5));
         var facilityId = effectiveOriginFacilityId;
 
-        var relevantCountries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { destinationCountry };
+        var relevantCountries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(destinationCountry))
+        {
+            relevantCountries.Add(destinationCountry);
+        }
         if (!string.IsNullOrEmpty(originCountry))
         {
             relevantCountries.Add(originCountry);
@@ -229,7 +287,8 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         var destinationHolidaysByDate = candidateHolidays
             .Where(h =>
                 (!isCrossBorder && facilityId.HasValue && h.FacilityId == facilityId.Value) ||
-                (h.CountryCode == destinationCountry &&
+                (!string.IsNullOrEmpty(destinationCountry) &&
+                 h.CountryCode == destinationCountry &&
                  (h.HolidayScope == HolidayScope.National ||
                   (h.HolidayScope == HolidayScope.Regional && destinationSubdivision != null && h.SubdivisionCode == destinationSubdivision))))
             .GroupBy(h => h.HolidayDate)
@@ -239,6 +298,12 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         {
             if (string.IsNullOrEmpty(originCountry))
             {
+                if (requireAuthoritativeCalendar)
+                {
+                    throw new DomainException(
+                        "Authoritative origin facility calendar is required for BusinessDays SLA evaluation.",
+                        "MISSING_BUSINESS_CALENDAR");
+                }
                 return IsDestinationTransitWorking(date);
             }
 
@@ -246,6 +311,13 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
             var activeCal = originFacilityCalendars.FirstOrDefault(fc =>
                 fc.EffectiveFromUtc <= probeUtc &&
                 (!fc.EffectiveToUtc.HasValue || probeUtc < fc.EffectiveToUtc.Value));
+
+            if (activeCal == null && requireAuthoritativeCalendar)
+            {
+                throw new DomainException(
+                    $"No active authoritative FacilityCalendar is configured for origin facility '{effectiveOriginFacilityId}' on {date:yyyy-MM-dd}.",
+                    "MISSING_BUSINESS_CALENDAR");
+            }
 
             var restDays = ResolveWeeklyRestDays(activeCal, originCountry);
             var dayHolidays = originHolidaysByDate.TryGetValue(date, out var list) ? list : [];
@@ -256,12 +328,25 @@ public sealed class WorkingCalendarService : IWorkingCalendarService
         bool IsDestinationTransitWorking(DateOnly date)
         {
             FacilityCalendar? boundCal = null;
+            var probeUtc = LocalToUtcSafe(date.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Unspecified), tz);
             if (!isCrossBorder)
             {
-                var probeUtc = LocalToUtcSafe(date.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Unspecified), tz);
                 boundCal = originFacilityCalendars.FirstOrDefault(fc =>
                     fc.EffectiveFromUtc <= probeUtc &&
                     (!fc.EffectiveToUtc.HasValue || probeUtc < fc.EffectiveToUtc.Value));
+            }
+            else if (requireAuthoritativeCalendar)
+            {
+                boundCal = destinationCountryCalendars.FirstOrDefault(fc =>
+                    fc.EffectiveFromUtc <= probeUtc &&
+                    (!fc.EffectiveToUtc.HasValue || probeUtc < fc.EffectiveToUtc.Value));
+            }
+
+            if (boundCal == null && requireAuthoritativeCalendar)
+            {
+                throw new DomainException(
+                    $"No active authoritative business calendar is configured for destination country '{destinationCountry}' on {date:yyyy-MM-dd}.",
+                    "MISSING_BUSINESS_CALENDAR");
             }
 
             // Cross-border transit & delivery follow destination country holidays/weekends rather than origin holidays/weekends

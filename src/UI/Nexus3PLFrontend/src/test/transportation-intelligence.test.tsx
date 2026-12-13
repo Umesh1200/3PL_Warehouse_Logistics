@@ -253,4 +253,100 @@ describe('Phase 7.5.4: Transportation & Carrier Intelligence Frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: /Toggle percentile chart and table view/i }));
     expect(screen.getByText('P50 (Median)')).toBeTruthy();
   });
+
+  it('hides Recalculate button for read-only TransportationView Staff and displays Not available for missing currency-partition components', async () => {
+    vi.mocked(authCtx.useAuth).mockReturnValue({
+      user: { id: 'u-ro', userType: UserType.Staff, assignedFacilityId: 'fac-np-1' },
+      hasPermission: (p: string) => p === 'analytics:transportation:view' || p === 'analytics:transportation:financial:view',
+      hasAnyPermission: () => true,
+    } as never);
+    vi.mocked(transportApi.getTransportationOverview).mockResolvedValue(sampleOverview);
+    vi.mocked(transportApi.getTransportationFreightSummary).mockResolvedValue({
+      facilityId: 'fac-np-1',
+      clientId: null,
+      facilityTimezone: 'Asia/Kathmandu',
+      countryCode: 'NP',
+      reportingCurrencyCode: 'NPR',
+      requestedReportingCurrency: 'NPR',
+      valuationStatus: 'MixedCurrencyPartitioned',
+      isMonetaryDataAvailable: true,
+      isMixedCurrency: true,
+      startDateUtc: '2026-05-16T00:00:00Z',
+      endDateUtc: '2026-06-15T00:00:00Z',
+      asOfUtc: '2026-06-15T23:59:59Z',
+      calculatedAtUtc: '2026-06-15T10:00:00Z',
+      totalShipmentsEvaluated: 1,
+      shipmentsWithExpectedCost: 1,
+      shipmentsWithActualCost: 1,
+      shipmentsWithReconciledCost: 0,
+      shipmentsWithMissingCost: 0,
+      shipmentsWithExplicitZeroCost: 0,
+      unreconciledShipmentCount: 1,
+      discrepancyCount: 1,
+      currencyMismatchCount: 1,
+      costCoveragePercent: 100,
+      currencyPartitions: [
+        {
+          currencyCode: 'USD',
+          shipmentCount: 1,
+          monetaryComponentCount: 1,
+          costedRecordCount: 1,
+          expectedFreightCost: 100,
+          estimatedFreightCost: 100,
+          actualRecordedFreightCost: null,
+          reconciledFreightCost: null,
+          accessorialCost: null,
+          freightVariance: null,
+          costPerShipment: null,
+          costPerKg: null,
+          unreconciledCount: 0,
+          discrepancyCount: 0,
+          fxStatus: 'NotRequested',
+          convertedReportingCurrencyCode: null,
+          convertedActualFreightCost: null,
+          convertedExpectedFreightCost: null,
+          appliedFxRate: null,
+          fxRateEffectiveDateUtc: null,
+          fxRateSource: null,
+          fxRateProvenance: null,
+        },
+        {
+          currencyCode: 'NPR',
+          shipmentCount: 1,
+          monetaryComponentCount: 1,
+          costedRecordCount: 1,
+          expectedFreightCost: null,
+          estimatedFreightCost: null,
+          actualRecordedFreightCost: 13500,
+          reconciledFreightCost: null,
+          accessorialCost: 0,
+          freightVariance: null,
+          costPerShipment: 13500,
+          costPerKg: null,
+          unreconciledCount: 1,
+          discrepancyCount: 1,
+          fxStatus: 'SameCurrency',
+          convertedReportingCurrencyCode: 'NPR',
+          convertedActualFreightCost: 13500,
+          convertedExpectedFreightCost: null,
+          appliedFxRate: 1,
+          fxRateEffectiveDateUtc: '2026-06-15T00:00:00Z',
+          fxRateSource: 'SameCurrencyIdentity',
+          fxRateProvenance: 'SameCurrencyIdentity',
+        },
+      ],
+      carrierBreakdowns: [],
+      reconciliationRecords: [],
+    });
+
+    render(<TransportationIntelligencePage />);
+    await waitFor(() => expect(screen.getByTestId('transport-overview-kpis')).toBeTruthy());
+    expect(screen.queryByTestId('transport-recalculate-btn')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('transport-tab-freight'));
+    await waitFor(() => expect(screen.getByTestId('freight-partition-USD')).toBeTruthy());
+    expect(screen.getByTestId('freight-partition-USD').textContent).toContain('USD 100.00');
+    expect(screen.getByTestId('freight-partition-USD').textContent).toContain('Not available');
+    expect(screen.getByTestId('freight-partition-NPR').textContent).toContain('NPR 13500.00');
+  });
 });

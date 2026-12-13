@@ -38,6 +38,7 @@ export const TransportationIntelligencePage: React.FC = () => {
   const isClient = userType === 'Client';
 
   const canViewPerformance = hasPermission('analytics:transportation:view');
+  const canRecalculate = hasPermission('analytics:transportation:manage') && !isClient;
   const canViewFinancials = hasPermission('analytics:transportation:financial:view') && !isClient;
   const canViewClaims = hasPermission('analytics:transportation:claims:view');
   const canAccessAny = hasAnyPermission([
@@ -229,7 +230,7 @@ export const TransportationIntelligencePage: React.FC = () => {
                 startDate={startDate}
                 endDate={endDate}
                 isClientUser={isClient}
-                canRecalculate={canViewPerformance && !isClient}
+                canRecalculate={canRecalculate}
                 refreshTick={refreshTick}
                 onSelectCarrier={handleSelectCarrierFromOverview}
                 onOverviewLoaded={handleOverviewLoaded}

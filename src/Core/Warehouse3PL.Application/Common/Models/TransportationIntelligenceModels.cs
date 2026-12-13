@@ -32,6 +32,8 @@ public record TransportationOverviewDto
     public int DeliveryExceptionCount { get; init; }
     public int FirstAttemptEligibleCount { get; init; }
     public int FirstAttemptSuccessCount { get; init; }
+    public int FirstAttemptFailureCount { get; init; }
+    public int FirstAttemptUnknownCount { get; init; }
     public int ExcludedInvalidTransitCount { get; init; }
 
     // Authoritative nullable KPIs (null when eligible denominator == 0)
@@ -70,6 +72,10 @@ public record TransportationCarrierOverviewRowDto
     public int OnTimeCount { get; init; }
     public int LateCount { get; init; }
     public int UnknownSlaCount { get; init; }
+    public int FirstAttemptEligibleCount { get; init; }
+    public int FirstAttemptSuccessCount { get; init; }
+    public int FirstAttemptFailureCount { get; init; }
+    public int FirstAttemptUnknownCount { get; init; }
     public int ExceptionCount { get; init; }
     public decimal? OnTimeDeliveryRatePercent { get; init; }
     public decimal? FirstAttemptDeliveryRatePercent { get; init; }
@@ -122,6 +128,8 @@ public record TransportationFreightSummaryDto
     public int DiscrepancyCount { get; init; }
     public int CurrencyMismatchCount { get; init; }
     public decimal CostCoveragePercent { get; init; }
+    public decimal DisplayComparisonTolerance { get; init; } = 0.01m;
+    public string ComparisonToleranceNote { get; init; } = "Analytical display indicator only (0.01); does not override authoritative billing or invoice reconciliation tolerances.";
 
     public IReadOnlyList<TransportationFreightCurrencyPartitionDto> CurrencyPartitions { get; init; } = [];
     public IReadOnlyList<TransportationCarrierFreightRowDto> CarrierBreakdowns { get; init; } = [];
@@ -132,12 +140,15 @@ public record TransportationFreightCurrencyPartitionDto
 {
     public string CurrencyCode { get; init; } = string.Empty;
     public int ShipmentCount { get; init; }
+    public int ActualCostedShipmentCount { get; init; }
+    public int ExpectedCostedShipmentCount { get; init; }
+    public int MonetaryComponentCount { get; init; }
     public int CostedRecordCount { get; init; }
-    public decimal ExpectedFreightCost { get; init; }
-    public decimal EstimatedFreightCost { get; init; }
-    public decimal ActualRecordedFreightCost { get; init; }
-    public decimal ReconciledFreightCost { get; init; }
-    public decimal AccessorialCost { get; init; }
+    public decimal? ExpectedFreightCost { get; init; }
+    public decimal? EstimatedFreightCost { get; init; }
+    public decimal? ActualRecordedFreightCost { get; init; }
+    public decimal? ReconciledFreightCost { get; init; }
+    public decimal? AccessorialCost { get; init; }
     public decimal? FreightVariance { get; init; }
     public decimal? CostPerShipment { get; init; }
     public decimal? CostPerKg { get; init; }
@@ -161,9 +172,10 @@ public record TransportationCarrierFreightRowDto
     public string ServiceLevel { get; init; } = string.Empty;
     public string CurrencyCode { get; init; } = string.Empty;
     public int ShipmentCount { get; init; }
-    public decimal ExpectedFreightCost { get; init; }
-    public decimal ActualRecordedFreightCost { get; init; }
-    public decimal AccessorialCost { get; init; }
+    public int MonetaryComponentCount { get; init; }
+    public decimal? ExpectedFreightCost { get; init; }
+    public decimal? ActualRecordedFreightCost { get; init; }
+    public decimal? AccessorialCost { get; init; }
     public decimal? FreightVariance { get; init; }
     public int DiscrepancyCount { get; init; }
 }
@@ -186,7 +198,8 @@ public record TransportationReconciliationRowDto
     public string? ActualCurrency { get; init; }
     public string ActualChargeProvenance { get; init; } = "Unavailable";
 
-    public decimal AccessorialCharge { get; init; }
+    public decimal? AccessorialCharge { get; init; }
+    public string? AccessorialCurrency { get; init; }
     public decimal? VarianceAmount { get; init; }
     public string? VarianceCurrency { get; init; }
     public bool HasCurrencyMismatch { get; init; }
@@ -203,6 +216,8 @@ public record TransportationRecalculationResultDto
     public DateTime EndDateUtc { get; init; }
     public DateTime CalculatedAtUtc { get; init; }
     public int ComplianceRecordsProcessed { get; init; }
+    public int DailyPerformanceRecordsRebuilt { get; init; }
+    public int LaneSummariesRebuilt { get; init; }
     public int CostRecordsEvaluated { get; init; }
     public string Status { get; init; } = "Completed";
 }

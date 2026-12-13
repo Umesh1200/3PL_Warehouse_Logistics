@@ -82,11 +82,23 @@ public class CarrierScorecardService : ICarrierScorecardService
 
         var deliveredRecords = complianceRecords.Where(r => r.DeliveredAtUtc.HasValue).ToList();
         int totalDelivered = deliveredRecords.Count;
-        int completedOutcomes = complianceRecords.Count(r => r.DeliveredAtUtc.HasValue || r.EvaluationStatus == SlaEvaluationStatus.ExcludedFromSla);
-        if (completedOutcomes == 0) completedOutcomes = totalDelivered;
 
+        // P754-F02: Explicit SLA and First-Attempt eligible populations matching TransportationIntelligenceService.
+        // Unknown SLA (IsOnTime == null) is NEVER coerced to Late or OnTime.
         int onTimeCount = deliveredRecords.Count(r => r.IsOnTime == true);
-        int firstAttemptCount = deliveredRecords.Count(r => r.IsFirstAttemptSuccess);
+        int lateCount = deliveredRecords.Count(r => r.IsOnTime == false);
+        int unknownSlaCount = deliveredRecords.Count(r => r.IsOnTime == null);
+        int slaEvaluatedCount = onTimeCount + lateCount;
+
+        var firstAttemptEligibleRecords = deliveredRecords
+            .Where(r => r.AttemptCount > 0 || r.FirstAttemptAtUtc.HasValue || r.IsFirstAttemptSuccess)
+            .ToList();
+        int firstAttemptEligibleCount = firstAttemptEligibleRecords.Count;
+        int firstAttemptCount = firstAttemptEligibleRecords.Count(r => r.IsFirstAttemptSuccess);
+        int firstAttemptFailureCount = firstAttemptEligibleCount - firstAttemptCount;
+        int firstAttemptUnknownCount = totalDelivered - firstAttemptEligibleCount;
+        int completedOutcomes = firstAttemptEligibleCount;
+
         int distinctExceptionsCount = complianceRecords.Count(r => r.HasDeliveryException);
         int totalExceptions = dailyRecords.Sum(r => r.DeliveryExceptionsCount);
         if (totalExceptions == 0) totalExceptions = complianceRecords.Sum(r => r.QualifyingExceptionsCount);
@@ -98,17 +110,27 @@ public class CarrierScorecardService : ICarrierScorecardService
                                                         && r.EstimatedDeliveryDateUtc.HasValue
                                                         && r.EstimatedDeliveryDateUtc.Value < nowUtc);
 
-        // Rates (null on zero denominator)
-        decimal? otdr = totalDelivered > 0 ? Math.Round((decimal)onTimeCount / totalDelivered * 100m, 2) : null;
-        decimal? fadr = completedOutcomes > 0 ? Math.Round((decimal)firstAttemptCount / completedOutcomes * 100m, 2) : null;
+        // Rates (null on zero eligible denominator)
+        decimal? otdr = slaEvaluatedCount > 0 ? Math.Round((decimal)onTimeCount / slaEvaluatedCount * 100m, 2) : null;
+        decimal? fadr = firstAttemptEligibleCount > 0 ? Math.Round((decimal)firstAttemptCount / firstAttemptEligibleCount * 100m, 2) : null;
         decimal? exRate = totalDispatched > 0 ? Math.Round((decimal)distinctExceptionsCount / totalDispatched * 100m, 2) : null;
 
-        // Transit duration distribution from underlying observations
-        var transitObservations = deliveredRecords
-            .Where(r => r.ActualTransitDays.HasValue)
-            .Select(r => r.ActualTransitDays!.Value)
-            .OrderBy(v => v)
-            .ToList();
+        // Transit duration distribution from valid non-negative observations only (P754-F02)
+        var transitObservations = new List<decimal>();
+        int excludedInvalidTransit = 0;
+        foreach (var r in deliveredRecords)
+        {
+            var rawDays = r.ActualTransitDays ?? (r.DeliveredAtUtc.HasValue
+                ? (decimal)(r.DeliveredAtUtc.Value - r.DispatchedAtUtc).TotalDays
+                : (decimal?)null);
+            if (!rawDays.HasValue || rawDays.Value < 0m)
+            {
+                excludedInvalidTransit++;
+                continue;
+            }
+            transitObservations.Add(Math.Round(rawDays.Value, 4));
+        }
+        transitObservations.Sort();
 
         decimal? avgTransit = transitObservations.Count > 0 ? Math.Round(transitObservations.Average(), 2) : null;
         decimal? medianTransit = transitObservations.Count > 0 ? CalculatePercentile(transitObservations, 50m) : null;
@@ -119,15 +141,16 @@ public class CarrierScorecardService : ICarrierScorecardService
         decimal? maxTransit = transitObservations.Count > 0 ? transitObservations.Max() : null;
         decimal? stdDev = CalculateStandardDeviation(transitObservations);
 
-        // Transit Time Variance (Actual Avg - Contractual Commitment Avg)
+        // Transit Time Variance (Actual Avg - Contractual Commitment Avg) over SLA-evaluated valid deliveries
         decimal? ttv = null;
-        if (deliveredRecords.Count > 0)
+        var ttvEligible = deliveredRecords
+            .Where(r => r.EstimatedDeliveryDateUtc.HasValue && r.ActualTransitDays.HasValue && r.ActualTransitDays.Value >= 0m)
+            .ToList();
+        if (ttvEligible.Count > 0)
         {
-            decimal avgContractual = (decimal)deliveredRecords.Average(r => r.ContractualTransitDays);
-            if (avgTransit.HasValue)
-            {
-                ttv = Math.Round(avgTransit.Value - avgContractual, 2);
-            }
+            decimal avgContractual = (decimal)ttvEligible.Average(r => r.ContractualTransitDays);
+            decimal avgActualForTtv = Math.Round(ttvEligible.Average(r => r.ActualTransitDays!.Value), 2);
+            ttv = Math.Round(avgActualForTtv - avgContractual, 2);
         }
 
         var policyVersions = complianceRecords
@@ -152,6 +175,14 @@ public class CarrierScorecardService : ICarrierScorecardService
             CompletedDeliveryOutcomesCount = completedOutcomes,
             DistinctAffectedExceptionsCount = distinctExceptionsCount,
             TotalExceptionEventsCount = totalExceptions,
+            OnTimeCount = onTimeCount,
+            LateCount = lateCount,
+            UnknownSlaOutcomeCount = unknownSlaCount,
+            FirstAttemptEligibleCount = firstAttemptEligibleCount,
+            FirstAttemptSuccessCount = firstAttemptCount,
+            FirstAttemptFailureCount = firstAttemptFailureCount,
+            FirstAttemptUnknownCount = firstAttemptUnknownCount,
+            ExcludedInvalidTransitCount = excludedInvalidTransit,
             OnTimeDeliveryRatePercent = otdr,
             FirstAttemptDeliveryRatePercent = fadr,
             ExceptionRatePercent = exRate,
@@ -197,7 +228,8 @@ public class CarrierScorecardService : ICarrierScorecardService
                      && r.DeliveredAtUtc.HasValue
                      && r.DeliveredAtUtc >= start
                      && r.DeliveredAtUtc <= end
-                     && r.ActualTransitDays.HasValue);
+                     && r.ActualTransitDays.HasValue
+                     && r.ActualTransitDays >= 0m);
 
         if (facilityId.HasValue) query = query.Where(r => r.FacilityId == facilityId.Value);
         if (clientId.HasValue) query = query.Where(r => r.ClientId == clientId.Value);
@@ -293,7 +325,8 @@ public class CarrierScorecardService : ICarrierScorecardService
         var affectedRecords = complianceRecords.Where(r => r.HasDeliveryException).ToList();
         int distinctAffected = affectedRecords.Count;
         int repeatExceptionsCount = affectedRecords.Count(r => r.QualifyingExceptionsCount >= 2);
-        int firstAttemptCorrelation = affectedRecords.Count(r => !r.IsFirstAttemptSuccess);
+        int firstAttemptCorrelation = affectedRecords.Count(r =>
+            (r.AttemptCount > 0 || r.FirstAttemptAtUtc.HasValue) && !r.IsFirstAttemptSuccess);
 
         decimal? exRate = totalDispatched > 0 ? Math.Round((decimal)distinctAffected / totalDispatched * 100m, 2) : null;
 
