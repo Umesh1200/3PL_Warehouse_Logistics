@@ -178,7 +178,18 @@ public sealed record UpdateSlottingPolicyRequest(
     decimal GoldenZoneMaxZMeters,
     bool ProtectDeadStockFromUnnecessaryRelocation,
     int MaxRelocationsPerBatch,
-    decimal MinLaborSavingsUsd);
+    decimal MinLaborSavingsUsd,
+    string? CurrencyCode = null,
+    decimal? LaborHourlyRateUsd = null,
+    decimal? HandlingCostPerUnitUsd = null,
+    decimal? HeavyHandlingSurchargePerTierUsd = null,
+    decimal? BaseDisruptionCostUsd = null,
+    decimal? GoldenZoneOpportunityGainUsd = null,
+    decimal? TargetMonthlySavingsUsd = null,
+    decimal? MaxAcceptableRelocationCostUsd = null,
+    decimal? MaxAcceptableDisruptionCostUsd = null,
+    decimal? AmortizationMonths = null,
+    string? EconomicCostBasis = null);
 
 public interface IPolicyMasterService
 {

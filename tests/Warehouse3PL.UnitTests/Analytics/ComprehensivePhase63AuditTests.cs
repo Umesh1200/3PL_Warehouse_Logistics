@@ -88,7 +88,8 @@ public class ComprehensivePhase63AuditTests
         var fix = new AuditFixture();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
 
-        // Facilities
+        // Facilities & authoritative CurrencyMaster
+        context.Currencies.Add(new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
         var fac1 = new Facility { Id = fix.FacilityId, FacilityCode = "FAC-AUDIT-01", Name = "Primary National Distribution Center", IsActive = true };
         var fac2 = new Facility { Id = fix.Facility2Id, FacilityCode = "FAC-AUDIT-02", Name = "Regional Cross-Dock Facility", IsActive = true };
         context.Facilities.AddRange(fac1, fac2);

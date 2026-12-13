@@ -214,8 +214,11 @@ export interface SlottingPolicyDto {
   effectiveFromUtc: string;
   effectiveToUtc?: string | null;
   isActive: boolean;
+  maxAcceptableDisruptionCostUsd?: number;
+  useTotalRelocationCostForDisruptionPenalty?: boolean;
   currencyCode?: string | null;
   economicCostBasis?: string | null;
+  hasExplicitEconomicRates?: boolean | null;
 }
 
 export interface SlottingConstraintEvaluationDto {

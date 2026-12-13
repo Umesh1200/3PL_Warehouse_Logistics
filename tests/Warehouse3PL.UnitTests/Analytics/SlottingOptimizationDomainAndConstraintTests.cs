@@ -111,6 +111,7 @@ public class SlottingOptimizationDomainAndConstraintTests
         defaultUsdPolicy.CurrencyCode = "USD";
         defaultUsdPolicy.EconomicCostBasis = "PolicyExplicit";
         defaultUsdPolicy.HasExplicitEconomicRates = true;
+        context.Currencies.Add(new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
         context.SlottingPolicies.Add(defaultUsdPolicy);
 
         var ambientZone = new WarehouseZone

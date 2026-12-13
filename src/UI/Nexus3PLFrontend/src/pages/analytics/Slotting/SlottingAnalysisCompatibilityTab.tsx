@@ -130,7 +130,15 @@ export const SlottingAnalysisCompatibilityTab: React.FC<SlottingAnalysisCompatib
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <span className="analytics-badge tone-info">
-                Currency: {policy.currencyCode || 'MDM Facility/Client Hierarchy'}
+                Currency: {policy.currencyCode || 'Unconfigured (Economics Unavailable)'}
+              </span>
+              <span
+                className={`analytics-badge ${policy.hasExplicitEconomicRates === true ? 'tone-success' : 'tone-warning'}`}
+                data-testid="slotting-policy-economics-provenance-badge"
+              >
+                {policy.hasExplicitEconomicRates === true
+                  ? `Economic Rates: ${policy.economicCostBasis || 'PolicyExplicit'}`
+                  : 'Economic Rates: Unavailable (Configure All Required Cost & Threshold Inputs)'}
               </span>
               <span className="analytics-badge tone-neutral">
                 Golden Zone: Z {policy.goldenZoneMinZMeters}–{policy.goldenZoneMaxZMeters}m · Shelves {policy.goldenZoneShelfLevels}

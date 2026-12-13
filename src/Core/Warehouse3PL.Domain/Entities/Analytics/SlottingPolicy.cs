@@ -138,7 +138,10 @@ public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
         int maxProjectionAgeDays = 30,
         int version = 1,
         DateTime? effectiveFromUtc = null,
-        string? description = null)
+        string? description = null,
+        string? currencyCode = null,
+        string? economicCostBasis = null,
+        bool? hasExplicitEconomicRates = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ValidationException(nameof(name), "Slotting policy name cannot be empty.");
@@ -152,8 +155,10 @@ public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
         if (estimatedRelocationLaborMinutes <= 0m)
             throw new ValidationException(nameof(estimatedRelocationLaborMinutes), "Estimated relocation labor minutes must be greater than zero.");
 
-        if (laborHourlyRateUsd <= 0m)
+        if (hasExplicitEconomicRates != false && laborHourlyRateUsd <= 0m)
             throw new ValidationException(nameof(laborHourlyRateUsd), "Labor hourly rate must be greater than zero.");
+        if (laborHourlyRateUsd < 0m)
+            throw new ValidationException(nameof(laborHourlyRateUsd), "Labor hourly rate cannot be negative.");
 
         if (primaryGoal == SlottingOptimizationGoal.WeightedComposite)
         {
@@ -208,6 +213,9 @@ public class SlottingPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
             Version = version > 0 ? version : 1,
             EffectiveFromUtc = effectiveFromUtc ?? DateTime.UtcNow,
             Description = description?.Trim(),
+            CurrencyCode = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant(),
+            EconomicCostBasis = string.IsNullOrWhiteSpace(economicCostBasis) ? null : economicCostBasis.Trim(),
+            HasExplicitEconomicRates = hasExplicitEconomicRates,
             IsActive = true
         };
     }

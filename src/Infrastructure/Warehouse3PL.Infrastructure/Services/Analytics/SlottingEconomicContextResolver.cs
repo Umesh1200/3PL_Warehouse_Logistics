@@ -114,13 +114,7 @@ public static class SlottingEconomicContextResolver
         var norm = currencyCode.Trim().ToUpperInvariant();
         if (norm.Length != 3 || !norm.All(char.IsAsciiLetterUpper)) return false;
 
-        bool hasMasterRows = await dbContext.Currencies.AsNoTracking().AnyAsync(ct);
-        if (!hasMasterRows)
-        {
-            // Bare unit-test context without seeded CurrencyMaster table: accept valid 3-letter ISO format only.
-            return true;
-        }
-
+        // P752-F01-R01: Strictly fail closed — NEVER return true when CurrencyMaster is empty or missing an active record.
         return await dbContext.Currencies
             .AsNoTracking()
             .AnyAsync(c => c.CurrencyCode == norm && c.IsActive, ct);
@@ -266,11 +260,32 @@ public static class SlottingEconomicContextResolver
             };
         }
 
-        // 4. P752-F02: Explicit unavailable or unconfigured cost rates fails closed — never fabricate defaults.
+        // 4. P752-F02-R01: Require explicit authoritative economic rate provenance.
+        // Treat HasExplicitEconomicRates == null as unknown historical provenance (fail closed),
+        // and HasExplicitEconomicRates == false or incomplete/zero required denominators as unavailable.
+        if (policy.HasExplicitEconomicRates == null)
+        {
+            return new ResolvedSlottingEconomicContext
+            {
+                IsEconomicEvaluationAvailable = false,
+                CurrencyCode = reportingCurrency,
+                SourceCurrencyCode = sourceCurrency,
+                EconomicCostBasis = "UnavailableUnknownEconomicProvenance",
+                Status = "UnavailableUnknownEconomicProvenance",
+                Reason = $"SlottingPolicy '{policy.Name}' has unknown economic rate provenance (HasExplicitEconomicRates is NULL). Legacy/inherited numerical defaults cannot be treated as authoritative rates. Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                FacilityTimezone = tzId,
+                FacilityLocalDate = localDate
+            };
+        }
+
         if (policy.HasExplicitEconomicRates == false ||
             string.Equals(policy.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(policy.EconomicCostBasis, "UnavailableUnconfiguredPolicy", StringComparison.OrdinalIgnoreCase) ||
-            policy.LaborHourlyRateUsd <= 0m)
+            string.Equals(policy.EconomicCostBasis, "UnavailableIncompleteEconomicRates", StringComparison.OrdinalIgnoreCase) ||
+            policy.LaborHourlyRateUsd <= 0m ||
+            policy.TargetMonthlySavingsUsd <= 0m ||
+            policy.MaxAcceptableRelocationCostUsd <= 0m ||
+            policy.MaxAcceptableDisruptionCostUsd <= 0m)
         {
             return new ResolvedSlottingEconomicContext
             {
@@ -279,7 +294,7 @@ public static class SlottingEconomicContextResolver
                 SourceCurrencyCode = sourceCurrency,
                 EconomicCostBasis = "UnavailableMissingCostRates",
                 Status = "UnavailableMissingCostRates",
-                Reason = $"Authoritative labor and relocation cost rates are unavailable for policy '{policy.Name}' ({sourceCurrency}). Non-monetary suitability preserved; economic valuation marked Unavailable.",
+                Reason = $"Authoritative labor, relocation cost, and economic threshold rates are incomplete or unavailable for policy '{policy.Name}' ({sourceCurrency}). Non-monetary suitability preserved; economic valuation marked Unavailable.",
                 FacilityTimezone = tzId,
                 FacilityLocalDate = localDate
             };

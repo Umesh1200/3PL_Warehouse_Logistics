@@ -44,6 +44,56 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             ValidateFacilityAccess(request.FacilityId.Value);
         }
 
+        // P752-F02-R01: Validate all supplied numeric economic inputs strictly (reject negative or invalid denominators).
+        if (request.LaborHourlyRateUsd.HasValue && request.LaborHourlyRateUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.LaborHourlyRateUsd), "LaborHourlyRateUsd must be greater than zero when supplied.");
+        if (request.MinLaborSavingsUsd.HasValue && request.MinLaborSavingsUsd.Value < 0m)
+            throw new ValidationException(nameof(request.MinLaborSavingsUsd), "MinLaborSavingsUsd cannot be negative.");
+        if (request.HandlingCostPerUnitUsd.HasValue && request.HandlingCostPerUnitUsd.Value < 0m)
+            throw new ValidationException(nameof(request.HandlingCostPerUnitUsd), "HandlingCostPerUnitUsd cannot be negative.");
+        if (request.HeavyHandlingSurchargePerTierUsd.HasValue && request.HeavyHandlingSurchargePerTierUsd.Value < 0m)
+            throw new ValidationException(nameof(request.HeavyHandlingSurchargePerTierUsd), "HeavyHandlingSurchargePerTierUsd cannot be negative.");
+        if (request.BaseDisruptionCostUsd.HasValue && request.BaseDisruptionCostUsd.Value < 0m)
+            throw new ValidationException(nameof(request.BaseDisruptionCostUsd), "BaseDisruptionCostUsd cannot be negative.");
+        if (request.GoldenZoneOpportunityGainUsd.HasValue && request.GoldenZoneOpportunityGainUsd.Value < 0m)
+            throw new ValidationException(nameof(request.GoldenZoneOpportunityGainUsd), "GoldenZoneOpportunityGainUsd cannot be negative.");
+        if (request.TargetMonthlySavingsUsd.HasValue && request.TargetMonthlySavingsUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.TargetMonthlySavingsUsd), "TargetMonthlySavingsUsd must be greater than zero when supplied.");
+        if (request.MaxAcceptableRelocationCostUsd.HasValue && request.MaxAcceptableRelocationCostUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.MaxAcceptableRelocationCostUsd), "MaxAcceptableRelocationCostUsd must be greater than zero when supplied.");
+        if (request.MaxAcceptableDisruptionCostUsd.HasValue && request.MaxAcceptableDisruptionCostUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.MaxAcceptableDisruptionCostUsd), "MaxAcceptableDisruptionCostUsd must be greater than zero when supplied.");
+        if (request.AmortizationMonths.HasValue && request.AmortizationMonths.Value <= 0m)
+            throw new ValidationException(nameof(request.AmortizationMonths), "AmortizationMonths must be greater than zero when supplied.");
+
+        string? normalizedCurrency = null;
+        if (!string.IsNullOrWhiteSpace(request.CurrencyCode))
+        {
+            normalizedCurrency = request.CurrencyCode.Trim().ToUpperInvariant();
+            if (!await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(_dbContext, normalizedCurrency, cancellationToken))
+            {
+                throw new ValidationException(nameof(request.CurrencyCode),
+                    $"Currency '{normalizedCurrency}' is not an active currency in the authoritative Currency reference master.");
+            }
+        }
+
+        bool isExplicitUnavailable = string.Equals(request.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase);
+
+        // P752-F02-R01: CurrencyCode alone MUST NOT establish economic availability.
+        // Require explicit presence of ALL required economic inputs (explicit valid 0m is permitted for non-denominator cost rates).
+        bool hasCompleteExplicitEconomics =
+            !isExplicitUnavailable &&
+            !string.IsNullOrWhiteSpace(normalizedCurrency) &&
+            request.LaborHourlyRateUsd.HasValue && request.LaborHourlyRateUsd.Value > 0m &&
+            request.MinLaborSavingsUsd.HasValue &&
+            request.HandlingCostPerUnitUsd.HasValue &&
+            request.HeavyHandlingSurchargePerTierUsd.HasValue &&
+            request.BaseDisruptionCostUsd.HasValue &&
+            request.GoldenZoneOpportunityGainUsd.HasValue &&
+            request.TargetMonthlySavingsUsd.HasValue && request.TargetMonthlySavingsUsd.Value > 0m &&
+            request.MaxAcceptableRelocationCostUsd.HasValue && request.MaxAcceptableRelocationCostUsd.Value > 0m &&
+            request.MaxAcceptableDisruptionCostUsd.HasValue && request.MaxAcceptableDisruptionCostUsd.Value > 0m;
+
         var policy = SlottingPolicy.Create(
             name: request.Name,
             facilityId: request.FacilityId,
@@ -59,9 +109,9 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             targetClassCReserve: request.TargetClassCReserve,
             protectDeadStock: request.ProtectDeadStock,
             maxRelocationsPerBatch: request.MaxRelocationsPerBatch,
-            minLaborSavingsUsd: request.MinLaborSavingsUsd,
+            minLaborSavingsUsd: request.MinLaborSavingsUsd ?? 0m,
             estimatedRelocationLaborMinutes: request.EstimatedRelocationLaborMinutes,
-            laborHourlyRateUsd: request.LaborHourlyRateUsd,
+            laborHourlyRateUsd: request.LaborHourlyRateUsd ?? 0m,
             disruptionPenaltyWeight: request.DisruptionPenaltyWeight,
             weightTravelDistance: request.WeightTravelDistance,
             weightErgonomics: request.WeightErgonomics,
@@ -73,45 +123,21 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             maxProjectionAgeDays: request.MaxProjectionAgeDays,
             version: 1,
             effectiveFromUtc: DateTime.UtcNow,
-            description: request.Description);
+            description: request.Description,
+            currencyCode: normalizedCurrency,
+            economicCostBasis: hasCompleteExplicitEconomics
+                ? (string.IsNullOrWhiteSpace(request.EconomicCostBasis) ? "PolicyExplicit" : request.EconomicCostBasis.Trim())
+                : (isExplicitUnavailable ? "Unavailable" : "UnavailableIncompleteEconomicRates"),
+            hasExplicitEconomicRates: hasCompleteExplicitEconomics);
 
-        if (!string.IsNullOrWhiteSpace(request.CurrencyCode))
-        {
-            var normalizedCurrency = request.CurrencyCode.Trim().ToUpperInvariant();
-            if (!await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(_dbContext, normalizedCurrency, cancellationToken))
-            {
-                throw new ValidationException(nameof(request.CurrencyCode),
-                    $"Currency '{normalizedCurrency}' is not an active currency in the authoritative Currency reference master.");
-            }
-            policy.CurrencyCode = normalizedCurrency;
-        }
-        if (!string.IsNullOrWhiteSpace(request.EconomicCostBasis))
-            policy.EconomicCostBasis = request.EconomicCostBasis.Trim();
-
-        bool isExplicitUnavailable = string.Equals(policy.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(policy.CurrencyCode) && !isExplicitUnavailable)
-        {
-            policy.HasExplicitEconomicRates = true;
-            policy.EconomicCostBasis ??= "PolicyExplicit";
-        }
-        else if (isExplicitUnavailable)
-        {
-            policy.HasExplicitEconomicRates = false;
-        }
-        if (request.HandlingCostPerUnitUsd.HasValue)
-            policy.HandlingCostPerUnitUsd = request.HandlingCostPerUnitUsd.Value;
-        if (request.HeavyHandlingSurchargePerTierUsd.HasValue)
-            policy.HeavyHandlingSurchargePerTierUsd = request.HeavyHandlingSurchargePerTierUsd.Value;
-        if (request.BaseDisruptionCostUsd.HasValue)
-            policy.BaseDisruptionCostUsd = request.BaseDisruptionCostUsd.Value;
-        if (request.GoldenZoneOpportunityGainUsd.HasValue)
-            policy.GoldenZoneOpportunityGainUsd = request.GoldenZoneOpportunityGainUsd.Value;
-        if (request.TargetMonthlySavingsUsd.HasValue)
-            policy.TargetMonthlySavingsUsd = request.TargetMonthlySavingsUsd.Value;
-        if (request.MaxAcceptableRelocationCostUsd.HasValue)
-            policy.MaxAcceptableRelocationCostUsd = request.MaxAcceptableRelocationCostUsd.Value;
-        if (request.MaxAcceptableDisruptionCostUsd.HasValue)
-            policy.MaxAcceptableDisruptionCostUsd = request.MaxAcceptableDisruptionCostUsd.Value;
+        // Assign explicitly supplied economic fields or 0m for omitted fields (NEVER retain legacy 25/30/50/100/8.50/0.10/5/15 entity initializers)
+        policy.HandlingCostPerUnitUsd = request.HandlingCostPerUnitUsd ?? 0m;
+        policy.HeavyHandlingSurchargePerTierUsd = request.HeavyHandlingSurchargePerTierUsd ?? 0m;
+        policy.BaseDisruptionCostUsd = request.BaseDisruptionCostUsd ?? 0m;
+        policy.GoldenZoneOpportunityGainUsd = request.GoldenZoneOpportunityGainUsd ?? 0m;
+        policy.TargetMonthlySavingsUsd = request.TargetMonthlySavingsUsd ?? 0m;
+        policy.MaxAcceptableRelocationCostUsd = request.MaxAcceptableRelocationCostUsd ?? 0m;
+        policy.MaxAcceptableDisruptionCostUsd = request.MaxAcceptableDisruptionCostUsd ?? 0m;
         if (request.AmortizationMonths.HasValue && request.AmortizationMonths.Value > 0m)
             policy.AmortizationMonths = request.AmortizationMonths.Value;
 

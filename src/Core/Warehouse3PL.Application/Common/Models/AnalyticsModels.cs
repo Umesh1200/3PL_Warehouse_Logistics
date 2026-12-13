@@ -2053,9 +2053,9 @@ public record CreateSlottingPolicyRequestDto
     public bool TargetClassCReserve { get; init; } = true;
     public bool ProtectDeadStock { get; init; } = true;
     public int MaxRelocationsPerBatch { get; init; } = 50;
-    public decimal MinLaborSavingsUsd { get; init; } = 5.00m;
+    public decimal? MinLaborSavingsUsd { get; init; }
     public decimal EstimatedRelocationLaborMinutes { get; init; } = 6.00m;
-    public decimal LaborHourlyRateUsd { get; init; } = 25.00m;
+    public decimal? LaborHourlyRateUsd { get; init; }
     public decimal DisruptionPenaltyWeight { get; init; } = 0.20m;
     public decimal WeightTravelDistance { get; init; } = 0.25m;
     public decimal WeightErgonomics { get; init; } = 0.25m;

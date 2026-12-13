@@ -375,7 +375,7 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
       suffix,
     });
 
-    // 5. Create explicit NPR Slotting Policy for Nepal facility
+    // 5. Create complete explicit NPR Slotting Policy for Nepal facility (P752-F02-R01 requires all economic inputs)
     await apiPostJson(request, '/api/v1/analytics/slotting/policies', npHeaders, {
       name: `Nepal NPR Slotting Policy ${suffix}`,
       facilityId: npFacilityId,
@@ -383,6 +383,14 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
       currencyCode: 'NPR',
       laborHourlyRateUsd: 450,
       minLaborSavingsUsd: 50,
+      handlingCostPerUnitUsd: 15,
+      heavyHandlingSurchargePerTierUsd: 100,
+      baseDisruptionCostUsd: 250,
+      goldenZoneOpportunityGainUsd: 500,
+      targetMonthlySavingsUsd: 5000,
+      maxAcceptableRelocationCostUsd: 10000,
+      maxAcceptableDisruptionCostUsd: 3000,
+      amortizationMonths: 3,
       targetClassAPickFace: true,
     });
 
@@ -484,6 +492,14 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
       currencyCode: 'USD',
       laborHourlyRateUsd: 30,
       minLaborSavingsUsd: 5,
+      handlingCostPerUnitUsd: 0.10,
+      heavyHandlingSurchargePerTierUsd: 5,
+      baseDisruptionCostUsd: 15,
+      goldenZoneOpportunityGainUsd: 8.5,
+      targetMonthlySavingsUsd: 50,
+      maxAcceptableRelocationCostUsd: 100,
+      maxAcceptableDisruptionCostUsd: 30,
+      amortizationMonths: 3,
       targetClassAPickFace: true,
     });
 

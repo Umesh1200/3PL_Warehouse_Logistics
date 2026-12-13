@@ -29,6 +29,7 @@ using Warehouse3PL.Infrastructure;
 using Warehouse3PL.Infrastructure.Authentication;
 using Warehouse3PL.Infrastructure.Authorization;
 using Warehouse3PL.Infrastructure.Persistence;
+using Warehouse3PL.Infrastructure.Services.Analytics;
 using Warehouse3PL.WebApi.Controllers;
 using Warehouse3PL.WebApi.Middleware;
 
@@ -370,6 +371,98 @@ public static class Phase752SpaceSlottingPostgresCheck
         }
         Console.WriteLine("PASS PG-137.6: PostgreSQL concurrent overlapping affinity mining serialized via pg_advisory_xact_lock with atomic batch replacement.");
 
+        // PG-137.8 (P752-F01-R01 & P752-F02-R01): Fail-closed currency validation & incomplete/currency-only policy provenance on PostgreSQL 16
+        var badCurrPolRes = await http.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/slotting/policies", staffUserId, "Staff", staffPerms, facId, body: new
+        {
+            name = $"InvalidCurr_{suffix}",
+            facilityId = facId,
+            currencyCode = "ZZZ"
+        }));
+        if (badCurrPolRes.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException($"PG-137.8 expected 400 for inactive/unknown currency 'ZZZ', got {(int)badCurrPolRes.StatusCode}");
+
+        var currOnlyPolRes = await http.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/slotting/policies", staffUserId, "Staff", staffPerms, facId, body: new
+        {
+            name = $"CurrOnly_{suffix}",
+            facilityId = facId,
+            currencyCode = "NPR"
+        }));
+        currOnlyPolRes.EnsureSuccessStatusCode();
+        var currOnlyPol = await currOnlyPolRes.Content.ReadFromJsonAsync<SlottingPolicyDto>(jsonOpts);
+        if (currOnlyPol == null || currOnlyPol.HasExplicitEconomicRates != false || currOnlyPol.EconomicCostBasis != "UnavailableIncompleteEconomicRates")
+            throw new InvalidOperationException($"PG-137.8 expected HasExplicitEconomicRates=false for currency-only policy, got {JsonSerializer.Serialize(currOnlyPol)}");
+        Console.WriteLine("PASS PG-137.8: Fail-closed CurrencyMaster validation & currency-only policy unavailable provenance verified on PostgreSQL 16.");
+
+        // PG-137.9 (P752-F06-R01): Deterministic PostgreSQL out-of-order publication fencing & Failure lifecycle using independent DbContexts
+        using (var scopeOlder = app.Services.CreateScope())
+        using (var scopeNewer = app.Services.CreateScope())
+        {
+            var dbOlder = scopeOlder.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var dbNewer = scopeNewer.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var logger = scopeOlder.ServiceProvider.GetRequiredService<ILogger<ProductAffinityMiningService>>();
+            var pgUser = new Pg137SystemUserContext(staffUserId, facId);
+            var svcOlder = new ProductAffinityMiningService(dbOlder, pgUser, logger);
+            var svcNewer = new ProductAffinityMiningService(dbNewer, pgUser, logger);
+
+            var tEarlier = DateTime.UtcNow.AddMinutes(5);
+            var tLater = tEarlier.AddMinutes(5);
+            var tFail = tLater.AddMinutes(5);
+
+            ProductAffinityMiningResultDto? newerPub = null;
+            svcOlder.BeforePublishHookAsync = async ct =>
+            {
+                newerPub = await svcNewer.MineAffinityAsync(new MineProductAffinityRequestDto
+                {
+                    FacilityId = facId, ClientId = clientAId, AlphaFdr = 0.01m, AsOfDateUtc = tLater, SaveMinedAffinity = true
+                }, ct);
+            };
+
+            var olderPub = await svcOlder.MineAffinityAsync(new MineProductAffinityRequestDto
+            {
+                FacilityId = facId, ClientId = clientAId, AlphaFdr = 0.04m, AsOfDateUtc = tEarlier, SaveMinedAffinity = true
+            });
+            if (newerPub == null)
+                throw new InvalidOperationException("PG-137.9 newer concurrent run did not execute.");
+
+            var activeRuns = await dbNewer.ProductAffinityMiningRuns.IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.FacilityId == facId && r.ClientId == clientAId && r.IsPersistedAsActive)
+                .ToListAsync();
+            if (activeRuns.Count != 1 || activeRuns[0].MiningBatchId != newerPub.MiningBatchId || activeRuns[0].EffectiveAlphaFdr != 0.01m)
+                throw new InvalidOperationException($"PG-137.9 FENCING VIOLATION: Expected strictly 1 active run ({newerPub.MiningBatchId}, alpha=0.01), got {activeRuns.Count}");
+
+            var activePairsAfterFence = await dbNewer.ProductAffinityPairs.IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(p => p.FacilityId == facId && p.ClientId == clientAId)
+                .ToListAsync();
+            if (activePairsAfterFence.Any(p => p.MiningBatchId != newerPub.MiningBatchId))
+                throw new InvalidOperationException("PG-137.9 FENCING VIOLATION: Persisted pairs MiningBatchId does not match authoritative active run!");
+
+            // Genuine execution failure preserves prior active published model as historical/stale
+            var svcFail = new ProductAffinityMiningService(dbNewer, pgUser, logger)
+            {
+                BeforePublishHookAsync = _ => throw new InvalidOperationException("PG-137.9 simulated publication fault")
+            };
+            bool threw = false;
+            try
+            {
+                await svcFail.MineAffinityAsync(new MineProductAffinityRequestDto
+                {
+                    FacilityId = facId, ClientId = clientAId, AlphaFdr = 0.01m, AsOfDateUtc = tFail, SaveMinedAffinity = true
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+            if (!threw) throw new InvalidOperationException("PG-137.9 expected simulated fault to throw.");
+
+            var pageAfterFail = await svcNewer.GetAffinityPairsPageAsync(facId, clientAId);
+            if (pageAfterFail.LastRunStatus != "Failed" || !pageAfterFail.IsStale || pageAfterFail.PersistedAlphaFdr != 0.01m || pageAfterFail.Items.Count == 0)
+                throw new InvalidOperationException($"PG-137.9 failure lifecycle mismatch: status={pageAfterFail.LastRunStatus}, stale={pageAfterFail.IsStale}, alpha={pageAfterFail.PersistedAlphaFdr}, items={pageAfterFail.Items.Count}");
+        }
+        Console.WriteLine("PASS PG-137.9: Deterministic PostgreSQL out-of-order publication fencing, single active run, MiningBatchId consistency & Failed stale lifecycle verified.");
+
         // PG-137.7: Fail-closed all-revoked client affinity isolation on PostgreSQL 16
         using (var revokeScope = app.Services.CreateScope())
         {
@@ -397,5 +490,22 @@ public static class Phase752SpaceSlottingPostgresCheck
 
         Console.WriteLine("PASS PG-137.7: Fail-closed all-revoked client Product Affinity isolation verified on PostgreSQL 16.");
         await app.StopAsync();
+    }
+
+    private sealed class Pg137SystemUserContext(Guid userId, Guid facilityId) : ICurrentUserContext
+    {
+        public Guid? UserId => userId;
+        public string? Email => "pg137@test.local";
+        public Guid? TenantId => null;
+        public Guid? FacilityId => facilityId;
+        public Guid? RequestedFacilityId => facilityId;
+        public UserType? UserType => Warehouse3PL.Domain.Enums.UserType.Staff;
+        public IReadOnlyList<string> Roles => ["SuperAdmin"];
+        public IReadOnlyList<string> Permissions => [Warehouse3PL.Domain.Constants.Permissions.Analytics.SlottingView, Warehouse3PL.Domain.Constants.Permissions.Analytics.SlottingManage];
+        public bool IsAuthenticated => true;
+        public bool IsStaff => true;
+        public bool IsSuperAdmin => true;
+        public bool HasPermission(string permission) => true;
+        public bool IsInRole(string role) => role == "SuperAdmin";
     }
 }

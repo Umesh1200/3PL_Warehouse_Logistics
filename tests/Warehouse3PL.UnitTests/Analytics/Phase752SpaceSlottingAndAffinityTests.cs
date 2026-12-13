@@ -33,15 +33,16 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         var facNp = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-KTM", Name = "Kathmandu Hub", CountryCode = "NP", DefaultCurrencyCode = "NPR", Timezone = "Asia/Kathmandu" };
         var facUs = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-ORD", Name = "Chicago Hub", CountryCode = "US", DefaultCurrencyCode = "USD", Timezone = "America/Chicago" };
         var facDe = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-BER", Name = "Berlin Hub", CountryCode = "DE", DefaultCurrencyCode = "EUR", Timezone = "Europe/Berlin" };
+        db.Currencies.AddRange(
+            new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs", MinorUnits = 2, IsActive = true },
+            new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true },
+            new CurrencyMaster { CurrencyCode = "EUR", NumericCode = "978", Name = "Euro", Symbol = "€", MinorUnits = 2, IsActive = true });
         db.Facilities.AddRange(facNp, facUs, facDe);
         await db.SaveChangesAsync();
 
-        var policyNp = SlottingPolicy.Create("NP Policy", facNp.Id, laborHourlyRateUsd: 450m, minLaborSavingsUsd: 100m);
-        policyNp.CurrencyCode = "NPR";
-        var policyUs = SlottingPolicy.Create("US Policy", facUs.Id, laborHourlyRateUsd: 28m, minLaborSavingsUsd: 5m);
-        policyUs.CurrencyCode = "USD";
-        var policyDe = SlottingPolicy.Create("DE Policy", facDe.Id, laborHourlyRateUsd: 32m, minLaborSavingsUsd: 6m);
-        policyDe.CurrencyCode = "EUR";
+        var policyNp = SlottingPolicy.Create("NP Policy", facNp.Id, laborHourlyRateUsd: 450m, minLaborSavingsUsd: 100m, currencyCode: "NPR", economicCostBasis: "PolicyExplicit", hasExplicitEconomicRates: true);
+        var policyUs = SlottingPolicy.Create("US Policy", facUs.Id, laborHourlyRateUsd: 28m, minLaborSavingsUsd: 5m, currencyCode: "USD", economicCostBasis: "PolicyExplicit", hasExplicitEconomicRates: true);
+        var policyDe = SlottingPolicy.Create("DE Policy", facDe.Id, laborHourlyRateUsd: 32m, minLaborSavingsUsd: 6m, currencyCode: "EUR", economicCostBasis: "PolicyExplicit", hasExplicitEconomicRates: true);
 
         var ctxNp = await SlottingEconomicContextResolver.ResolveAsync(db, policyNp, facNp.Id, null, now, CancellationToken.None);
         var ctxUs = await SlottingEconomicContextResolver.ResolveAsync(db, policyUs, facUs.Id, null, now, CancellationToken.None);
@@ -68,6 +69,9 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         using var db = CreateInMemoryDb(nameof(SlottingEconomics_MissingCurrency_MissingCostRates_And_MissingFxRate_FailClosedAsUnavailable));
         var now = new DateTime(2026, 12, 12, 10, 0, 0, DateTimeKind.Utc);
 
+        db.Currencies.AddRange(
+            new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs", MinorUnits = 2, IsActive = true },
+            new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
         var facNoCurr = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NC", Name = "Unconfigured Hub", CountryCode = "NP", DefaultCurrencyCode = null, Timezone = "Asia/Kathmandu" };
         var facNpr = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NP", Name = "KTM Hub", CountryCode = "NP", DefaultCurrencyCode = "NPR", Timezone = "Asia/Kathmandu" };
         db.Facilities.AddRange(facNoCurr, facNpr);
@@ -80,15 +84,12 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         Assert.Equal("UnavailableMissingCurrency", ctxNoCurr.Status);
         Assert.Null(ctxNoCurr.CurrencyCode);
 
-        var polUnavailRates = SlottingPolicy.Create("UnavailRates", facNpr.Id);
-        polUnavailRates.CurrencyCode = "NPR";
-        polUnavailRates.EconomicCostBasis = "Unavailable";
+        var polUnavailRates = SlottingPolicy.Create("UnavailRates", facNpr.Id, currencyCode: "NPR", economicCostBasis: "Unavailable", hasExplicitEconomicRates: false);
         var ctxUnavailRates = await SlottingEconomicContextResolver.ResolveAsync(db, polUnavailRates, facNpr.Id, null, now, CancellationToken.None);
         Assert.False(ctxUnavailRates.IsEconomicEvaluationAvailable);
         Assert.Equal("UnavailableMissingCostRates", ctxUnavailRates.Status);
 
-        var polUsdInNpr = SlottingPolicy.Create("UsdPol", facNpr.Id, laborHourlyRateUsd: 25m);
-        polUsdInNpr.CurrencyCode = "USD";
+        var polUsdInNpr = SlottingPolicy.Create("UsdPol", facNpr.Id, laborHourlyRateUsd: 25m, currencyCode: "USD", economicCostBasis: "PolicyExplicit", hasExplicitEconomicRates: true);
         var ctxMissingFx = await SlottingEconomicContextResolver.ResolveAsync(db, polUsdInNpr, facNpr.Id, null, now, CancellationToken.None);
         Assert.False(ctxMissingFx.IsEconomicEvaluationAvailable);
         Assert.Equal("UnavailableFxRate", ctxMissingFx.Status);
@@ -418,6 +419,7 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         using var db = CreateInMemoryDb(nameof(P752_F02_UnsupportedEconomicFallbackRemoved_ExplicitZeroPreserved_AndUnavailableExcludedFromPriority));
         var now = DateTime.UtcNow;
         var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F02", Name = "F02 Hub", DefaultCurrencyCode = "EUR", IsActive = true };
+        db.Currencies.Add(new CurrencyMaster { CurrencyCode = "EUR", NumericCode = "978", Name = "Euro", Symbol = "€", MinorUnits = 2, IsActive = true });
         db.Facilities.Add(fac);
         await db.SaveChangesAsync();
 
@@ -717,5 +719,236 @@ public sealed class Phase752SpaceSlottingAndAffinityTests
         Assert.Equal("InsufficientEvidence", pageAfterInsufficient.LastRunStatus);
         Assert.True(pageAfterInsufficient.IsStale);
         Assert.Contains("InsufficientEvidence", pageAfterInsufficient.StaleReason ?? string.Empty);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // P752-F01-R01, P752-F02-R01, P752-F06-R01 Residual Acceptance Regressions
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task P752_F01_R01_CurrencyValidation_FailsClosedWhenMasterEmpty_AndRejectsMalformedInactiveUnknown()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F01_R01_CurrencyValidation_FailsClosedWhenMasterEmpty_AndRejectsMalformedInactiveUnknown));
+        var now = DateTime.UtcNow;
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-EMPTY-CURR", Name = "Empty Master Hub", DefaultCurrencyCode = "NPR", IsActive = true };
+        db.Facilities.Add(fac);
+        await db.SaveChangesAsync();
+
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "USD", CancellationToken.None));
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "NPR", CancellationToken.None));
+
+        var polNpr = SlottingPolicy.Create("EmptyMasterPol", fac.Id, laborHourlyRateUsd: 500m, currencyCode: "NPR", economicCostBasis: "PolicyExplicit", hasExplicitEconomicRates: true);
+        var ctxEmpty = await SlottingEconomicContextResolver.ResolveAsync(db, polNpr, fac.Id, null, now, CancellationToken.None);
+        Assert.False(ctxEmpty.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableInvalidCurrency", ctxEmpty.Status);
+
+        db.Currencies.AddRange(
+            new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs", MinorUnits = 2, IsActive = true },
+            new CurrencyMaster { CurrencyCode = "ZZZ", NumericCode = "998", Name = "Inactive Test", Symbol = "Z", MinorUnits = 2, IsActive = false });
+        await db.SaveChangesAsync();
+
+        Assert.True(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "NPR", CancellationToken.None));
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "ZZZ", CancellationToken.None));
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "EUR", CancellationToken.None));
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "NP", CancellationToken.None));
+        Assert.False(await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(db, "123", CancellationToken.None));
+
+        var ctxActive = await SlottingEconomicContextResolver.ResolveAsync(db, polNpr, fac.Id, null, now, CancellationToken.None);
+        Assert.True(ctxActive.IsEconomicEvaluationAvailable);
+        Assert.Equal("NPR", ctxActive.CurrencyCode);
+    }
+
+    [Fact]
+    public async Task P752_F02_R01_ExplicitEconomicRateProvenance_CurrencyOnly_Partial_Complete_ExplicitZero_LegacyNull_AndVersionEdits()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F02_R01_ExplicitEconomicRateProvenance_CurrencyOnly_Partial_Complete_ExplicitZero_LegacyNull_AndVersionEdits));
+        var now = DateTime.UtcNow;
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F02R01", Name = "F02-R01 Hub", DefaultCurrencyCode = "NPR", IsActive = true };
+        db.Currencies.AddRange(
+            new CurrencyMaster { CurrencyCode = "NPR", NumericCode = "524", Name = "Nepalese Rupee", Symbol = "Rs", MinorUnits = 2, IsActive = true },
+            new CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
+        db.Facilities.Add(fac);
+        await db.SaveChangesAsync();
+
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = fac.Id };
+        var slotSvc = new SlottingOptimizationService(db, user, NullLogger<SlottingOptimizationService>.Instance);
+
+        var currencyOnlyDto = await slotSvc.CreatePolicyAsync(new CreateSlottingPolicyRequestDto
+        {
+            Name = "Currency Only Policy",
+            FacilityId = fac.Id,
+            CurrencyCode = "NPR"
+        });
+        Assert.False(currencyOnlyDto.HasExplicitEconomicRates);
+        Assert.Equal("UnavailableIncompleteEconomicRates", currencyOnlyDto.EconomicCostBasis);
+        Assert.Equal(0m, currencyOnlyDto.LaborHourlyRateUsd);
+        var ctxCurrencyOnly = await SlottingEconomicContextResolver.ResolveAsync(db, currencyOnlyDto, fac.Id, null, now, CancellationToken.None);
+        Assert.False(ctxCurrencyOnly.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableMissingCostRates", ctxCurrencyOnly.Status);
+
+        var partialDto = await slotSvc.CreatePolicyAsync(new CreateSlottingPolicyRequestDto
+        {
+            Name = "Partial Economic Policy",
+            FacilityId = fac.Id,
+            CurrencyCode = "NPR",
+            LaborHourlyRateUsd = 500m
+        });
+        Assert.False(partialDto.HasExplicitEconomicRates);
+        Assert.Equal("UnavailableIncompleteEconomicRates", partialDto.EconomicCostBasis);
+        var ctxPartial = await SlottingEconomicContextResolver.ResolveAsync(db, partialDto, fac.Id, null, now, CancellationToken.None);
+        Assert.False(ctxPartial.IsEconomicEvaluationAvailable);
+
+        var completeZeroDto = await slotSvc.CreatePolicyAsync(new CreateSlottingPolicyRequestDto
+        {
+            Name = "Complete Explicit NPR With Zeros",
+            FacilityId = fac.Id,
+            CurrencyCode = "NPR",
+            LaborHourlyRateUsd = 600m,
+            MinLaborSavingsUsd = 0m,
+            HandlingCostPerUnitUsd = 0m,
+            HeavyHandlingSurchargePerTierUsd = 0m,
+            BaseDisruptionCostUsd = 0m,
+            GoldenZoneOpportunityGainUsd = 0m,
+            TargetMonthlySavingsUsd = 5000m,
+            MaxAcceptableRelocationCostUsd = 10000m,
+            MaxAcceptableDisruptionCostUsd = 2000m,
+            AmortizationMonths = 3m
+        });
+        Assert.True(completeZeroDto.HasExplicitEconomicRates);
+        Assert.Equal("PolicyExplicit", completeZeroDto.EconomicCostBasis);
+        var ctxComplete = await SlottingEconomicContextResolver.ResolveAsync(db, completeZeroDto, fac.Id, null, now, CancellationToken.None);
+        Assert.True(ctxComplete.IsEconomicEvaluationAvailable);
+        Assert.Equal("NPR", ctxComplete.CurrencyCode);
+        Assert.Equal(600m, ctxComplete.LaborHourlyRate);
+        Assert.Equal(0m, ctxComplete.HandlingCostPerUnit);
+        Assert.Equal(0m, ctxComplete.BaseDisruptionCost);
+        Assert.Equal(0m, ctxComplete.GoldenZoneOpportunityGain);
+
+        var legacyNullProvPolicy = SlottingPolicy.Create("Legacy Null Provenance", fac.Id, laborHourlyRateUsd: 450m, currencyCode: "NPR", hasExplicitEconomicRates: null);
+        var ctxLegacyNull = await SlottingEconomicContextResolver.ResolveAsync(db, legacyNullProvPolicy, fac.Id, null, now, CancellationToken.None);
+        Assert.False(ctxLegacyNull.IsEconomicEvaluationAvailable);
+        Assert.Equal("UnavailableUnknownEconomicProvenance", ctxLegacyNull.Status);
+
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ValidationException>(() =>
+            slotSvc.CreatePolicyAsync(new CreateSlottingPolicyRequestDto
+            {
+                Name = "Negative Handling Policy",
+                FacilityId = fac.Id,
+                CurrencyCode = "NPR",
+                HandlingCostPerUnitUsd = -1m
+            }));
+    }
+
+    [Fact]
+    public async Task P752_F06_R01_AuthoritativeAffinityPublication_OutOfOrderFencing_MidFlightRevocation_AndFailureLifecycle()
+    {
+        using var db = CreateInMemoryDb(nameof(P752_F06_R01_AuthoritativeAffinityPublication_OutOfOrderFencing_MidFlightRevocation_AndFailureLifecycle));
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var t0 = new DateTime(2026, 12, 13, 8, 0, 0, DateTimeKind.Utc);
+        var tNewer = t0.AddMinutes(10);
+        var tFailure = t0.AddMinutes(20);
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "FAC-F06R01", Name = "F06-R01 Hub", IsActive = true });
+        db.Clients.Add(new Client { Id = clientId, AccountCode = "F06R01-C", CompanyName = "F06-R01 Client", Status = ClientStatus.Active });
+        var access = new ClientFacilityAccess { ClientId = clientId, FacilityId = facId, Status = FacilityAccessStatus.Active };
+        db.ClientFacilityAccesses.Add(access);
+
+        var a1 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "R01-A1" };
+        var a2 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "R01-A2" };
+        var a3 = new Item { Id = Guid.NewGuid(), ClientId = clientId, Sku = "R01-A3" };
+        db.Items.AddRange(a1, a2, a3);
+
+        for (int i = 0; i < 40; i++)
+        {
+            var ord = new OutboundOrder { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, OrderNumber = $"R01-{i:D3}", Status = OutboundOrderStatus.Completed, OrderDateUtc = t0.AddDays(-2) };
+            db.OutboundOrders.Add(ord);
+            if (i < 16)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a1.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a2.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else if (i < 20)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a1.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else if (i < 24)
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a2.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+            else
+            {
+                db.OutboundOrderLines.Add(new OutboundOrderLine { Id = Guid.NewGuid(), OutboundOrderId = ord.Id, ItemId = a3.Id, QuantityOrdered = 1, Status = OutboundOrderLineStatus.Completed });
+            }
+        }
+        await db.SaveChangesAsync();
+
+        var user = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"], FacilityId = facId };
+        var svcNewer = new ProductAffinityMiningService(db, user, NullLogger<ProductAffinityMiningService>.Instance);
+        var svcOlder = new ProductAffinityMiningService(db, user, NullLogger<ProductAffinityMiningService>.Instance);
+
+        ProductAffinityMiningResultDto? newerResult = null;
+        svcOlder.BeforePublishHookAsync = async ct =>
+        {
+            newerResult = await svcNewer.MineAffinityAsync(new MineProductAffinityRequestDto
+            {
+                FacilityId = facId, ClientId = clientId, AlphaFdr = 0.01m, AsOfDateUtc = tNewer, SaveMinedAffinity = true
+            }, ct);
+        };
+
+        var olderResult = await svcOlder.MineAffinityAsync(new MineProductAffinityRequestDto
+        {
+            FacilityId = facId, ClientId = clientId, AlphaFdr = 0.05m, AsOfDateUtc = t0, SaveMinedAffinity = true
+        });
+        Assert.NotNull(newerResult);
+        Assert.Contains("superseded", olderResult.StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        var activeRuns = await db.ProductAffinityMiningRuns.Where(r => r.FacilityId == facId && r.ClientId == clientId && r.IsPersistedAsActive).ToListAsync();
+        var onlyActive = Assert.Single(activeRuns);
+        Assert.Equal(newerResult!.MiningBatchId, onlyActive.MiningBatchId);
+        Assert.Equal(0.01m, onlyActive.EffectiveAlphaFdr);
+
+        var persistedPairs = await db.ProductAffinityPairs.Where(p => p.FacilityId == facId && p.ClientId == clientId).ToListAsync();
+        Assert.All(persistedPairs, p => Assert.Equal(newerResult.MiningBatchId, p.MiningBatchId));
+        var persistedClusters = await db.ProductAffinityClusters.Where(c => c.FacilityId == facId && c.ClientId == clientId).ToListAsync();
+        Assert.All(persistedClusters, c => Assert.Equal(newerResult.MiningBatchId, c.MiningBatchId));
+
+        var supersededRun = await db.ProductAffinityMiningRuns.SingleAsync(r => r.MiningBatchId == olderResult.MiningBatchId);
+        Assert.Equal("SupersededObsolete", supersededRun.OutcomeStatus);
+        Assert.False(supersededRun.IsPersistedAsActive);
+
+        var svcFailing = new ProductAffinityMiningService(db, user, NullLogger<ProductAffinityMiningService>.Instance)
+        {
+            BeforePublishHookAsync = _ => throw new InvalidOperationException("Simulated storage outage during publication")
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svcFailing.MineAffinityAsync(new MineProductAffinityRequestDto
+            {
+                FacilityId = facId, ClientId = clientId, AlphaFdr = 0.01m, AsOfDateUtc = tFailure, SaveMinedAffinity = true
+            }));
+
+        var pageAfterFailure = await svcNewer.GetAffinityPairsPageAsync(facId, clientId);
+        Assert.Equal("Failed", pageAfterFailure.LastRunStatus);
+        Assert.True(pageAfterFailure.IsStale);
+        Assert.Equal(0.01m, pageAfterFailure.PersistedAlphaFdr);
+        Assert.NotEmpty(pageAfterFailure.Items);
+
+        var svcMidRevoke = new ProductAffinityMiningService(db, user, NullLogger<ProductAffinityMiningService>.Instance)
+        {
+            BeforePublishHookAsync = async ct =>
+            {
+                var trackedAccess = await db.ClientFacilityAccesses.FirstAsync(a => a.FacilityId == facId && a.ClientId == clientId, ct);
+                trackedAccess.Status = FacilityAccessStatus.Revoked;
+                trackedAccess.RevokedAtUtc = tFailure.AddMinutes(5);
+                await db.SaveChangesAsync(ct);
+            }
+        };
+        await Assert.ThrowsAsync<Warehouse3PL.Domain.Exceptions.ForbiddenException>(() =>
+            svcMidRevoke.MineAffinityAsync(new MineProductAffinityRequestDto
+            {
+                FacilityId = facId, ClientId = clientId, AlphaFdr = 0.02m, AsOfDateUtc = tFailure.AddMinutes(10), SaveMinedAffinity = true
+            }));
     }
 }
