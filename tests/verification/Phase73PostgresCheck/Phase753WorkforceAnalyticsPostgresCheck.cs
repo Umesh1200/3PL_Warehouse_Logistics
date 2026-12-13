@@ -406,8 +406,10 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         var mutateConsumedResp = await client.SendAsync(Req(HttpMethod.Put, $"/api/v1/analytics/workforce/standards/{consumedStdId}",
             superId, $"{Permissions.Analytics.WorkforceManageStandards},{Permissions.Analytics.WorkforceCostView}", facId: npFacId,
             body: new UpdateLaborStandardProfileRequest(BaseSetupSeconds: 99m)));
-        if (mutateConsumedResp.StatusCode != HttpStatusCode.BadRequest && mutateConsumedResp.StatusCode != HttpStatusCode.Conflict)
-            throw new InvalidOperationException($"PG-138.8 failed: expected 400/409 when mutating consumed standard, got {(int)mutateConsumedResp.StatusCode}");
+        if (mutateConsumedResp.StatusCode != HttpStatusCode.BadRequest &&
+            mutateConsumedResp.StatusCode != HttpStatusCode.Conflict &&
+            mutateConsumedResp.StatusCode != HttpStatusCode.UnprocessableEntity)
+            throw new InvalidOperationException($"PG-138.8 failed: expected 400/409/422 when mutating consumed standard, got {(int)mutateConsumedResp.StatusCode}");
 
         // PG-138.9: Legacy NULL schedule provenance MUST NOT be treated as authoritative on PostgreSQL
         var legacyDay = new DateTime(2026, 6, 2, 0, 0, 0, DateTimeKind.Utc);

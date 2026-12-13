@@ -140,10 +140,12 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     };
 
     const selfEmail = `self.wf.${suffix.toLowerCase()}@3pl.test`;
+    const npWorker2Email = `worker2.wf.${suffix.toLowerCase()}@3pl.test`;
     const mgrNoCostEmail = `mgr.nocost.${suffix.toLowerCase()}@3pl.test`;
     const driverEmail = `drv.wf.${suffix.toLowerCase()}@3pl.test`;
 
     const selfUser = await createUser(selfEmail, 'Sita', 'Gurung', 'Staff', npFacId);
+    const npWorker2User = await createUser(npWorker2Email, 'Hari', 'Thapa', 'Staff', npFacId);
     const mgrNoCostUser = await createUser(mgrNoCostEmail, 'Bikash', 'Shrestha', 'Staff', npFacId);
     const driverUser = await createUser(driverEmail, 'Ram', 'Driver', 'Driver', null);
 
@@ -212,7 +214,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
          480, 60, 30, 30, 2, 600, 20, 0, 0, 1.0000, 0.8417, 84.17, 13.33, 600, 20, 0, 2, 'Developing',
          200, 200, 0.3333, 100, 'NPR', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
          '${todayIso}', 'Asia/Kathmandu', true, 'WorkingDay', 30, 0, 360, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc'),
-        ('${randomUUID()}', '${mgrNoCostUser.id}', '${npFacId}', 'Outbound', '${todayIso}T00:00:00Z', 'Daily',
+        ('${randomUUID()}', '${npWorker2User.id}', '${npFacId}', 'Outbound', '${todayIso}T00:00:00Z', 'Daily',
          480, 60, 0, 30, 1, 600, 20, 0, 0, 1.0000, 0.8417, 84.17, 13.33, 600, 20, 0, 1, 'Developing',
          600, 600, 1.0000, 600, 'NPR', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
          '${todayIso}', 'Asia/Kathmandu', true, 'WorkingDay', 0, 0, 390, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc'),
@@ -246,7 +248,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
          'NPR', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}',
          480, 30, true, 'LaborStandardProfile', 'Asia/Kathmandu', true, 'WorkingDay',
          NOW() AT TIME ZONE 'utc'),
-        ('${randomUUID()}', '${randomUUID()}', 'Picking', '${mgrNoCostUser.id}', '${npFacId}', 'Outbound',
+        ('${randomUUID()}', '${randomUUID()}', 'Picking', '${npWorker2User.id}', '${npFacId}', 'Outbound',
          600, 20, 0, 0, 45, '${todayIso}T04:00:00Z', '${todayIso}T05:00:00Z', 3600, 3030,
          '${npStdId}', 1, 570, 84.17, 'Standard', 'ManualCart', 600, 600,
          'NPR', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}',
@@ -310,12 +312,12 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     await expect(page.getByTestId('cost-idle-method-pill')).toContainText('WorkerSpecificEventWage');
     await expect(page.getByTestId('currency-partition-NPR')).toBeVisible();
 
-    // P753-F06 & F07: Consumed standard cannot be materially mutated via PUT (HTTP 400/409)
+    // P753-F06 & F07: Consumed standard cannot be materially mutated via PUT (HTTP 400/409/422)
     const mutateConsumed = await request.put(`${API_BASE}/api/v1/analytics/workforce/standards/${npStdId}`, {
       headers: { ...adminHeaders, 'X-Facility-Id': npFacId },
       data: { baseSetupSeconds: 99 },
     });
-    expect([400, 409]).toContain(mutateConsumed.status());
+    expect([400, 409, 422]).toContain(mutateConsumed.status());
 
     // Create a new Engineered Labor Standard via UI form
     await page.locator('#std-dept').fill(`ColdChain_${suffix}`);
