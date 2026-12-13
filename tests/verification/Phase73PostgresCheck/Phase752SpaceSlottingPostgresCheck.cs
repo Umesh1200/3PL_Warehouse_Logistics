@@ -374,7 +374,9 @@ public static class Phase752SpaceSlottingPostgresCheck
         using (var revokeScope = app.Services.CreateScope())
         {
             var db = revokeScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var accesses = await db.ClientFacilityAccesses.Where(a => a.FacilityId == facId).ToListAsync();
+            var accesses = await db.ClientFacilityAccesses.IgnoreQueryFilters().Where(a => a.FacilityId == facId).ToListAsync();
+            if (accesses.Count != 2)
+                throw new InvalidOperationException($"PG-137.7 setup expected 2 ClientFacilityAccess rows to revoke, found {accesses.Count}");
             foreach (var a in accesses)
             {
                 a.Status = FacilityAccessStatus.Revoked;
