@@ -22,6 +22,15 @@ async function apiLogin(request: APIRequestContext, email: string, password: str
 
 async function loginUi(page: Page, email: string, password: string) {
   await page.goto('/login');
+  await page.evaluate(() => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+    } catch {
+      // ignore
+    }
+  });
+  await page.goto('/login');
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(password);
   await page.locator('button[type="submit"]').click();
