@@ -147,10 +147,10 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     const rpBase = selfRoleId * 10;
 
     execSql(`
-      INSERT INTO currency_masters (currency_code, numeric_code, name, symbol, minor_units, is_active, created_at)
+      INSERT INTO currencies (currency_code, numeric_code, name, symbol, minor_units, symbol_before_amount, is_active, created_at)
       VALUES
-        ('NPR', '524', 'Nepalese Rupee', 'Rs', 2, true, NOW() AT TIME ZONE 'utc'),
-        ('USD', '840', 'US Dollar', '$', 2, true, NOW() AT TIME ZONE 'utc')
+        ('NPR', '524', 'Nepalese Rupee', 'Rs', 2, true, true, NOW() AT TIME ZONE 'utc'),
+        ('USD', '840', 'US Dollar', '$', 2, true, true, NOW() AT TIME ZONE 'utc')
       ON CONFLICT (currency_code) DO NOTHING;
 
       INSERT INTO facility_calendars (
