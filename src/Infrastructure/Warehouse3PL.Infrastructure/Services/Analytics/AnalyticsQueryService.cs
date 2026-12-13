@@ -1381,44 +1381,43 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
 
         var includeCosts = CanViewWorkforceCosts(null);
-        var profiles = await query
+        var entities = await query
             .OrderByDescending(p => p.IsActive)
             .ThenBy(p => p.ActivityType)
             .ThenBy(p => p.Department)
             .ThenByDescending(p => p.Version)
-            .Select(p => new LaborStandardProfileDto
-            {
-                Id = p.Id,
-                FacilityId = p.FacilityId,
-                ZoneId = p.ZoneId,
-                ZoneType = p.ZoneType,
-                ActivityType = p.ActivityType,
-                Department = p.Department,
-                BaseSetupSeconds = p.BaseSetupSeconds,
-                SecondsPerUnit = p.SecondsPerUnit,
-                SecondsPerLine = p.SecondsPerLine,
-                SecondsPerCarton = p.SecondsPerCarton,
-                SecondsPerPallet = p.SecondsPerPallet,
-                SecondsPerTravelMeter = p.SecondsPerTravelMeter,
-                EquipmentFactor = p.EquipmentFactor,
-                ComplexityMultiplier = p.ComplexityMultiplier,
-                Version = p.Version,
-                EffectiveFromUtc = p.EffectiveFromUtc,
-                EffectiveToUtc = p.EffectiveToUtc,
-                IsActive = p.IsActive,
-                DefaultShiftMinutes = p.DefaultShiftMinutes,
-                DefaultScheduledBreakMinutes = p.DefaultScheduledBreakMinutes,
-                CurrencyCode = includeCosts ? p.CurrencyCode : null,
-                StandardHourlyWageRate = includeCosts ? p.StandardHourlyWageRate : null,
-                EconomicCostBasis = includeCosts
-                    ? (p.StandardHourlyWageRate.HasValue && !string.IsNullOrWhiteSpace(p.CurrencyCode)
-                        ? "ConfiguredStandardWageRate"
-                        : "UnavailableUnconfiguredStandardWage")
-                    : null
-            })
             .ToListAsync(cancellationToken);
 
-        return profiles;
+        return entities.Select(p => new LaborStandardProfileDto
+        {
+            Id = p.Id,
+            FacilityId = p.FacilityId,
+            ZoneId = p.ZoneId,
+            ZoneType = p.ZoneType,
+            ActivityType = p.ActivityType,
+            Department = p.Department,
+            BaseSetupSeconds = p.BaseSetupSeconds,
+            SecondsPerUnit = p.SecondsPerUnit,
+            SecondsPerLine = p.SecondsPerLine,
+            SecondsPerCarton = p.SecondsPerCarton,
+            SecondsPerPallet = p.SecondsPerPallet,
+            SecondsPerTravelMeter = p.SecondsPerTravelMeter,
+            EquipmentFactor = p.EquipmentFactor,
+            ComplexityMultiplier = p.ComplexityMultiplier,
+            Version = p.Version,
+            EffectiveFromUtc = p.EffectiveFromUtc,
+            EffectiveToUtc = p.EffectiveToUtc,
+            IsActive = p.IsActive,
+            DefaultShiftMinutes = p.DefaultShiftMinutes,
+            DefaultScheduledBreakMinutes = p.DefaultScheduledBreakMinutes,
+            CurrencyCode = includeCosts ? p.CurrencyCode : null,
+            StandardHourlyWageRate = includeCosts ? p.StandardHourlyWageRate : null,
+            EconomicCostBasis = includeCosts
+                ? (p.StandardHourlyWageRate.HasValue && !string.IsNullOrWhiteSpace(p.CurrencyCode)
+                    ? "ConfiguredStandardWageRate"
+                    : "UnavailableUnconfiguredStandardWage")
+                : null
+        }).ToList();
     }
 
     public async Task<LaborCostAnalysisDto> GetLaborCostAnalysisAsync(
