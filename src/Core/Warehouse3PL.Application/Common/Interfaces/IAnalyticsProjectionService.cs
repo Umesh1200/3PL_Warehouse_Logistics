@@ -90,7 +90,8 @@ public interface IAnalyticsProjectionService
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool allowEstimatedReevaluation = false);
 
     // Phase 6.3 Inventory Health & Space Utilization Projections
     Task UpsertInventoryAgingPolicyAsync(InventoryAgingPolicy policy, CancellationToken cancellationToken = default);

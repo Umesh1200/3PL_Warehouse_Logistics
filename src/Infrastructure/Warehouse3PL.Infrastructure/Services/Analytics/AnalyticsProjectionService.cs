@@ -837,7 +837,7 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                             p.ActivityType == activityType &&
                             (p.FacilityId == facilityId || p.FacilityId == null) &&
                             p.EffectiveFromUtc <= completedUtc &&
-                            (p.EffectiveToUtc == null || p.EffectiveToUtc >= completedUtc));
+                            (p.EffectiveToUtc == null || completedUtc < p.EffectiveToUtc));
 
             if (zoneId.HasValue)
             {
@@ -927,7 +927,15 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             validatedCurrency,
             wageProvenanceStatus,
             standardEvaluationSource,
-            scheduleContext.FacilityLocalDate);
+            scheduleContext.FacilityLocalDate,
+            eventShiftMinutes: scheduleContext.HasAuthoritativeSchedule ? scheduleContext.TotalShiftMinutes : null,
+            eventScheduledBreakMinutes: scheduleContext.HasAuthoritativeBreakConfig ? scheduleContext.ScheduledBreakMinutes : null,
+            eventHasAuthoritativeSchedule: scheduleContext.HasAuthoritativeSchedule,
+            eventShiftMinutesSource: scheduleContext.ShiftMinutesSource,
+            eventFacilityTimezone: scheduleContext.FacilityTimezone,
+            eventIsWorkingDay: scheduleContext.IsWorkingDay,
+            eventCalendarStatus: scheduleContext.CalendarStatus,
+            eventIsOvernightShift: scheduleContext.IsOvernightShift);
 
         await _dbContext.WorkerTaskExecutionLogs.AddAsync(executionLog, cancellationToken);
 
@@ -1034,23 +1042,31 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
     }
 
     /// <summary>
-    /// Phase 7.5.3: Authorized analytical recalculation of DailyWorkerProductivitySummaries for a facility
-    /// and UTC date range from persisted WorkerTaskExecutionLog and WorkerIdleIntervalRecord evidence,
-    /// using PostgreSQL advisory-lock concurrency protection without mutating historical event logs.
+    /// Phase 7.5.3 (P753-F02): Authorized analytical recalculation of DailyWorkerProductivitySummaries for a facility
+    /// and UTC date range from persisted WorkerTaskExecutionLog and WorkerIdleIntervalRecord evidence.
+    /// Default mode (allowEstimatedReevaluation = false) reconstructs strictly from persisted event-time provenance
+    /// without reinterpreting history using newly edited calendars or labor standards.
+    /// Overnight shifts spanning multiple UTC snapshot dates receive their shift denominator strictly once.
     /// </summary>
     public async Task<WorkforceRecalculationResultDto> RecalculateFacilityWorkforceSummariesAsync(
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool allowEstimatedReevaluation = false)
     {
         var startDay = DateTime.SpecifyKind(startDateUtc.Date, DateTimeKind.Utc);
         var endDay = DateTime.SpecifyKind(endDateUtc.Date, DateTimeKind.Utc);
         if (endDay < startDay)
             throw new Warehouse3PL.Domain.Exceptions.InvalidDomainStateException("EndDateUtc cannot be earlier than StartDateUtc.");
+        if (endDay > DateTime.UtcNow.Date.AddDays(1))
+            throw new Warehouse3PL.Domain.Exceptions.ValidationException("EndDateUtc", "Cannot recalculate workforce summaries for future dates.");
+        if ((endDay - startDay).TotalDays > 366)
+            throw new Warehouse3PL.Domain.Exceptions.ValidationException("DateRange", "Recalculation window cannot exceed 366 days.");
 
         var endExclusive = endDay.AddDays(1);
         var nowUtc = DateTime.UtcNow;
+        var evalMode = allowEstimatedReevaluation ? "EstimatedReevaluation" : "HistoricalReconstruction";
 
         async Task<WorkforceRecalculationResultDto> ExecuteCoreAsync()
         {
@@ -1075,23 +1091,104 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             var workerDayKeys = logs.Select(l => (l.WorkerUserId, DateUtc: DateTime.SpecifyKind(l.CompletedAtUtc.Date, DateTimeKind.Utc)))
                 .Concat(idles.Select(i => (i.WorkerUserId, DateUtc: DateTime.SpecifyKind(i.StartedAtUtc.Date, DateTimeKind.Utc))))
                 .Distinct()
+                .OrderBy(k => k.DateUtc)
+                .ThenBy(k => k.WorkerUserId)
                 .ToList();
 
+            // Track overnight shifts that already received their shift denominator on an earlier UTC date
+            var assignedOvernightShifts = new HashSet<(Guid WorkerUserId, string LocalDate)>();
             var recalculatedCount = 0;
-            ResolvedWorkforceScheduleContext? latestSchedule = null;
+            string? lastShiftSource = null;
+            bool anyAuthSchedule = false;
+            string? lastTimezone = null;
 
             foreach (var key in workerDayKeys)
             {
                 var dayLogs = logs.Where(l => l.WorkerUserId == key.WorkerUserId && l.CompletedAtUtc.Date == key.DateUtc.Date).ToList();
                 var dayIdles = idles.Where(i => i.WorkerUserId == key.WorkerUserId && i.StartedAtUtc.Date == key.DateUtc.Date).ToList();
                 var dept = dayLogs.FirstOrDefault()?.Department ?? dayIdles.FirstOrDefault()?.Department ?? "General";
-                var sampleTimestamp = dayLogs.FirstOrDefault()?.CompletedAtUtc ?? dayIdles.FirstOrDefault()?.StartedAtUtc ?? key.DateUtc;
-                var activityType = dayLogs.FirstOrDefault()?.ActivityType;
-                var zoneId = dayLogs.FirstOrDefault()?.ZoneId;
+                var firstLog = dayLogs.FirstOrDefault();
 
-                var schedule = await WorkforceScheduleContextResolver.ResolveAsync(
-                    _dbContext, facilityId, sampleTimestamp, dept, activityType, zoneId, cancellationToken);
-                latestSchedule = schedule;
+                bool hasAuthSchedule;
+                bool? hasAuthBreak;
+                decimal shiftMins;
+                decimal breakMins;
+                string shiftSource;
+                string scheduleBasis;
+                string? localDate;
+                string? tzId;
+                bool? isWorkingDay;
+                string? calStatus;
+                bool isOvernight;
+
+                if (!allowEstimatedReevaluation)
+                {
+                    // P753-F02: Strict historical reconstruction from persisted event-time log provenance
+                    if (firstLog != null && firstLog.EventHasAuthoritativeSchedule.HasValue)
+                    {
+                        hasAuthSchedule = firstLog.EventHasAuthoritativeSchedule.Value;
+                        hasAuthBreak = firstLog.EventScheduledBreakMinutes.HasValue;
+                        shiftMins = hasAuthSchedule ? (firstLog.EventShiftMinutes ?? 0m) : 0m;
+                        breakMins = hasAuthSchedule ? (firstLog.EventScheduledBreakMinutes ?? 0m) : 0m;
+                        shiftSource = firstLog.EventShiftMinutesSource ?? (hasAuthSchedule ? "EventTimeAuthoritative" : "UnavailableSchedule");
+                        scheduleBasis = shiftSource;
+                        localDate = firstLog.FacilityLocalDate;
+                        tzId = firstLog.EventFacilityTimezone;
+                        isWorkingDay = firstLog.EventIsWorkingDay;
+                        calStatus = firstLog.EventCalendarStatus;
+                        isOvernight = firstLog.EventIsOvernightShift ?? false;
+                    }
+                    else
+                    {
+                        // Original event-time schedule provenance is missing -> mark unavailable, NEVER fabricate from current config
+                        hasAuthSchedule = false;
+                        hasAuthBreak = false;
+                        shiftMins = 0m;
+                        breakMins = 0m;
+                        shiftSource = "UnavailableHistoricalScheduleProvenance";
+                        scheduleBasis = "UnavailableHistoricalScheduleProvenance";
+                        localDate = firstLog?.FacilityLocalDate;
+                        tzId = firstLog?.EventFacilityTimezone;
+                        isWorkingDay = firstLog?.EventIsWorkingDay;
+                        calStatus = firstLog?.EventCalendarStatus ?? "HistoricalProvenanceUnavailable";
+                        isOvernight = firstLog?.EventIsOvernightShift ?? false;
+                    }
+                }
+                else
+                {
+                    var sampleTimestamp = firstLog?.CompletedAtUtc ?? dayIdles.FirstOrDefault()?.StartedAtUtc ?? key.DateUtc;
+                    var schedule = await WorkforceScheduleContextResolver.ResolveAsync(
+                        _dbContext, facilityId, sampleTimestamp, dept, firstLog?.ActivityType, firstLog?.ZoneId, cancellationToken);
+                    hasAuthSchedule = schedule.HasAuthoritativeSchedule;
+                    hasAuthBreak = schedule.HasAuthoritativeBreakConfig;
+                    shiftMins = schedule.TotalShiftMinutes;
+                    breakMins = schedule.ScheduledBreakMinutes;
+                    shiftSource = schedule.ShiftMinutesSource;
+                    scheduleBasis = schedule.ScheduleBasis;
+                    localDate = schedule.FacilityLocalDate;
+                    tzId = schedule.FacilityTimezone;
+                    isWorkingDay = schedule.IsWorkingDay;
+                    calStatus = schedule.CalendarStatus;
+                    isOvernight = schedule.IsOvernightShift;
+                }
+
+                // P753-F02: Do not assign an entire overnight shift denominator to multiple UTC snapshot dates!
+                if (isOvernight && hasAuthSchedule && !string.IsNullOrWhiteSpace(localDate))
+                {
+                    var overnightKey = (key.WorkerUserId, localDate);
+                    if (!assignedOvernightShifts.Add(overnightKey))
+                    {
+                        hasAuthSchedule = false;
+                        shiftMins = 0m;
+                        breakMins = 0m;
+                        shiftSource = "OvernightContinuationSplit";
+                        scheduleBasis = "OvernightContinuationSplit";
+                    }
+                }
+
+                lastShiftSource = shiftSource;
+                anyAuthSchedule |= hasAuthSchedule;
+                lastTimezone ??= tzId;
 
                 var existing = existingSummaries.FirstOrDefault(s => s.WorkerUserId == key.WorkerUserId && s.DateUtc.Date == key.DateUtc.Date);
                 if (existing != null)
@@ -1104,18 +1201,22 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                     facilityId: facilityId,
                     department: dept,
                     dateUtc: key.DateUtc,
-                    hasAuthoritativeSchedule: schedule.HasAuthoritativeSchedule,
-                    totalShiftMinutes: schedule.TotalShiftMinutes,
-                    scheduledBreakMinutes: schedule.ScheduledBreakMinutes,
-                    shiftMinutesSource: schedule.ShiftMinutesSource,
-                    facilityLocalDate: schedule.FacilityLocalDate,
-                    facilityTimezone: schedule.FacilityTimezone,
-                    isWorkingDay: schedule.IsWorkingDay,
-                    calendarStatus: schedule.CalendarStatus,
+                    hasAuthoritativeSchedule: hasAuthSchedule,
+                    totalShiftMinutes: shiftMins,
+                    scheduledBreakMinutes: breakMins,
+                    shiftMinutesSource: shiftSource,
+                    facilityLocalDate: localDate,
+                    facilityTimezone: tzId,
+                    isWorkingDay: isWorkingDay,
+                    calendarStatus: calStatus,
                     hourlyWageRate: 0m,
                     currencyCode: null,
                     wageProvenanceStatus: "UnavailableMissingWage",
-                    calculatedAtUtc: nowUtc);
+                    calculatedAtUtc: nowUtc,
+                    evaluationMode: evalMode,
+                    scheduleBasis: scheduleBasis,
+                    hasAuthoritativeBreakConfig: hasAuthBreak,
+                    isOvernightShift: isOvernight);
 
                 foreach (var log in dayLogs)
                 {
@@ -1145,9 +1246,6 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            latestSchedule ??= await WorkforceScheduleContextResolver.ResolveAsync(
-                _dbContext, facilityId, endDay, null, null, null, cancellationToken);
-
             return new WorkforceRecalculationResultDto
             {
                 FacilityId = facilityId,
@@ -1157,9 +1255,10 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 TaskLogsProcessed = logs.Count,
                 IdleIntervalsProcessed = idles.Count,
                 CalculatedAtUtc = nowUtc,
-                ShiftMinutesSource = latestSchedule.ShiftMinutesSource,
-                HasAuthoritativeSchedule = latestSchedule.HasAuthoritativeSchedule,
-                FacilityTimezone = latestSchedule.FacilityTimezone
+                ShiftMinutesSource = lastShiftSource ?? "NoData",
+                EvaluationMode = evalMode,
+                HasAuthoritativeSchedule = anyAuthSchedule,
+                FacilityTimezone = lastTimezone
             };
         }
 
@@ -3140,15 +3239,41 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
 
         if (summary == null)
         {
+            var hasAuthSchedule = scheduleContext.HasAuthoritativeSchedule;
+            var shiftMins = scheduleContext.TotalShiftMinutes;
+            var breakMins = scheduleContext.ScheduledBreakMinutes;
+            var shiftSource = scheduleContext.ShiftMinutesSource;
+            var scheduleBasis = scheduleContext.ScheduleBasis;
+
+            // P753-F02: Prevent assigning a full overnight shift denominator to multiple UTC snapshot dates
+            if (scheduleContext.IsOvernightShift && hasAuthSchedule && !string.IsNullOrWhiteSpace(scheduleContext.FacilityLocalDate))
+            {
+                var priorOvernightExists = await _dbContext.DailyWorkerProductivitySummaries
+                    .AsNoTracking()
+                    .AnyAsync(s => s.WorkerUserId == workerUserId &&
+                                   s.FacilityId == facilityId &&
+                                   s.FacilityLocalDate == scheduleContext.FacilityLocalDate &&
+                                   s.DateUtc < dateUtc &&
+                                   s.HasAuthoritativeSchedule == true, cancellationToken);
+                if (priorOvernightExists)
+                {
+                    hasAuthSchedule = false;
+                    shiftMins = 0m;
+                    breakMins = 0m;
+                    shiftSource = "OvernightContinuationSplit";
+                    scheduleBasis = "OvernightContinuationSplit";
+                }
+            }
+
             summary = DailyWorkerProductivitySummary.CreateWithScheduleContext(
                 workerUserId,
                 facilityId,
                 department,
                 dateUtc,
-                scheduleContext.HasAuthoritativeSchedule,
-                scheduleContext.TotalShiftMinutes,
-                scheduleContext.ScheduledBreakMinutes,
-                scheduleContext.ShiftMinutesSource,
+                hasAuthSchedule,
+                shiftMins,
+                breakMins,
+                shiftSource,
                 scheduleContext.FacilityLocalDate,
                 scheduleContext.FacilityTimezone,
                 scheduleContext.IsWorkingDay,
@@ -3156,7 +3281,11 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
                 hourlyWageRate: 0m,
                 currencyCode: null,
                 wageProvenanceStatus: "UnavailableMissingWage",
-                calculatedAtUtc: DateTime.UtcNow);
+                calculatedAtUtc: DateTime.UtcNow,
+                evaluationMode: "EventTimeAuthoritative",
+                scheduleBasis: scheduleBasis,
+                hasAuthoritativeBreakConfig: scheduleContext.HasAuthoritativeBreakConfig,
+                isOvernightShift: scheduleContext.IsOvernightShift);
             await _dbContext.DailyWorkerProductivitySummaries.AddAsync(summary, cancellationToken);
         }
 

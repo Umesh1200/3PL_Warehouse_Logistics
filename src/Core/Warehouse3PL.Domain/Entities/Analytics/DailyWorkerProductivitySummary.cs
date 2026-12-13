@@ -62,6 +62,12 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
     public decimal? UnobservedMinutes { get; set; }
     public DateTime? LastCalculatedAtUtc { get; set; }
 
+    // Phase 7.5.3 Remediation (P753-F01/F02/F03/F04) Provenance Columns (additive nullable)
+    public string? EvaluationMode { get; set; }
+    public string? ScheduleBasis { get; set; }
+    public bool? HasAuthoritativeBreakConfig { get; set; }
+    public bool? IsOvernightShift { get; set; }
+
     /// <summary>
     /// High-water mark of completed task intervals for preventing overlapping task duration double-counting.
     /// </summary>
@@ -116,7 +122,11 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
         decimal hourlyWageRate = 0m,
         string? currencyCode = null,
         string? wageProvenanceStatus = null,
-        DateTime? calculatedAtUtc = null)
+        DateTime? calculatedAtUtc = null,
+        string? evaluationMode = null,
+        string? scheduleBasis = null,
+        bool? hasAuthoritativeBreakConfig = null,
+        bool? isOvernightShift = null)
     {
         if (workerUserId == Guid.Empty || facilityId == Guid.Empty)
             throw new InvalidDomainStateException("WorkerUserId and FacilityId are required.");
@@ -144,7 +154,11 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
             HourlyWageRate = Math.Max(0m, hourlyWageRate),
             CurrencyCode = normalizedCurrency,
             WageProvenanceStatus = effectiveWageStatus,
-            LastCalculatedAtUtc = calculatedAtUtc ?? DateTime.UtcNow
+            LastCalculatedAtUtc = calculatedAtUtc ?? DateTime.UtcNow,
+            EvaluationMode = evaluationMode ?? "EventTimeAuthoritative",
+            ScheduleBasis = scheduleBasis ?? shiftMinutesSource,
+            HasAuthoritativeBreakConfig = hasAuthoritativeBreakConfig,
+            IsOvernightShift = isOvernightShift
         };
 
         summary.RecalculateMetrics();
@@ -207,23 +221,46 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
         StandardLaborHours += stdHours;
 
         var normalizedCurrency = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant();
+        var taskActualHours = Math.Max(0m, effectiveActualSeconds) / 3600m;
         if (hourlyWageRate.HasValue && hourlyWageRate.Value > 0m)
         {
-            HourlyWageRate = hourlyWageRate.Value;
-            if (normalizedCurrency != null)
+            if (string.Equals(WageProvenanceStatus, "MixedCurrencyPartitioned", StringComparison.OrdinalIgnoreCase))
+            {
+                // Already mixed-currency for this worker-day; never combine incompatible denominations
+                HourlyWageRate = 0m;
+                TotalLaborCost = 0m;
+                LaborCostPerUnit = 0m;
+                LaborCostPerTask = 0m;
+            }
+            else if (normalizedCurrency != null)
             {
                 if (string.IsNullOrWhiteSpace(CurrencyCode))
                 {
                     CurrencyCode = normalizedCurrency;
                     WageProvenanceStatus = wageProvenanceStatus ?? "AuthoritativeEventWage";
+                    HourlyWageRate = hourlyWageRate.Value;
+                    TotalLaborCost = Math.Round(TotalLaborCost + (taskActualHours * hourlyWageRate.Value), 2, MidpointRounding.AwayFromZero);
                 }
-                else if (!string.Equals(CurrencyCode, normalizedCurrency, StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(CurrencyCode, normalizedCurrency, StringComparison.OrdinalIgnoreCase))
                 {
+                    // Same currency: accumulate exact task-level cost so mid-day wage changes are preserved
+                    TotalLaborCost = Math.Round(TotalLaborCost + (taskActualHours * hourlyWageRate.Value), 2, MidpointRounding.AwayFromZero);
+                    HourlyWageRate = hourlyWageRate.Value;
+                }
+                else
+                {
+                    // Incompatible currency on same worker-day: fail closed to MixedCurrencyPartitioned (never sum raw NPR + USD!)
                     WageProvenanceStatus = "MixedCurrencyPartitioned";
+                    CurrencyCode = null;
+                    HourlyWageRate = 0m;
+                    TotalLaborCost = 0m;
+                    LaborCostPerUnit = 0m;
+                    LaborCostPerTask = 0m;
                 }
             }
             else if (string.IsNullOrWhiteSpace(CurrencyCode))
             {
+                HourlyWageRate = hourlyWageRate.Value;
                 WageProvenanceStatus = wageProvenanceStatus ?? "UnavailableUnknownLegacyCurrency";
             }
         }
@@ -350,10 +387,19 @@ public class DailyWorkerProductivitySummary : AuditableEntity<Guid>
             PerformanceTier = LaborPerformanceTier.Underperforming;
         }
 
-        // Financials
-        if (HourlyWageRate > 0m)
+        // Financials: never combine mixed currencies; preserve task-accumulated costs for single-currency summaries
+        if (string.Equals(WageProvenanceStatus, "MixedCurrencyPartitioned", StringComparison.OrdinalIgnoreCase))
         {
-            TotalLaborCost = Math.Round(ActualLaborHours * HourlyWageRate, 2, MidpointRounding.AwayFromZero);
+            TotalLaborCost = 0m;
+            LaborCostPerUnit = 0m;
+            LaborCostPerTask = 0m;
+        }
+        else if (HourlyWageRate > 0m)
+        {
+            if (TotalLaborCost <= 0m && ActualLaborHours > 0m)
+            {
+                TotalLaborCost = Math.Round(ActualLaborHours * HourlyWageRate, 2, MidpointRounding.AwayFromZero);
+            }
             LaborCostPerUnit = UnitsCompleted > 0 ? Math.Round(TotalLaborCost / UnitsCompleted, 4, MidpointRounding.AwayFromZero) : 0m;
             LaborCostPerTask = TasksCompleted > 0 ? Math.Round(TotalLaborCost / TasksCompleted, 4, MidpointRounding.AwayFromZero) : 0m;
         }

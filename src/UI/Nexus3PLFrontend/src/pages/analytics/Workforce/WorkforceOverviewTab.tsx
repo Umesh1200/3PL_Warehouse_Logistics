@@ -86,7 +86,7 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
         endDate
       );
       setRecalcBanner(
-        `Recalculated ${res.summariesRecalculated} worker-day summaries from ${res.taskLogsProcessed} task logs and ${res.idleIntervalsProcessed} idle intervals (${res.shiftMinutesSource}).`
+        `[${res.evaluationMode ?? 'HistoricalReconstruction'}] Recalculated ${res.summariesRecalculated} worker-day summaries from ${res.taskLogsProcessed} task logs and ${res.idleIntervalsProcessed} idle intervals (${res.shiftMinutesSource}).`
       );
       setLocalRetry((n) => n + 1);
     } catch (err: unknown) {
@@ -140,7 +140,10 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
             {summary.isWorkingDay != null ? ` (${summary.isWorkingDay ? 'Working Day' : 'Non-Working'})` : ''}
           </span>
           <span className="analytics-context-pill" data-testid="workforce-schedule-pill">
-            Schedule: <strong>{summary.shiftMinutesSource ?? 'UnavailableSchedule'}</strong>
+            Schedule: <strong>{summary.scheduleBasis ?? summary.shiftMinutesSource ?? 'UnavailableSchedule'}</strong>
+            {summary.unscheduledSummaryCount != null && summary.unscheduledSummaryCount > 0
+              ? ` (${(summary.scheduleCoveragePercent ?? 0).toFixed(0)}% coverage)`
+              : ''}
           </span>
         </div>
 

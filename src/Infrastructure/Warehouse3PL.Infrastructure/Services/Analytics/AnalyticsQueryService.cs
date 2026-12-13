@@ -915,8 +915,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         return records.Select(r =>
         {
-            var hasAuthSchedule = r.HasAuthoritativeSchedule ?? (r.TotalShiftMinutes > 0m);
-            var isUtilAvailable = r.HasAuthoritativeSchedule != false && Math.Max(0m, r.TotalShiftMinutes - r.ScheduledBreakMinutes) > 0m;
+            // P753-F04: Require POSITIVE HasAuthoritativeSchedule == true; legacy NULL rows stay unknown!
+            var hasAuthSchedule = r.HasAuthoritativeSchedule == true;
+            var effBreak = hasAuthSchedule ? Math.Max(r.ScheduledBreakMinutes, r.ObservedBreakMinutes ?? 0m) : r.ScheduledBreakMinutes;
+            var isUtilAvailable = hasAuthSchedule && Math.Max(0m, r.TotalShiftMinutes - effBreak) > 0m;
             var hasAuthoritativeWage = !string.IsNullOrWhiteSpace(r.CurrencyCode) &&
                                        r.HourlyWageRate > 0m &&
                                        !string.Equals(r.WageProvenanceStatus, "MixedCurrencyPartitioned", StringComparison.OrdinalIgnoreCase);
@@ -955,14 +957,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 WageProvenanceStatus = includeCosts ? (r.WageProvenanceStatus ?? (r.HourlyWageRate > 0m ? "UnavailableUnknownLegacyCurrency" : "UnavailableMissingWage")) : null,
                 HasAuthoritativeSchedule = hasAuthSchedule,
                 IsUtilizationAvailable = isUtilAvailable,
-                ShiftMinutesSource = r.ShiftMinutesSource ?? (r.TotalShiftMinutes > 0m ? "LegacyDefaultUnverified" : "UnavailableSchedule"),
+                ShiftMinutesSource = r.ShiftMinutesSource ?? (r.HasAuthoritativeSchedule == null ? "LegacyUnknownProvenance" : "UnavailableSchedule"),
+                ScheduleBasis = r.ScheduleBasis ?? (r.HasAuthoritativeSchedule == null ? "LegacyUnknownProvenance" : r.ShiftMinutesSource ?? "UnavailableSchedule"),
+                EvaluationMode = r.EvaluationMode ?? (r.HasAuthoritativeSchedule == null ? "LegacyUnknown" : "EventTimeAuthoritative"),
+                HasAuthoritativeBreakConfig = r.HasAuthoritativeBreakConfig,
+                IsOvernightShift = r.IsOvernightShift,
                 FacilityLocalDate = r.FacilityLocalDate,
                 FacilityTimezone = r.FacilityTimezone,
                 IsWorkingDay = r.IsWorkingDay,
                 CalendarStatus = r.CalendarStatus,
                 ObservedBreakMinutes = r.ObservedBreakMinutes,
-                OvertimeMinutes = r.OvertimeMinutes,
-                UnobservedMinutes = r.UnobservedMinutes,
+                OvertimeMinutes = hasAuthSchedule ? r.OvertimeMinutes : null,
+                UnobservedMinutes = hasAuthSchedule ? r.UnobservedMinutes : null,
                 LastCalculatedAtUtc = r.LastCalculatedAtUtc ?? r.UpdatedAt ?? r.CreatedAt
             };
         }).ToList();
@@ -1009,17 +1015,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var blendedEfficiency = totalProdHours > 0m ? Math.Round((totalStdHours / totalProdHours) * 100m, 2) : 0m;
 
-        var schedSummaries = summaries.Where(s => s.HasAuthoritativeSchedule != false && Math.Max(0m, s.TotalShiftMinutes - s.ScheduledBreakMinutes) > 0m).ToList();
+        // P753-F04: Strict positive HasAuthoritativeSchedule == true (never treat legacy NULL rows as authoritative!)
+        var schedSummaries = summaries.Where(s => s.HasAuthoritativeSchedule == true && Math.Max(0m, s.TotalShiftMinutes - Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)) > 0m).ToList();
         var totalAvailMins = schedSummaries.Sum(s =>
         {
-            var effBreak = s.HasAuthoritativeSchedule == true
-                ? Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)
-                : s.ScheduledBreakMinutes;
+            var effBreak = Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m);
             return Math.Max(0m, s.TotalShiftMinutes - effBreak);
         });
         var totalSchedProdMins = schedSummaries.Sum(s => s.ProductiveWorkMinutes);
         var isUtilAvailable = schedSummaries.Count > 0 && totalAvailMins > 0m;
         var blendedUtilization = isUtilAvailable ? Math.Round((totalSchedProdMins / totalAvailMins) * 100m, 2) : 0m;
+        var scheduleCoveragePct = summaries.Count > 0 ? Math.Round(((decimal)schedSummaries.Count / summaries.Count) * 100m, 2) : 0m;
+        var unscheduledCount = summaries.Count - schedSummaries.Count;
 
         var blendedUph = totalProdHours > 0m ? Math.Round(totalUnits / totalProdHours, 2) : 0m;
         var blendedLph = totalProdHours > 0m ? Math.Round(totalLines / totalProdHours, 2) : 0m;
@@ -1099,12 +1106,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             {
                 var dProdHours = g.Sum(s => s.ActualLaborHours);
                 var dStdHours = g.Sum(s => s.StandardLaborHours);
-                var dSched = g.Where(s => s.HasAuthoritativeSchedule != false && Math.Max(0m, s.TotalShiftMinutes - s.ScheduledBreakMinutes) > 0m).ToList();
+                var dSched = g.Where(s => s.HasAuthoritativeSchedule == true && Math.Max(0m, s.TotalShiftMinutes - Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)) > 0m).ToList();
                 var dAvailMins = dSched.Sum(s =>
                 {
-                    var effBreak = s.HasAuthoritativeSchedule == true
-                        ? Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)
-                        : s.ScheduledBreakMinutes;
+                    var effBreak = Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m);
                     return Math.Max(0m, s.TotalShiftMinutes - effBreak);
                 });
                 var dSchedProdMins = dSched.Sum(s => s.ProductiveWorkMinutes);
@@ -1210,9 +1215,24 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CountryCode = scheduleContext.CountryCode,
             IsWorkingDay = summaries.FirstOrDefault()?.IsWorkingDay ?? scheduleContext.IsWorkingDay,
             CalendarStatus = summaries.FirstOrDefault()?.CalendarStatus ?? scheduleContext.CalendarStatus,
-            ShiftMinutesSource = summaries.FirstOrDefault()?.ShiftMinutesSource ?? scheduleContext.ShiftMinutesSource,
+            ShiftMinutesSource = summaries.Count > 0
+                ? (summaries.Any(s => s.HasAuthoritativeSchedule == true)
+                    ? summaries.First(s => s.HasAuthoritativeSchedule == true).ShiftMinutesSource
+                    : summaries.All(s => s.HasAuthoritativeSchedule == null)
+                        ? "LegacyUnknownProvenance"
+                        : summaries.First().ShiftMinutesSource ?? "UnavailableSchedule")
+                : scheduleContext.ShiftMinutesSource,
+            ScheduleBasis = summaries.Count > 0
+                ? (summaries.Any(s => s.HasAuthoritativeSchedule == true)
+                    ? summaries.First(s => s.HasAuthoritativeSchedule == true).ScheduleBasis ?? summaries.First(s => s.HasAuthoritativeSchedule == true).ShiftMinutesSource
+                    : summaries.All(s => s.HasAuthoritativeSchedule == null)
+                        ? "LegacyUnknownProvenance"
+                        : summaries.First().ScheduleBasis ?? summaries.First().ShiftMinutesSource ?? "UnavailableSchedule")
+                : scheduleContext.ScheduleBasis,
             HasAuthoritativeSchedule = summaries.Count > 0 ? summaries.Any(s => s.HasAuthoritativeSchedule == true) : scheduleContext.HasAuthoritativeSchedule,
             IsUtilizationAvailable = isUtilAvailable,
+            ScheduleCoveragePercent = scheduleCoveragePct,
+            UnscheduledSummaryCount = unscheduledCount,
             LastCalculatedAtUtc = lastCalc,
             IsStale = isStale,
             ActiveWorkersCount = activeWorkers,
@@ -1355,9 +1375,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         WarehouseLaborActivityType? activityType = null,
         Guid? zoneId = null,
         CancellationToken cancellationToken = default,
-        bool includeInactive = false)
+        bool includeInactive = false,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        ValidateInternalStaffOnly();
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType != UserType.Staff)
+                throw new ForbiddenException("Only warehouse Staff may access labor standards.");
+        }
+        else
+        {
+            ValidateInternalStaffOnly();
+        }
 
         var query = _dbContext.LaborStandardProfiles.AsNoTracking().AsQueryable();
         if (!includeInactive)
@@ -1365,7 +1394,34 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             query = query.Where(p => p.IsActive);
         }
 
-        if (facilityId.HasValue)
+        // P753-F05: Enforce SQL-side facility isolation from authoritative AuthorizedAnalyticsScope
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.AuthorizedFacilities != null)
+            {
+                if (facilityId.HasValue)
+                {
+                    if (!authorizedScope.AuthorizedFacilities.Contains(facilityId.Value))
+                        throw new ForbiddenException($"Caller is not authorized to access labor standards for facility {facilityId.Value}.");
+                    query = query.Where(p => p.FacilityId == facilityId.Value || p.FacilityId == null);
+                }
+                else
+                {
+                    var allowed = authorizedScope.AuthorizedFacilities;
+                    query = query.Where(p => p.FacilityId == null || allowed.Contains(p.FacilityId.Value));
+                }
+            }
+            else if (authorizedScope.FacilityId.HasValue)
+            {
+                var effFac = authorizedScope.FacilityId.Value;
+                query = query.Where(p => p.FacilityId == effFac || p.FacilityId == null);
+            }
+            else if (facilityId.HasValue)
+            {
+                query = query.Where(p => p.FacilityId == facilityId.Value || p.FacilityId == null);
+            }
+        }
+        else if (facilityId.HasValue)
         {
             query = query.Where(p => p.FacilityId == facilityId || p.FacilityId == null);
         }
@@ -1380,7 +1436,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             query = query.Where(p => p.ActivityType == activityType.Value);
         }
 
-        var includeCosts = CanViewWorkforceCosts(null);
+        // P753-F05: Use DB-authoritative live permissions from authorizedScope (never stale JWT!)
+        var includeCosts = CanViewWorkforceCosts(authorizedScope);
         var entities = await query
             .OrderByDescending(p => p.IsActive)
             .ThenBy(p => p.ActivityType)
@@ -1476,6 +1533,73 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ? Math.Round(((decimal)authoritativeLogs.Count / totalTasks) * 100m, 2)
             : 0m;
 
+        // P753-F03: Worker-specific idle cost allocation — NEVER allocate a worker's idle using another worker's wage,
+        // and NEVER duplicate an idle interval across multiple currency partitions!
+        var idleCostByCurrency = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var idleCostByDeptCurrency = new Dictionary<(string Dept, string Curr), decimal>();
+        decimal unpricedIdleMinutes = 0m;
+        int unpricedIdleCount = 0;
+
+        var logsByWorker = authoritativeLogs
+            .GroupBy(l => l.WorkerUserId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        foreach (var idle in nonBreakIdles)
+        {
+            if (!logsByWorker.TryGetValue(idle.WorkerUserId, out var workerLogs) || workerLogs.Count == 0)
+            {
+                // Worker has no authoritative wage evidence in this period -> leave unpriced (never borrow another worker's wage!)
+                unpricedIdleMinutes += idle.DurationMinutes;
+                unpricedIdleCount++;
+                continue;
+            }
+
+            // Select the temporally nearest authoritative costed task log for THIS worker
+            var ranked = workerLogs
+                .Select(l => new
+                {
+                    Log = l,
+                    Currency = l.CurrencyCode!.Trim().ToUpperInvariant(),
+                    DistanceTicks = Math.Abs((l.CompletedAtUtc - idle.StartedAtUtc).Ticks)
+                })
+                .OrderBy(x => x.DistanceTicks)
+                .ToList();
+
+            var minDist = ranked[0].DistanceTicks;
+            var tiedCurrencies = ranked
+                .Where(x => x.DistanceTicks == minDist)
+                .Select(x => x.Currency)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (tiedCurrencies.Count > 1)
+            {
+                // Ambiguous tie across different currencies -> do not double-attribute
+                unpricedIdleMinutes += idle.DurationMinutes;
+                unpricedIdleCount++;
+                continue;
+            }
+
+            var chosen = ranked[0];
+            var allocatedCost = Math.Round((idle.DurationMinutes / 60m) * chosen.Log.HourlyWageRate, 4, MidpointRounding.AwayFromZero);
+            idleCostByCurrency[chosen.Currency] = idleCostByCurrency.GetValueOrDefault(chosen.Currency) + allocatedCost;
+            var deptKey = (idle.Department, chosen.Currency);
+            idleCostByDeptCurrency[deptKey] = idleCostByDeptCurrency.GetValueOrDefault(deptKey) + allocatedCost;
+        }
+
+        // Load referenced LaborStandardProfiles to compute configured-standard-wage cost comparison (strictly same currency!)
+        var referencedProfileIds = authoritativeLogs
+            .Where(l => l.StandardProfileId.HasValue)
+            .Select(l => l.StandardProfileId!.Value)
+            .Distinct()
+            .ToList();
+        var referencedProfiles = referencedProfileIds.Count > 0
+            ? await _dbContext.LaborStandardProfiles
+                .AsNoTracking()
+                .Where(p => referencedProfileIds.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, cancellationToken)
+            : new Dictionary<Guid, LaborStandardProfile>();
+
         // Partition strictly by authoritative event-time currency — NEVER combine NPR/USD/EUR or fabricate $20/hr
         var currencyGroups = authoritativeLogs
             .GroupBy(l => l.CurrencyCode!.Trim().ToUpperInvariant())
@@ -1488,19 +1612,30 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             var curr = group.Key;
             var groupLogs = group.ToList();
             var directCost = Math.Round(groupLogs.Sum(l => l.CalculatedLaborCost), 2);
-            var stdCost = Math.Round(groupLogs.Sum(l => (l.StandardDurationSeconds / 3600m) * l.HourlyWageRate), 2);
-            var avgWageForCurr = groupLogs.Average(l => l.HourlyWageRate);
+            var stdCostAtActualWage = Math.Round(groupLogs.Sum(l => (l.StandardDurationSeconds / 3600m) * l.HourlyWageRate), 2);
 
-            // Attribute non-break idle time to workers who worked in this currency partition
-            var workerIdsInCurr = groupLogs.Select(l => l.WorkerUserId).ToHashSet();
-            var matchingIdles = currencyGroups.Count == 1
-                ? nonBreakIdles
-                : nonBreakIdles.Where(i => workerIdsInCurr.Contains(i.WorkerUserId)).ToList();
+            // Configured standard wage cost: ONLY when every task in this partition references a standard with a same-currency StandardHourlyWageRate
+            decimal? configuredStdWageCost = null;
+            decimal? stdWageRateVariance = null;
+            var allHaveComparableStdWage = groupLogs.Count > 0 && groupLogs.All(l =>
+                l.StandardProfileId.HasValue &&
+                referencedProfiles.TryGetValue(l.StandardProfileId.Value, out var prof) &&
+                prof.StandardHourlyWageRate.HasValue &&
+                !string.IsNullOrWhiteSpace(prof.CurrencyCode) &&
+                string.Equals(prof.CurrencyCode.Trim(), curr, StringComparison.OrdinalIgnoreCase));
+            if (allHaveComparableStdWage)
+            {
+                configuredStdWageCost = Math.Round(groupLogs.Sum(l =>
+                {
+                    var prof = referencedProfiles[l.StandardProfileId!.Value];
+                    return (l.StandardDurationSeconds / 3600m) * prof.StandardHourlyWageRate!.Value;
+                }), 2);
+                stdWageRateVariance = Math.Round(directCost - configuredStdWageCost.Value, 2);
+            }
 
-            var idleHours = matchingIdles.Sum(i => i.DurationMinutes) / 60m;
-            var idleCost = Math.Round(idleHours * avgWageForCurr, 2);
+            var idleCost = Math.Round(idleCostByCurrency.GetValueOrDefault(curr), 2);
             var partTotalCost = Math.Round(directCost + idleCost, 2);
-            var costVariance = Math.Round(directCost - stdCost, 2);
+            var costVariance = Math.Round(directCost - stdCostAtActualWage, 2);
 
             var pickUnits = groupLogs.Where(l => l.ActivityType == WarehouseLaborActivityType.Picking).Sum(l => l.UnitsProcessed);
             var pickCost = groupLogs.Where(l => l.ActivityType == WarehouseLaborActivityType.Picking).Sum(l => l.CalculatedLaborCost);
@@ -1516,8 +1651,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 DirectProductiveCost = directCost,
                 IdleTimeCost = idleCost,
                 TotalLaborCost = partTotalCost,
-                StandardLaborCost = stdCost,
+                StandardLaborCost = stdCostAtActualWage,
                 CostVariance = costVariance,
+                ConfiguredStandardWageCost = configuredStdWageCost,
+                StandardWageRateVariance = stdWageRateVariance,
                 AverageCostPerTask = groupLogs.Count > 0 ? Math.Round(partTotalCost / groupLogs.Count, 4) : null,
                 AverageCostPerUnit = totalUnits > 0 ? Math.Round(partTotalCost / totalUnits, 4) : null,
                 AverageCostPerPickUnit = pickUnits > 0 ? Math.Round(pickCost / pickUnits, 4) : null,
@@ -1528,7 +1665,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             });
         }
 
-        // Department-level labor cost breakdown
+        // Department-level labor cost breakdown using worker-specific idle allocation
         var departmentCosts = logs
             .GroupBy(l => l.Department)
             .OrderBy(g => g.Key)
@@ -1539,15 +1676,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 var dMissing = g.Count(l => l.HourlyWageRate <= 0m || string.IsNullOrWhiteSpace(l.CurrencyCode));
                 if (dCurrencies.Count == 1)
                 {
+                    var curr = dCurrencies[0];
                     var dDirect = Math.Round(dAuth.Sum(l => l.CalculatedLaborCost), 2);
                     var dStd = Math.Round(dAuth.Sum(l => (l.StandardDurationSeconds / 3600m) * l.HourlyWageRate), 2);
-                    var dAvgWage = dAuth.Average(l => l.HourlyWageRate);
-                    var dIdleHours = nonBreakIdles.Where(i => i.Department == g.Key).Sum(i => i.DurationMinutes) / 60m;
-                    var dIdleCost = Math.Round(dIdleHours * dAvgWage, 2);
+                    var dIdleCost = Math.Round(idleCostByDeptCurrency.GetValueOrDefault((g.Key, curr)), 2);
                     return new WorkforceDepartmentCostDto
                     {
                         Department = g.Key,
-                        CurrencyCode = dCurrencies[0],
+                        CurrencyCode = curr,
                         IsMixedCurrency = false,
                         DirectProductiveCost = dDirect,
                         IdleTimeCost = dIdleCost,
@@ -1584,12 +1720,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         decimal? authTotal = null;
         decimal? authStd = null;
         decimal? authVariance = null;
+        decimal? authCfgStdCost = null;
+        decimal? authCfgStdVar = null;
         decimal? avgCostPerTask = null;
         decimal? avgCostPerUnit = null;
         decimal avgPickUnit = 0m;
         decimal avgPackCarton = 0m;
         decimal avgPutawayPallet = 0m;
         decimal? convertedTotal = null;
+        string? fxSource = null;
+        decimal? appliedFxRate = null;
+        DateTime? fxEffDate = null;
         string? fxProvenance = null;
 
         if (partitions.Count == 1)
@@ -1597,12 +1738,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             var p = partitions[0];
             primaryCurrency = p.CurrencyCode;
             isMonetaryAvailable = true;
-            valuationStatus = (missingWageCount == 0 && unknownCurrencyCount == 0) ? "Available" : "PartialCoverage";
+            valuationStatus = (missingWageCount == 0 && unknownCurrencyCount == 0 && unpricedIdleCount == 0) ? "Available" : "PartialCoverage";
             authDirect = p.DirectProductiveCost;
             authIdle = p.IdleTimeCost;
             authTotal = p.TotalLaborCost;
             authStd = p.StandardLaborCost;
             authVariance = p.CostVariance;
+            authCfgStdCost = p.ConfiguredStandardWageCost;
+            authCfgStdVar = p.StandardWageRateVariance;
             avgCostPerTask = p.AverageCostPerTask;
             avgCostPerUnit = p.AverageCostPerUnit;
             avgPickUnit = p.AverageCostPerPickUnit ?? 0m;
@@ -1612,11 +1755,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             if (!string.IsNullOrWhiteSpace(scheduleContext.ReportingCurrencyCode) &&
                 !string.Equals(scheduleContext.ReportingCurrencyCode, primaryCurrency, StringComparison.OrdinalIgnoreCase))
             {
-                var (fxRate, _, fxProv) = await WorkforceScheduleContextResolver.TryResolveApprovedFxRateAsync(
+                var (fxRate, effDate, src, fxProv) = await WorkforceScheduleContextResolver.TryResolveApprovedFxRateAsync(
                     _dbContext, primaryCurrency, scheduleContext.ReportingCurrencyCode, endUtc, cancellationToken);
                 if (fxRate.HasValue)
                 {
                     convertedTotal = Math.Round(p.TotalLaborCost * fxRate.Value, 2);
+                    fxSource = src;
+                    appliedFxRate = fxRate;
+                    fxEffDate = effDate;
                     fxProvenance = fxProv;
                 }
                 else
@@ -1627,6 +1773,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             else if (!string.IsNullOrWhiteSpace(scheduleContext.ReportingCurrencyCode))
             {
                 convertedTotal = p.TotalLaborCost;
+                fxSource = "SameCurrencyIdentity";
+                appliedFxRate = 1.0m;
+                fxEffDate = endUtc;
                 fxProvenance = "SameCurrencyIdentity";
             }
         }
@@ -1641,7 +1790,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 bool allConverted = true;
                 foreach (var p in partitions)
                 {
-                    var (fxRate, _, fxProv) = await WorkforceScheduleContextResolver.TryResolveApprovedFxRateAsync(
+                    var (fxRate, effDate, src, fxProv) = await WorkforceScheduleContextResolver.TryResolveApprovedFxRateAsync(
                         _dbContext, p.CurrencyCode, scheduleContext.ReportingCurrencyCode, endUtc, cancellationToken);
                     if (!fxRate.HasValue)
                     {
@@ -1651,6 +1800,12 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                     }
                     runningConverted += Math.Round(p.TotalLaborCost * fxRate.Value, 2);
                     if (fxProv != null) fxSources.Add($"{p.CurrencyCode}({fxProv})");
+                    if (p.CurrencyCode != scheduleContext.ReportingCurrencyCode)
+                    {
+                        fxSource ??= src;
+                        appliedFxRate ??= fxRate;
+                        fxEffDate ??= effDate;
+                    }
                 }
                 if (allConverted)
                 {
@@ -1692,6 +1847,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             UnknownCurrencyTaskCount = unknownCurrencyCount,
             ValuationCoveragePercent = coveragePct,
             ExcludedScheduledBreakMinutes = excludedBreakMinutes,
+            UnpricedIdleMinutes = Math.Round(unpricedIdleMinutes, 2),
+            UnpricedIdleIntervalCount = unpricedIdleCount,
+            IdleCostAllocationMethod = "WorkerSpecificEventWage",
             TotalLaborCost = authTotal ?? 0m,
             DirectProductiveCost = authDirect ?? 0m,
             IdleTimeCost = authIdle ?? 0m,
@@ -1700,9 +1858,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             AuthoritativeIdleTimeCost = authIdle,
             StandardLaborCost = authStd,
             CostVariance = authVariance,
+            ConfiguredStandardWageCost = authCfgStdCost,
+            StandardWageRateVariance = authCfgStdVar,
             AverageCostPerTask = avgCostPerTask,
             AverageCostPerUnit = avgCostPerUnit,
             ConvertedTotalLaborCost = convertedTotal,
+            FxRateSource = fxSource,
+            AppliedFxRate = appliedFxRate,
+            FxRateEffectiveDateUtc = fxEffDate,
             FxRateProvenance = fxProvenance,
             AverageCostPerPickUnit = avgPickUnit,
             AverageCostPerPackCarton = avgPackCarton,
@@ -1770,12 +1933,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 var tasks = g.Sum(s => s.TasksCompleted);
                 var idle = g.Sum(s => s.IdleMinutes);
 
-                var schedRows = g.Where(s => s.HasAuthoritativeSchedule != false && Math.Max(0m, s.TotalShiftMinutes - s.ScheduledBreakMinutes) > 0m).ToList();
+                // P753-F04: Strict positive HasAuthoritativeSchedule == true
+                var schedRows = g.Where(s => s.HasAuthoritativeSchedule == true && Math.Max(0m, s.TotalShiftMinutes - Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)) > 0m).ToList();
                 var availMins = schedRows.Sum(s =>
                 {
-                    var effBreak = s.HasAuthoritativeSchedule == true
-                        ? Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)
-                        : s.ScheduledBreakMinutes;
+                    var effBreak = Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m);
                     return Math.Max(0m, s.TotalShiftMinutes - effBreak);
                 });
                 var utilAvail = schedRows.Count > 0 && availMins > 0m;

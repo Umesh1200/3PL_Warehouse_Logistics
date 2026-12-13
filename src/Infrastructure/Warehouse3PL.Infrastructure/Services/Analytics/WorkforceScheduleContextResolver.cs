@@ -7,13 +7,16 @@ namespace Warehouse3PL.Infrastructure.Services.Analytics;
 
 public sealed record ResolvedWorkforceScheduleContext(
     Guid FacilityId,
-    string FacilityTimezone,
-    string FacilityLocalDate,
-    DateOnly LocalWorkingDate,
+    string? FacilityTimezone,
+    bool IsTimezoneValid,
+    string? FacilityLocalDate,
+    DateOnly? LocalWorkingDate,
     bool HasAuthoritativeSchedule,
+    bool HasAuthoritativeBreakConfig,
     decimal TotalShiftMinutes,
     decimal ScheduledBreakMinutes,
     string ShiftMinutesSource,
+    string ScheduleBasis,
     bool IsOvernightShift,
     bool? IsWorkingDay,
     string CalendarStatus,
@@ -21,21 +24,25 @@ public sealed record ResolvedWorkforceScheduleContext(
     string? CountryCode);
 
 /// <summary>
-/// Phase 7.5.3: Authoritative multi-country workforce schedule, timezone, working-calendar,
-/// holiday, DST, overnight-shift, and currency reference resolver.
-/// Zero hardcoded country branches, zero hardcoded 480m/30m fallbacks, fail-closed CurrencyMaster validation.
+/// Phase 7.5.3 (P753-F01): Authoritative multi-country workforce schedule, timezone, working-calendar,
+/// holiday, DST (ambiguous &amp; nonexistent local times), overnight-shift, break-config, and currency resolver.
+/// Fail-closed on missing/invalid timezone, non-working holidays/rest days, missing break config, and unseeded CurrencyMaster.
 /// </summary>
 public static class WorkforceScheduleContextResolver
 {
-    public static TimeZoneInfo ResolveTimeZoneInfo(string? timezoneId)
+    /// <summary>
+    /// Fail-closed timezone lookup: missing or invalid timezone NEVER silently becomes authoritative UTC.
+    /// </summary>
+    public static (TimeZoneInfo? TimeZone, bool IsValid, string? EffectiveId) TryResolveTimeZoneInfo(string? timezoneId)
     {
         if (string.IsNullOrWhiteSpace(timezoneId))
-            return TimeZoneInfo.Utc;
+            return (null, false, null);
 
         var trimmed = timezoneId.Trim();
         try
         {
-            return TimeZoneInfo.FindSystemTimeZoneById(trimmed);
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(trimmed);
+            return (tz, true, trimmed);
         }
         catch (TimeZoneNotFoundException)
         {
@@ -43,19 +50,26 @@ public static class WorkforceScheduleContextResolver
             {
                 try
                 {
-                    return TimeZoneInfo.FindSystemTimeZoneById(windowsId);
+                    var tz = TimeZoneInfo.FindSystemTimeZoneById(windowsId);
+                    return (tz, true, trimmed);
                 }
                 catch
                 {
-                    // Fall through to UTC
+                    return (null, false, trimmed);
                 }
             }
-            return TimeZoneInfo.Utc;
+            return (null, false, trimmed);
         }
         catch (InvalidTimeZoneException)
         {
-            return TimeZoneInfo.Utc;
+            return (null, false, trimmed);
         }
+    }
+
+    public static TimeZoneInfo ResolveTimeZoneInfo(string? timezoneId)
+    {
+        var (tz, isValid, _) = TryResolveTimeZoneInfo(timezoneId);
+        return isValid && tz != null ? tz : TimeZoneInfo.Utc;
     }
 
     public static async Task<bool> IsCurrencyActiveInMasterAsync(
@@ -126,7 +140,7 @@ public static class WorkforceScheduleContextResolver
         return null;
     }
 
-    public static async Task<(decimal? Rate, DateTime? EffectiveDateUtc, string? Provenance)> TryResolveApprovedFxRateAsync(
+    public static async Task<(decimal? Rate, DateTime? EffectiveDateUtc, string? Source, string? Provenance)> TryResolveApprovedFxRateAsync(
         IApplicationDbContext dbContext,
         string sourceCurrency,
         string targetCurrency,
@@ -136,7 +150,7 @@ public static class WorkforceScheduleContextResolver
         var src = sourceCurrency.Trim().ToUpperInvariant();
         var dst = targetCurrency.Trim().ToUpperInvariant();
         if (src == dst)
-            return (1.0m, asOfUtc, "SameCurrencyIdentity");
+            return (1.0m, asOfUtc, "SameCurrencyIdentity", "SameCurrencyIdentity");
 
         var utcAsOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Utc);
         var direct = await dbContext.FxRateRecords
@@ -146,7 +160,7 @@ public static class WorkforceScheduleContextResolver
                         r.IsActive &&
                         r.ApprovalStatus == FxRateApprovalStatus.VerifiedApproved &&
                         r.EffectiveFromUtc <= utcAsOf &&
-                        (r.EffectiveToUtc == null || r.EffectiveToUtc >= utcAsOf))
+                        (r.EffectiveToUtc == null || utcAsOf < r.EffectiveToUtc))
             .OrderByDescending(r => r.EffectiveFromUtc)
             .ThenByDescending(r => r.CreatedAt)
             .FirstOrDefaultAsync(ct);
@@ -156,7 +170,8 @@ public static class WorkforceScheduleContextResolver
             var effectiveRate = direct.UnitMultiplier > 1
                 ? Math.Round(direct.MidRate / direct.UnitMultiplier, 8, MidpointRounding.AwayFromZero)
                 : direct.MidRate;
-            return (effectiveRate, direct.EffectiveFromUtc, $"ApprovedFx:{direct.SourceAuthority}:{direct.EffectiveFromUtc:yyyy-MM-dd}");
+            var source = direct.SourceAuthority.ToString();
+            return (effectiveRate, direct.EffectiveFromUtc, source, $"ApprovedFx:{source}:{direct.EffectiveFromUtc:yyyy-MM-dd}");
         }
 
         var inverse = await dbContext.FxRateRecords
@@ -166,7 +181,7 @@ public static class WorkforceScheduleContextResolver
                         r.IsActive &&
                         r.ApprovalStatus == FxRateApprovalStatus.VerifiedApproved &&
                         r.EffectiveFromUtc <= utcAsOf &&
-                        (r.EffectiveToUtc == null || r.EffectiveToUtc >= utcAsOf))
+                        (r.EffectiveToUtc == null || utcAsOf < r.EffectiveToUtc))
             .OrderByDescending(r => r.EffectiveFromUtc)
             .ThenByDescending(r => r.CreatedAt)
             .FirstOrDefaultAsync(ct);
@@ -177,15 +192,49 @@ public static class WorkforceScheduleContextResolver
                 ? inverse.MidRate / inverse.UnitMultiplier
                 : inverse.MidRate;
             var inverted = Math.Round(1m / forwardRate, 8, MidpointRounding.AwayFromZero);
-            return (inverted, inverse.EffectiveFromUtc, $"ApprovedInverseFx:{inverse.SourceAuthority}:{inverse.EffectiveFromUtc:yyyy-MM-dd}");
+            var source = inverse.SourceAuthority.ToString();
+            return (inverted, inverse.EffectiveFromUtc, source, $"ApprovedInverseFx:{source}:{inverse.EffectiveFromUtc:yyyy-MM-dd}");
         }
 
-        return (null, null, null);
+        return (null, null, null, null);
+    }
+
+    /// <summary>
+    /// Deterministically converts a facility-local wall-clock DateTime to UTC:
+    /// - Nonexistent spring-forward gap time: advances to the first valid local instant after the gap.
+    /// - Ambiguous fall-back overlap time: selects the earlier (daylight-saving / larger) UTC offset.
+    /// </summary>
+    public static DateTimeOffset ConvertLocalWallTimeToUtcDeterministic(DateTime localUnspecified, TimeZoneInfo tz)
+    {
+        var dt = DateTime.SpecifyKind(localUnspecified, DateTimeKind.Unspecified);
+
+        if (tz.IsInvalidTime(dt))
+        {
+            // Advance minute-by-minute past the DST spring-forward gap to the first valid local instant
+            var adjusted = dt;
+            for (var i = 0; i < 180 && tz.IsInvalidTime(adjusted); i++)
+            {
+                adjusted = adjusted.AddMinutes(1);
+            }
+            var offset = tz.GetUtcOffset(adjusted);
+            return new DateTimeOffset(adjusted, offset).ToUniversalTime();
+        }
+
+        if (tz.IsAmbiguousTime(dt))
+        {
+            // Deterministically select the earlier (daylight-saving / larger) UTC offset
+            var offsets = tz.GetAmbiguousTimeOffsets(dt);
+            var earlierOffset = offsets.Max();
+            return new DateTimeOffset(dt, earlierOffset).ToUniversalTime();
+        }
+
+        return new DateTimeOffset(dt, tz.GetUtcOffset(dt)).ToUniversalTime();
     }
 
     /// <summary>
     /// Computes exact elapsed minutes between WorkdayStartLocalTime and WorkdayEndLocalTime on a given
-    /// local date in the specified timezone, accurately accounting for overnight shifts and DST transitions.
+    /// local date in the specified timezone, accurately handling overnight shifts, DST transitions,
+    /// nonexistent spring-forward times, and ambiguous fall-back times.
     /// </summary>
     public static (decimal ShiftMinutes, bool IsOvernight) ComputeDstAwareShiftMinutes(
         DateOnly shiftStartLocalDate,
@@ -196,18 +245,11 @@ public static class WorkforceScheduleContextResolver
         var isOvernight = workdayEndLocal < workdayStartLocal;
         var shiftEndLocalDate = isOvernight ? shiftStartLocalDate.AddDays(1) : shiftStartLocalDate;
 
-        var startLocalDt = DateTime.SpecifyKind(
-            shiftStartLocalDate.ToDateTime(TimeOnly.FromTimeSpan(workdayStartLocal)),
-            DateTimeKind.Unspecified);
-        var endLocalDt = DateTime.SpecifyKind(
-            shiftEndLocalDate.ToDateTime(TimeOnly.FromTimeSpan(workdayEndLocal)),
-            DateTimeKind.Unspecified);
+        var startLocalDt = shiftStartLocalDate.ToDateTime(TimeOnly.FromTimeSpan(workdayStartLocal));
+        var endLocalDt = shiftEndLocalDate.ToDateTime(TimeOnly.FromTimeSpan(workdayEndLocal));
 
-        var startOffset = tz.GetUtcOffset(startLocalDt);
-        var endOffset = tz.GetUtcOffset(endLocalDt);
-
-        var startUtc = new DateTimeOffset(startLocalDt, startOffset).ToUniversalTime();
-        var endUtc = new DateTimeOffset(endLocalDt, endOffset).ToUniversalTime();
+        var startUtc = ConvertLocalWallTimeToUtcDeterministic(startLocalDt, tz);
+        var endUtc = ConvertLocalWallTimeToUtcDeterministic(endLocalDt, tz);
 
         var elapsedMinutes = (decimal)(endUtc - startUtc).TotalMinutes;
         return (Math.Max(0m, Math.Round(elapsedMinutes, 2, MidpointRounding.AwayFromZero)), isOvernight);
@@ -230,20 +272,41 @@ public static class WorkforceScheduleContextResolver
             .AsNoTracking()
             .FirstOrDefaultAsync(f => f.Id == facilityId, ct);
 
-        var tzId = !string.IsNullOrWhiteSpace(facility?.Timezone) ? facility!.Timezone.Trim() : "UTC";
-        var tz = ResolveTimeZoneInfo(tzId);
+        var reportingCurrency = await ResolveFacilityReportingCurrencyAsync(dbContext, facilityId, ct);
+
+        // P753-F01: Fail closed on missing or invalid facility timezone (never silently treat as authoritative UTC)
+        var (tz, isTzValid, effectiveTzId) = TryResolveTimeZoneInfo(facility?.Timezone);
+        if (!isTzValid || tz == null)
+        {
+            return new ResolvedWorkforceScheduleContext(
+                facilityId,
+                FacilityTimezone: effectiveTzId,
+                IsTimezoneValid: false,
+                FacilityLocalDate: null,
+                LocalWorkingDate: null,
+                HasAuthoritativeSchedule: false,
+                HasAuthoritativeBreakConfig: false,
+                TotalShiftMinutes: 0m,
+                ScheduledBreakMinutes: 0m,
+                ShiftMinutesSource: "UnavailableInvalidTimezone",
+                ScheduleBasis: "UnavailableInvalidTimezone",
+                IsOvernightShift: false,
+                IsWorkingDay: null,
+                CalendarStatus: "TimezoneNotConfigured",
+                ReportingCurrencyCode: reportingCurrency,
+                CountryCode: facility?.CountryCode);
+        }
+
         var localDt = TimeZoneInfo.ConvertTimeFromUtc(utc, tz);
         var localDate = DateOnly.FromDateTime(localDt);
 
-        var reportingCurrency = await ResolveFacilityReportingCurrencyAsync(dbContext, facilityId, ct);
-
-        // Load effective-dated active FacilityCalendar for this facility
+        // Load effective-dated active FacilityCalendar (half-open interval [EffectiveFromUtc, EffectiveToUtc))
         var calendar = await dbContext.FacilityCalendars
             .AsNoTracking()
             .Where(c => c.FacilityId == facilityId &&
                         c.IsActive &&
                         c.EffectiveFromUtc <= utc &&
-                        (c.EffectiveToUtc == null || c.EffectiveToUtc >= utc))
+                        (c.EffectiveToUtc == null || utc < c.EffectiveToUtc))
             .OrderByDescending(c => c.EffectiveFromUtc)
             .FirstOrDefaultAsync(ct);
 
@@ -258,8 +321,9 @@ public static class WorkforceScheduleContextResolver
             }
         }
 
-        // Evaluate working day status (HolidayCalendar + FacilityCalendar WeeklyRestDaysCsv)
+        // Evaluate working day status (HolidayCalendar precedence: Facility > National, then FacilityCalendar WeeklyRestDaysCsv)
         bool? isWorkingDay = null;
+        bool isHolidayNonWorking = false;
         string calendarStatus = "CalendarNotConfigured";
 
         var holiday = await dbContext.HolidayCalendars
@@ -274,6 +338,7 @@ public static class WorkforceScheduleContextResolver
         if (holiday != null)
         {
             isWorkingDay = holiday.IsWorkingDayOverride;
+            isHolidayNonWorking = !holiday.IsWorkingDayOverride;
             calendarStatus = holiday.IsWorkingDayOverride ? "WorkingHolidayOverride" : $"Holiday:{holiday.Name}";
         }
         else if (calendar != null)
@@ -286,13 +351,37 @@ public static class WorkforceScheduleContextResolver
             calendarStatus = isRestDay ? $"WeeklyRestDay:{dayName}" : "WorkingDay";
         }
 
-        // Check effective-dated LaborStandardProfile for configured shift/break minutes
+        // P753-F01: Do NOT treat normal facility opening hours as proof a worker was scheduled on a holiday or rest day!
+        if (isWorkingDay == false)
+        {
+            var reason = isHolidayNonWorking ? "UnavailableHolidayNonWorkingDay" : "UnavailableWeeklyRestDay";
+            return new ResolvedWorkforceScheduleContext(
+                facilityId,
+                FacilityTimezone: effectiveTzId,
+                IsTimezoneValid: true,
+                FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+                LocalWorkingDate: shiftStartLocalDate,
+                HasAuthoritativeSchedule: false,
+                HasAuthoritativeBreakConfig: false,
+                TotalShiftMinutes: 0m,
+                ScheduledBreakMinutes: 0m,
+                ShiftMinutesSource: reason,
+                ScheduleBasis: reason,
+                IsOvernightShift: isOvernight,
+                IsWorkingDay: false,
+                CalendarStatus: calendarStatus,
+                ReportingCurrencyCode: reportingCurrency,
+                CountryCode: facility?.CountryCode);
+        }
+
+        // Check effective-dated LaborStandardProfile for configured shift/break minutes (half-open interval)
+        // P753-F01: Strictly exclude zone-specific standards when zoneId is null!
         var stdQuery = dbContext.LaborStandardProfiles
             .AsNoTracking()
             .Where(p => p.IsActive &&
                         (p.FacilityId == facilityId || p.FacilityId == null) &&
                         p.EffectiveFromUtc <= utc &&
-                        (p.EffectiveToUtc == null || p.EffectiveToUtc >= utc) &&
+                        (p.EffectiveToUtc == null || utc < p.EffectiveToUtc) &&
                         (p.DefaultShiftMinutes.HasValue || p.DefaultScheduledBreakMinutes.HasValue));
 
         if (activityType.HasValue)
@@ -302,12 +391,15 @@ public static class WorkforceScheduleContextResolver
 
         if (zoneId.HasValue)
             stdQuery = stdQuery.Where(p => p.ZoneId == zoneId.Value || p.ZoneId == null);
+        else
+            stdQuery = stdQuery.Where(p => p.ZoneId == null);
 
         var matchingStandard = await stdQuery
             .OrderBy(p => p.FacilityId.HasValue && p.ZoneId.HasValue ? 0 :
                           p.FacilityId.HasValue ? 1 :
                           p.ZoneId.HasValue ? 2 : 3)
             .ThenByDescending(p => p.DefaultShiftMinutes.HasValue)
+            .ThenByDescending(p => p.DefaultScheduledBreakMinutes.HasValue)
             .ThenByDescending(p => p.Version)
             .ThenByDescending(p => p.EffectiveFromUtc)
             .FirstOrDefaultAsync(ct);
@@ -315,16 +407,41 @@ public static class WorkforceScheduleContextResolver
         // Priority 1: LaborStandardProfile explicit DefaultShiftMinutes
         if (matchingStandard?.DefaultShiftMinutes is > 0m)
         {
-            var breakMins = matchingStandard.DefaultScheduledBreakMinutes ?? 0m;
+            // P753-F01: Missing break configuration (null) MUST NOT silently become authoritative zero break;
+            // explicit 0m IS preserved as authoritative zero break!
+            if (!matchingStandard.DefaultScheduledBreakMinutes.HasValue)
+            {
+                return new ResolvedWorkforceScheduleContext(
+                    facilityId,
+                    FacilityTimezone: effectiveTzId,
+                    IsTimezoneValid: true,
+                    FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+                    LocalWorkingDate: shiftStartLocalDate,
+                    HasAuthoritativeSchedule: false,
+                    HasAuthoritativeBreakConfig: false,
+                    TotalShiftMinutes: 0m,
+                    ScheduledBreakMinutes: 0m,
+                    ShiftMinutesSource: "UnavailableMissingBreakConfig",
+                    ScheduleBasis: "UnavailableMissingBreakConfig",
+                    IsOvernightShift: isOvernight,
+                    IsWorkingDay: isWorkingDay,
+                    CalendarStatus: calendarStatus,
+                    ReportingCurrencyCode: reportingCurrency,
+                    CountryCode: facility?.CountryCode);
+            }
+
             return new ResolvedWorkforceScheduleContext(
                 facilityId,
-                tzId,
-                shiftStartLocalDate.ToString("yyyy-MM-dd"),
-                shiftStartLocalDate,
+                FacilityTimezone: effectiveTzId,
+                IsTimezoneValid: true,
+                FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+                LocalWorkingDate: shiftStartLocalDate,
                 HasAuthoritativeSchedule: true,
+                HasAuthoritativeBreakConfig: true,
                 TotalShiftMinutes: matchingStandard.DefaultShiftMinutes.Value,
-                ScheduledBreakMinutes: breakMins,
+                ScheduledBreakMinutes: matchingStandard.DefaultScheduledBreakMinutes.Value,
                 ShiftMinutesSource: "LaborStandardProfile",
+                ScheduleBasis: "LaborStandardPolicyEstimate",
                 IsOvernightShift: isOvernight,
                 IsWorkingDay: isWorkingDay,
                 CalendarStatus: calendarStatus,
@@ -332,7 +449,7 @@ public static class WorkforceScheduleContextResolver
                 CountryCode: facility?.CountryCode);
         }
 
-        // Priority 2: Active FacilityCalendar workday window (DST & overnight aware)
+        // Priority 2: Active FacilityCalendar workday window (DST & overnight aware) + explicit break config
         if (calendar != null && calendar.WorkdayStartLocalTime != calendar.WorkdayEndLocalTime)
         {
             var (calShiftMins, calOvernight) = ComputeDstAwareShiftMinutes(
@@ -343,16 +460,39 @@ public static class WorkforceScheduleContextResolver
 
             if (calShiftMins > 0m)
             {
-                var breakMins = matchingStandard?.DefaultScheduledBreakMinutes ?? 0m;
+                if (matchingStandard?.DefaultScheduledBreakMinutes.HasValue != true)
+                {
+                    return new ResolvedWorkforceScheduleContext(
+                        facilityId,
+                        FacilityTimezone: effectiveTzId,
+                        IsTimezoneValid: true,
+                        FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+                        LocalWorkingDate: shiftStartLocalDate,
+                        HasAuthoritativeSchedule: false,
+                        HasAuthoritativeBreakConfig: false,
+                        TotalShiftMinutes: 0m,
+                        ScheduledBreakMinutes: 0m,
+                        ShiftMinutesSource: "UnavailableMissingBreakConfig",
+                        ScheduleBasis: "UnavailableMissingBreakConfig",
+                        IsOvernightShift: calOvernight,
+                        IsWorkingDay: isWorkingDay,
+                        CalendarStatus: calendarStatus,
+                        ReportingCurrencyCode: reportingCurrency,
+                        CountryCode: facility?.CountryCode);
+                }
+
                 return new ResolvedWorkforceScheduleContext(
                     facilityId,
-                    tzId,
-                    shiftStartLocalDate.ToString("yyyy-MM-dd"),
-                    shiftStartLocalDate,
+                    FacilityTimezone: effectiveTzId,
+                    IsTimezoneValid: true,
+                    FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+                    LocalWorkingDate: shiftStartLocalDate,
                     HasAuthoritativeSchedule: true,
+                    HasAuthoritativeBreakConfig: true,
                     TotalShiftMinutes: calShiftMins,
-                    ScheduledBreakMinutes: breakMins,
+                    ScheduledBreakMinutes: matchingStandard.DefaultScheduledBreakMinutes.Value,
                     ShiftMinutesSource: "FacilityCalendar",
+                    ScheduleBasis: "FacilityCalendarPolicyEstimate",
                     IsOvernightShift: calOvernight,
                     IsWorkingDay: isWorkingDay,
                     CalendarStatus: calendarStatus,
@@ -364,13 +504,16 @@ public static class WorkforceScheduleContextResolver
         // No authoritative schedule configured: fail closed without fabricating 480m/30m
         return new ResolvedWorkforceScheduleContext(
             facilityId,
-            tzId,
-            shiftStartLocalDate.ToString("yyyy-MM-dd"),
-            shiftStartLocalDate,
+            FacilityTimezone: effectiveTzId,
+            IsTimezoneValid: true,
+            FacilityLocalDate: shiftStartLocalDate.ToString("yyyy-MM-dd"),
+            LocalWorkingDate: shiftStartLocalDate,
             HasAuthoritativeSchedule: false,
+            HasAuthoritativeBreakConfig: false,
             TotalShiftMinutes: 0m,
             ScheduledBreakMinutes: 0m,
             ShiftMinutesSource: "UnavailableSchedule",
+            ScheduleBasis: "UnavailableSchedule",
             IsOvernightShift: isOvernight,
             IsWorkingDay: isWorkingDay,
             CalendarStatus: calendarStatus,

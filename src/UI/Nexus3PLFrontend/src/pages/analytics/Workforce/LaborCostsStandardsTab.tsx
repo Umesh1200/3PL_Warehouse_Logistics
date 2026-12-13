@@ -159,6 +159,21 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
     setFormMessage(null);
   };
 
+  const startNewVersion = (p: LaborStandardProfileDto) => {
+    setEditingId(null);
+    setActivityType(p.activityType);
+    setDepartment(p.department);
+    setBaseSetupSeconds(String(p.baseSetupSeconds));
+    setSecondsPerUnit(String(p.secondsPerUnit));
+    setSecondsPerLine(String(p.secondsPerLine));
+    setDefaultShiftMinutes(p.defaultShiftMinutes != null ? String(p.defaultShiftMinutes) : '');
+    setDefaultBreakMinutes(p.defaultScheduledBreakMinutes != null ? String(p.defaultScheduledBreakMinutes) : '');
+    setCurrencyCode(p.currencyCode ?? '');
+    setStandardHourlyWageRate(p.standardHourlyWageRate != null ? String(p.standardHourlyWageRate) : '');
+    setVersion(String(p.version + 1));
+    setFormMessage({ tone: 'info', text: `Preparing new effective version v${p.version + 1} for ${p.activityType} / ${p.department}.` });
+  };
+
   if (loading) {
     return <AnalyticsLoadingState label="Loading labor cost intelligence and engineered standards..." />;
   }
@@ -203,6 +218,14 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
             <span className="analytics-context-pill">
               Excluded Scheduled Breaks: <strong>{costAnalysis.excludedScheduledBreakMinutes.toFixed(1)} min</strong>
             </span>
+            <span className="analytics-context-pill" data-testid="cost-idle-method-pill">
+              Idle Allocation: <strong>{costAnalysis.idleCostAllocationMethod ?? 'WorkerSpecificEventWage'}</strong>
+            </span>
+            {(costAnalysis.unpricedIdleMinutes ?? 0) > 0 && (
+              <span className="analytics-context-pill" data-testid="cost-unpriced-idle-pill">
+                Unpriced Idle: <strong>{(costAnalysis.unpricedIdleMinutes ?? 0).toFixed(1)} min</strong> ({costAnalysis.unpricedIdleIntervalCount ?? 0})
+              </span>
+            )}
           </div>
 
           {!costAnalysis.isMonetaryDataAvailable ? (
@@ -499,6 +522,9 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                         <td style={{ display: 'flex', gap: '6px' }}>
                           <button type="button" className="spatial-chip" onClick={() => startEdit(s)}>
                             Edit
+                          </button>
+                          <button type="button" className="spatial-chip" onClick={() => startNewVersion(s)}>
+                            New Version
                           </button>
                           <button type="button" className="spatial-chip" onClick={() => handleToggleActive(s)}>
                             {s.isActive ? 'Deactivate' : 'Activate'}

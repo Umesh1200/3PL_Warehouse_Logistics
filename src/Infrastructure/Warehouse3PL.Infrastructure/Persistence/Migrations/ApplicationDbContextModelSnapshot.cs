@@ -2090,6 +2090,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("department");
 
+                    b.Property<string>("EvaluationMode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("evaluation_mode");
+
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")
                         .HasColumnName("facility_id");
@@ -2104,6 +2109,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("facility_timezone");
 
+                    b.Property<bool?>("HasAuthoritativeBreakConfig")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_authoritative_break_config");
+
                     b.Property<bool?>("HasAuthoritativeSchedule")
                         .HasColumnType("boolean")
                         .HasColumnName("has_authoritative_schedule");
@@ -2117,6 +2126,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("idle_minutes");
+
+                    b.Property<bool?>("IsOvernightShift")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_overnight_shift");
 
                     b.Property<bool?>("IsWorkingDay")
                         .HasColumnType("boolean")
@@ -2183,6 +2196,11 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("productive_work_minutes");
+
+                    b.Property<string>("ScheduleBasis")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("schedule_basis");
 
                     b.Property<decimal>("ScheduledBreakMinutes")
                         .HasPrecision(18, 2)
@@ -4978,6 +4996,43 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("equipment");
+
+                    b.Property<string>("EventCalendarStatus")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("event_calendar_status");
+
+                    b.Property<string>("EventFacilityTimezone")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("event_facility_timezone");
+
+                    b.Property<bool?>("EventHasAuthoritativeSchedule")
+                        .HasColumnType("boolean")
+                        .HasColumnName("event_has_authoritative_schedule");
+
+                    b.Property<bool?>("EventIsOvernightShift")
+                        .HasColumnType("boolean")
+                        .HasColumnName("event_is_overnight_shift");
+
+                    b.Property<bool?>("EventIsWorkingDay")
+                        .HasColumnType("boolean")
+                        .HasColumnName("event_is_working_day");
+
+                    b.Property<decimal?>("EventScheduledBreakMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("event_scheduled_break_minutes");
+
+                    b.Property<decimal?>("EventShiftMinutes")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("event_shift_minutes");
+
+                    b.Property<string>("EventShiftMinutesSource")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("event_shift_minutes_source");
 
                     b.Property<Guid>("FacilityId")
                         .HasColumnType("uuid")

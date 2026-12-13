@@ -111,7 +111,8 @@ public interface IAnalyticsQueryService
         WarehouseLaborActivityType? activityType = null,
         Guid? zoneId = null,
         CancellationToken cancellationToken = default,
-        bool includeInactive = false);
+        bool includeInactive = false,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<LaborCostAnalysisDto> GetLaborCostAnalysisAsync(
         Guid facilityId,

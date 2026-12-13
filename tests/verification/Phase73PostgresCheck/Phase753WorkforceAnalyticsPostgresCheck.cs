@@ -74,7 +74,7 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
     {
         Console.WriteLine("Running PG-138: Phase 7.5.3 Workforce Analytics PostgreSQL 16 Verification...");
 
-        // PG-138.1: Verify all 20 additive nullable columns exist in PostgreSQL schema
+        // PG-138.1: Verify all 32 additive nullable columns (20 initial + 12 remediation) exist in PostgreSQL schema
         await using (var conn = new NpgsqlConnection(connectionString))
         {
             await conn.OpenAsync();
@@ -84,20 +84,24 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
                     (table_name = 'daily_worker_productivity_summaries' AND column_name IN (
                         'currency_code','wage_provenance_status','shift_minutes_source','has_authoritative_schedule',
                         'facility_local_date','facility_timezone','is_working_day','calendar_status',
-                        'observed_break_minutes','overtime_minutes','unobserved_minutes','last_calculated_at_utc'
+                        'observed_break_minutes','overtime_minutes','unobserved_minutes','last_calculated_at_utc',
+                        'evaluation_mode','schedule_basis','has_authoritative_break_config','is_overnight_shift'
                     ))
                     OR (table_name = 'worker_task_execution_logs' AND column_name IN (
-                        'currency_code','wage_provenance_status','standard_evaluation_source','facility_local_date'
+                        'currency_code','wage_provenance_status','standard_evaluation_source','facility_local_date',
+                        'event_shift_minutes','event_scheduled_break_minutes','event_has_authoritative_schedule',
+                        'event_shift_minutes_source','event_facility_timezone','event_is_working_day',
+                        'event_calendar_status','event_is_overnight_shift'
                     ))
                     OR (table_name = 'labor_standard_profiles' AND column_name IN (
                         'default_shift_minutes','default_scheduled_break_minutes','currency_code','standard_hourly_wage_rate'
                     ))
                 );", conn);
             var colCount = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-            if (colCount != 20)
-                throw new InvalidOperationException($"PG-138.1 failed: expected 20 nullable workforce provenance columns, found {colCount}.");
+            if (colCount != 32)
+                throw new InvalidOperationException($"PG-138.1 failed: expected 32 nullable workforce provenance columns, found {colCount}.");
         }
-        Console.WriteLine("  [PASS] PG-138.1: All 20 additive nullable workforce provenance columns verified in PostgreSQL.");
+        Console.WriteLine("  [PASS] PG-138.1: All 32 additive nullable workforce provenance columns verified in PostgreSQL.");
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -286,19 +290,25 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
         }
         Console.WriteLine("  [PASS] PG-138.2: Nepal (Asia/Kathmandu, Saturday-only weekend, NPR) workforce summary verified over PostgreSQL HTTP.");
 
-        // PG-138.3: Effective-dated standards + fail-closed invalid currency (400) + cross-facility zone (403)
-        var badCurrResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/workforce/standards",
+        // PG-138.3: Effective-dated standards + fail-closed invalid currency (400) + cross-facility zone (403) + unauthorized monetary config (403)
+        var unauthWageResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/workforce/standards",
             mgrNoCostId, Permissions.Analytics.WorkforceManageStandards, facId: npFacId,
-            body: new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Picking, "Outbound", 20m, FacilityId: npFacId, CurrencyCode: "ZZZ", StandardHourlyWageRate: 100m)));
+            body: new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Packing, "Packing", 20m, FacilityId: npFacId, CurrencyCode: "NPR", StandardHourlyWageRate: 450m)));
+        if (unauthWageResp.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-138.3 failed: expected 403 when WorkforceManageStandards without WorkforceCostView sets wage, got {(int)unauthWageResp.StatusCode}");
+
+        var badCurrResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/workforce/standards",
+            superId, $"{Permissions.Analytics.WorkforceManageStandards},{Permissions.Analytics.WorkforceCostView}", facId: npFacId,
+            body: new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Packing, "Packing", 20m, FacilityId: npFacId, CurrencyCode: "ZZZ", StandardHourlyWageRate: 100m)));
         if (badCurrResp.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException($"PG-138.3 failed: expected 400 for invalid currency ZZZ, got {(int)badCurrResp.StatusCode}");
 
         var badZoneResp = await client.SendAsync(Req(HttpMethod.Post, "/api/v1/analytics/workforce/standards",
             mgrNoCostId, Permissions.Analytics.WorkforceManageStandards, facId: npFacId,
-            body: new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Picking, "Outbound", 20m, FacilityId: npFacId, ZoneId: zoneUsId)));
+            body: new CreateLaborStandardProfileRequest(WarehouseLaborActivityType.Packing, "Packing", 20m, FacilityId: npFacId, ZoneId: zoneUsId)));
         if (badZoneResp.StatusCode != HttpStatusCode.Forbidden && badZoneResp.StatusCode != HttpStatusCode.BadRequest)
             throw new InvalidOperationException($"PG-138.3 failed: expected 403/400 for cross-facility zone, got {(int)badZoneResp.StatusCode}");
-        Console.WriteLine("  [PASS] PG-138.3: Fail-closed CurrencyMaster validation (400) and cross-facility zone isolation verified.");
+        Console.WriteLine("  [PASS] PG-138.3: Unauthorized monetary config (403), fail-closed CurrencyMaster validation (400), and cross-facility zone isolation verified.");
 
         // PG-138.4: Monetary confidentiality + zero $20 fallback on missing wage
         var noCostSumResp = await client.SendAsync(Req(HttpMethod.Get,
@@ -361,6 +371,65 @@ public static class Phase753WorkforceAnalyticsPostgresCheck
             throw new InvalidOperationException($"PG-138.6 failed: unexpected recalculation result: {recalcJson}");
         }
         Console.WriteLine("  [PASS] PG-138.6: Advisory-locked PostgreSQL workforce recalculation verified cleanly.");
+
+        // PG-138.7: Concurrent PostgreSQL recalculation using two independent DbContexts + HistoricalReconstruction preservation
+        var recalcTaskA = Task.Run(async () =>
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var svc = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            return await svc.RecalculateFacilityWorkforceSummariesAsync(npFacId, new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc));
+        });
+        var recalcTaskB = Task.Run(async () =>
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var svc = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            return await svc.RecalculateFacilityWorkforceSummariesAsync(npFacId, new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc));
+        });
+        var recalcResults = await Task.WhenAll(recalcTaskA, recalcTaskB);
+        if (recalcResults.Any(r => r.EvaluationMode != "HistoricalReconstruction" || r.SummariesRecalculated != 1))
+            throw new InvalidOperationException("PG-138.7 failed: concurrent PostgreSQL recalculation returned unexpected result.");
+        Console.WriteLine("  [PASS] PG-138.7: Concurrent PostgreSQL recalculation under pg_advisory_xact_lock & HistoricalReconstruction verified.");
+
+        // PG-138.8: Consumed labor standard immutability + overlap rejection on PostgreSQL
+        Guid consumedStdId;
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            consumedStdId = await db.LaborStandardProfiles
+                .Where(p => p.FacilityId == npFacId && p.ActivityType == WarehouseLaborActivityType.Picking)
+                .Select(p => p.Id)
+                .FirstAsync();
+        }
+        var mutateConsumedResp = await client.SendAsync(Req(HttpMethod.Put, $"/api/v1/analytics/workforce/standards/{consumedStdId}",
+            superId, $"{Permissions.Analytics.WorkforceManageStandards},{Permissions.Analytics.WorkforceCostView}", facId: npFacId,
+            body: new UpdateLaborStandardProfileRequest(BaseSetupSeconds: 99m)));
+        if (mutateConsumedResp.StatusCode != HttpStatusCode.BadRequest && mutateConsumedResp.StatusCode != HttpStatusCode.Conflict)
+            throw new InvalidOperationException($"PG-138.8 failed: expected 400/409 when mutating consumed standard, got {(int)mutateConsumedResp.StatusCode}");
+
+        // PG-138.9: Legacy NULL schedule provenance MUST NOT be treated as authoritative on PostgreSQL
+        var legacyDay = new DateTime(2026, 6, 2, 0, 0, 0, DateTimeKind.Utc);
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = s.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var legacySum = DailyWorkerProductivitySummary.Create(selfOnlyId, npFacId, "Outbound", legacyDay, 480m, 30m, 500m);
+            legacySum.RecordTaskExecution(50, 5, 0, 0, 1800m, 1800m, 500m, currencyCode: "NPR");
+            db.DailyWorkerProductivitySummaries.Add(legacySum);
+            await db.SaveChangesAsync();
+        }
+        var legacySumResp = await client.SendAsync(Req(HttpMethod.Get,
+            $"/api/v1/analytics/workforce/facility/{npFacId}?dateUtc=2026-06-02T00:00:00Z",
+            superId, Permissions.Analytics.WorkforceView, facId: npFacId));
+        var legacyJson = JsonDocument.Parse(await legacySumResp.Content.ReadAsStringAsync()).RootElement;
+        if (legacyJson.GetProperty("isUtilizationAvailable").GetBoolean() ||
+            legacyJson.GetProperty("scheduleBasis").GetString() != "LegacyUnknownProvenance")
+        {
+            throw new InvalidOperationException($"PG-138.9 failed: legacy NULL schedule was treated as authoritative: {legacyJson}");
+        }
+        Console.WriteLine("  [PASS] PG-138.8 & PG-138.9: Consumed standard immutability and legacy NULL schedule provenance verified on PostgreSQL.");
 
         await app.StopAsync();
     }

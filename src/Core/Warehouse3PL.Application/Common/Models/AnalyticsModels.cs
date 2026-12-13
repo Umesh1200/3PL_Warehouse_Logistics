@@ -360,6 +360,10 @@ public record WorkerProductivityDto
     public decimal? OvertimeMinutes { get; init; }
     public decimal? UnobservedMinutes { get; init; }
     public DateTime? LastCalculatedAtUtc { get; init; }
+    public string? ScheduleBasis { get; init; }
+    public string? EvaluationMode { get; init; }
+    public bool? HasAuthoritativeBreakConfig { get; init; }
+    public bool? IsOvernightShift { get; init; }
 }
 
 public record WorkerTaskExecutionLogDto
@@ -455,6 +459,8 @@ public record WorkforceCurrencyCostPartitionDto
     public decimal TotalLaborCost { get; init; }
     public decimal? StandardLaborCost { get; init; }
     public decimal? CostVariance { get; init; }
+    public decimal? ConfiguredStandardWageCost { get; init; }
+    public decimal? StandardWageRateVariance { get; init; }
     public decimal? AverageCostPerTask { get; init; }
     public decimal? AverageCostPerUnit { get; init; }
     public decimal? AverageCostPerPickUnit { get; init; }
@@ -518,8 +524,11 @@ public record FacilityWorkforceSummaryDto
     public bool? IsWorkingDay { get; init; }
     public string? CalendarStatus { get; init; }
     public string? ShiftMinutesSource { get; init; }
+    public string? ScheduleBasis { get; init; }
     public bool HasAuthoritativeSchedule { get; init; }
     public bool IsUtilizationAvailable { get; init; }
+    public decimal ScheduleCoveragePercent { get; init; }
+    public int UnscheduledSummaryCount { get; init; }
     public DateTime? LastCalculatedAtUtc { get; init; }
     public bool IsStale { get; init; }
 
@@ -568,6 +577,9 @@ public record LaborCostAnalysisDto
     public int UnknownCurrencyTaskCount { get; init; }
     public decimal ValuationCoveragePercent { get; init; }
     public decimal ExcludedScheduledBreakMinutes { get; init; }
+    public decimal UnpricedIdleMinutes { get; init; }
+    public int UnpricedIdleIntervalCount { get; init; }
+    public string IdleCostAllocationMethod { get; init; } = "WorkerSpecificEventWage";
 
     public decimal TotalLaborCost { get; init; }
     public decimal DirectProductiveCost { get; init; }
@@ -577,9 +589,14 @@ public record LaborCostAnalysisDto
     public decimal? AuthoritativeIdleTimeCost { get; init; }
     public decimal? StandardLaborCost { get; init; }
     public decimal? CostVariance { get; init; }
+    public decimal? ConfiguredStandardWageCost { get; init; }
+    public decimal? StandardWageRateVariance { get; init; }
     public decimal? AverageCostPerTask { get; init; }
     public decimal? AverageCostPerUnit { get; init; }
     public decimal? ConvertedTotalLaborCost { get; init; }
+    public string? FxRateSource { get; init; }
+    public decimal? AppliedFxRate { get; init; }
+    public DateTime? FxRateEffectiveDateUtc { get; init; }
     public string? FxRateProvenance { get; init; }
 
     public decimal AverageCostPerPickUnit { get; init; }
@@ -643,6 +660,7 @@ public record WorkforceRecalculationResultDto
     public int IdleIntervalsProcessed { get; init; }
     public DateTime CalculatedAtUtc { get; init; }
     public string ShiftMinutesSource { get; init; } = string.Empty;
+    public string EvaluationMode { get; init; } = "HistoricalReconstruction";
     public bool HasAuthoritativeSchedule { get; init; }
     public string? FacilityTimezone { get; init; }
 }

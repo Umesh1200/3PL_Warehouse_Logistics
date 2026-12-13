@@ -192,10 +192,11 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
         ('${npStdId}', '${npFacId}', 'Picking', 'Outbound', 30, 5, 0, 0, 0, 0, 1, 1, 1, '2025-01-01T00:00:00Z', true, 480, 30, 'NPR', 500, NOW() AT TIME ZONE 'utc'),
         ('${usStdId}', '${usFacId}', 'Packing', 'Packing', 20, 4, 0, 0, 0, 0, 1, 1, 1, '2025-01-01T00:00:00Z', true, 480, 30, 'USD', 25, NOW() AT TIME ZONE 'utc');
 
-      -- NP today summary for selfUser (600 units, 1h actual, 3030s std -> 84.17% eff, 13.33% util, NPR 500)
+      -- NP today summary for selfUser (600 units, 1h actual, 3030s std -> 84.17% eff, 13.33% util, NPR 200/hr)
+      -- Plus NP today summary for mgrNoCostUser (600 units, 1h actual, 3030s std -> 84.17% eff, NPR 600/hr, 0 idle -> proves unequal worker-specific idle cost NPR 100 vs facility-avg NPR 200!)
       -- Plus historical US summary for selfUser on yesterday (for cross-facility history isolation test!)
       -- Plus US today summary for mgrNoCostUser (120 units, 1h actual, 1h std -> 100% eff, USD 25)
-      -- Plus NoSched today summary for selfUser (no schedule, no wage!)
+      -- Plus NoSched today summary for driverUser with LEGACY NULL has_authoritative_schedule (proves P753-F04 LegacyUnknownProvenance!)
       INSERT INTO daily_worker_productivity_summaries (
         summary_id, worker_user_id, facility_id, department, date_utc, time_grain,
         total_shift_minutes, productive_work_minutes, idle_minutes, scheduled_break_minutes,
@@ -209,8 +210,12 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
       ) VALUES
         ('${randomUUID()}', '${selfUser.id}', '${npFacId}', 'Outbound', '${todayIso}T00:00:00Z', 'Daily',
          480, 60, 30, 30, 2, 600, 20, 0, 0, 1.0000, 0.8417, 84.17, 13.33, 600, 20, 0, 2, 'Developing',
-         500, 500, 0.8333, 250, 'NPR', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
+         200, 200, 0.3333, 100, 'NPR', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
          '${todayIso}', 'Asia/Kathmandu', true, 'WorkingDay', 30, 0, 360, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc'),
+        ('${randomUUID()}', '${mgrNoCostUser.id}', '${npFacId}', 'Outbound', '${todayIso}T00:00:00Z', 'Daily',
+         480, 60, 0, 30, 1, 600, 20, 0, 0, 1.0000, 0.8417, 84.17, 13.33, 600, 20, 0, 1, 'Developing',
+         600, 600, 1.0000, 600, 'NPR', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
+         '${todayIso}', 'Asia/Kathmandu', true, 'WorkingDay', 0, 0, 390, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${selfUser.id}', '${usFacId}', 'Packing', ('${todayIso}'::date - INTERVAL '1 day'), 'Daily',
          480, 60, 0, 30, 1, 100, 10, 10, 0, 1.0000, 1.0000, 100.00, 13.33, 100, 10, 10, 1, 'Standard',
          25, 25, 0.2500, 25, 'USD', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
@@ -220,8 +225,8 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
          25, 25, 0.2083, 25, 'USD', 'AuthoritativeEventWage', 'LaborStandardProfile', true,
          '${todayIso}', 'America/Chicago', true, 'WorkingDay', 0, 0, 375, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${driverUser.id}', '${noSchedFacId}', 'Outbound', '${todayIso}T00:00:00Z', 'Daily',
-         0, 60, 20, 0, 1, 50, 5, 0, 0, 1.0000, 1.0000, 100.00, 0, 50, 5, 0, 1, 'Standard',
-         0, 0, 0, 0, NULL, 'UnavailableMissingWage', 'UnavailableSchedule', false,
+         480, 60, 20, 30, 1, 50, 5, 0, 0, 1.0000, 1.0000, 100.00, 13.33, 50, 5, 0, 1, 'Standard',
+         0, 0, 0, 0, NULL, 'UnavailableMissingWage', NULL, NULL,
          '${todayIso}', 'UTC', NULL, 'CalendarNotConfigured', 0, NULL, NULL, NOW() AT TIME ZONE 'utc', NOW() AT TIME ZONE 'utc');
 
       INSERT INTO worker_task_execution_logs (
@@ -230,20 +235,35 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
         started_at_utc, completed_at_utc, actual_duration_seconds, standard_duration_seconds,
         standard_profile_id, standard_profile_version, variance_seconds, efficiency_percent,
         complexity, equipment, hourly_wage_rate, calculated_labor_cost,
-        currency_code, wage_provenance_status, standard_evaluation_source, facility_local_date, created_at
+        currency_code, wage_provenance_status, standard_evaluation_source, facility_local_date,
+        event_shift_minutes, event_scheduled_break_minutes, event_has_authoritative_schedule,
+        event_shift_minutes_source, event_facility_timezone, event_is_working_day, event_calendar_status,
+        created_at
       ) VALUES
         ('${randomUUID()}', '${randomUUID()}', 'Picking', '${selfUser.id}', '${npFacId}', 'Outbound',
          600, 20, 0, 0, 45, '${todayIso}T04:00:00Z', '${todayIso}T05:00:00Z', 3600, 3030,
-         '${npStdId}', 1, 570, 84.17, 'Standard', 'ManualCart', 500, 500,
-         'NPR', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}', NOW() AT TIME ZONE 'utc'),
+         '${npStdId}', 1, 570, 84.17, 'Standard', 'ManualCart', 200, 200,
+         'NPR', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}',
+         480, 30, true, 'LaborStandardProfile', 'Asia/Kathmandu', true, 'WorkingDay',
+         NOW() AT TIME ZONE 'utc'),
+        ('${randomUUID()}', '${randomUUID()}', 'Picking', '${mgrNoCostUser.id}', '${npFacId}', 'Outbound',
+         600, 20, 0, 0, 45, '${todayIso}T04:00:00Z', '${todayIso}T05:00:00Z', 3600, 3030,
+         '${npStdId}', 1, 570, 84.17, 'Standard', 'ManualCart', 600, 600,
+         'NPR', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}',
+         480, 30, true, 'LaborStandardProfile', 'Asia/Kathmandu', true, 'WorkingDay',
+         NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${randomUUID()}', 'Packing', '${mgrNoCostUser.id}', '${usFacId}', 'Packing',
          120, 12, 24, 0, 10, '${todayIso}T08:00:00Z', '${todayIso}T09:00:00Z', 3600, 3600,
          '${usStdId}', 1, 0, 100.00, 'Standard', 'ManualCart', 25, 25,
-         'USD', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}', NOW() AT TIME ZONE 'utc'),
+         'USD', 'AuthoritativeEventWage', 'ConfiguredLaborStandard', '${todayIso}',
+         480, 30, true, 'LaborStandardProfile', 'America/Chicago', true, 'WorkingDay',
+         NOW() AT TIME ZONE 'utc'),
         ('${randomUUID()}', '${randomUUID()}', 'Picking', '${driverUser.id}', '${noSchedFacId}', 'Outbound',
          50, 5, 0, 0, 10, '${todayIso}T06:00:00Z', '${todayIso}T07:00:00Z', 3600, 3600,
          NULL, 1, 0, 100.00, 'Standard', 'ManualCart', 0, 0,
-         NULL, 'UnavailableMissingWage', 'FallbackUnconfiguredStandard', '${todayIso}', NOW() AT TIME ZONE 'utc');
+         NULL, 'UnavailableMissingWage', 'FallbackUnconfiguredStandard', '${todayIso}',
+         NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+         NOW() AT TIME ZONE 'utc');
 
       INSERT INTO worker_idle_interval_records (
         idle_record_id, worker_user_id, facility_id, department,
@@ -267,7 +287,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     await switchHeaderFacility(page, `KTM753${suffix}`);
     await expect(page.getByTestId('workforce-overview-kpis')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('kpi-blended-efficiency')).toContainText('84.2%');
-    await expect(page.getByTestId('kpi-overview-labor-cost')).toContainText('NPR 500.00');
+    await expect(page.getByTestId('kpi-overview-labor-cost')).toContainText('NPR 800.00');
     await expect(page.getByTestId('workforce-dept-table-panel')).toContainText('Outbound');
 
     // Scenario 4 & 5: Worker Productivity & Task Execution drill-down
@@ -283,11 +303,19 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     await expect(page.getByTestId('workforce-idle-intervals-panel')).toContainText('WaitingForReplenishment');
     await expect(page.getByTestId('workforce-idle-intervals-panel')).toContainText('ScheduledBreak');
 
-    // Scenario 8 & 9 & 15: Labor Costs (NPR 750 = 500 direct + 250 non-break idle, ScheduledBreak excluded!) & Standards CRUD
+    // Scenario 8 & 9 & 15 & P753-F03 & P753-F07: Labor Costs (NPR 900 = 800 direct [200 + 600] + 100 worker-specific non-break idle for selfUser @ NPR 200/hr, NOT facility-avg NPR 200! ScheduledBreak excluded!)
     await page.getByTestId('workforce-tab-costs-standards').click();
     await expect(page.getByTestId('workforce-cost-analysis-section')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId('kpi-total-labor-cost')).toContainText('NPR 750.00');
+    await expect(page.getByTestId('kpi-total-labor-cost')).toContainText('NPR 900.00');
+    await expect(page.getByTestId('cost-idle-method-pill')).toContainText('WorkerSpecificEventWage');
     await expect(page.getByTestId('currency-partition-NPR')).toBeVisible();
+
+    // P753-F06 & F07: Consumed standard cannot be materially mutated via PUT (HTTP 400/409)
+    const mutateConsumed = await request.put(`${API_BASE}/api/v1/analytics/workforce/standards/${npStdId}`, {
+      headers: { ...adminHeaders, 'X-Facility-Id': npFacId },
+      data: { baseSetupSeconds: 99 },
+    });
+    expect([400, 409]).toContain(mutateConsumed.status());
 
     // Create a new Engineered Labor Standard via UI form
     await page.locator('#std-dept').fill(`ColdChain_${suffix}`);
@@ -299,11 +327,19 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     await expect(page.getByTestId('labor-standard-form-message')).toContainText('Created engineered labor standard profile', { timeout: 15000 });
     await expect(page.getByTestId('workforce-standards-panel')).toContainText(`ColdChain_${suffix}`);
 
+    // P753-F02 & F07: Authorized Historical Reconstruction recalculation from Overview tab
+    await page.getByTestId('workforce-tab-overview').click();
+    await expect(page.getByTestId('workforce-recalculate-btn')).toBeVisible({ timeout: 15000 });
+    await page.getByTestId('workforce-recalculate-btn').click();
+    await expect(page.getByTestId('workforce-recalc-banner')).toContainText('HistoricalReconstruction', { timeout: 15000 });
+    await page.getByTestId('workforce-tab-costs-standards').click();
+    await expect(page.getByTestId('workforce-cost-analysis-section')).toBeVisible({ timeout: 15000 });
+
     // Scenario 10: Switch to US/USD facility & verify exact USD cost
     await switchHeaderFacility(page, usFac.facilityCode);
     await expect(page.getByTestId('kpi-total-labor-cost')).toContainText('USD 25.00', { timeout: 15000 });
 
-    // Scenario 12: Switch to Unscheduled/Unwaged facility & verify missing schedule + unavailable monetary evidence
+    // Scenario 12 & P753-F04: Switch to Legacy-NULL Unscheduled/Unwaged facility & verify LegacyUnknownProvenance + unavailable monetary evidence
     await switchHeaderFacility(page, `NOS753${suffix}`);
     await expect(page.getByTestId('cost-unavailable-notice')).toContainText('UnavailableMissingWage', { timeout: 15000 });
     await page.getByTestId('workforce-tab-overview').click();
@@ -312,7 +348,7 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
 
     // Scenario 19: Synchronized delayed obsolete-response protection on facility switch
     await switchHeaderFacility(page, `KTM753${suffix}`);
-    await expect(page.getByTestId('kpi-overview-labor-cost')).toContainText('NPR 500.00', { timeout: 15000 });
+    await expect(page.getByTestId('kpi-overview-labor-cost')).toContainText('NPR 800.00', { timeout: 15000 });
     let releaseDelayed!: () => void;
     const delayedGate = new Promise<void>((resolve) => { releaseDelayed = resolve; });
     await page.route(`**/api/v1/analytics/workforce/facility/${npFacId}?*`, async (route) => {
@@ -391,6 +427,39 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     expect(histBody.length).toBe(1);
     expect(histBody[0].facilityId).toBe(npFacId);
     expect(histBody[0].hourlyWageRate ?? null).toBeNull();
+
+    // P753-F05 & F07: Direct HTTP rejection of unauthorized monetary config mutation (WorkforceManageStandards without WorkforceCostView)
+    const unauthWageMutation = await request.post(`${API_BASE}/api/v1/analytics/workforce/standards`, {
+      headers: { Authorization: `Bearer ${mgrToken}`, 'X-Facility-Id': npFacId },
+      data: {
+        activityType: 'Receiving',
+        department: 'Inbound',
+        baseSetupSeconds: 20,
+        facilityId: npFacId,
+        currencyCode: 'NPR',
+        standardHourlyWageRate: 450,
+      },
+    });
+    expect(unauthWageMutation.status()).toBe(403);
+
+    // P753-F05 & F07: Live DB cost permission revocation mid-session (grant -> verify 200 -> revoke in DB -> verify immediate 403 with SAME JWT!)
+    execSql(`
+      INSERT INTO role_permissions (role_perm_id, role_id, permission_key, access_level, created_at)
+      VALUES (${rpBase + 9}, ${mgrRoleId}, 'analytics:workforce:cost-view', 'Read', NOW() AT TIME ZONE 'utc');
+    `);
+    const { token: mgrCostToken } = await apiLogin(request, mgrNoCostEmail, 'User123!@#');
+    const costBeforeRevoke = await request.get(
+      `${API_BASE}/api/v1/analytics/workforce/facility/${npFacId}/cost-analysis`,
+      { headers: { Authorization: `Bearer ${mgrCostToken}`, 'X-Facility-Id': npFacId } }
+    );
+    expect(costBeforeRevoke.status()).toBe(200);
+
+    execSql(`DELETE FROM role_permissions WHERE role_perm_id = ${rpBase + 9};`);
+    const costAfterRevoke = await request.get(
+      `${API_BASE}/api/v1/analytics/workforce/facility/${npFacId}/cost-analysis`,
+      { headers: { Authorization: `Bearer ${mgrCostToken}`, 'X-Facility-Id': npFacId } }
+    );
+    expect(costAfterRevoke.status()).toBe(403);
 
     await loginUi(page, mgrNoCostEmail, 'User123!@#');
     await page.goto('/app/analytics/workforce');

@@ -7,6 +7,8 @@ export interface WorkforceCurrencyCostPartitionDto {
   totalLaborCost: number;
   standardLaborCost: number | null;
   costVariance: number | null;
+  configuredStandardWageCost?: number | null;
+  standardWageRateVariance?: number | null;
   averageCostPerTask: number | null;
   averageCostPerUnit: number | null;
   averageCostPerPickUnit: number | null;
@@ -66,8 +68,11 @@ export interface FacilityWorkforceSummaryDto {
   isWorkingDay: boolean | null;
   calendarStatus: string | null;
   shiftMinutesSource: string | null;
+  scheduleBasis?: string | null;
   hasAuthoritativeSchedule: boolean;
   isUtilizationAvailable: boolean;
+  scheduleCoveragePercent?: number;
+  unscheduledSummaryCount?: number;
   lastCalculatedAtUtc: string | null;
   isStale: boolean;
   activeWorkersCount: number;
@@ -135,6 +140,10 @@ export interface WorkerProductivityDto {
   overtimeMinutes: number | null;
   unobservedMinutes: number | null;
   lastCalculatedAtUtc: string | null;
+  scheduleBasis?: string | null;
+  evaluationMode?: string | null;
+  hasAuthoritativeBreakConfig?: boolean | null;
+  isOvernightShift?: boolean | null;
 }
 
 export interface WorkerTaskExecutionLogDto {
@@ -224,6 +233,9 @@ export interface LaborCostAnalysisDto {
   unknownCurrencyTaskCount: number;
   valuationCoveragePercent: number;
   excludedScheduledBreakMinutes: number;
+  unpricedIdleMinutes?: number;
+  unpricedIdleIntervalCount?: number;
+  idleCostAllocationMethod?: string;
   totalLaborCost: number;
   directProductiveCost: number;
   idleTimeCost: number;
@@ -232,9 +244,14 @@ export interface LaborCostAnalysisDto {
   authoritativeIdleTimeCost: number | null;
   standardLaborCost: number | null;
   costVariance: number | null;
+  configuredStandardWageCost?: number | null;
+  standardWageRateVariance?: number | null;
   averageCostPerTask: number | null;
   averageCostPerUnit: number | null;
   convertedTotalLaborCost: number | null;
+  fxRateSource?: string | null;
+  appliedFxRate?: number | null;
+  fxRateEffectiveDateUtc?: string | null;
   fxRateProvenance: string | null;
   averageCostPerPickUnit: number;
   averageCostPerPackCarton: number;
@@ -293,6 +310,7 @@ export interface WorkforceRecalculationResultDto {
   idleIntervalsProcessed: number;
   calculatedAtUtc: string;
   shiftMinutesSource: string;
+  evaluationMode?: string;
   hasAuthoritativeSchedule: boolean;
   facilityTimezone: string | null;
 }

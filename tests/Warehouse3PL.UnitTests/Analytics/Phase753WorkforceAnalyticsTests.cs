@@ -142,8 +142,16 @@ public class Phase753WorkforceAnalyticsTests
             Guid.NewGuid(), 3, workerNpId, npFacId, "Outbound",
             npEnd.AddMinutes(30), npEnd.AddMinutes(60), LaborIdleTimeReason.WaitingForReplenishment, false, "Forklift wait");
 
+        // Germany (third country EUR) explicit 0m break policy so FacilityCalendar (510m shift) is authoritative
+        await proj.UpsertLaborStandardProfileAsync(LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Packing, "Packing",
+            baseSetupSeconds: 20m, secondsPerUnit: 2m,
+            facilityId: deFacId,
+            effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: null, defaultScheduledBreakMinutes: 0m));
+
         // Germany (third country EUR) on Monday 2026-06-08 09:00-10:00 UTC (11:00-12:00 CEST)
-        // Uses FacilityCalendar (510m shift, 0m break) -> Utilization = 60 / 510 * 100 = 11.76%
+        // Uses FacilityCalendar (510m shift, explicit 0m break) -> Utilization = 60 / 510 * 100 = 11.76%
         await proj.ProcessWorkerTaskExecutionAsync(
             Guid.NewGuid(), 4, Guid.NewGuid(), WarehouseLaborActivityType.Packing,
             workerDeId, deFacId, "Packing",
@@ -212,7 +220,7 @@ public class Phase753WorkforceAnalyticsTests
         };
         ctx.Facilities.Add(usFac);
 
-        // Overnight shift: 22:00 to 06:00 local time
+        // Overnight shift: 22:00 to 06:00 local time + explicit 0m break policy
         ctx.FacilityCalendars.Add(FacilityCalendar.Create(
             usFac.Id,
             new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
@@ -222,6 +230,11 @@ public class Phase753WorkforceAnalyticsTests
             workdayEndLocalTime: new TimeSpan(6, 0, 0),
             defaultCutoffLocalTime: new TimeSpan(5, 0, 0),
             allowOvernight: true));
+        ctx.LaborStandardProfiles.Add(LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 20m,
+            facilityId: usFac.Id,
+            effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: null, defaultScheduledBreakMinutes: 0m));
         await ctx.SaveChangesAsync();
 
         var nyTz = WorkforceScheduleContextResolver.ResolveTimeZoneInfo("America/New_York");
@@ -404,14 +417,31 @@ public class Phase753WorkforceAnalyticsTests
             workerNpId, npFacId, "Outbound", 10, 1, 0, 0, taskTime.AddMinutes(-2), taskTime,
             hourlyWageRate: 400m, wageCurrencyCode: "NPR");
 
-        // Update standard to v2 and deactivate via PUT -> historical log MUST keep v1 & original StandardDurationSeconds!
+        // P753-F06: In-place material mutation of consumed standard MUST be rejected!
+        await Assert.ThrowsAsync<InvalidDomainStateException>(() =>
+            controller.UpdateStandardProfile(
+                v1Dto.Id,
+                new UpdateLaborStandardProfileRequest(BaseSetupSeconds: 99m, Version: 2),
+                CancellationToken.None));
+
+        // Safe retirement (IsActive = false) IS permitted, and preserves historical log v1 provenance!
         var putRes = Assert.IsType<OkObjectResult>(await controller.UpdateStandardProfile(
             v1Dto.Id,
-            new UpdateLaborStandardProfileRequest(BaseSetupSeconds: 99m, Version: 2, IsActive: false),
+            new UpdateLaborStandardProfileRequest(IsActive: false),
             CancellationToken.None));
         var updatedDto = Assert.IsType<LaborStandardProfileDto>(putRes.Value);
-        Assert.Equal(2, updatedDto.Version);
+        Assert.Equal(1, updatedDto.Version);
         Assert.False(updatedDto.IsActive);
+
+        // Create new version v2 after retiring v1 -> succeeds and leaves historical log untouched!
+        var v2Res = Assert.IsType<CreatedAtActionResult>(await controller.CreateOrUpdateStandardProfile(
+            new CreateLaborStandardProfileRequest(
+                WarehouseLaborActivityType.Picking, "Outbound", 99m, SecondsPerUnit: 8m,
+                FacilityId: npFacId, Version: 2, EffectiveFromUtc: new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc),
+                DefaultShiftMinutes: 480m, DefaultScheduledBreakMinutes: 30m, CurrencyCode: "NPR", StandardHourlyWageRate: 420m),
+            CancellationToken.None));
+        var v2Dto = Assert.IsType<LaborStandardProfileDto>(v2Res.Value);
+        Assert.Equal(2, v2Dto.Version);
 
         var persistedLog = await ctx.WorkerTaskExecutionLogs.SingleAsync();
         Assert.Equal(v1Dto.Id, persistedLog.StandardProfileId);
@@ -473,5 +503,308 @@ public class Phase753WorkforceAnalyticsTests
         // Must reject querying a worker assigned to US facility
         await Assert.ThrowsAsync<ForbiddenException>(() =>
             controller.GetWorkerProductivity(workerUsId, day1, day2, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task P753_F01_WorkingHoliday_NonWorkingHoliday_RestDay_MissingBreak_ZeroBreak_InvalidTimezone_ZoneExclusion_AndDst()
+    {
+        var (dbName, npFacId, usFacId, _, _, _, _) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        // 1. Invalid timezone facility MUST NOT silently become authoritative UTC
+        var badTzFac = new Facility { Id = Guid.NewGuid(), FacilityCode = "BAD-TZ", Name = "Bad TZ", CountryCode = "US", Timezone = "Mars/Olympus_Mons", IsActive = true };
+        var zoneSpecificId = Guid.NewGuid();
+        ctx.Facilities.Add(badTzFac);
+        ctx.HolidayCalendars.AddRange(
+            // Non-working holiday on Monday 2026-06-08 in Nepal
+            HolidayCalendar.Create("NP", HolidayScope.Facility, new DateOnly(2026, 6, 8), "Dashain Closure", facilityId: npFacId, isWorkingDayOverride: false),
+            // Working holiday override on Saturday 2026-06-13 in Nepal (normally rest day!)
+            HolidayCalendar.Create("NP", HolidayScope.Facility, new DateOnly(2026, 6, 13), "Peak Saturday Override", facilityId: npFacId, isWorkingDayOverride: true));
+        // Zone-specific standard with 600m shift & 15m break (MUST be excluded when zoneId == null!)
+        ctx.LaborStandardProfiles.Add(LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 20m,
+            facilityId: npFacId, zoneId: zoneSpecificId,
+            effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: 600m, defaultScheduledBreakMinutes: 15m));
+        // US facility standard with shift 480m and NULL break -> MUST fail closed (UnavailableMissingBreakConfig)!
+        ctx.LaborStandardProfiles.Add(LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 20m,
+            facilityId: usFacId,
+            effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: 480m, defaultScheduledBreakMinutes: null));
+        await ctx.SaveChangesAsync();
+
+        // Invalid timezone fails closed
+        var badTzCtx = await WorkforceScheduleContextResolver.ResolveAsync(ctx, badTzFac.Id, new DateTime(2026, 6, 8, 10, 0, 0, DateTimeKind.Utc));
+        Assert.False(badTzCtx.IsTimezoneValid);
+        Assert.False(badTzCtx.HasAuthoritativeSchedule);
+        Assert.Equal("UnavailableInvalidTimezone", badTzCtx.ShiftMinutesSource);
+
+        // Non-working holiday fails closed on schedule (does not treat opening hours as worker attendance)
+        var nonWorkHol = await WorkforceScheduleContextResolver.ResolveAsync(ctx, npFacId, new DateTime(2026, 6, 8, 5, 0, 0, DateTimeKind.Utc), "Outbound", WarehouseLaborActivityType.Picking, zoneSpecificId);
+        Assert.False(nonWorkHol.IsWorkingDay);
+        Assert.False(nonWorkHol.HasAuthoritativeSchedule);
+        Assert.Equal("UnavailableHolidayNonWorkingDay", nonWorkHol.ShiftMinutesSource);
+
+        // Working holiday override on Saturday IS a working day and applies zone-specific standard when zoneId matches
+        var workHol = await WorkforceScheduleContextResolver.ResolveAsync(ctx, npFacId, new DateTime(2026, 6, 13, 5, 0, 0, DateTimeKind.Utc), "Outbound", WarehouseLaborActivityType.Picking, zoneSpecificId);
+        Assert.True(workHol.IsWorkingDay);
+        Assert.True(workHol.HasAuthoritativeSchedule);
+        Assert.Equal(600m, workHol.TotalShiftMinutes);
+        Assert.Equal(15m, workHol.ScheduledBreakMinutes);
+
+        // Zone-specific standard MUST be excluded when zoneId == null!
+        var noZone = await WorkforceScheduleContextResolver.ResolveAsync(ctx, npFacId, new DateTime(2026, 6, 13, 5, 0, 0, DateTimeKind.Utc), "Outbound", WarehouseLaborActivityType.Picking, zoneId: null);
+        Assert.NotEqual(600m, noZone.TotalShiftMinutes);
+        Assert.Equal("UnavailableMissingBreakConfig", noZone.ShiftMinutesSource);
+
+        // Missing break config (null) MUST NOT silently become 0m
+        var missingBreak = await WorkforceScheduleContextResolver.ResolveAsync(ctx, usFacId, new DateTime(2026, 6, 8, 15, 0, 0, DateTimeKind.Utc), "Outbound", WarehouseLaborActivityType.Picking);
+        Assert.False(missingBreak.HasAuthoritativeSchedule);
+        Assert.False(missingBreak.HasAuthoritativeBreakConfig);
+        Assert.Equal("UnavailableMissingBreakConfig", missingBreak.ShiftMinutesSource);
+
+        // Deterministic DST nonexistent (2026-03-08 02:30 America/New_York) and ambiguous (2026-11-01 01:30 America/New_York) handling
+        var nyTz = WorkforceScheduleContextResolver.ResolveTimeZoneInfo("America/New_York");
+        var springGapUtc = WorkforceScheduleContextResolver.ConvertLocalWallTimeToUtcDeterministic(new DateTime(2026, 3, 8, 2, 30, 0), nyTz);
+        Assert.Equal(new DateTimeOffset(2026, 3, 8, 7, 0, 0, TimeSpan.Zero), springGapUtc); // Advances to 03:00 EDT = 07:00 UTC
+
+        var fallAmbUtc = WorkforceScheduleContextResolver.ConvertLocalWallTimeToUtcDeterministic(new DateTime(2026, 11, 1, 1, 30, 0), nyTz);
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 5, 30, 0, TimeSpan.Zero), fallAmbUtc); // Earlier EDT (-04:00) = 05:30 UTC
+    }
+
+    [Fact]
+    public async Task P753_F02_HistoricalRecalculation_PreservesEventTimeSchedule_OvernightSingleDenominator_AndIdempotency()
+    {
+        var (dbName, npFacId, _, _, workerNpId, _, _) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var proj = new AnalyticsProjectionService(ctx, NullLogger<AnalyticsProjectionService>.Instance);
+
+        // Seed initial standard with 480m shift / 30m break
+        var std = LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 20m, secondsPerUnit: 4m,
+            facilityId: npFacId, effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            defaultShiftMinutes: 480m, defaultScheduledBreakMinutes: 30m);
+        await proj.UpsertLaborStandardProfileAsync(std);
+
+        var day = new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc);
+        await proj.ProcessWorkerTaskExecutionAsync(
+            Guid.NewGuid(), 1, Guid.NewGuid(), WarehouseLaborActivityType.Picking,
+            workerNpId, npFacId, "Outbound", 100, 10, 0, 0, day.AddHours(4), day.AddHours(5),
+            hourlyWageRate: 500m, wageCurrencyCode: "NPR");
+
+        // Now alter standard shift to 300m -> HistoricalReconstruction MUST keep original event-time 480m/30m!
+        std.DefaultShiftMinutes = 300m;
+        await ctx.SaveChangesAsync();
+
+        var r1 = await proj.RecalculateFacilityWorkforceSummariesAsync(npFacId, day, day, allowEstimatedReevaluation: false);
+        var r2 = await proj.RecalculateFacilityWorkforceSummariesAsync(npFacId, day, day, allowEstimatedReevaluation: false);
+        Assert.Equal("HistoricalReconstruction", r1.EvaluationMode);
+        Assert.Equal(1, r1.SummariesRecalculated);
+        Assert.Equal(1, r2.SummariesRecalculated);
+
+        var rebuilt = await ctx.DailyWorkerProductivitySummaries.SingleAsync(s => s.WorkerUserId == workerNpId && s.DateUtc == day);
+        Assert.Equal(480m, rebuilt.TotalShiftMinutes);
+        Assert.Equal(30m, rebuilt.ScheduledBreakMinutes);
+        Assert.Equal("HistoricalReconstruction", rebuilt.EvaluationMode);
+
+        // Overnight shift spanning 2 UTC dates: denominator assigned strictly ONCE!
+        var nightWorker = Guid.NewGuid();
+        var log1 = WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, nightWorker, npFacId, "Outbound", 20, 2, 0, 0,
+            new DateTime(2026, 6, 10, 22, 30, 0, DateTimeKind.Utc), new DateTime(2026, 6, 10, 23, 30, 0, DateTimeKind.Utc),
+            3600m, 500m, currencyCode: "NPR", facilityLocalDate: "2026-06-10",
+            eventShiftMinutes: 480m, eventScheduledBreakMinutes: 30m, eventHasAuthoritativeSchedule: true,
+            eventShiftMinutesSource: "FacilityCalendar", eventFacilityTimezone: "UTC", eventIsWorkingDay: true,
+            eventCalendarStatus: "WorkingDay", eventIsOvernightShift: true);
+        var log2 = WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, nightWorker, npFacId, "Outbound", 20, 2, 0, 0,
+            new DateTime(2026, 6, 11, 1, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 11, 2, 0, 0, DateTimeKind.Utc),
+            3600m, 500m, currencyCode: "NPR", facilityLocalDate: "2026-06-10",
+            eventShiftMinutes: 480m, eventScheduledBreakMinutes: 30m, eventHasAuthoritativeSchedule: true,
+            eventShiftMinutesSource: "FacilityCalendar", eventFacilityTimezone: "UTC", eventIsWorkingDay: true,
+            eventCalendarStatus: "WorkingDay", eventIsOvernightShift: true);
+        ctx.WorkerTaskExecutionLogs.AddRange(log1, log2);
+        await ctx.SaveChangesAsync();
+
+        await proj.RecalculateFacilityWorkforceSummariesAsync(npFacId, new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 6, 11, 0, 0, 0, DateTimeKind.Utc));
+        var nightSums = await ctx.DailyWorkerProductivitySummaries
+            .Where(s => s.WorkerUserId == nightWorker)
+            .OrderBy(s => s.DateUtc)
+            .ToListAsync();
+        Assert.Equal(2, nightSums.Count);
+        Assert.Equal(480m, nightSums[0].TotalShiftMinutes);
+        Assert.True(nightSums[0].HasAuthoritativeSchedule);
+        Assert.Equal(0m, nightSums[1].TotalShiftMinutes);
+        Assert.False(nightSums[1].HasAuthoritativeSchedule);
+        Assert.Equal("OvernightContinuationSplit", nightSums[1].ShiftMinutesSource);
+    }
+
+    [Fact]
+    public async Task P753_F03_WorkerSpecificIdleCost_UnequalWages_NoDuplicateMultiCurrencyIdle_AndStandardWageVariance()
+    {
+        var (dbName, npFacId, _, _, workerA, workerB, workerNoWage) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var stdProf = LaborStandardProfile.Create(
+            WarehouseLaborActivityType.Picking, "Outbound", 0m, secondsPerUnit: 36m,
+            facilityId: npFacId, effectiveFromUtc: new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            currencyCode: "NPR", standardHourlyWageRate: 400m);
+        ctx.LaborStandardProfiles.Add(stdProf);
+
+        var t0 = new DateTime(2026, 6, 14, 4, 0, 0, DateTimeKind.Utc);
+        // Worker A: 1h actual, 1h std @ 600 NPR/hr -> 600 NPR direct; 30m idle -> MUST cost 300 NPR (0.5 * 600, NOT avg of 600 & 300 = 450!)
+        // Worker B: 1h actual, 1h std @ 300 NPR/hr -> 300 NPR direct; 0m idle
+        // Worker C (no wage): 30m idle -> MUST be unpriced (never borrow A/B's wage!)
+        ctx.WorkerTaskExecutionLogs.AddRange(
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerA, npFacId, "Outbound", 100, 10, 0, 0, t0, t0.AddHours(1), 3600m, hourlyWageRate: 600m, standardProfileId: stdProf.Id, currencyCode: "NPR"),
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerB, npFacId, "Outbound", 100, 10, 0, 0, t0, t0.AddHours(1), 3600m, hourlyWageRate: 300m, standardProfileId: stdProf.Id, currencyCode: "NPR"));
+        ctx.WorkerIdleIntervalRecords.AddRange(
+            WorkerIdleIntervalRecord.Create(workerA, npFacId, "Outbound", t0.AddHours(1), t0.AddHours(1.5), LaborIdleTimeReason.WaitingForReplenishment),
+            WorkerIdleIntervalRecord.Create(workerNoWage, npFacId, "Outbound", t0.AddHours(1), t0.AddHours(1.5), LaborIdleTimeReason.SystemDowntime));
+        await ctx.SaveChangesAsync();
+
+        var query = new AnalyticsQueryService(
+            ctx,
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            NullLogger<AnalyticsQueryService>.Instance);
+
+        var cost = await query.GetLaborCostAnalysisAsync(npFacId, t0.AddHours(-1), t0.AddHours(4));
+        Assert.Equal("WorkerSpecificEventWage", cost.IdleCostAllocationMethod);
+        Assert.Equal(900.00m, cost.AuthoritativeDirectProductiveCost); // 600 + 300
+        Assert.Equal(300.00m, cost.AuthoritativeIdleTimeCost);         // 0.5h * 600 NPR (Worker A's own wage!)
+        Assert.Equal(1200.00m, cost.AuthoritativeTotalLaborCost);      // 900 + 300
+        Assert.Equal(30.00m, cost.UnpricedIdleMinutes);                // Worker C's 30m idle stays unpriced!
+        Assert.Equal(1, cost.UnpricedIdleIntervalCount);
+        Assert.Equal("PartialCoverage", cost.ValuationStatus);
+        // Configured standard wage cost: 2 std hours * 400 NPR = 800 NPR; StandardWageRateVariance = 900 - 800 = +100 NPR
+        Assert.Equal(800.00m, cost.ConfiguredStandardWageCost);
+        Assert.Equal(100.00m, cost.StandardWageRateVariance);
+    }
+
+    [Fact]
+    public async Task P753_F04_LegacyNullScheduleProvenance_NeverTreatedAsAuthoritative()
+    {
+        var (dbName, npFacId, _, _, workerNpId, workerUsId, _) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day = new DateTime(2026, 6, 16, 0, 0, 0, DateTimeKind.Utc);
+        // Legacy pre-migration row: HasAuthoritativeSchedule == null, default 480m/30m
+        var legacyRow = DailyWorkerProductivitySummary.Create(workerNpId, npFacId, "Outbound", day, totalShiftMinutes: 480m, scheduledBreakMinutes: 30m);
+        legacyRow.RecordTaskExecution(100, 10, 0, 0, 3600m, 3600m, 500m, currencyCode: "NPR");
+        Assert.Null(legacyRow.HasAuthoritativeSchedule);
+
+        ctx.DailyWorkerProductivitySummaries.Add(legacyRow);
+        await ctx.SaveChangesAsync();
+
+        var query = new AnalyticsQueryService(
+            ctx,
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            NullLogger<AnalyticsQueryService>.Instance);
+
+        var facSum = await query.GetFacilityWorkforceSummaryAsync(npFacId, day);
+        Assert.False(facSum.HasAuthoritativeSchedule);
+        Assert.False(facSum.IsUtilizationAvailable);
+        Assert.Equal("LegacyUnknownProvenance", facSum.ScheduleBasis);
+        Assert.Equal(0m, facSum.ScheduleCoveragePercent);
+        Assert.Equal(1, facSum.UnscheduledSummaryCount);
+        // Physical metrics remain preserved!
+        Assert.Equal(100, facSum.TotalUnitsProcessed);
+        Assert.Equal(100.00m, facSum.BlendedLaborEfficiencyPercent);
+
+        var workerRows = await query.GetWorkerProductivityAsync(workerNpId, day, day);
+        Assert.Single(workerRows);
+        Assert.False(workerRows[0].HasAuthoritativeSchedule);
+        Assert.False(workerRows[0].IsUtilizationAvailable);
+        Assert.Equal("LegacyUnknownProvenance", workerRows[0].ScheduleBasis);
+    }
+
+    [Fact]
+    public async Task P753_F05_And_F06_StandardsMonetaryConfigAuth_OverlapRejection_AndNoCurrencyOnlyRedenomination()
+    {
+        var (dbName, npFacId, _, _, workerNpId, _, _) = await SeedMultiCountryEnvironmentAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        // Staff with WorkforceManageStandards ONLY (NO WorkforceCostView)
+        var opsMgrCtx = new TestCurrentUserContext
+        {
+            UserId = workerNpId,
+            UserType = UserType.Staff,
+            FacilityId = npFacId,
+            PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards]
+        };
+        var opsQuery = new AnalyticsQueryService(ctx, opsMgrCtx, NullLogger<AnalyticsQueryService>.Instance);
+        var proj = new AnalyticsProjectionService(ctx, NullLogger<AnalyticsProjectionService>.Instance);
+        var opsAuth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(ctx, opsMgrCtx);
+        var opsController = new WorkforceAnalyticsController(opsQuery, proj, opsAuth, ctx);
+
+        // P753-F05: WorkforceManageStandards WITHOUT WorkforceCostView MUST be rejected (403) when setting wage/currency!
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            opsController.CreateOrUpdateStandardProfile(new CreateLaborStandardProfileRequest(
+                WarehouseLaborActivityType.Picking, "Outbound", 20m, FacilityId: npFacId,
+                CurrencyCode: "NPR", StandardHourlyWageRate: 500m), CancellationToken.None));
+
+        // Operational non-monetary standard creation succeeds for WorkforceManageStandards!
+        var opsCreated = Assert.IsType<CreatedAtActionResult>(await opsController.CreateOrUpdateStandardProfile(
+            new CreateLaborStandardProfileRequest(
+                WarehouseLaborActivityType.Packing, "Packing", 25m, FacilityId: npFacId, Version: 1,
+                EffectiveFromUtc: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)), CancellationToken.None));
+        var opsStd = Assert.IsType<LaborStandardProfileDto>(opsCreated.Value);
+
+        // P753-F06: Overlapping active interval for same scope MUST be rejected!
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            opsController.CreateOrUpdateStandardProfile(new CreateLaborStandardProfileRequest(
+                WarehouseLaborActivityType.Packing, "Packing", 30m, FacilityId: npFacId, Version: 2,
+                EffectiveFromUtc: new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc)), CancellationToken.None));
+
+        // Full cost+standards manager (separate Staff user at NP with both WorkforceManageStandards + WorkforceCostView)
+        // can create a monetary standard, but currency-only redenomination MUST be rejected!
+        var finMgr = new User { Id = Guid.NewGuid(), Email = "fin.mgr.np@3pl.test", FirstName = "Fin", LastName = "Manager", UserType = UserType.Staff, AssignedFacilityId = npFacId, Status = UserStatus.Active, PasswordHash = "hash" };
+        ctx.Users.Add(finMgr);
+        await ctx.SaveChangesAsync();
+
+        var finMgrCtx = new TestCurrentUserContext
+        {
+            UserId = finMgr.Id,
+            UserType = UserType.Staff,
+            FacilityId = npFacId,
+            PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards, Permissions.Analytics.WorkforceCostView]
+        };
+        var finController = new WorkforceAnalyticsController(
+            new AnalyticsQueryService(ctx, finMgrCtx, NullLogger<AnalyticsQueryService>.Instance),
+            proj,
+            AnalyticsTestAuthHelper.CreateAnalyticsAuth(ctx, finMgrCtx),
+            ctx);
+
+        var finCreated = Assert.IsType<CreatedAtActionResult>(await finController.CreateOrUpdateStandardProfile(
+            new CreateLaborStandardProfileRequest(
+                WarehouseLaborActivityType.Putaway, "Inbound", 40m, FacilityId: npFacId, Version: 1,
+                EffectiveFromUtc: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                CurrencyCode: "NPR", StandardHourlyWageRate: 450m), CancellationToken.None));
+        var finStd = Assert.IsType<LaborStandardProfileDto>(finCreated.Value);
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            finController.UpdateStandardProfile(finStd.Id, new UpdateLaborStandardProfileRequest(CurrencyCode: "USD"), CancellationToken.None));
+
+        // Unused standard CAN be deactivated cleanly
+        var deactivated = Assert.IsType<OkObjectResult>(await opsController.UpdateStandardProfile(
+            opsStd.Id, new UpdateLaborStandardProfileRequest(IsActive: false), CancellationToken.None));
+        Assert.False(Assert.IsType<LaborStandardProfileDto>(deactivated.Value).IsActive);
     }
 }
