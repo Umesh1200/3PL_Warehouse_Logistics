@@ -211,7 +211,13 @@ public static class Phase754TransportationAnalyticsPostgresCheck
 
             db.CarrierSlaComplianceRecords.AddRange(s1, s2, s3, sB);
 
-            // Seed Multi-Currency Freight Costs (NPR + USD + EUR + Currency Mismatch)
+            // Seed matching Shipments rows for FK on carrier_cost_records.shipment_id
+            db.Shipments.AddRange(
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = s1.ShipmentId, ShipmentNumber = $"SHP139-A1-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0 },
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = s2.ShipmentId, ShipmentNumber = $"SHP139-A2-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "UPS", Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0 },
+                new Warehouse3PL.Domain.Entities.Outbound.Shipment { Id = s3.ShipmentId, ShipmentNumber = $"SHP139-A3-{suffix}", ClientId = clientAId, FacilityId = npFacId, CarrierCode = "DHL-DE", Status = ShipmentStatus.Dispatched, DispatchedAtUtc = t0 });
+
+            // Seed Multi-Currency Freight Costs (NPR + USD + EUR)
             db.CarrierCostRecords.AddRange(
                 CarrierCostRecord.Create(clientAId, npFacId, s1.ShipmentId, "NPL-EXP", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", $"pg139-est-{suffix}", t0, trackingNumber: s1.TrackingNumber, status: CarrierCostStatus.Estimated),
                 CarrierCostRecord.Create(clientAId, npFacId, s1.ShipmentId, "NPL-EXP", CarrierServiceLevel.StandardGround, 1100m, 0m, 0m, "NPR", $"pg139-rec-{suffix}", t0.AddHours(1), trackingNumber: s1.TrackingNumber, status: CarrierCostStatus.Reconciled),

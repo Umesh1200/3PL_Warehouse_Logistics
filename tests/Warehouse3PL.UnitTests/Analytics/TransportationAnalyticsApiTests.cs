@@ -345,6 +345,9 @@ public sealed class TransportationApiFixture : IAsyncLifetime
         services.AddScoped<IDelayAttributionService, DelayAttributionService>();
         services.AddScoped<IFreightReconciliationService, FreightReconciliationService>();
         services.AddScoped<IFreightCostVarianceService, FreightCostVarianceService>();
+        services.AddScoped<IWorkingCalendarService, Warehouse3PL.Infrastructure.Services.Reference.WorkingCalendarService>();
+        services.AddScoped<ITransportationProjectionService, TransportationProjectionService>();
+        services.AddScoped<ITransportationIntelligenceService, TransportationIntelligenceService>();
         services.AddScoped<IProfitabilityIntelligenceService, ProfitabilityIntelligenceService>();
         services.AddScoped<IMonitoringService, MonitoringService>();
         services.AddScoped<IDecisionIntelligenceService, DecisionIntelligenceService>();

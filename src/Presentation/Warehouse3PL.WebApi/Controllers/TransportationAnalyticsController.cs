@@ -123,7 +123,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<FreightCostVarianceSummaryDto>> GetFreightVariance(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
         return Ok(await freight.GetFreightCostVarianceSummaryAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId, query.AsOfUtc?.UtcDateTime, ct));
     }
 
@@ -132,7 +132,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<FreightProfitabilitySummaryDto>> GetFreightProfitability(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightProfitabilityQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
         return Ok(await freight.GetFreightProfitabilitySummaryAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId,
             query.ServiceLevel, query.AsOfUtc?.UtcDateTime, ct));
     }
@@ -142,7 +142,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<AccessorialLeakageAnalysisDto>> GetAccessorials(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
         return Ok(await freight.GetAccessorialLeakageAnalysisAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId, query.AsOfUtc?.UtcDateTime, ct));
     }
 
@@ -151,7 +151,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<PagedResult<CarrierInvoiceDiscrepancyDto>>> GetDiscrepancies(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightDiscrepancyQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
         var rows = await freight.GetDiscrepancyManagementQueueAsync(carrierCode, query.Start, query.End, scope.FacilityId, scope.ClientId,
             query.StatusFilter, query.MinimumDiscrepancyUsd, query.AsOfUtc?.UtcDateTime, ct);
         var page = rows.OrderBy(r => r.ShipmentId).ThenBy(r => r.CarrierCostRecordId).ThenBy(r => r.InvoiceLineIdentifier)
@@ -164,7 +164,7 @@ public class TransportationAnalyticsController(
     public async Task<ActionResult<RateCardComplianceAnalysisDto>> GetRateCardCompliance(
         [FromRoute, RegularExpression(CarrierPattern)] string carrierCode, [FromQuery] FreightAnalyticsQuery query, CancellationToken ct)
     {
-        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView, allowClient: false);
+        var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.TransportationFinancialView);
         return Ok(await freight.GetRateCardComplianceAnalysisAsync(carrierCode, query.Start, query.End, scope.FacilityId,
             query.AsOfUtc?.UtcDateTime, scope.ClientId, ct));
     }
