@@ -307,7 +307,11 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
     const delayedGate = new Promise<void>((resolve) => { releaseDelayed = resolve; });
     await page.route(`**/api/v1/analytics/workforce/facility/${npFacId}?*`, async (route) => {
       await delayedGate;
-      await route.continue();
+      try {
+        await route.continue();
+      } catch {
+        // Request was legitimately aborted by AbortController during facility switch
+      }
     });
     await page.getByTestId('workforce-refresh-btn').click();
     await switchHeaderFacility(page, usFac.facilityCode);
@@ -324,13 +328,17 @@ test.describe('Phase 7.5.3 Live Backend Workforce Intelligence E2E (All 20 Manda
         await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Transient 500' }) });
         return;
       }
-      await route.continue();
+      try {
+        await route.continue();
+      } catch {
+        // ignore
+      }
     });
     await page.getByTestId('workforce-refresh-btn').click();
     await expect(page.getByTestId('workforce-overview-error')).toBeVisible({ timeout: 15000 });
-    await page.getByRole('button', { name: /Retry/i }).click();
-    await expect(page.getByTestId('workforce-overview-kpis')).toBeVisible({ timeout: 15000 });
     await page.unroute(`**/api/v1/analytics/workforce/facility/${usFacId}?*`);
+    await page.getByTestId('workforce-overview-error').getByRole('button', { name: /Retry/i }).click();
+    await expect(page.getByTestId('workforce-overview-kpis')).toBeVisible({ timeout: 15000 });
 
     // Scenario 20b: 4-viewport responsive verification across ALL 4 tabs
     await switchHeaderFacility(page, `KTM753${suffix}`);
