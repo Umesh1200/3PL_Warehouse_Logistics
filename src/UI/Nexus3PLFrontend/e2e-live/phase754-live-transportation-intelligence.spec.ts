@@ -208,12 +208,12 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
 
       -- Seed Shipments rows for FK on carrier_cost_records
       INSERT INTO shipments (
-        shipment_id, shipment_number, client_id, facility_id, carrier_code,
+        shipment_id, shipment_number, client_id, facility_id, carrier_code, carrier_service_level,
         status, dispatched_at_utc, is_deleted, created_at
       ) VALUES
-        ('${shipNp1}', 'SHP-NP1-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc'),
-        ('${shipNp2}', 'SHP-NP2-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '4 days'), false, NOW() AT TIME ZONE 'utc'),
-        ('${shipUs1}', 'SHP-US1-${suffix}', '${clientId}', '${usFacId}', 'UPS754', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc');
+        ('${shipNp1}', 'SHP-NP1-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc'),
+        ('${shipNp2}', 'SHP-NP2-${suffix}', '${clientId}', '${npFacId}', 'NPLEXP', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '4 days'), false, NOW() AT TIME ZONE 'utc'),
+        ('${shipUs1}', 'SHP-US1-${suffix}', '${clientId}', '${usFacId}', 'UPS754', 'StandardGround', 'Dispatched', ('${todayIso}'::timestamp - INTERVAL '3 days'), false, NOW() AT TIME ZONE 'utc');
 
       -- Seed Freight Cost Records: NP has NPR (expected 1000, reconciled 1150 -> +150 variance) + EUR 40 (FxUnavailable!)
       -- US has USD 25 reconciled

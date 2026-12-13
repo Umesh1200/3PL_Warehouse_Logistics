@@ -157,6 +157,9 @@ public sealed class Phase751AAnalyticsSecurityFoundationTests
             builder.Services.AddScoped<IDelayAttributionService, DelayAttributionService>();
             builder.Services.AddScoped<IClaimsReadinessService, ClaimsReadinessService>();
             builder.Services.AddScoped<ICarrierScorecardService, CarrierScorecardService>();
+            builder.Services.AddScoped<IWorkingCalendarService, Warehouse3PL.Infrastructure.Services.Reference.WorkingCalendarService>();
+            builder.Services.AddScoped<ITransportationProjectionService, TransportationProjectionService>();
+            builder.Services.AddScoped<ITransportationIntelligenceService, TransportationIntelligenceService>();
             builder.Services.AddSingleton<IFxRateProvider>(sp => new FxRateProvider(sp.GetService<IServiceScopeFactory>()));
             builder.Services.AddScoped<IFreightReconciliationService, FreightReconciliationService>();
             builder.Services.AddScoped<IFreightCostVarianceService, FreightCostVarianceService>();
