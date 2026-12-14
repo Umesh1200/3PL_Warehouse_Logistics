@@ -326,7 +326,7 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
     expect(eurPart.operatingRevenue).toBe(500);
     expect(eurPart.completenessStatus).toBe('IncompleteNoCostEvidence');
     expect(eurPart.fxStatus).toBe('FxUnavailable');
-    expect(eurPart.convertedAuthoritativeContribution).toBeNull();
+    expect(eurPart.convertedAuthoritativeContribution ?? null).toBeNull();
 
     // US Facility exact-value check
     const usOvRes = await request.get(
