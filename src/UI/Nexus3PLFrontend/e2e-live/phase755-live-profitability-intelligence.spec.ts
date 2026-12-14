@@ -451,7 +451,7 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
       }
       await route.continue();
     });
-    const windowSelect = page.getByTestId('analytics-window-select');
+    const windowSelect = page.getByTestId('analytics-window-filter');
     await windowSelect.selectOption('Days90');
     await windowSelect.selectOption('Days180');
     await expect(page.getByTestId('prof-overview-tab')).toBeVisible({ timeout: 15000 });
