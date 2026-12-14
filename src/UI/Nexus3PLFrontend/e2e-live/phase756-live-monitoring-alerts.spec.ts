@@ -2,28 +2,34 @@ import { test, expect, APIRequestContext, Page } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 
-const API_BASE = 'http://127.0.0.1:5000';
-const ADMIN_EMAIL = process.env.LIVE_ADMIN_EMAIL || 'admin@nexus3pl.local';
-const ADMIN_PASSWORD = process.env.LIVE_ADMIN_PASSWORD || 'Admin@123456!';
+const API_BASE = process.env.LIVE_API_URL || 'http://127.0.0.1:5000';
+const ADMIN_EMAIL = process.env.LIVE_ADMIN_EMAIL || 'admin@3pllogistics.com';
+const ADMIN_PASSWORD = process.env.LIVE_ADMIN_PASSWORD || 'Admin123!';
 
-function getPgConnStr(): string {
-  const raw = process.env.ConnectionStrings__DefaultConnection || '';
-  if (!raw) throw new Error('ConnectionStrings__DefaultConnection is required for live Playwright E2E.');
-  const map: Record<string, string> = {};
-  raw.split(';').forEach((part) => {
-    const idx = part.indexOf('=');
-    if (idx > 0) map[part.slice(0, idx).trim().toLowerCase()] = part.slice(idx + 1).trim();
-  });
-  const host = map['host'] || map['server'] || '127.0.0.1';
-  const port = map['port'] || '5432';
-  const db = map['database'] || 'warehouse3pl';
-  const user = map['username'] || map['user id'] || 'postgres';
-  const pass = map['password'] || 'postgres';
-  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}/${db}`;
-}
-
-function execSql(sql: string): void {
-  execFileSync('psql', [getPgConnStr(), '-v', 'ON_ERROR_STOP=1', '-c', sql], { stdio: 'pipe' });
+function execSql(sql: string): string {
+  const connStr =
+    process.env.ConnectionStrings__DefaultConnection ||
+    'Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword';
+  const extract = (key: string, fallback: string) => {
+    const m = connStr.match(new RegExp(`${key}=([^;]+)`, 'i'));
+    return m ? m[1] : fallback;
+  };
+  return execFileSync(
+    'psql',
+    [
+      '-h', extract('Host', '127.0.0.1'),
+      '-p', extract('Port', '5432'),
+      '-U', extract('Username', 'postgres'),
+      '-d', extract('Database', 'postgres'),
+      '-v', 'ON_ERROR_STOP=1',
+      '-t', '-A',
+      '-c', sql,
+    ],
+    {
+      env: { ...process.env, PGPASSWORD: extract('Password', 'postgrespassword') },
+      stdio: 'pipe',
+    },
+  ).toString().trim();
 }
 
 async function apiLogin(request: APIRequestContext, email: string, password: string): Promise<string> {

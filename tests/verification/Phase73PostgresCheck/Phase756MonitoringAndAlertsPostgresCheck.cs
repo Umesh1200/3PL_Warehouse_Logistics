@@ -107,7 +107,8 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
             options.DefaultPolicy = new AuthorizationPolicyBuilder("PG141").RequireAuthenticatedUser().Build();
         });
         builder.Services.AddControllers()
-            .AddApplicationPart(typeof(MonitoringController).Assembly);
+            .AddApplicationPart(typeof(MonitoringController).Assembly)
+            .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 
         await using var app = builder.Build();
         app.UseMiddleware<ExceptionHandlingMiddleware>();
