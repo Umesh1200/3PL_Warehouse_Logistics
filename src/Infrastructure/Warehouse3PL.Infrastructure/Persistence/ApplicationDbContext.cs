@@ -1294,6 +1294,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
     public DbSet<AnalyticsEventDeduplicationRecord> AnalyticsEventDeduplicationRecords => Set<AnalyticsEventDeduplicationRecord>();
     public DbSet<DailyFacilityProductivitySummary> DailyFacilityProductivitySummaries => Set<DailyFacilityProductivitySummary>();
     public DbSet<DailyClientProfitabilitySummary> DailyClientProfitabilitySummaries => Set<DailyClientProfitabilitySummary>();
+    public DbSet<DailyClientProfitabilityPartition> DailyClientProfitabilityPartitions => Set<DailyClientProfitabilityPartition>();
     public DbSet<DailyInventoryUtilizationSnapshot> DailyInventoryUtilizationSnapshots => Set<DailyInventoryUtilizationSnapshot>();
     public DbSet<DailyCarrierPerformanceRecord> DailyCarrierPerformanceRecords => Set<DailyCarrierPerformanceRecord>();
     public DbSet<HourlyFacilityThroughputSnapshot> HourlyFacilityThroughputSnapshots => Set<HourlyFacilityThroughputSnapshot>();

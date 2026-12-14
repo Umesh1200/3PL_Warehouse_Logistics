@@ -177,6 +177,7 @@ public interface IApplicationDbContext
     DbSet<AnalyticsEventDeduplicationRecord> AnalyticsEventDeduplicationRecords { get; }
     DbSet<DailyFacilityProductivitySummary> DailyFacilityProductivitySummaries { get; }
     DbSet<DailyClientProfitabilitySummary> DailyClientProfitabilitySummaries { get; }
+    DbSet<DailyClientProfitabilityPartition> DailyClientProfitabilityPartitions { get; }
     DbSet<DailyInventoryUtilizationSnapshot> DailyInventoryUtilizationSnapshots { get; }
     DbSet<DailyCarrierPerformanceRecord> DailyCarrierPerformanceRecords { get; }
     DbSet<HourlyFacilityThroughputSnapshot> HourlyFacilityThroughputSnapshots { get; }

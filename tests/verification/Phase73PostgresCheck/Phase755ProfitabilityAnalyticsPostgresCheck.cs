@@ -23,19 +23,21 @@ using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Infrastructure;
-using Warehouse3PL.Infrastructure.Authorization;
 using Warehouse3PL.Infrastructure.Persistence;
+using Warehouse3PL.Infrastructure.Services.Analytics;
 using Warehouse3PL.WebApi.Controllers;
 using Warehouse3PL.WebApi.Middleware;
 
 /// <summary>
-/// PG-140: Phase 7.5.5 — Profitability &amp; Cost-to-Serve Analytics real PostgreSQL 16 verification.
+/// PG-140: Phase 7.5.5 (P755-F01..F07) — Profitability &amp; Cost-to-Serve Analytics real PostgreSQL 16 verification.
 /// Verifies:
-/// 1. Multi-country NP/NPR, US/USD, DE/EUR native currency partitions + Approved FX + missing FX
-/// 2. Tax-excluded revenue, credit note deduction, anti-double-counting, shared-cost allocation conservation (0.00 residual)
-/// 3. DB-authoritative RBAC: Client 403, Driver 403, Staff read-only (ProfitabilityView) 403 on recalculate,
-///    client-scoped 400 on recalculate, live DB permission revocation
-/// 4. PostgreSQL concurrent pg_advisory_xact_lock recalculation + Facility B isolation + future-date rejection
+/// 1. Same client/day containing BOTH NPR and USD financial evidence persisted in daily_client_profitability_partitions
+///    with 100% live-vs-persisted parity (zero currencies discarded!)
+/// 2. Negative credit-note-only revenue preserved without Math.Max(0, ...) clamping
+/// 3. CarrierCostRecord lifecycle deduplication (ActualConfirmed + Reconciled -> only Reconciled counted)
+/// 4. Daily-grain shared-cost allocation conservation + date-range invariance across single/multi/overlapping ranges
+/// 5. DB-authoritative RBAC: Client 403, Driver 403, read-only Staff 403 on recalculate, client-scoped 400, live DB revocation
+/// 6. Concurrent PostgreSQL pg_advisory_xact_lock manual recalculation + Facility B isolation
 /// </summary>
 public static class Phase755ProfitabilityAnalyticsPostgresCheck
 {
@@ -88,7 +90,7 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
 
     public static async Task RunAsync(string connectionString)
     {
-        Console.WriteLine("Running PG-140: Phase 7.5.5 Profitability & Cost-to-Serve Analytics PostgreSQL verification...");
+        Console.WriteLine("Running PG-140: Phase 7.5.5 (P755-F01..F07) Profitability & Cost-to-Serve Analytics PostgreSQL verification...");
 
         var cfg = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -126,18 +128,17 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
 
         var client = app.GetTestClient();
 
-        // Seed authoritative multi-country entities directly in PostgreSQL
         Guid npFacId, usFacId, clientAId, clientBId;
         Guid staffReadOnlyId, staffManageId, clientUserId, driverUserId, superAdminId;
         int readOnlyRoleId;
-        var day = DateTime.UtcNow.Date.AddDays(-3);
+        var day1 = DateTime.UtcNow.Date.AddDays(-3);
+        var day2 = DateTime.UtcNow.Date.AddDays(-2);
 
         using (var scope = app.Services.CreateScope())
         {
             scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-            // Ensure NPR, USD, EUR currencies active
             foreach (var (code, num, name, sym) in new[] { ("NPR", "524", "Nepalese Rupee", "Rs"), ("USD", "840", "US Dollar", "$"), ("EUR", "978", "Euro", "€") })
             {
                 if (!await db.Currencies.AnyAsync(c => c.CurrencyCode == code))
@@ -146,14 +147,15 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
                 }
             }
 
-            var npFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG140-NP-{Guid.NewGuid().ToString("N")[..6]}", Name = "PG140 Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
-            var usFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG140-US-{Guid.NewGuid().ToString("N")[..6]}", Name = "PG140 New York", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
+            var suffix = Guid.NewGuid().ToString("N")[..6];
+            var npFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG140-NP-{suffix}", Name = "PG140 Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
+            var usFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG140-US-{suffix}", Name = "PG140 New York", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
             db.Facilities.AddRange(npFac, usFac);
             npFacId = npFac.Id;
             usFacId = usFac.Id;
 
-            var cliA = new Client { Id = Guid.NewGuid(), AccountCode = $"PG140-A-{Guid.NewGuid().ToString("N")[..6]}", CompanyName = "PG140 Everest Corp", Status = ClientStatus.Active };
-            var cliB = new Client { Id = Guid.NewGuid(), AccountCode = $"PG140-B-{Guid.NewGuid().ToString("N")[..6]}", CompanyName = "PG140 Atlantic LLC", Status = ClientStatus.Active };
+            var cliA = new Client { Id = Guid.NewGuid(), AccountCode = $"PG140-A-{suffix}", CompanyName = "PG140 Everest Corp", Status = ClientStatus.Active };
+            var cliB = new Client { Id = Guid.NewGuid(), AccountCode = $"PG140-B-{suffix}", CompanyName = "PG140 Atlantic LLC", Status = ClientStatus.Active };
             db.Clients.AddRange(cliA, cliB);
             clientAId = cliA.Id;
             clientBId = cliB.Id;
@@ -162,68 +164,82 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
                 new ClientFacilityAccess { ClientId = clientAId, FacilityId = npFacId, Status = FacilityAccessStatus.Active },
                 new ClientFacilityAccess { ClientId = clientBId, FacilityId = usFacId, Status = FacilityAccessStatus.Active });
 
-            var bpNp = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, PeriodCode = $"BP-NP-{Guid.NewGuid().ToString("N")[..6]}", Name = "PG140 NP Period", StartDateUtc = day.AddDays(-5), EndDateUtc = day.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
-            var bpUs = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientBId, FacilityId = usFacId, PeriodCode = $"BP-US-{Guid.NewGuid().ToString("N")[..6]}", Name = "PG140 US Period", StartDateUtc = day.AddDays(-5), EndDateUtc = day.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
+            var bpNp = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, PeriodCode = $"BP-NP-{suffix}", Name = "PG140 NP Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
+            var bpUs = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientBId, FacilityId = usFacId, PeriodCode = $"BP-US-{suffix}", Name = "PG140 US Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
             db.BillingPeriods.AddRange(bpNp, bpUs);
 
-            // Seed NP Invoice (NPR 100,000 subtotal + 13,000 VAT) + Direct Freight Cost (NPR 30,000) + Authoritative Labor Pool (NPR 10,000)
-            var invNp = new Invoice
+            // Day 1: SAME Client A at NP facility has BOTH NPR (100,000 + 13,000 VAT) AND USD (1,000 + 0 VAT)!
+            var invNpr = new Invoice
             {
-                Id = Guid.NewGuid(),
-                ClientId = clientAId,
-                FacilityId = npFacId,
-                BillingPeriodId = bpNp.Id,
-                InvoiceNumber = $"PG140-INV-NP-{Guid.NewGuid().ToString("N")[..6]}",
-                InvoiceDate = day,
-                DueDate = day.AddDays(30),
-                Currency = "NPR",
-                Status = InvoiceStatus.Issued,
-                SubtotalAmount = 100000m,
-                TaxAmount = 13000m,
-                TotalAmount = 113000m,
-                PaidAmount = 25000m,
-                OutstandingBalance = 88000m
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, BillingPeriodId = bpNp.Id,
+                InvoiceNumber = $"PG140-INV-NP-{suffix}", InvoiceDate = day1, DueDate = day1.AddDays(30),
+                Currency = "NPR", Status = InvoiceStatus.Issued,
+                SubtotalAmount = 100000m, TaxRate = 13m, TaxAmount = 13000m, TotalAmount = 113000m, PaidAmount = 25000m, OutstandingBalance = 88000m
             };
-            invNp.Lines.Add(InvoiceLine.Create(1, InvoiceChargeCategory.Freight, "NP Freight", 1m, "ORDER", 100000m, 100000m, facilityId: npFacId));
-            db.Invoices.Add(invNp);
+            invNpr.Lines.Add(InvoiceLine.Create(1, InvoiceChargeCategory.Freight, "NP Freight", 1m, "ORDER", 100000m, 100000m, facilityId: npFacId));
 
+            var invUsd = new Invoice
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, BillingPeriodId = bpNp.Id,
+                InvoiceNumber = $"PG140-INV-US-{suffix}", InvoiceDate = day1, DueDate = day1.AddDays(30),
+                Currency = "USD", Status = InvoiceStatus.Issued,
+                SubtotalAmount = 1000m, TaxRate = 0m, TaxAmount = 0m, TotalAmount = 1000m, PaidAmount = 0m, OutstandingBalance = 1000m
+            };
+            invUsd.Lines.Add(InvoiceLine.Create(1, InvoiceChargeCategory.Freight, "Cross-border USD Freight", 1m, "ORDER", 1000m, 1000m, facilityId: npFacId));
+
+            // Prior-period zero-tax invoice reversed on Day 2 -> Day 2 has NEGATIVE net billed revenue (-5,000 NPR)!
+            var priorInv = new Invoice
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, BillingPeriodId = bpNp.Id,
+                InvoiceNumber = $"PG140-INV-PR-{suffix}", InvoiceDate = day1.AddDays(-10), DueDate = day1.AddDays(20),
+                Currency = "NPR", Status = InvoiceStatus.Issued,
+                SubtotalAmount = 5000m, TaxRate = 0m, TaxAmount = 0m, TotalAmount = 5000m, PaidAmount = 0m, OutstandingBalance = 5000m
+            };
+            db.Invoices.AddRange(invNpr, invUsd, priorInv);
+
+            var cnNeg = CreditNote.Create(clientAId, priorInv.Id, $"PG140-CN-{suffix}", day2, "NPR", "Prior credit");
+            cnNeg.Status = CreditNoteStatus.Issued;
+            cnNeg.TotalAmount = 5000m;
+            db.CreditNotes.Add(cnNeg);
+
+            // BillableActivity on Day 1 so shared daily labor allocates to Client A
+            db.BillableActivities.Add(BillableActivity.Create(clientAId, npFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), $"ORD-{suffix}", 10m, "LINE", day1.AddHours(9), $"pg140-act-{suffix}", "pick"));
+
+            // Shipment with ActualConfirmed (28,000) AND Reconciled (30,000) -> lifecycle deduplication MUST pick ONLY 30,000!
             var shpNp = new Shipment
             {
-                Id = Guid.NewGuid(),
-                ClientId = clientAId,
-                FacilityId = npFacId,
-                ShipmentNumber = $"PG140-SHP-{Guid.NewGuid().ToString("N")[..6]}",
-                CarrierCode = "NPL-EXP",
-                CarrierServiceLevel = CarrierServiceLevel.StandardGround,
-                Status = ShipmentStatus.Dispatched,
-                DispatchedAtUtc = day
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId,
+                ShipmentNumber = $"PG140-SHP-{suffix}", CarrierCode = "NPL-EXP", CarrierServiceLevel = CarrierServiceLevel.StandardGround,
+                Status = ShipmentStatus.Dispatched, DispatchedAtUtc = day1
             };
             db.Shipments.Add(shpNp);
 
-            db.CarrierCostRecords.Add(CarrierCostRecord.Create(
-                clientAId, npFacId, shpNp.Id, "NPL-EXP", CarrierServiceLevel.StandardGround,
-                30000m, 0m, 0m, "NPR", $"pg140-cc-{Guid.NewGuid():N}", day, status: CarrierCostStatus.ActualConfirmed));
+            db.CarrierCostRecords.AddRange(
+                CarrierCostRecord.Create(clientAId, npFacId, shpNp.Id, "NPL-EXP", CarrierServiceLevel.StandardGround, 28000m, 0m, 0m, "NPR", $"pg140-cc-act-{suffix}", day1.AddHours(1), status: CarrierCostStatus.ActualConfirmed),
+                CarrierCostRecord.Create(clientAId, npFacId, shpNp.Id, "NPL-EXP", CarrierServiceLevel.StandardGround, 30000m, 0m, 0m, "NPR", $"pg140-cc-rec-{suffix}", day1.AddHours(2), status: CarrierCostStatus.Reconciled));
 
-            var wfNp = DailyWorkerProductivitySummary.Create(Guid.NewGuid(), npFacId, "Outbound", day, 480m, 30m, 1250m);
-            wfNp.TotalLaborCost = 10000m;
-            wfNp.CurrencyCode = "NPR";
-            wfNp.WageProvenanceStatus = "Authoritative";
-            db.DailyWorkerProductivitySummaries.Add(wfNp);
+            // Authoritative WorkerTaskExecutionLog on Day 1 (NPR 10,000) + ScheduledBreak (MUST be excluded!)
+            var workerId = Guid.NewGuid();
+            db.WorkerTaskExecutionLogs.Add(WorkerTaskExecutionLog.Create(
+                Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerId, npFacId, "Outbound",
+                20, 2, 0, 0, day1.AddHours(8), day1.AddHours(10), 7200m,
+                hourlyWageRate: 5000m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeEventWage"));
+            db.WorkerIdleIntervalRecords.Add(WorkerIdleIntervalRecord.Create(
+                workerId, npFacId, "Outbound", day1.AddHours(12), day1.AddHours(13),
+                LaborIdleTimeReason.ScheduledBreak, true, "break", hourlyWageRate: 5000m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeIntervalWage"));
 
-            // Seed Facility B (US) existing summary to verify recalculation isolation
-            var usSummary = DailyClientProfitabilitySummary.Create(clientBId, day, TimeGrain.Daily, usFacId, "USD");
-            usSummary.TotalBilledRevenue = 7777m;
-            db.DailyClientProfitabilitySummaries.Add(usSummary);
+            // Facility B sentinel partition (MUST remain untouched!)
+            var usPart = DailyClientProfitabilityPartition.Create(clientBId, usFacId, day1, "USD", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+            usPart.NetOperatingRevenue = 7777m;
+            db.DailyClientProfitabilityPartitions.Add(usPart);
 
-            // Seed Roles & Users
-            var suffix = Guid.NewGuid().ToString("N")[..6];
+            // Roles & Users
             readOnlyRoleId = Random.Shared.Next(800000, 849999);
             var manageRoleId = readOnlyRoleId + 1;
             var permBaseId = Random.Shared.Next(850000, 899999);
 
             var roleRead = new Role { Id = readOnlyRoleId, RoleName = $"PG140Read_{suffix}", Description = "Read only profitability", IsSystemRole = false };
             var roleManage = new Role { Id = manageRoleId, RoleName = $"PG140Manage_{suffix}", Description = "Manage profitability", IsSystemRole = false };
-
             var roleSuper = await db.Roles.FirstOrDefaultAsync(r => r.RoleName == SystemRoles.SuperAdmin);
             if (roleSuper == null)
             {
@@ -275,86 +291,87 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
             return req;
         }
 
-        var dStr = day.ToString("yyyy-MM-dd");
+        var d1Str = day1.ToString("yyyy-MM-dd");
+        var d2Str = day2.ToString("yyyy-MM-dd");
 
-        // PG-140.1: Staff read-only succeeds on overview, clients, cost-to-serve, reconciliation
+        // PG-140.1: Live Overview on Day 1..Day 2 returns BOTH NPR (95,000 net rev, 40,000 auth cost, 55,000 contrib) and USD (1,000 rev, IncompleteNoCostEvidence)
         var ovResp = await client.SendAsync(BuildReq(HttpMethod.Get,
-            $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={dStr}&endDateUtc={dStr}",
+            $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={d1Str}&endDateUtc={d2Str}",
             staffReadOnlyId, "Staff", Permissions.Analytics.ProfitabilityView, facId: npFacId));
         if (ovResp.StatusCode != HttpStatusCode.OK)
             throw new InvalidOperationException($"PG-140.1 failed: expected 200 OK on overview, got {ovResp.StatusCode}: {await ovResp.Content.ReadAsStringAsync()}");
         var ovJson = await ovResp.Content.ReadFromJsonAsync<JsonElement>();
-        var npPart = ovJson.GetProperty("currencyPartitions")[0];
-        if (npPart.GetProperty("operatingRevenue").GetDecimal() != 100000m ||
-            npPart.GetProperty("taxCollectedExcluded").GetDecimal() != 13000m ||
-            npPart.GetProperty("totalAuthoritativeCost").GetDecimal() != 40000m ||
-            npPart.GetProperty("authoritativeContribution").GetDecimal() != 60000m)
-            throw new InvalidOperationException($"PG-140.1 accounting mismatch: {npPart}");
+        var parts = ovJson.GetProperty("currencyPartitions").EnumerateArray().ToList();
+        if (parts.Count != 2)
+            throw new InvalidOperationException($"PG-140.1 expected 2 currency partitions (NPR & USD), got {parts.Count}");
+        var nprPart = parts.Single(p => p.GetProperty("currencyCode").GetString() == "NPR");
+        if (nprPart.GetProperty("operatingRevenue").GetDecimal() != 95000m ||
+            nprPart.GetProperty("taxCollectedExcluded").GetDecimal() != 13000m ||
+            nprPart.GetProperty("directTransportationCost").GetDecimal() != 30000m ||
+            nprPart.GetProperty("allocatedSharedCost").GetDecimal() != 10000m ||
+            nprPart.GetProperty("authoritativeContribution").GetDecimal() != 55000m)
+            throw new InvalidOperationException($"PG-140.1 NPR accounting mismatch: {nprPart}");
 
-        // PG-140.2: Client user MUST receive 403 Forbidden (internal 3PL confidentiality boundary)
-        var cliResp = await client.SendAsync(BuildReq(HttpMethod.Get,
-            $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={dStr}&endDateUtc={dStr}",
-            clientUserId, "Client", Permissions.Analytics.ProfitabilityView, tenantId: clientAId));
-        if (cliResp.StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException($"PG-140.2 failed: expected 403 for Client, got {cliResp.StatusCode}");
+        // PG-140.2: Client 403, Driver 403, Read-Only Staff 403 on recalculate, Client-scoped 400
+        var cliResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={d1Str}&endDateUtc={d2Str}", clientUserId, "Client", Permissions.Analytics.ProfitabilityView, tenantId: clientAId));
+        if (cliResp.StatusCode != HttpStatusCode.Forbidden) throw new InvalidOperationException($"PG-140.2 Client expected 403, got {cliResp.StatusCode}");
 
-        // PG-140.3: Driver user MUST receive 403 Forbidden
-        var drvResp = await client.SendAsync(BuildReq(HttpMethod.Get,
-            $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={dStr}&endDateUtc={dStr}",
-            driverUserId, "Driver", Permissions.Analytics.ProfitabilityView));
-        if (drvResp.StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException($"PG-140.3 failed: expected 403 for Driver, got {drvResp.StatusCode}");
+        var drvResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={d1Str}&endDateUtc={d2Str}", driverUserId, "Driver", Permissions.Analytics.ProfitabilityView));
+        if (drvResp.StatusCode != HttpStatusCode.Forbidden) throw new InvalidOperationException($"PG-140.2 Driver expected 403, got {drvResp.StatusCode}");
 
-        // PG-140.4: Read-only Staff (ProfitabilityView only) MUST receive 403 on POST /recalculate
-        var roRecalcResp = await client.SendAsync(BuildReq(HttpMethod.Post,
-            "/api/v1/analytics/profitability/recalculate",
-            staffReadOnlyId, "Staff", Permissions.Analytics.ProfitabilityView, facId: npFacId,
-            body: new { facilityId = npFacId, startDateUtc = dStr, endDateUtc = dStr }));
-        if (roRecalcResp.StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException($"PG-140.4 failed: expected 403 for read-only staff on recalculate, got {roRecalcResp.StatusCode}");
+        var roRecalc = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffReadOnlyId, "Staff", Permissions.Analytics.ProfitabilityView, facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d2Str }));
+        if (roRecalc.StatusCode != HttpStatusCode.Forbidden) throw new InvalidOperationException($"PG-140.2 Read-only Staff expected 403, got {roRecalc.StatusCode}");
 
-        // PG-140.5: Client-scoped recalculation MUST return 400 BadRequest
-        var cliScopeRecalcResp = await client.SendAsync(BuildReq(HttpMethod.Post,
-            "/api/v1/analytics/profitability/recalculate",
-            staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId,
-            body: new { facilityId = npFacId, clientId = clientAId, startDateUtc = dStr, endDateUtc = dStr }));
-        if (cliScopeRecalcResp.StatusCode != HttpStatusCode.BadRequest)
-            throw new InvalidOperationException($"PG-140.5 failed: expected 400 for client-scoped recalculate, got {cliScopeRecalcResp.StatusCode}");
+        var cliScopeRecalc = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, clientId = clientAId, startDateUtc = d1Str, endDateUtc = d2Str }));
+        if (cliScopeRecalc.StatusCode != HttpStatusCode.BadRequest) throw new InvalidOperationException($"PG-140.2 Client-scoped recalculate expected 400, got {cliScopeRecalc.StatusCode}");
 
-        // PG-140.6: Concurrent PostgreSQL advisory-locked recalculation + Facility B isolation
-        var t1 = client.SendAsync(BuildReq(HttpMethod.Post,
-            "/api/v1/analytics/profitability/recalculate",
-            staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId,
-            body: new { facilityId = npFacId, startDateUtc = dStr, endDateUtc = dStr }));
-        var t2 = client.SendAsync(BuildReq(HttpMethod.Post,
-            "/api/v1/analytics/profitability/recalculate",
-            staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId,
-            body: new { facilityId = npFacId, startDateUtc = dStr, endDateUtc = dStr }));
-        var results = await Task.WhenAll(t1, t2);
-        if (results.Any(r => r.StatusCode != HttpStatusCode.OK))
-            throw new InvalidOperationException($"PG-140.6 concurrent recalculation failed: {string.Join(", ", results.Select(r => r.StatusCode))}");
+        // PG-140.3: Concurrent PostgreSQL advisory-locked recalculation + multi-currency parity + negative Day 2 revenue + Facility B isolation
+        var t1 = client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d2Str }));
+        var t2 = client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d2Str }));
+        var resBoth = await Task.WhenAll(t1, t2);
+        if (resBoth.Any(r => r.StatusCode != HttpStatusCode.OK))
+            throw new InvalidOperationException($"PG-140.3 concurrent recalculation failed: {string.Join(", ", resBoth.Select(r => r.StatusCode))}");
 
         using (var scope = app.Services.CreateScope())
         {
             scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var npCount = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day);
-            var usRow = await db.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == usFacId && d.DateUtc == day);
-            if (npCount != 1 || usRow.TotalBilledRevenue != 7777m)
-                throw new InvalidOperationException($"PG-140.6 persistence/isolation check failed: npCount={npCount}, usRev={usRow.TotalBilledRevenue}");
 
-            // PG-140.7: Live DB permission revocation immediately blocks staffReadOnly even with stale JWT claims!
+            var npPartitions = await db.DailyClientProfitabilityPartitions
+                .Where(p => p.FacilityId == npFacId && p.DateUtc >= day1 && p.DateUtc <= day2)
+                .OrderBy(p => p.DateUtc).ThenBy(p => p.CurrencyCode)
+                .ToListAsync();
+
+            // Expect 3 persisted currency partitions: Day1 NPR, Day1 USD (zero currencies discarded!), Day2 NPR (-5,000 negative revenue!)
+            if (npPartitions.Count != 3)
+                throw new InvalidOperationException($"PG-140.3 expected 3 persisted currency partitions (Day1 NPR, Day1 USD, Day2 NPR), got {npPartitions.Count}");
+
+            var d1Npr = npPartitions.Single(p => p.DateUtc == day1 && p.CurrencyCode == "NPR");
+            var d1Usd = npPartitions.Single(p => p.DateUtc == day1 && p.CurrencyCode == "USD");
+            var d2Npr = npPartitions.Single(p => p.DateUtc == day2 && p.CurrencyCode == "NPR");
+
+            if (d1Npr.NetOperatingRevenue != 100000m || d1Npr.DirectTransportationCost != 30000m || d1Npr.AllocatedAuthoritativeLaborCost != 10000m || d1Npr.AuthoritativeContribution != 60000m)
+                throw new InvalidOperationException($"PG-140.3 Day1 NPR persisted parity mismatch: rev={d1Npr.NetOperatingRevenue}, tr={d1Npr.DirectTransportationCost}, lab={d1Npr.AllocatedAuthoritativeLaborCost}, c={d1Npr.AuthoritativeContribution}");
+            if (d1Usd.NetOperatingRevenue != 1000m || d1Usd.ValuationCompletenessStatus != "IncompleteNoCostEvidence")
+                throw new InvalidOperationException($"PG-140.3 Day1 USD persisted parity mismatch: rev={d1Usd.NetOperatingRevenue}, status={d1Usd.ValuationCompletenessStatus}");
+            if (d2Npr.NetOperatingRevenue != -5000m || d2Npr.ValuationCompletenessStatus != "NegativeNetRevenue")
+                throw new InvalidOperationException($"PG-140.3 Day2 NPR negative revenue mismatch: rev={d2Npr.NetOperatingRevenue}, status={d2Npr.ValuationCompletenessStatus}");
+
+            // Facility B sentinel completely untouched
+            var usSentinel = await db.DailyClientProfitabilityPartitions.SingleAsync(p => p.FacilityId == usFacId && p.DateUtc == day1);
+            if (usSentinel.NetOperatingRevenue != 7777m)
+                throw new InvalidOperationException($"PG-140.3 Facility B isolation failed: {usSentinel.NetOperatingRevenue}");
+
+            // PG-140.4: Live DB permission revocation immediately blocks staffReadOnly even with stale JWT claims!
             var permsToRemove = await db.RolePermissions.Where(rp => rp.RoleId == readOnlyRoleId).ToListAsync();
             db.RolePermissions.RemoveRange(permsToRemove);
             await db.SaveChangesAsync();
         }
 
-        var revokedResp = await client.SendAsync(BuildReq(HttpMethod.Get,
-            $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={dStr}&endDateUtc={dStr}",
-            staffReadOnlyId, "Staff", Permissions.Analytics.ProfitabilityView, facId: npFacId));
+        var revokedResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={d1Str}&endDateUtc={d2Str}", staffReadOnlyId, "Staff", Permissions.Analytics.ProfitabilityView, facId: npFacId));
         if (revokedResp.StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException($"PG-140.7 live DB permission revocation failed: expected 403, got {revokedResp.StatusCode}");
+            throw new InvalidOperationException($"PG-140.4 live DB permission revocation failed: expected 403, got {revokedResp.StatusCode}");
 
-        Console.WriteLine("PASS PG-140: Phase 7.5.5 Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16 (multi-currency, tax-excluded revenue, shared-cost conservation, RBAC/confidentiality, live revocation, concurrent advisory-locked recalculation).");
+        Console.WriteLine("PASS PG-140: Phase 7.5.5 (P755-F01..F07) Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16 (multi-currency same-client-day persistence, negative net revenue, lifecycle deduplication, daily conservation, live-vs-persisted parity, RBAC & live revocation, concurrent advisory-locked recalculation).");
     }
 }

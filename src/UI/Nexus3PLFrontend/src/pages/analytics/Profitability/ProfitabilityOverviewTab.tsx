@@ -181,7 +181,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
         <div className="analytics-notice success" data-testid="prof-recalc-success" style={{ marginBottom: '1rem' }}>
           <strong>Recalculation Completed:</strong> Evaluated {recalcResult.invoicesEvaluated} invoice(s),{' '}
           {recalcResult.creditNotesEvaluated} credit note(s), {recalcResult.carrierCostRecordsEvaluated} carrier cost record(s),
-          and rebuilt {recalcResult.dailySummariesRebuilt} facility daily summary row(s).
+          and rebuilt {recalcResult.currencyPartitionsRebuilt ?? recalcResult.dailySummariesRebuilt} currency-partitioned daily row(s).
         </div>
       )}
 
@@ -231,7 +231,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
           }
         />
         <AnalyticsKpiCard
-          title="Operational Contribution"
+          title="Partial Operational Contribution"
           value={
             singlePartition
               ? formatMoney(singlePartition.authoritativeContribution, singlePartition.currencyCode)
@@ -241,14 +241,14 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
           }
           subtitle={
             singlePartition
-              ? `Contribution Margin: ${formatPercent(singlePartition.authoritativeContributionMarginPercent)} • Status: ${singlePartition.completenessStatus}`
+              ? `Partial Margin: ${formatPercent(singlePartition.partialContributionMarginPercent ?? singlePartition.authoritativeContributionMarginPercent)} • Status: ${singlePartition.completenessStatus}`
               : 'Not audited Net Profit (excludes unmodeled facility lease/depreciation)'
           }
         />
         <AnalyticsKpiCard
           title="Client Segments Evaluated"
           value={String(data.activeClientsEvaluated)}
-          subtitle={`Profitable: ${data.profitableClientSegmentsCount} • Loss-Making: ${data.lossMakingClientSegmentsCount} • Incomplete: ${data.incompleteClientSegmentsCount}`}
+          subtitle={`Partial Positive: ${data.partialPositiveClientSegmentsCount ?? 0} • Partial Negative: ${data.partialNegativeClientSegmentsCount ?? data.lossMakingClientSegmentsCount} • Incomplete: ${data.incompleteClientSegmentsCount}`}
         />
       </div>
 
@@ -270,7 +270,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
                   <th>Direct Cost</th>
                   <th>Allocated Shared Cost</th>
                   <th>Authoritative Contribution</th>
-                  <th>Margin %</th>
+                  <th>Partial Margin %</th>
                   <th>Estimated Cost (Separate)</th>
                   <th>Completeness</th>
                   {reportingCurrency && <th>Approved FX ({reportingCurrency})</th>}
@@ -285,7 +285,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
                     <td>{formatMoney(p.directAttributableCost, p.currencyCode)}</td>
                     <td>{formatMoney(p.allocatedSharedCost, p.currencyCode)}</td>
                     <td><strong>{formatMoney(p.authoritativeContribution, p.currencyCode)}</strong></td>
-                    <td>{formatPercent(p.authoritativeContributionMarginPercent)}</td>
+                    <td>{formatPercent(p.partialContributionMarginPercent ?? p.authoritativeContributionMarginPercent)}</td>
                     <td>{formatMoney(p.separatelyTrackedEstimatedCost, p.currencyCode)}</td>
                     <td>{p.completenessStatus}</td>
                     {reportingCurrency && (
@@ -312,7 +312,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
             items={data.dailyTrends.slice(-14).map((t) => ({
               id: `${t.dateUtc}-${t.currencyCode}`,
               label: `${t.dateUtc.slice(0, 10)} (${t.currencyCode})`,
-              value: Math.max(0, t.operatingRevenue),
+              value: Math.max(0, t.operatingRevenue ?? 0),
               displayValue: `Rev ${formatMoney(t.operatingRevenue, t.currencyCode)} | Cost ${formatMoney(t.authoritativeCost, t.currencyCode)} | Contrib ${formatMoney(t.authoritativeContribution, t.currencyCode)}`,
             }))}
           />

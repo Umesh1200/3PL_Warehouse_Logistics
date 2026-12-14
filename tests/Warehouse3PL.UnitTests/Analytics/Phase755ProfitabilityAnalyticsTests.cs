@@ -3,7 +3,6 @@ using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
-using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
@@ -27,7 +26,8 @@ public class Phase755ProfitabilityAnalyticsTests
         ctx.Currencies.AddRange(
             CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2),
             CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2),
-            CurrencyMaster.Create("EUR", "978", "Euro", "€", 2));
+            CurrencyMaster.Create("EUR", "978", "Euro", "€", 2),
+            CurrencyMaster.Create("JPY", "392", "Japanese Yen", "¥", 0));
 
         var npFac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-KTM-755", Name = "Kathmandu Hub", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
         var usFac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-NYC-755", Name = "New York Hub", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
@@ -54,8 +54,9 @@ public class Phase755ProfitabilityAnalyticsTests
         decimal taxAmount,
         decimal paidAmount = 0m,
         InvoiceStatus status = InvoiceStatus.Issued,
-        InvoiceChargeCategory category = InvoiceChargeCategory.Handling)
+        InvoiceChargeCategory? category = InvoiceChargeCategory.Handling)
     {
+        var taxRate = subtotal > 0m && taxAmount > 0m ? Math.Round(taxAmount / subtotal * 100m, 2) : 0m;
         var inv = new Invoice
         {
             Id = Guid.NewGuid(),
@@ -68,19 +69,23 @@ public class Phase755ProfitabilityAnalyticsTests
             Currency = currency,
             Status = status,
             SubtotalAmount = subtotal,
+            TaxRate = taxRate,
             TaxAmount = taxAmount,
             TotalAmount = subtotal + taxAmount,
             PaidAmount = paidAmount,
             OutstandingBalance = (subtotal + taxAmount) - paidAmount
         };
-        inv.Lines.Add(InvoiceLine.Create(1, category, $"{category} Services", 1m, "UNIT", subtotal, subtotal, facilityId: facilityId));
+        if (category.HasValue)
+        {
+            inv.Lines.Add(InvoiceLine.Create(1, category.Value, $"{category.Value} Services", 1m, "UNIT", subtotal, subtotal, facilityId: facilityId));
+        }
         return inv;
     }
 
     [Fact]
-    public async Task P755_TaxExcludedRevenue_CreditNotes_DraftVoid_PaymentsAR_AndAntiDoubleCounting()
+    public async Task P755_F01_Nepal13Vat_CreditNoteTaxSplit_NegativeNetRevenue_NoLineUnattributed_AndAntiDoubleCounting()
     {
-        var (dbName, npFacId, _, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        var (dbName, npFacId, _, _, clientAId, clientBId, _) = await SeedMultiCountryProfitabilityEnvAsync();
         using var ctx = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
             new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
@@ -88,146 +93,240 @@ public class Phase755ProfitabilityAnalyticsTests
 
         var bpId = Guid.NewGuid();
         var day = new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc);
+        var priorDay = day.AddDays(-20);
 
-        // Issued invoice: NPR 100,000 subtotal + NPR 13,000 VAT (13%) = 113,000 total; Paid 50,000 (AR settlement, NOT new revenue!)
-        var issuedInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-001", day, "NPR", 100000m, 13000m, paidAmount: 50000m, InvoiceStatus.PartiallyPaid, InvoiceChargeCategory.Freight);
-        // Draft invoice (must be EXCLUDED from Operating Revenue)
+        // 1. Taxable Nepal 13% VAT invoice: NPR 100,000 subtotal + 13,000 VAT = 113,000 total; Paid 50,000
+        var taxableInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-001", day, "NPR", 100000m, 13000m, paidAmount: 50000m, InvoiceStatus.PartiallyPaid, InvoiceChargeCategory.Freight);
+        // 2. Prior-period taxable invoice (NPR 20,000 + 2,600 VAT = 22,600) that gets FULL reversal in current period!
+        var priorInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-PRIOR", priorDay, "NPR", 20000m, 2600m, 0m, InvoiceStatus.Issued, InvoiceChargeCategory.Storage);
+        // 3. Zero-tax invoice (NPR 10,000 + 0 VAT) with partial credit note (NPR 4,000) linked to its Storage line
+        var zeroTaxInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-ZERO", day, "NPR", 10000m, 0m, 0m, InvoiceStatus.Issued, InvoiceChargeCategory.Storage);
+        // 4. Invoice WITHOUT lines (NPR 5,000) -> MUST go to UnattributedInvoiceRevenue (NEVER Handling!)
+        var noLineInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-NOLINE", day, "NPR", 5000m, 0m, 0m, InvoiceStatus.Issued, category: null);
+        // 5. Draft & Voided invoices (EXCLUDED from revenue)
         var draftInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-DRAFT", day, "NPR", 25000m, 3250m, 0m, InvoiceStatus.Draft);
-        // Voided invoice (must be EXCLUDED from Operating Revenue)
         var voidInv = MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-NP-VOID", day, "NPR", 15000m, 1950m, 0m, InvoiceStatus.Voided);
-        ctx.Invoices.AddRange(issuedInv, draftInv, voidInv);
+        // 6. Client B: prior-period zero-tax invoice reversed in current period -> NEGATIVE net billed revenue (-12,000)!
+        var clientBPrior = MakeIssuedInvoice(clientBId, npFacId, bpId, "INV-NP-B-PRIOR", priorDay, "NPR", 12000m, 0m, 0m, InvoiceStatus.Issued, InvoiceChargeCategory.Vas);
+        ctx.Invoices.AddRange(taxableInv, priorInv, zeroTaxInv, noLineInv, draftInv, voidInv, clientBPrior);
 
-        // Credit Note issued against INV-NP-001: NPR 10,000 (reduces Net Operating Revenue to 90,000)
-        var cn = CreditNote.Create(clientAId, issuedInv.Id, "CN-NP-001", day, "NPR", "Rate correction");
-        cn.Status = CreditNoteStatus.Issued;
-        cn.TotalAmount = 10000m;
-        cn.OriginalInvoice = issuedInv;
-        ctx.CreditNotes.Add(cn);
+        // Credit Note A1: Full reversal of priorInv (TotalAmount = 22,600 -> RevenueDeduction = 20,000, TaxReversal = 2,600!)
+        var cnFull = CreditNote.Create(clientAId, priorInv.Id, "CN-NP-FULL", day, "NPR", "Full invoice reversal");
+        cnFull.Status = CreditNoteStatus.Issued;
+        cnFull.TotalAmount = 22600m;
+        cnFull.Lines.Add(CreditNoteLine.Create(1, "Storage reversal", 1m, 22600m, 22600m, priorInv.Lines.First().Id));
+        cnFull.OriginalInvoice = priorInv;
 
-        // BillableActivity ALREADY INVOICED (must NOT be double-counted in UnbilledRatedActivityRevenue)
-        var invoicedAct = BillableActivity.Create(clientAId, npFacId, BillableActivityType.CarrierFreight, "Shipment", Guid.NewGuid(), "SHP-1", 10m, "ORDER", day, "idem-inv-1", "Invoiced freight");
-        invoicedAct.Status = BillableActivityStatus.Invoiced;
-        invoicedAct.InvoiceId = issuedInv.Id;
-        invoicedAct.Currency = "NPR";
-        invoicedAct.TotalAmount = 100000m;
+        // Credit Note A2: Partial credit (5,650) against taxableInv (13% VAT) -> UNRESOLVED tax split (do NOT fabricate!)
+        var cnPartialTaxable = CreditNote.Create(clientAId, taxableInv.Id, "CN-NP-UNRES", day, "NPR", "Partial taxable credit");
+        cnPartialTaxable.Status = CreditNoteStatus.Issued;
+        cnPartialTaxable.TotalAmount = 5650m;
+        cnPartialTaxable.OriginalInvoice = taxableInv;
 
-        // BillableActivity RATED BUT UNBILLED (tracked separately in UnbilledRatedActivityRevenue)
-        var unbilledAct = BillableActivity.Create(clientAId, npFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "ORD-2", 5m, "ORDER", day, "idem-unb-1", "Unbilled pick");
-        unbilledAct.Status = BillableActivityStatus.Rated;
-        unbilledAct.InvoiceId = null;
-        unbilledAct.Currency = "NPR";
-        unbilledAct.TotalAmount = 7500m;
-        ctx.BillableActivities.AddRange(invoicedAct, unbilledAct);
+        // Credit Note A3: Partial credit (4,000) against zeroTaxInv -> ResolvedZeroTax (deducts 4,000 from Storage!)
+        var cnZeroTax = CreditNote.Create(clientAId, zeroTaxInv.Id, "CN-NP-ZTAX", day, "NPR", "Zero-tax adjustment");
+        cnZeroTax.Status = CreditNoteStatus.Applied;
+        cnZeroTax.TotalAmount = 4000m;
+        cnZeroTax.Lines.Add(CreditNoteLine.Create(1, "Storage credit", 1m, 4000m, 4000m, zeroTaxInv.Lines.First().Id));
+        cnZeroTax.OriginalInvoice = zeroTaxInv;
 
-        // Direct Actual Carrier Cost = NPR 40,000 + Estimated quote on SAME shipment (must NOT double-count estimated!)
-        var shpId = Guid.NewGuid();
-        ctx.CarrierCostRecords.AddRange(
-            CarrierCostRecord.Create(clientAId, npFacId, shpId, "NPL-EXP", CarrierServiceLevel.StandardGround, 35000m, 5000m, 0m, "NPR", "cc-act-1", day, status: CarrierCostStatus.ActualConfirmed),
-            CarrierCostRecord.Create(clientAId, npFacId, shpId, "NPL-EXP", CarrierServiceLevel.StandardGround, 36000m, 4000m, 0m, "NPR", "cc-est-dup", day, status: CarrierCostStatus.Estimated));
+        // Credit Note on VOIDED invoice -> MUST be ignored (no duplicate deduction!)
+        var cnOnVoid = CreditNote.Create(clientAId, voidInv.Id, "CN-NP-VOID", day, "NPR", "Already voided");
+        cnOnVoid.Status = CreditNoteStatus.Issued;
+        cnOnVoid.TotalAmount = 16950m;
+        cnOnVoid.OriginalInvoice = voidInv;
 
-        // Estimated-only freight on a DIFFERENT uninvoiced shipment = NPR 8,000 (tracked separately, NEVER folded into Authoritative Contribution!)
-        ctx.CarrierCostRecords.Add(
-            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "NPL-EXP", CarrierServiceLevel.StandardGround, 8000m, 0m, 0m, "NPR", "cc-est-only", day, status: CarrierCostStatus.Estimated));
+        // Credit Note B1: Full reversal of clientBPrior -> Client B has NetOperatingRevenue = -12,000 (negative preserved!)
+        var cnB = CreditNote.Create(clientBId, clientBPrior.Id, "CN-NP-B", day, "NPR", "Client B prior reversal");
+        cnB.Status = CreditNoteStatus.Issued;
+        cnB.TotalAmount = 12000m;
+        cnB.OriginalInvoice = clientBPrior;
+
+        ctx.CreditNotes.AddRange(cnFull, cnPartialTaxable, cnZeroTax, cnOnVoid, cnB);
+
+        // Anti-double-counting: 1 invoiced activity + 1 unbilled rated activity
+        var invAct = BillableActivity.Create(clientAId, npFacId, BillableActivityType.CarrierFreight, "Shipment", Guid.NewGuid(), "SHP-1", 10m, "ORDER", day, "idem-inv-1", "Invoiced");
+        invAct.Status = BillableActivityStatus.Invoiced;
+        invAct.InvoiceId = taxableInv.Id;
+        invAct.Currency = "NPR";
+        invAct.TotalAmount = 100000m;
+
+        var unbAct = BillableActivity.Create(clientAId, npFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "ORD-2", 5m, "ORDER", day, "idem-unb-1", "Unbilled");
+        unbAct.Status = BillableActivityStatus.Rated;
+        unbAct.Currency = "NPR";
+        unbAct.TotalAmount = 7500m;
+        ctx.BillableActivities.AddRange(invAct, unbAct);
 
         await ctx.SaveChangesAsync();
 
         var svc = new ProfitabilityAnalyticsService(ctx);
         var ov = await svc.GetProfitabilityOverviewAsync(day, day, npFacId);
         var recon = await svc.GetProfitabilityReconciliationAsync(day, day, npFacId);
+        var clients = await svc.GetClientServiceProfitabilityAsync(day, day, npFacId);
 
-        Assert.Equal("Operational Contribution", ov.MetricLabel);
-        Assert.Equal("NetBilledOperatingRevenue_TaxExcluded", ov.RevenueRecognitionBasis);
-
+        // Client A Posted = 100,000 + 10,000 + 5,000 = 115,000; Resolved CN deductions = 20,000 + 4,000 = 24,000 -> Net A = 91,000
+        // Client B Posted = 0; Resolved CN deduction = 12,000 -> Net B = -12,000 (NEGATIVE preserved!)
+        // Facility Total Net Operating Revenue = 91,000 - 12,000 = 79,000
         var npPart = Assert.Single(ov.CurrencyPartitions);
-        Assert.Equal("NPR", npPart.CurrencyCode);
-        Assert.Equal(90000m, npPart.OperatingRevenue); // 100,000 - 10,000 credit note; excludes 13,000 VAT, Draft, Void, Payments!
+        Assert.Equal(79000m, npPart.OperatingRevenue);
         Assert.Equal(13000m, npPart.TaxCollectedExcluded);
-        Assert.Equal(10000m, npPart.CreditNotesApplied);
-        Assert.Equal(7500m, npPart.UnbilledRatedRevenue); // Only unbilled activity; invoiced activity excluded!
-        Assert.Equal(40000m, npPart.DirectTransportationCost);
-        Assert.Equal(40000m, npPart.TotalAuthoritativeCost);
-        Assert.Equal(50000m, npPart.AuthoritativeContribution); // 90,000 - 40,000
-        Assert.Equal(55.56m, npPart.AuthoritativeContributionMarginPercent);
-        Assert.Equal(8000m, npPart.EstimatedUninvoicedFreightCost); // Duplicate estimate excluded; uninvoiced estimate kept separate!
-        Assert.Equal(42000m, npPart.EstimatedAdjustedContribution); // 50,000 - 8,000
+        Assert.Equal(36000m, npPart.CreditNotesApplied); // 20,000 + 4,000 + 12,000
+        Assert.Equal(2600m, npPart.CreditNotesTaxReversed); // Full reversal VAT tracked separately!
+        Assert.Equal(1, npPart.UnresolvedTaxCreditNotesCount);
+        Assert.Equal(5650m, npPart.UnresolvedTaxCreditNotesAmount); // Partial taxable CN NOT fabricated!
+        Assert.Equal(7500m, npPart.UnbilledRatedRevenue);
 
         var rRow = Assert.Single(recon.CurrencyReconciliations);
-        Assert.Equal(100000m, rRow.PostedInvoiceSubtotalRevenue);
-        Assert.Equal(10000m, rRow.CreditNotesDeducted);
-        Assert.Equal(90000m, rRow.NetOperatingRevenue);
-        Assert.Equal(13000m, rRow.TaxCollectedExcluded);
+        Assert.Equal(115000m, rRow.PostedInvoiceSubtotalRevenue);
+        Assert.Equal(36000m, rRow.CreditNotesDeducted);
+        Assert.Equal(2600m, rRow.CreditNotesTaxReversed);
+        Assert.Equal(5650m, rRow.UnresolvedTaxCreditNotesAmount);
+        Assert.Equal(79000m, rRow.NetOperatingRevenue);
         Assert.Equal(25000m, rRow.DraftInvoiceSubtotalExcluded);
         Assert.Equal(15000m, rRow.VoidedInvoiceSubtotalExcluded);
         Assert.Equal(50000m, rRow.PaymentsReceivedNotNewRevenue);
-        Assert.Equal(63000m, rRow.OutstandingReceivablesBalance);
         Assert.Equal(1, rRow.InvoicedActivityExcludedFromUnbilledCount);
-        Assert.Equal(1, rRow.UnbilledRatedActivityCount);
+
+        var grp = Assert.Single(clients.CurrencyGroups);
+        var rowA = grp.Clients.Single(c => c.ClientId == clientAId);
+        Assert.Equal(91000m, rowA.OperatingRevenue);
+        Assert.Equal(5000m, rowA.UnattributedInvoiceRevenue); // No-line invoice NOT dumped into Handling!
+        Assert.Null(rowA.HandlingRevenue);
+        Assert.Equal(-14000m, rowA.StorageRevenue); // +10,000 - 20,000 (full) - 4,000 (zero-tax)
+
+        var rowB = grp.Clients.Single(c => c.ClientId == clientBId);
+        Assert.Equal(-12000m, rowB.OperatingRevenue); // Negative net billed revenue preserved!
+        Assert.Equal("NegativeNetRevenue", rowB.ValuationCompleteness);
+        Assert.Null(rowB.PartialContributionMarginPercent);
     }
 
     [Fact]
-    public async Task P755_SharedCostAllocationConservation_ZeroPennyDrift_AndAuthoritativeVsEstimatedIdle()
+    public async Task P755_F02_CarrierLifecycleDeduplication_AdditiveCharges_AndCrossPeriodEstimateExclusion()
     {
-        var (dbName, _, usFacId, _, clientAId, clientBId, clientCId) = await SeedMultiCountryProfitabilityEnvAsync();
+        var (dbName, _, usFacId, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day1 = new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 6, 15, 0, 0, 0, DateTimeKind.Utc);
+
+        // Shipment 1: Lifecycle replacement chain (Estimated 100 -> ActualConfirmed 110 -> Invoiced 115 -> Reconciled 120)
+        // MUST NOT sum 110+115+120! Only Reconciled 120 wins!
+        var shp1 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, usFacId, shp1, "UPS", CarrierServiceLevel.StandardGround, 100m, 0m, 0m, "USD", "s1-est", day1, status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientAId, usFacId, shp1, "UPS", CarrierServiceLevel.StandardGround, 110m, 0m, 0m, "USD", "s1-act", day1.AddHours(1), status: CarrierCostStatus.ActualConfirmed),
+            CarrierCostRecord.Create(clientAId, usFacId, shp1, "UPS", CarrierServiceLevel.StandardGround, 115m, 0m, 0m, "USD", "s1-inv", day1.AddHours(2), status: CarrierCostStatus.Invoiced),
+            CarrierCostRecord.Create(clientAId, usFacId, shp1, "UPS", CarrierServiceLevel.StandardGround, 120m, 0m, 0m, "USD", "s1-rec", day1.AddHours(3), status: CarrierCostStatus.Reconciled));
+
+        // Shipment 2: Two independent additive packages on the same shipment (Pkg1 = 50, Pkg2 = 75 -> sum = 125!)
+        var shp2 = Guid.NewGuid();
+        var pkg1 = Guid.NewGuid();
+        var pkg2 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, usFacId, shp2, "UPS", CarrierServiceLevel.StandardGround, 50m, 0m, 0m, "USD", "s2-p1", day1, packageId: pkg1, status: CarrierCostStatus.Invoiced),
+            CarrierCostRecord.Create(clientAId, usFacId, shp2, "UPS", CarrierServiceLevel.StandardGround, 75m, 0m, 0m, "USD", "s2-p2", day1, packageId: pkg2, status: CarrierCostStatus.Invoiced));
+
+        // Shipment 3: Estimated in Day1 (80) AND ActualConfirmed in Day2 (90) -> Day1 report MUST exclude Estimate because authoritative actual exists!
+        var shp3 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, usFacId, shp3, "UPS", CarrierServiceLevel.StandardGround, 80m, 0m, 0m, "USD", "s3-est", day1, status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientAId, usFacId, shp3, "UPS", CarrierServiceLevel.StandardGround, 90m, 0m, 0m, "USD", "s3-act", day2, status: CarrierCostStatus.ActualConfirmed));
+
+        // Shipment 4: Truly uninvoiced Estimated-only (45) -> tracked separately in EstimatedUninvoicedFreightCost
+        var shp4 = Guid.NewGuid();
+        ctx.CarrierCostRecords.Add(
+            CarrierCostRecord.Create(clientAId, usFacId, shp4, "UPS", CarrierServiceLevel.StandardGround, 45m, 0m, 0m, "USD", "s4-est", day1, status: CarrierCostStatus.Estimated));
+
+        await ctx.SaveChangesAsync();
+
+        var svc = new ProfitabilityAnalyticsService(ctx);
+        var ov = await svc.GetProfitabilityOverviewAsync(day1, day1, usFacId);
+
+        var usPart = Assert.Single(ov.CurrencyPartitions);
+        Assert.Equal(245.00m, usPart.DirectTransportationCost); // 120 (shp1 reconciled) + 50 + 75 (shp2 additive packages)
+        Assert.Equal(45.00m, usPart.EstimatedUninvoicedFreightCost); // Only shp4; shp3 excluded because day2 actual exists!
+    }
+
+    [Fact]
+    public async Task P755_F02_WorkforceMixedCurrencyTaskLogs_ScheduledBreakExcluded_AndBoundedNearestTask12h()
+    {
+        var (dbName, npFacId, _, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
         using var ctx = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
             new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
             dbName);
 
         var day = new DateTime(2026, 6, 11, 0, 0, 0, DateTimeKind.Utc);
-        var bpId = Guid.NewGuid();
+        var workerId = Guid.NewGuid();
 
-        // 3 equal-weight clients splitting $100.00 shared labor pool -> 33.34 + 33.33 + 33.33 = 100.00 (exact conservation, 0.00 residual!)
-        ctx.Invoices.AddRange(
-            MakeIssuedInvoice(clientAId, usFacId, bpId, "INV-US-A", day, "USD", 500m, 40m),
-            MakeIssuedInvoice(clientBId, usFacId, bpId, "INV-US-B", day, "USD", 20m, 1.60m), // Loss-making after 33.33 allocated labor!
-            MakeIssuedInvoice(clientCId, usFacId, bpId, "INV-US-C", day, "USD", 100m, 8m));
+        // Client A has 1 valid activity so daily pools allocate to Client A
+        ctx.BillableActivities.Add(BillableActivity.Create(clientAId, npFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O1", 10m, "LINE", day.AddHours(9), "act-wf-1", "pick"));
 
-        ctx.BillableActivities.AddRange(
-            BillableActivity.Create(clientAId, usFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O1", 10m, "UNIT", day, "k1", "pick"),
-            BillableActivity.Create(clientBId, usFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O2", 10m, "UNIT", day, "k2", "pick"),
-            BillableActivity.Create(clientCId, usFacId, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O3", 10m, "UNIT", day, "k3", "pick"));
+        // Same worker on same day executes 1h NPR task (NPR 1,000) AND 1h USD task (USD 20) -> MixedCurrencyPartitioned summary!
+        // Profitability MUST read WorkerTaskExecutionLogs and preserve BOTH NPR 1,000 and USD 20!
+        var logNpr = WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerId, npFacId, "Outbound",
+            units: 10, lines: 1, cartons: 0, pallets: 0,
+            day.AddHours(8), day.AddHours(9), standardDurationSeconds: 3600m,
+            hourlyWageRate: 1000m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeEventWage");
+        var logUsd = WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, workerId, npFacId, "Outbound",
+            units: 10, lines: 1, cartons: 0, pallets: 0,
+            day.AddHours(14), day.AddHours(15), standardDurationSeconds: 3600m,
+            hourlyWageRate: 20m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage");
+        ctx.WorkerTaskExecutionLogs.AddRange(logNpr, logUsd);
 
-        var wf = DailyWorkerProductivitySummary.Create(Guid.NewGuid(), usFacId, "Outbound", day, 480m, 30m, 25m);
-        wf.TotalLaborCost = 100.00m;
-        wf.CurrencyCode = "USD";
-        wf.WageProvenanceStatus = "Authoritative";
-        ctx.DailyWorkerProductivitySummaries.Add(wf);
+        // Even if a DailyWorkerProductivitySummary exists for same worker-day, MUST NOT double-count!
+        var summary = DailyWorkerProductivitySummary.Create(workerId, npFacId, "Outbound", day, 480m, 30m, 0m);
+        summary.WageProvenanceStatus = "MixedCurrencyPartitioned";
+        ctx.DailyWorkerProductivitySummaries.Add(summary);
 
-        // Estimated idle interval (non-authoritative) -> MUST NOT fold into Authoritative Contribution!
+        // Idle 1: ScheduledBreak (1h, even with wage!) -> MUST be EXCLUDED!
         ctx.WorkerIdleIntervalRecords.Add(WorkerIdleIntervalRecord.Create(
-            Guid.NewGuid(), usFacId, "Outbound", day.AddHours(10), day.AddHours(12),
-            LaborIdleTimeReason.SystemDowntime, true, "est idle", hourlyWageRate: 20m, currencyCode: "USD", wageProvenanceStatus: "Estimated"));
+            workerId, npFacId, "Outbound", day.AddHours(12), day.AddHours(13),
+            LaborIdleTimeReason.ScheduledBreak, true, "lunch", hourlyWageRate: 1000m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeIntervalWage"));
+
+        // Idle 2: Authoritative interval wage (30m @ NPR 1,000/h = NPR 500) -> Allocated Authoritative Idle!
+        ctx.WorkerIdleIntervalRecords.Add(WorkerIdleIntervalRecord.Create(
+            workerId, npFacId, "Outbound", day.AddHours(9).AddMinutes(15), day.AddHours(9).AddMinutes(45),
+            LaborIdleTimeReason.EquipmentUnavailable, true, "auth idle", hourlyWageRate: 1000m, currencyCode: "NPR", wageProvenanceStatus: "AuthoritativeIntervalWage"));
+
+        // Idle 3: Unpriced non-break idle between logNpr (09:00, NPR 1000) and logUsd (14:00, USD 20) -> BOUNDARY-SPANNING CONFLICT -> MUST be excluded as Ambiguous!
+        ctx.WorkerIdleIntervalRecords.Add(WorkerIdleIntervalRecord.Create(
+            workerId, npFacId, "Outbound", day.AddHours(10), day.AddHours(11),
+            LaborIdleTimeReason.SystemDowntime, true, "ambiguous between NPR and USD"));
+
+        // Idle 4: Unpriced non-break idle for worker2 with ONLY one USD $30/h task 1h earlier -> Bounded EstimatedWorkerNearestTask12h (1h = USD 30)!
+        var worker2Id = Guid.NewGuid();
+        ctx.WorkerTaskExecutionLogs.Add(WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, worker2Id, npFacId, "Outbound",
+            10, 1, 0, 0, day.AddHours(8), day.AddHours(9), 3600m,
+            hourlyWageRate: 30m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage"));
+        ctx.WorkerIdleIntervalRecords.Add(WorkerIdleIntervalRecord.Create(
+            worker2Id, npFacId, "Outbound", day.AddHours(10), day.AddHours(11),
+            LaborIdleTimeReason.WaitingForTask, true, "valid 12h estimate"));
 
         await ctx.SaveChangesAsync();
 
         var svc = new ProfitabilityAnalyticsService(ctx);
-        var cts = await svc.GetCostToServeAnalysisAsync(day, day, usFacId);
-        var clients = await svc.GetClientServiceProfitabilityAsync(day, day, usFacId);
-        var ov = await svc.GetProfitabilityOverviewAsync(day, day, usFacId);
+        var ov = await svc.GetProfitabilityOverviewAsync(day, day, npFacId);
 
-        var pool = Assert.Single(cts.AllocationPools);
-        Assert.Equal("USD", pool.CurrencyCode);
-        Assert.Equal(100.00m, pool.TotalPoolAmount);
-        Assert.Equal(100.00m, pool.TotalAllocatedAmount);
-        Assert.Equal(0.00m, pool.UnallocatedAmount);
-        Assert.Equal(0.00m, pool.ConservationResidual);
-        Assert.True(pool.IsConservationVerified);
-        Assert.Equal(3, pool.ClientAllocations.Count);
-        Assert.Equal(100.00m, pool.ClientAllocations.Sum(l => l.AssignedAmount));
+        Assert.Equal(2, ov.CurrencyPartitions.Count);
 
-        var usPart = Assert.Single(ov.CurrencyPartitions);
-        Assert.Equal(100.00m, usPart.TotalAuthoritativeCost);
-        Assert.Equal(40.00m, usPart.EstimatedIdleLaborCost); // 2h * $20/h kept separate!
-        Assert.Equal(520.00m, usPart.AuthoritativeContribution); // (500+20+100) - 100
+        var npr = ov.CurrencyPartitions.Single(p => p.CurrencyCode == "NPR");
+        Assert.Equal(1500.00m, npr.AllocatedSharedCost); // 1,000 task + 500 authoritative idle; ScheduledBreak excluded!
+        Assert.Null(npr.EstimatedIdleLaborCost); // Ambiguous idle excluded!
 
-        var usGroup = Assert.Single(clients.CurrencyGroups);
-        Assert.Equal("Profitable", usGroup.Clients.Single(c => c.ClientId == clientAId).SegmentClassification);
-        Assert.Equal("LossMaking", usGroup.Clients.Single(c => c.ClientId == clientBId).SegmentClassification);
-        Assert.Equal(1, usGroup.Clients.Single(c => c.ClientId == clientAId).RankWithinCurrency);
+        var usd = ov.CurrencyPartitions.Single(p => p.CurrencyCode == "USD");
+        Assert.Equal(50.00m, usd.AllocatedSharedCost); // 20 (worker1) + 30 (worker2)
+        Assert.Equal(30.00m, usd.EstimatedIdleLaborCost); // worker2 bounded 12h estimate kept separate!
     }
 
     [Fact]
-    public async Task P755_IncompleteNoCostEvidence_AndZeroRevenue_SafeNullMargin()
+    public async Task P755_F03_DailyGrainAllocation_IncompatibleUoms_NoInvoiceFallback_MinorUnits_ClientPrivacy_AndDateRangeInvariance()
     {
         var (dbName, _, usFacId, _, clientAId, clientBId, _) = await SeedMultiCountryProfitabilityEnvAsync();
         using var ctx = TestDbContextFactory.Create(
@@ -235,36 +334,147 @@ public class Phase755ProfitabilityAnalyticsTests
             new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
             dbName);
 
-        var day = new DateTime(2026, 6, 12, 0, 0, 0, DateTimeKind.Utc);
+        var day1 = new DateTime(2026, 6, 12, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 6, 13, 0, 0, 0, DateTimeKind.Utc);
         var bpId = Guid.NewGuid();
 
-        // Client A: Revenue $1,000 with ZERO cost records -> IncompleteNoCostEvidence (must NOT claim 100% profit!)
-        ctx.Invoices.Add(MakeIssuedInvoice(clientAId, usFacId, bpId, "INV-NOCOST", day, "USD", 1000m, 0m));
+        // Day 1: Incompatible UOMs (Client A = 100 UNIT, Client B = 2 PALLET) -> MUST use NormalizedBillableActivityCount (1 vs 1 -> 50/50 split!), NOT 100 vs 2!
+        // Also Client B has an invalid Quantity=0 activity -> MUST NOT substitute 1!
+        ctx.BillableActivities.AddRange(
+            BillableActivity.Create(clientAId, usFacId, BillableActivityType.PickUnit, "Order", Guid.NewGuid(), "O1", 100m, "UNIT", day1.AddHours(10), "d1-a", "units"),
+            BillableActivity.Create(clientBId, usFacId, BillableActivityType.StoragePalletDay, "Snap", Guid.NewGuid(), "S1", 2m, "PALLET", day1.AddHours(10), "d1-b", "pallets"),
+            BillableActivity.Create(clientBId, usFacId, BillableActivityType.PickUnit, "Order", Guid.NewGuid(), "O2", 0m, "UNIT", day1.AddHours(11), "d1-zero", "zero qty ignored"));
 
-        // Client B: Cost $250 with ZERO revenue -> ZeroRevenue, safe null margin!
-        ctx.CarrierCostRecords.Add(CarrierCostRecord.Create(
-            clientBId, usFacId, Guid.NewGuid(), "UPS", CarrierServiceLevel.StandardGround, 250m, 0m, 0m, "USD", "cc-zerorev", day, status: CarrierCostStatus.ActualConfirmed));
+        var logD1 = WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), usFacId, "Outbound", 10, 1, 0, 0, day1.AddHours(8), day1.AddHours(9), 3600m, hourlyWageRate: 100m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage");
+        // Day 2: Invoice exists but ZERO BillableActivities -> MUST NOT fall back to invoice count; 100% stays Unallocated!
+        ctx.Invoices.Add(MakeIssuedInvoice(clientAId, usFacId, bpId, "INV-D2", day2, "USD", 500m, 0m));
+        var logD2 = WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), usFacId, "Outbound", 10, 1, 0, 0, day2.AddHours(8), day2.AddHours(9), 3600m, hourlyWageRate: 80m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage");
+        ctx.WorkerTaskExecutionLogs.AddRange(logD1, logD2);
 
         await ctx.SaveChangesAsync();
 
         var svc = new ProfitabilityAnalyticsService(ctx);
-        var clients = await svc.GetClientServiceProfitabilityAsync(day, day, usFacId);
-        var usGroup = Assert.Single(clients.CurrencyGroups);
 
-        var rowA = usGroup.Clients.Single(c => c.ClientId == clientAId);
-        Assert.Equal("IncompleteNoCostEvidence", rowA.ValuationCompleteness);
-        Assert.Equal("Incomplete", rowA.SegmentClassification);
-        Assert.Null(rowA.AuthoritativeContribution);
-        Assert.Null(rowA.ContributionMarginPercent);
+        // Date-range invariance: Day1 alone + Day2 alone == Day1..Day2 together!
+        var ctsD1 = await svc.GetCostToServeAnalysisAsync(day1, day1, usFacId);
+        var ctsD2 = await svc.GetCostToServeAnalysisAsync(day2, day2, usFacId);
+        var ctsBoth = await svc.GetCostToServeAnalysisAsync(day1, day2, usFacId);
 
-        var rowB = usGroup.Clients.Single(c => c.ClientId == clientBId);
-        Assert.Equal("ZeroRevenue", rowB.ValuationCompleteness);
-        Assert.Null(rowB.ContributionMarginPercent);
-        Assert.Equal(-250m, rowB.AuthoritativeContribution);
+        var pD1 = Assert.Single(ctsD1.AllocationPools);
+        Assert.Equal("NormalizedBillableActivityCount", pD1.DriverUnit);
+        Assert.Equal(2m, pD1.AllocationDenominator);
+        Assert.Equal(50.00m, pD1.ClientAllocations.Single(l => l.ClientId == clientAId).AssignedAmount);
+        Assert.Equal(50.00m, pD1.ClientAllocations.Single(l => l.ClientId == clientBId).AssignedAmount);
+        Assert.Equal(0.00m, pD1.ConservationResidual);
+
+        var pD2 = Assert.Single(ctsD2.AllocationPools);
+        Assert.Equal(0.00m, pD2.TotalAllocatedAmount);
+        Assert.Equal(80.00m, pD2.UnallocatedAmount); // No invoice-count fallback!
+        Assert.True(pD2.IsConservationVerified);
+
+        // Multi-day report preserves EXACT same daily pools (no pooling across days!)
+        Assert.Equal(2, ctsBoth.AllocationPools.Count);
+        Assert.Equal(50.00m, ctsBoth.AllocationPools[0].ClientAllocations.Single(l => l.ClientId == clientAId).AssignedAmount);
+        Assert.Equal(80.00m, ctsBoth.AllocationPools[1].UnallocatedAmount);
+
+        // Client-filtered privacy: filtering to Client A preserves Client A's exact $50 share AND does NOT expose Client B!
+        var ctsClientA = await svc.GetCostToServeAnalysisAsync(day1, day2, usFacId, clientAId);
+        var pClientA = Assert.Single(ctsClientA.AllocationPools);
+        var onlyLine = Assert.Single(pClientA.ClientAllocations);
+        Assert.Equal(clientAId, onlyLine.ClientId);
+        Assert.Equal(50.00m, onlyLine.AssignedAmount);
+
+        // Currency MinorUnits precision (JPY = 0 decimal places): 100 JPY split across 2 equal clients -> 50 + 50 = 100, MinorUnits == 0!
+        ctx.WorkerTaskExecutionLogs.Add(WorkerTaskExecutionLog.Create(
+            Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), usFacId, "Outbound",
+            10, 1, 0, 0, day1.AddHours(14), day1.AddHours(15), 3600m,
+            hourlyWageRate: 101m, currencyCode: "JPY", wageProvenanceStatus: "AuthoritativeEventWage"));
+        await ctx.SaveChangesAsync();
+
+        var ctsJpy = await svc.GetCostToServeAnalysisAsync(day1, day1, usFacId);
+        var jpyPool = ctsJpy.AllocationPools.Single(p => p.CurrencyCode == "JPY");
+        Assert.Equal(0, jpyPool.CurrencyMinorUnits);
+        Assert.Equal(101m, jpyPool.TotalPoolAmount);
+        Assert.Equal(101m, jpyPool.TotalAllocatedAmount);
+        Assert.Equal(0m, jpyPool.ConservationResidual);
+        Assert.All(jpyPool.ClientAllocations, l => Assert.Equal(Math.Truncate(l.AssignedAmount), l.AssignedAmount));
     }
 
     [Fact]
-    public async Task P755_MultiCountryNativePartitions_ApprovedFx_MissingFx_AndEmptyCurrencyMasterFailClosed()
+    public async Task P755_F04_F05_UnifiedLiveVsPersistedParity_MultiCurrencySameClientDay_AndTruthfulPartialLabels()
+    {
+        var (dbName, npFacId, usFacId, _, clientAId, clientBId, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day = DateTime.UtcNow.Date.AddDays(-2);
+        var bpId = Guid.NewGuid();
+
+        // SAME Client A on SAME Day at NP facility has BOTH NPR and USD invoices + costs!
+        ctx.Invoices.AddRange(
+            MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-DUAL-NPR", day, "NPR", 50000m, 6500m, category: InvoiceChargeCategory.Freight),
+            MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-DUAL-USD", day, "USD", 1000m, 0m, category: InvoiceChargeCategory.Freight));
+
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "NPL", CarrierServiceLevel.StandardGround, 20000m, 0m, 0m, "NPR", "dual-cc-np", day, status: CarrierCostStatus.Reconciled),
+            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "DHL", CarrierServiceLevel.StandardGround, 400m, 0m, 0m, "USD", "dual-cc-us", day, status: CarrierCostStatus.Reconciled));
+
+        // Facility B sentinel partition MUST remain untouched when recalculating NP facility
+        var facBPart = DailyClientProfitabilityPartition.Create(clientBId, usFacId, day, "USD", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        facBPart.NetOperatingRevenue = 9999m;
+        ctx.DailyClientProfitabilityPartitions.Add(facBPart);
+
+        await ctx.SaveChangesAsync();
+
+        var svc = new ProfitabilityAnalyticsService(ctx);
+
+        // Future date rejected
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            svc.RecalculateProfitabilityAsync(npFacId, day, DateTime.UtcNow.Date.AddDays(1)));
+
+        // Recalculate twice -> idempotent, BOTH NPR & USD persisted in DailyClientProfitabilityPartitions!
+        var r1 = await svc.RecalculateProfitabilityAsync(npFacId, day, day);
+        var r2 = await svc.RecalculateProfitabilityAsync(npFacId, day, day);
+        Assert.Equal(2, r1.CurrencyPartitionsRebuilt);
+        Assert.Equal(2, r2.CurrencyPartitionsRebuilt);
+
+        var liveOv = await svc.GetProfitabilityOverviewAsync(day, day, npFacId);
+        var liveClients = await svc.GetClientServiceProfitabilityAsync(day, day, npFacId);
+        var persistedParts = await ctx.DailyClientProfitabilityPartitions
+            .Where(p => p.FacilityId == npFacId && p.DateUtc == day)
+            .OrderBy(p => p.CurrencyCode)
+            .ToListAsync();
+
+        Assert.Equal(2, persistedParts.Count);
+        Assert.Equal(["NPR", "USD"], persistedParts.Select(p => p.CurrencyCode).ToArray());
+
+        // 100% live-vs-persisted parity for BOTH currencies!
+        foreach (var p in persistedParts)
+        {
+            var liveP = liveOv.CurrencyPartitions.Single(x => x.CurrencyCode == p.CurrencyCode);
+            Assert.Equal(liveP.OperatingRevenue, p.NetOperatingRevenue);
+            Assert.Equal(liveP.TotalAuthoritativeCost, p.TotalAuthoritativeCost);
+            Assert.Equal(liveP.AuthoritativeContribution, p.AuthoritativeContribution);
+            Assert.Equal(liveP.PartialContributionMarginPercent, p.PartialContributionMarginPercent);
+            Assert.Null(liveP.AuthoritativeContributionMarginPercent); // Withheld until full overhead GL exists
+        }
+
+        // P755-F04: Truthful partial labels (NEVER guaranteed "Profitable"!)
+        Assert.Equal("Partial Operational Contribution", liveOv.MetricLabel);
+        Assert.Equal(0, liveOv.ProfitableClientSegmentsCount);
+        Assert.Equal(2, liveOv.PartialPositiveClientSegmentsCount);
+        Assert.All(liveClients.CurrencyGroups.SelectMany(g => g.Clients), c =>
+            Assert.Equal("PartialPositiveContribution", c.SegmentClassification));
+
+        // Facility B completely untouched
+        var facBAfter = await ctx.DailyClientProfitabilityPartitions.SingleAsync(p => p.FacilityId == usFacId);
+        Assert.Equal(9999m, facBAfter.NetOperatingRevenue);
+    }
+
+    [Fact]
+    public async Task P755_F06_MultiCountryNativePartitions_ApprovedFx_MissingFx_ReportingMode_AndEmptyCurrencyMasterFailClosed()
     {
         var (dbName, npFacId, usFacId, deFacId, clientAId, clientBId, clientCId) = await SeedMultiCountryProfitabilityEnvAsync();
         using var ctx = TestDbContextFactory.Create(
@@ -275,7 +485,6 @@ public class Phase755ProfitabilityAnalyticsTests
         var day = new DateTime(2026, 6, 13, 0, 0, 0, DateTimeKind.Utc);
         var bpId = Guid.NewGuid();
 
-        // NP (NPR), US (USD), DE (EUR)
         ctx.Invoices.AddRange(
             MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-MC-NP", day, "NPR", 135000m, 17550m),
             MakeIssuedInvoice(clientBId, usFacId, bpId, "INV-MC-US", day, "USD", 2000m, 0m),
@@ -286,7 +495,6 @@ public class Phase755ProfitabilityAnalyticsTests
             CarrierCostRecord.Create(clientBId, usFacId, Guid.NewGuid(), "UPS", CarrierServiceLevel.StandardGround, 500m, 0m, 0m, "USD", "mc-us", day, status: CarrierCostStatus.Invoiced),
             CarrierCostRecord.Create(clientCId, deFacId, Guid.NewGuid(), "DHL", CarrierServiceLevel.StandardGround, 400m, 0m, 0m, "EUR", "mc-de", day, status: CarrierCostStatus.Invoiced));
 
-        // Approved FX ONLY for NPR -> USD (no EUR -> USD rate -> must report FxUnavailable!)
         var fxNprUsd = FxRateRecord.CreateDraft(
             "NPR", "USD", day.AddDays(-1), null,
             buyRate: 0.0074m, sellRate: 0.0076m, midRate: 0.0075m,
@@ -302,25 +510,21 @@ public class Phase755ProfitabilityAnalyticsTests
         await ctx.SaveChangesAsync();
 
         var svc = new ProfitabilityAnalyticsService(ctx);
-        var ov = await svc.GetProfitabilityOverviewAsync(day, day, facilityId: null, clientId: null, requestedReportingCurrency: "USD");
+        var ov = await svc.GetProfitabilityOverviewAsync(day, day, facilityId: null, clientId: null, requestedReportingCurrency: "USD", asOfUtc: day.AddHours(12));
 
+        Assert.Equal("CurrentStatePeriodWithFxValuationAsOf", ov.ReportingMode);
+        Assert.Equal(day.AddHours(12), ov.FxValuationAsOfUtc);
         Assert.True(ov.IsMixedCurrency);
-        Assert.Equal(3, ov.CurrencyPartitions.Count); // EUR, NPR, USD — never mixed raw!
+        Assert.Equal(3, ov.CurrencyPartitions.Count);
 
         var npr = ov.CurrencyPartitions.Single(p => p.CurrencyCode == "NPR");
         Assert.Equal("ConvertedApprovedFx", npr.FxStatus);
-        Assert.Equal(100000m, npr.AuthoritativeContribution);
-        Assert.Equal(750.00m, npr.ConvertedAuthoritativeContribution); // 100,000 * 0.0075
-
-        var usd = ov.CurrencyPartitions.Single(p => p.CurrencyCode == "USD");
-        Assert.Equal("SameCurrency", usd.FxStatus);
-        Assert.Equal(1500.00m, usd.ConvertedAuthoritativeContribution);
+        Assert.Equal(750.00m, npr.ConvertedAuthoritativeContribution);
 
         var eur = ov.CurrencyPartitions.Single(p => p.CurrencyCode == "EUR");
         Assert.Equal("FxUnavailable", eur.FxStatus);
         Assert.Null(eur.ConvertedAuthoritativeContribution);
 
-        // Fail-closed when CurrencyMaster is empty
         using var emptyCtx = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
             new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
@@ -328,51 +532,5 @@ public class Phase755ProfitabilityAnalyticsTests
         var emptySvc = new ProfitabilityAnalyticsService(emptyCtx);
         await Assert.ThrowsAsync<ValidationException>(() =>
             emptySvc.GetProfitabilityOverviewAsync(day, day, requestedReportingCurrency: "USD"));
-    }
-
-    [Fact]
-    public async Task P755_RecalculateProfitability_StrictlyFacilityScoped_Deterministic_AndRejectsFutureDate()
-    {
-        var (dbName, npFacId, usFacId, _, clientAId, clientBId, _) = await SeedMultiCountryProfitabilityEnvAsync();
-        using var ctx = TestDbContextFactory.Create(
-            new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
-            dbName);
-
-        var day = DateTime.UtcNow.Date.AddDays(-2);
-        var bpId = Guid.NewGuid();
-
-        ctx.Invoices.Add(MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-RECALC-NP", day, "NPR", 50000m, 6500m));
-        ctx.CarrierCostRecords.Add(CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "NPL", CarrierServiceLevel.StandardGround, 20000m, 0m, 0m, "NPR", "cc-rec-np", day, status: CarrierCostStatus.Reconciled));
-
-        // Existing summary in Facility B (US) MUST remain untouched when recalculating Facility A (NP)
-        var facBSummary = DailyClientProfitabilitySummary.Create(clientBId, day, TimeGrain.Daily, usFacId, "USD");
-        facBSummary.TotalBilledRevenue = 9999m;
-        ctx.DailyClientProfitabilitySummaries.Add(facBSummary);
-
-        await ctx.SaveChangesAsync();
-
-        var svc = new ProfitabilityAnalyticsService(ctx);
-
-        // Future date rejected
-        await Assert.ThrowsAsync<ValidationException>(() =>
-            svc.RecalculateProfitabilityAsync(npFacId, day, DateTime.UtcNow.Date.AddDays(1)));
-
-        // Recalculate twice -> idempotent & deterministic
-        var r1 = await svc.RecalculateProfitabilityAsync(npFacId, day, day);
-        var r2 = await svc.RecalculateProfitabilityAsync(npFacId, day, day);
-        Assert.Equal("Completed", r1.Status);
-        Assert.Equal(1, r1.DailySummariesRebuilt);
-        Assert.Equal(1, r2.DailySummariesRebuilt);
-
-        var npRows = await ctx.DailyClientProfitabilitySummaries.Where(d => d.FacilityId == npFacId).ToListAsync();
-        var npRow = Assert.Single(npRows);
-        Assert.Equal(50000m, npRow.TotalBilledRevenue);
-        Assert.Equal(20000m, npRow.CarrierFreightCost);
-        Assert.Equal(30000m, npRow.NetCommercialMargin);
-
-        // Facility B completely untouched
-        var facBAfter = await ctx.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == usFacId);
-        Assert.Equal(9999m, facBAfter.TotalBilledRevenue);
     }
 }

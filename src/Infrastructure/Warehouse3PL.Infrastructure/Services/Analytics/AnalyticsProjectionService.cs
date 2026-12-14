@@ -3274,6 +3274,18 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
         // 2. Facility-specific summary if facilityId provided
         if (facilityId.HasValue)
         {
+            // P755-F06: Coordinate live profitability projection updates with manual facility recalculation
+            // using the shared PostgreSQL facility advisory lock when executing inside an active transaction.
+            if (_dbContext is DbContext efDb &&
+                efDb.Database.IsNpgsql() &&
+                efDb.Database.CurrentTransaction != null)
+            {
+                var lockKey = $"profitability_proj:{facilityId.Value:N}";
+                await efDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+            }
+
             var facilitySummary = await _dbContext.DailyClientProfitabilitySummaries
                 .FirstOrDefaultAsync(s => s.ClientId == clientId && s.FacilityId == facilityId && s.DateUtc == dateUtc && s.TimeGrain == timeGrain, cancellationToken);
 

@@ -115,7 +115,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
                     <th>Direct Cost</th>
                     <th>Allocated Shared Cost</th>
                     <th>Authoritative Contribution</th>
-                    <th>Margin %</th>
+                    <th>Partial Margin %</th>
                     <th>Estimated Cost</th>
                     <th>Classification</th>
                     <th>Completeness</th>
@@ -134,14 +134,14 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
                       <td>{formatMoney(c.directAttributableCost, c.currencyCode)}</td>
                       <td>{formatMoney(c.allocatedSharedCost, c.currencyCode)}</td>
                       <td><strong>{formatMoney(c.authoritativeContribution, c.currencyCode)}</strong></td>
-                      <td>{formatPercent(c.contributionMarginPercent)}</td>
+                      <td>{formatPercent(c.partialContributionMarginPercent ?? c.contributionMarginPercent)}</td>
                       <td>{formatMoney(c.separatelyTrackedEstimatedCost, c.currencyCode)}</td>
                       <td>
                         <span
                           className={`analytics-badge ${
-                            c.segmentClassification === 'Profitable'
+                            c.segmentClassification === 'PartialPositiveContribution'
                               ? 'success'
-                              : c.segmentClassification === 'LossMaking'
+                              : c.segmentClassification === 'PartialNegativeContribution'
                                 ? 'error'
                                 : 'warning'
                           }`}
@@ -201,7 +201,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
                     <td>{formatMoney(s.directCost, s.currencyCode)}</td>
                     <td>{formatMoney(s.allocatedCost, s.currencyCode)}</td>
                     <td>{formatMoney(s.contribution, s.currencyCode)}</td>
-                    <td>{formatPercent(s.contributionMarginPercent)}</td>
+                    <td>{formatPercent(s.partialContributionMarginPercent ?? s.contributionMarginPercent)}</td>
                     <td>{s.costProvenance}</td>
                   </tr>
                 ))}

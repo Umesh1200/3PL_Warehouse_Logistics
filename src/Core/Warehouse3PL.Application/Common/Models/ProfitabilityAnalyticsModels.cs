@@ -4,7 +4,8 @@ namespace Warehouse3PL.Application.Common.Models;
 /// Phase 7.5.5: Comprehensive Profitability &amp; Cost-to-Serve Overview DTO.
 /// Strictly distinguishes Operational Contribution (Net Billed Operating Revenue less Authoritative Direct &amp; Allocated Costs)
 /// from Gross/Operating/Net Profit, preserves native currency partitions (never mixing NPR/USD/EUR raw),
-/// separates authoritative costs from estimated costs, and discloses valuation completeness explicitly.
+/// separates authoritative costs from estimated costs, discloses valuation completeness explicitly,
+/// and clearly separates Current-State Period Reporting from FX Valuation As-Of Date.
 /// </summary>
 public record ProfitabilityOverviewDto
 {
@@ -18,11 +19,15 @@ public record ProfitabilityOverviewDto
     public DateTime StartDateUtc { get; init; }
     public DateTime EndDateUtc { get; init; }
     public DateTime AsOfUtc { get; init; }
+    public DateTime FxValuationAsOfUtc { get; init; }
+    public string ReportingMode { get; init; } = "CurrentStatePeriodWithFxValuationAsOf";
+    public string HistoricalReportingLimitationNote { get; init; } =
+        "Evaluates current authoritative financial records within [StartDateUtc, EndDateUtc]; FxValuationAsOfUtc governs effective-dated approved FX conversion only and does not reconstruct prior point-in-time accounting snapshots.";
     public DateTime CalculatedAtUtc { get; init; }
     public string DataFreshnessStatus { get; init; } = "Fresh";
 
     // Explicit Accounting & Completeness Disclosures
-    public string MetricLabel { get; init; } = "Operational Contribution";
+    public string MetricLabel { get; init; } = "Partial Operational Contribution";
     public string RevenueRecognitionBasis { get; init; } = "NetBilledOperatingRevenue_TaxExcluded";
     public string ValuationCompletenessStatus { get; init; } = "NoData";
     public bool IsMonetaryDataAvailable { get; init; }
@@ -35,6 +40,8 @@ public record ProfitabilityOverviewDto
     public int ActiveClientsEvaluated { get; init; }
     public int ProfitableClientSegmentsCount { get; init; }
     public int LossMakingClientSegmentsCount { get; init; }
+    public int PartialPositiveClientSegmentsCount { get; init; }
+    public int PartialNegativeClientSegmentsCount { get; init; }
     public int IncompleteClientSegmentsCount { get; init; }
 
     public IReadOnlyList<ProfitabilityCurrencyPartitionDto> CurrencyPartitions { get; init; } = [];
@@ -45,13 +52,19 @@ public record ProfitabilityOverviewDto
 public record ProfitabilityCurrencyPartitionDto
 {
     public string CurrencyCode { get; init; } = string.Empty;
+    public int CurrencyMinorUnits { get; init; } = 2;
     public int ClientCount { get; init; }
     public int InvoiceCount { get; init; }
+    public bool HasRevenueEvidence { get; init; }
+    public bool HasAuthoritativeCostEvidence { get; init; }
 
-    // Revenue (Tax-Excluded Net Billed Operating Revenue)
+    // Revenue (Tax-Excluded Net Billed Operating Revenue; negative net revenue explicitly preserved)
     public decimal? OperatingRevenue { get; init; }
     public decimal? UnbilledRatedRevenue { get; init; }
     public decimal? CreditNotesApplied { get; init; }
+    public decimal? CreditNotesTaxReversed { get; init; }
+    public int UnresolvedTaxCreditNotesCount { get; init; }
+    public decimal? UnresolvedTaxCreditNotesAmount { get; init; }
     public decimal? TaxCollectedExcluded { get; init; }
 
     // Authoritative Costs (Direct + Allocated Shared)
@@ -67,9 +80,10 @@ public record ProfitabilityCurrencyPartitionDto
     public decimal? EstimatedIdleLaborCost { get; init; }
     public decimal? EstimatedUninvoicedFreightCost { get; init; }
 
-    // Contribution & Margin (null when revenue <= 0 or unavailable)
+    // Contribution & Margin (null when revenue <= 0 or cost evidence is missing)
     public decimal? AuthoritativeContribution { get; init; }
     public decimal? AuthoritativeContributionMarginPercent { get; init; }
+    public decimal? PartialContributionMarginPercent { get; init; }
     public decimal? EstimatedAdjustedContribution { get; init; }
     public decimal? EstimatedAdjustedMarginPercent { get; init; }
     public decimal? CostToServeRatioPercent { get; init; }
@@ -91,15 +105,19 @@ public record ProfitabilityDailyTrendPointDto
 {
     public DateTime DateUtc { get; init; }
     public string CurrencyCode { get; init; } = string.Empty;
-    public decimal OperatingRevenue { get; init; }
-    public decimal AuthoritativeCost { get; init; }
-    public decimal AuthoritativeContribution { get; init; }
-    public decimal EstimatedCost { get; init; }
+    public bool HasRevenueEvidence { get; init; }
+    public bool HasAuthoritativeCostEvidence { get; init; }
+    public bool HasEstimatedCostEvidence { get; init; }
+    public string CompletenessStatus { get; init; } = "NoData";
+    public decimal? OperatingRevenue { get; init; }
+    public decimal? AuthoritativeCost { get; init; }
+    public decimal? AuthoritativeContribution { get; init; }
+    public decimal? EstimatedCost { get; init; }
 }
 
 /// <summary>
 /// Client &amp; Service Profitability Ranking (strictly partitioned by compatible currency).
-/// Never ranks raw NPR, USD, or EUR together.
+/// Never ranks raw NPR, USD, or EUR together. Never classifies incomplete partial contribution as guaranteed Profitable.
 /// </summary>
 public record ClientServiceProfitabilityDto
 {
@@ -127,18 +145,23 @@ public record ClientProfitabilityRowDto
     public string ClientCode { get; init; } = string.Empty;
     public string ClientName { get; init; } = string.Empty;
     public string CurrencyCode { get; init; } = string.Empty;
+    public bool HasRevenueEvidence { get; init; }
+    public bool HasAuthoritativeCostEvidence { get; init; }
     public decimal? OperatingRevenue { get; init; }
     public decimal? StorageRevenue { get; init; }
     public decimal? HandlingRevenue { get; init; }
     public decimal? FreightRevenue { get; init; }
     public decimal? VasRevenue { get; init; }
+    public decimal? UnattributedInvoiceRevenue { get; init; }
+    public decimal? UnattributedRevenueAdjustment { get; init; }
     public decimal? DirectAttributableCost { get; init; }
     public decimal? AllocatedSharedCost { get; init; }
     public decimal? TotalAuthoritativeCost { get; init; }
     public decimal? SeparatelyTrackedEstimatedCost { get; init; }
     public decimal? AuthoritativeContribution { get; init; }
     public decimal? ContributionMarginPercent { get; init; }
-    public string SegmentClassification { get; init; } = "Incomplete"; // Profitable | LossMaking | BreakEven | Incomplete
+    public decimal? PartialContributionMarginPercent { get; init; }
+    public string SegmentClassification { get; init; } = "Incomplete"; // PartialPositiveContribution | PartialNegativeContribution | PartialBreakEven | Incomplete
     public string ValuationCompleteness { get; init; } = "PartialContribution";
     public IReadOnlyList<string> MissingEvidenceNotes { get; init; } = [];
 }
@@ -153,11 +176,12 @@ public record ServiceCategoryProfitabilityRowDto
     public decimal? AllocatedCost { get; init; }
     public decimal? Contribution { get; init; }
     public decimal? ContributionMarginPercent { get; init; }
+    public decimal? PartialContributionMarginPercent { get; init; }
     public string CostProvenance { get; init; } = "Unavailable";
 }
 
 /// <summary>
-/// Cost-to-Serve &amp; Activity Cost Drivers DTO with explicit Shared-Cost Allocation Conservation.
+/// Cost-to-Serve &amp; Activity Cost Drivers DTO with explicit daily-grain Shared-Cost Allocation Conservation.
 /// </summary>
 public record CostToServeAnalysisDto
 {
@@ -173,7 +197,7 @@ public record CostToServeAnalysisDto
 
 public record CostDriverComponentDto
 {
-    public string ActivityCategory { get; init; } = string.Empty; // Receiving | Putaway | Storage | Picking | Packing | Dispatch | Transportation | WorkforceIdle | Returns | Vas | FacilityOverhead
+    public string ActivityCategory { get; init; } = string.Empty;
     public string CostType { get; init; } = "DirectAttributable"; // DirectAttributable | AllocatedShared | Estimated | Unavailable | NonApplicable
     public string ValuationBasis { get; init; } = "Authoritative"; // Authoritative | Estimated | Unavailable | NonApplicable
     public string? CurrencyCode { get; init; }
@@ -186,8 +210,14 @@ public record SharedCostAllocationPoolDto
 {
     public string SourceCostPool { get; init; } = string.Empty;
     public string PolicyIdentity { get; init; } = string.Empty;
+    public int PolicyVersion { get; init; } = 2;
+    public DateTime PolicyEffectiveFromUtc { get; init; } = new(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    public string AllocationBasis { get; init; } = "Authoritative"; // Authoritative | Estimated
     public string AllocationDriver { get; init; } = string.Empty;
+    public string DriverUnit { get; init; } = string.Empty;
     public string CurrencyCode { get; init; } = string.Empty;
+    public int CurrencyMinorUnits { get; init; } = 2;
+    public DateTime DateUtc { get; init; }
     public decimal TotalPoolAmount { get; init; }
     public decimal TotalAllocatedAmount { get; init; }
     public decimal UnallocatedAmount { get; init; }
@@ -210,8 +240,6 @@ public record SharedCostClientAllocationLineDto
 
 /// <summary>
 /// Revenue, Cost Reconciliation &amp; Valuation Coverage DTO.
-/// Explicitly prevents double-counting rated activities and resulting invoice lines,
-/// excludes collected tax from operating revenue, and separates payments received from earned revenue.
 /// </summary>
 public record ProfitabilityReconciliationDto
 {
@@ -223,7 +251,8 @@ public record ProfitabilityReconciliationDto
     public string RevenueRecognitionBasis { get; init; } = "NetBilledOperatingRevenue_TaxExcluded";
     public IReadOnlyList<RevenueReconciliationCurrencyRowDto> CurrencyReconciliations { get; init; } = [];
     public IReadOnlyList<ValuationCoverageCategoryDto> CoverageMatrix { get; init; } = [];
-    public string AntiDoubleCountingNote { get; init; } = "Invoiced BillableActivities (InvoiceId != null) are excluded from UnbilledRatedRevenue so activities are never counted twice alongside Issued Invoice lines. Payments received reduce AR and are never counted as new revenue. Tax collected is excluded from Operating Revenue.";
+    public string AntiDoubleCountingNote { get; init; } =
+        "Invoiced BillableActivities (InvoiceId != null) are excluded from UnbilledRatedRevenue so activities are never counted twice alongside Issued Invoice lines. Payments received reduce AR and are never counted as new revenue. Tax collected is excluded from Operating Revenue. Partial credit notes against taxable invoices without authoritative tax breakdown are disclosed as UnresolvedTaxCreditNotes rather than fabricating historical tax splits.";
 }
 
 public record RevenueReconciliationCurrencyRowDto
@@ -233,11 +262,14 @@ public record RevenueReconciliationCurrencyRowDto
     public int DraftInvoiceCount { get; init; }
     public int VoidedInvoiceCount { get; init; }
     public int CreditNoteCount { get; init; }
+    public int UnresolvedTaxCreditNotesCount { get; init; }
     public int UnbilledRatedActivityCount { get; init; }
     public int InvoicedActivityExcludedFromUnbilledCount { get; init; }
 
     public decimal PostedInvoiceSubtotalRevenue { get; init; }
     public decimal CreditNotesDeducted { get; init; }
+    public decimal CreditNotesTaxReversed { get; init; }
+    public decimal UnresolvedTaxCreditNotesAmount { get; init; }
     public decimal NetOperatingRevenue { get; init; }
     public decimal TaxCollectedExcluded { get; init; }
     public decimal GrossInvoicedTotalWithTax { get; init; }
@@ -252,7 +284,7 @@ public record RevenueReconciliationCurrencyRowDto
 public record ValuationCoverageCategoryDto
 {
     public string Category { get; init; } = string.Empty;
-    public string Status { get; init; } = "Unavailable"; // Authoritative | Partial | EstimatedOnly | Unavailable
+    public string Status { get; init; } = "Unavailable";
     public int AuthoritativeRecordCount { get; init; }
     public int EstimatedRecordCount { get; init; }
     public int MissingOrInvalidCurrencyCount { get; init; }
@@ -265,10 +297,13 @@ public record ProfitabilityRecalculationResultDto
     public DateTime StartDateUtc { get; init; }
     public DateTime EndDateUtc { get; init; }
     public DateTime CalculatedAtUtc { get; init; }
+    public string AllocationPolicyIdentity { get; init; } = "SHARED_LABOR_ACTIVITY_COUNT_V2";
+    public int AllocationPolicyVersion { get; init; } = 2;
     public int InvoicesEvaluated { get; init; }
     public int CreditNotesEvaluated { get; init; }
     public int CarrierCostRecordsEvaluated { get; init; }
     public int WorkforceSummariesEvaluated { get; init; }
     public int DailySummariesRebuilt { get; init; }
+    public int CurrencyPartitionsRebuilt { get; init; }
     public string Status { get; init; } = "Completed";
 }

@@ -117,7 +117,11 @@ export const RevenueReconciliationCoverageTab: React.FC<RevenueReconciliationCov
                     </td>
                     <td>
                       {formatMoney(r.creditNotesDeducted, r.currencyCode)}
-                      <div style={{ fontSize: '0.78rem', opacity: 0.75 }}>{r.creditNoteCount} credit(s)</div>
+                      <div style={{ fontSize: '0.78rem', opacity: 0.75 }}>
+                        {r.creditNoteCount} resolved
+                        {(r.creditNotesTaxReversed ?? 0) > 0 ? ` • Tax rev: ${formatMoney(r.creditNotesTaxReversed, r.currencyCode)}` : ''}
+                        {(r.unresolvedTaxCreditNotesCount ?? 0) > 0 ? ` • Unresolved tax: ${formatMoney(r.unresolvedTaxCreditNotesAmount, r.currencyCode)} (${r.unresolvedTaxCreditNotesCount})` : ''}
+                      </div>
                     </td>
                     <td><strong>{formatMoney(r.netOperatingRevenue, r.currencyCode)}</strong></td>
                     <td>{formatMoney(r.taxCollectedExcluded, r.currencyCode)}</td>

@@ -137,7 +137,8 @@ export const CostToServeDriversTab: React.FC<CostToServeDriversTabProps> = ({
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
                 <div>
-                  <strong>{pool.sourceCostPool}</strong> ({pool.currencyCode}) — Policy: <code>{pool.policyIdentity}</code> • Driver: {pool.allocationDriver}
+                  <strong>{pool.sourceCostPool}</strong> ({pool.currencyCode}, {pool.allocationBasis ?? 'Authoritative'}) — Policy:{' '}
+                  <code>{pool.policyIdentity}</code> v{pool.policyVersion ?? 2} • Driver: {pool.allocationDriver} ({pool.driverUnit ?? 'NormalizedBillableActivityCount'})
                 </div>
                 <div>
                   <span className={`analytics-badge ${pool.isConservationVerified ? 'success' : 'error'}`} data-testid={`prof-conservation-badge-${idx}`}>

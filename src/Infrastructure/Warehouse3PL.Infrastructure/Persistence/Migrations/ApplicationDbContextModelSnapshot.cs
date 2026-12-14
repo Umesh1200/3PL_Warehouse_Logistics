@@ -1129,6 +1129,254 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                     b.ToTable("daily_carrier_performance_records", (string)null);
                 });
 
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.DailyClientProfitabilityPartition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("partition_id");
+
+                    b.Property<decimal>("AllocatedAuthoritativeIdleCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("allocated_authoritative_idle_cost");
+
+                    b.Property<decimal>("AllocatedAuthoritativeLaborCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("allocated_authoritative_labor_cost");
+
+                    b.Property<decimal>("AllocationDenominator")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("allocation_denominator");
+
+                    b.Property<string>("AllocationDriverUnit")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("allocation_driver_unit");
+
+                    b.Property<string>("AllocationPolicyIdentity")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("allocation_policy_identity");
+
+                    b.Property<int>("AllocationPolicyVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("allocation_policy_version");
+
+                    b.Property<decimal?>("AuthoritativeContribution")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("authoritative_contribution");
+
+                    b.Property<DateTime>("CalculatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("calculated_at_utc");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<int>("CreditNoteCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("credit_note_count");
+
+                    b.Property<decimal>("CreditNotesRevenueDeducted")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("credit_notes_revenue_deducted");
+
+                    b.Property<decimal>("CreditNotesTaxReversed")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("credit_notes_tax_reversed");
+
+                    b.Property<string>("CurrencyCode")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<DateTime>("DateUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("date_utc");
+
+                    b.Property<decimal>("DirectTransportationCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("direct_transportation_cost");
+
+                    b.Property<decimal>("DisputedInvoiceSubtotal")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("disputed_invoice_subtotal");
+
+                    b.Property<decimal>("DraftInvoiceSubtotalExcluded")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("draft_invoice_subtotal_excluded");
+
+                    b.Property<decimal>("DriverQuantity")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("driver_quantity");
+
+                    b.Property<decimal>("EstimatedIdleLaborCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("estimated_idle_labor_cost");
+
+                    b.Property<decimal>("EstimatedUninvoicedFreightCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("estimated_uninvoiced_freight_cost");
+
+                    b.Property<Guid>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<decimal>("FreightRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("freight_revenue");
+
+                    b.Property<decimal>("HandlingRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("handling_revenue");
+
+                    b.Property<bool>("HasAuthoritativeCostEvidence")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_authoritative_cost_evidence");
+
+                    b.Property<bool>("HasEstimatedCostEvidence")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_estimated_cost_evidence");
+
+                    b.Property<bool>("HasRevenueEvidence")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_revenue_evidence");
+
+                    b.Property<int>("IssuedInvoiceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("issued_invoice_count");
+
+                    b.Property<decimal>("NetOperatingRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("net_operating_revenue");
+
+                    b.Property<decimal>("OutstandingReceivablesBalance")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("outstanding_receivables_balance");
+
+                    b.Property<decimal?>("PartialContributionMarginPercent")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("partial_contribution_margin_percent");
+
+                    b.Property<decimal>("PaymentsReceivedNotNewRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("payments_received_not_new_revenue");
+
+                    b.Property<decimal>("PostedInvoiceSubtotal")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("posted_invoice_subtotal");
+
+                    b.Property<decimal>("StorageRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("storage_revenue");
+
+                    b.Property<decimal>("TaxCollectedExcluded")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("tax_collected_excluded");
+
+                    b.Property<decimal>("TotalAuthoritativeCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("total_authoritative_cost");
+
+                    b.Property<decimal>("TotalSeparatelyTrackedEstimatedCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("total_separately_tracked_estimated_cost");
+
+                    b.Property<decimal>("UnattributedInvoiceRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("unattributed_invoice_revenue");
+
+                    b.Property<decimal>("UnattributedRevenueAdjustment")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("unattributed_revenue_adjustment");
+
+                    b.Property<decimal>("UnbilledRatedRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("unbilled_rated_revenue");
+
+                    b.Property<decimal>("UnresolvedTaxCreditNotesAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("unresolved_tax_credit_notes_amount");
+
+                    b.Property<int>("UnresolvedTaxCreditNotesCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("unresolved_tax_credit_notes_count");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.Property<string>("ValuationCompletenessStatus")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("valuation_completeness_status");
+
+                    b.Property<decimal>("VasRevenue")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("vas_revenue");
+
+                    b.Property<decimal>("VoidedInvoiceSubtotalExcluded")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("voided_invoice_subtotal_excluded");
+
+                    b.HasKey("Id")
+                        .HasName("pk_daily_client_profitability_partitions");
+
+                    b.HasIndex("FacilityId", "DateUtc", "CurrencyCode")
+                        .HasDatabaseName("ix_daily_client_prof_part_fac_dt_curr");
+
+                    b.HasIndex("ClientId", "FacilityId", "DateUtc", "CurrencyCode", "AllocationPolicyIdentity")
+                        .IsUnique()
+                        .HasDatabaseName("uq_daily_client_prof_part_cli_fac_dt_curr_pol");
+
+                    b.ToTable("daily_client_profitability_partitions", (string)null);
+                });
+
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.DailyClientProfitabilitySummary", b =>
                 {
                     b.Property<Guid>("Id")

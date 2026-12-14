@@ -3,11 +3,17 @@ import { getTransportationClients } from './transportationIntelligenceApi';
 
 export interface ProfitabilityCurrencyPartitionDto {
   currencyCode: string;
+  currencyMinorUnits?: number;
   clientCount: number;
   invoiceCount: number;
+  hasRevenueEvidence?: boolean;
+  hasAuthoritativeCostEvidence?: boolean;
   operatingRevenue: number | null;
   unbilledRatedRevenue: number | null;
   creditNotesApplied: number | null;
+  creditNotesTaxReversed?: number | null;
+  unresolvedTaxCreditNotesCount?: number;
+  unresolvedTaxCreditNotesAmount?: number | null;
   taxCollectedExcluded: number | null;
   directAttributableCost: number | null;
   directTransportationCost: number | null;
@@ -20,6 +26,7 @@ export interface ProfitabilityCurrencyPartitionDto {
   estimatedUninvoicedFreightCost: number | null;
   authoritativeContribution: number | null;
   authoritativeContributionMarginPercent: number | null;
+  partialContributionMarginPercent?: number | null;
   estimatedAdjustedContribution: number | null;
   estimatedAdjustedMarginPercent: number | null;
   costToServeRatioPercent: number | null;
@@ -38,10 +45,14 @@ export interface ProfitabilityCurrencyPartitionDto {
 export interface ProfitabilityDailyTrendPointDto {
   dateUtc: string;
   currencyCode: string;
-  operatingRevenue: number;
-  authoritativeCost: number;
-  authoritativeContribution: number;
-  estimatedCost: number;
+  hasRevenueEvidence?: boolean;
+  hasAuthoritativeCostEvidence?: boolean;
+  hasEstimatedCostEvidence?: boolean;
+  completenessStatus?: string;
+  operatingRevenue: number | null;
+  authoritativeCost: number | null;
+  authoritativeContribution: number | null;
+  estimatedCost: number | null;
 }
 
 export interface ProfitabilityOverviewDto {
@@ -55,6 +66,9 @@ export interface ProfitabilityOverviewDto {
   startDateUtc: string;
   endDateUtc: string;
   asOfUtc: string;
+  fxValuationAsOfUtc?: string;
+  reportingMode?: string;
+  historicalReportingLimitationNote?: string;
   calculatedAtUtc: string;
   dataFreshnessStatus: string;
   metricLabel: string;
@@ -69,6 +83,8 @@ export interface ProfitabilityOverviewDto {
   activeClientsEvaluated: number;
   profitableClientSegmentsCount: number;
   lossMakingClientSegmentsCount: number;
+  partialPositiveClientSegmentsCount?: number;
+  partialNegativeClientSegmentsCount?: number;
   incompleteClientSegmentsCount: number;
   currencyPartitions: ProfitabilityCurrencyPartitionDto[];
   dailyTrends: ProfitabilityDailyTrendPointDto[];
@@ -92,6 +108,11 @@ export interface ClientProfitabilityRowDto {
   separatelyTrackedEstimatedCost: number | null;
   authoritativeContribution: number | null;
   contributionMarginPercent: number | null;
+  partialContributionMarginPercent?: number | null;
+  hasRevenueEvidence?: boolean;
+  hasAuthoritativeCostEvidence?: boolean;
+  unattributedInvoiceRevenue?: number | null;
+  unattributedRevenueAdjustment?: number | null;
   segmentClassification: string;
   valuationCompleteness: string;
   missingEvidenceNotes: string[];
@@ -112,6 +133,7 @@ export interface ServiceCategoryProfitabilityRowDto {
   allocatedCost: number | null;
   contribution: number | null;
   contributionMarginPercent: number | null;
+  partialContributionMarginPercent?: number | null;
   costProvenance: string;
 }
 
@@ -148,8 +170,14 @@ export interface SharedCostClientAllocationLineDto {
 export interface SharedCostAllocationPoolDto {
   sourceCostPool: string;
   policyIdentity: string;
+  policyVersion?: number;
+  policyEffectiveFromUtc?: string;
+  allocationBasis?: string;
   allocationDriver: string;
+  driverUnit?: string;
   currencyCode: string;
+  currencyMinorUnits?: number;
+  dateUtc?: string;
   totalPoolAmount: number;
   totalAllocatedAmount: number;
   unallocatedAmount: number;
@@ -177,10 +205,13 @@ export interface RevenueReconciliationCurrencyRowDto {
   draftInvoiceCount: number;
   voidedInvoiceCount: number;
   creditNoteCount: number;
+  unresolvedTaxCreditNotesCount?: number;
   unbilledRatedActivityCount: number;
   invoicedActivityExcludedFromUnbilledCount: number;
   postedInvoiceSubtotalRevenue: number;
   creditNotesDeducted: number;
+  creditNotesTaxReversed?: number;
+  unresolvedTaxCreditNotesAmount?: number;
   netOperatingRevenue: number;
   taxCollectedExcluded: number;
   grossInvoicedTotalWithTax: number;
@@ -223,6 +254,9 @@ export interface ProfitabilityRecalculationResultDto {
   carrierCostRecordsEvaluated: number;
   workforceSummariesEvaluated: number;
   dailySummariesRebuilt: number;
+  currencyPartitionsRebuilt?: number;
+  allocationPolicyIdentity?: string;
+  allocationPolicyVersion?: number;
   status: string;
 }
 
