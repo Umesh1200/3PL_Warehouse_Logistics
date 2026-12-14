@@ -133,10 +133,10 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
         ('${npFacId}', 'NP-P755-${suffix}', 'Nepal P755 Hub ${suffix}', 'NP', 'Asia/Kathmandu', 'NPR', true, false, NOW() AT TIME ZONE 'utc'),
         ('${usFacId}', 'US-P755-${suffix}', 'US P755 Hub ${suffix}', 'US', 'America/New_York', 'USD', true, false, NOW() AT TIME ZONE 'utc');
 
-      INSERT INTO clients (client_id, account_code, company_name, normalized_account_code, status, currency, config_revision, country_normalization_status, is_deleted, created_at)
+      INSERT INTO clients (client_id, account_code, company_name, normalized_account_code, status, sla_tier, currency, config_revision, country_normalization_status, is_deleted, created_at)
       VALUES
-        ('${cliAId}', 'P755-A-${suffix}', 'Everest Alpha ${suffix}', 'P755-A-${suffix}', 'Active', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc'),
-        ('${cliBId}', 'P755-B-${suffix}', 'Himalaya Beta ${suffix}', 'P755-B-${suffix}', 'Active', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc');
+        ('${cliAId}', 'P755-A-${suffix}', 'Everest Alpha ${suffix}', 'P755-A-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc'),
+        ('${cliBId}', 'P755-B-${suffix}', 'Himalaya Beta ${suffix}', 'P755-B-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc');
 
       INSERT INTO client_facility_access (client_id, facility_id, effective_date, status, primary_operating_facility, created_at)
       VALUES
