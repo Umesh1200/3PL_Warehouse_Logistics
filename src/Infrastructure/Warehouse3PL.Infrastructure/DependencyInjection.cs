@@ -125,6 +125,7 @@ public static class DependencyInjection
         if (configuration.GetValue<bool>("Monitoring:Enabled")) services.AddHostedService<Warehouse3PL.Infrastructure.BackgroundJobs.MonitoringEvaluationWorker>();
         services.AddScoped<IDecisionIntelligenceService, Warehouse3PL.Infrastructure.Services.Analytics.DecisionIntelligenceService>();
         services.AddScoped<IProfitabilityIntelligenceService, Warehouse3PL.Infrastructure.Services.Analytics.ProfitabilityIntelligenceService>();
+        services.AddScoped<IProfitabilityAnalyticsService, Warehouse3PL.Infrastructure.Services.Analytics.ProfitabilityAnalyticsService>();
         services.AddScoped<IFreightCostVarianceService, Warehouse3PL.Infrastructure.Services.Analytics.FreightCostVarianceService>();
 
         // Private Object Storage & Carrier Webhook Config

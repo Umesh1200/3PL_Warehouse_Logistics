@@ -33,6 +33,7 @@ import { InventoryIntelligencePage } from './pages/analytics/InventoryIntelligen
 import { SlottingIntelligencePage } from './pages/analytics/SlottingIntelligencePage';
 import { WorkforceIntelligencePage } from './pages/analytics/WorkforceIntelligencePage';
 import { TransportationIntelligencePage } from './pages/analytics/Transportation/TransportationIntelligencePage';
+import { ProfitabilityIntelligencePage } from './pages/analytics/Profitability/ProfitabilityIntelligencePage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -72,6 +73,10 @@ const AppRoutes: React.FC = () => {
       content = <TransportationIntelligencePage />;
       pageTitle = 'Transportation & Carrier Intelligence';
       breadcrumb = 'INTELLIGENCE & OVERSIGHT / TRANSPORTATION & CARRIER ANALYTICS';
+    } else if (path === '/app/analytics/profitability' || path.startsWith('/app/analytics/profitability/')) {
+      content = <ProfitabilityIntelligencePage />;
+      pageTitle = 'Profitability & Cost-to-Serve Analytics';
+      breadcrumb = 'INTELLIGENCE & OVERSIGHT / PROFITABILITY & COST-TO-SERVE';
     } else if (path === '/app/admin/users') {
       content = <UsersPage />;
       pageTitle = 'Users & Security Identities';

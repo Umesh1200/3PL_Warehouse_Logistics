@@ -160,6 +160,7 @@ public static class Permissions
         public const string MultiFacilityView = "analytics:multi-facility:view";
         public const string ProductivityView = "analytics:productivity:view";
         public const string ProfitabilityView = "analytics:profitability:view";
+        public const string ProfitabilityManage = "analytics:profitability:manage";
         public const string SlaView = "analytics:sla:view";
         public const string WorkforceView = "analytics:workforce:view";
         public const string WorkforceManageStandards = "analytics:workforce:manage-standards";
@@ -237,7 +238,7 @@ public static class Permissions
         Billing.View, Billing.ManageRates, Billing.GenerateInvoices,
         Dispatch.View, Dispatch.ManageRuns, Dispatch.ExecuteDelivery,
         Rules.View, Rules.Manage, Rules.Execute,
-        Analytics.ControlTowerView, Analytics.MultiFacilityView, Analytics.ProductivityView, Analytics.ProfitabilityView, Analytics.SlaView,
+        Analytics.ControlTowerView, Analytics.MultiFacilityView, Analytics.ProductivityView, Analytics.ProfitabilityView, Analytics.ProfitabilityManage, Analytics.SlaView,
         Analytics.WorkforceView, Analytics.WorkforceManageStandards, Analytics.WorkforceSelfView, Analytics.WorkforceCostView,
         Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.SkuVelocityIngest, Analytics.WarehouseHeatmapView,
         Analytics.SlottingView, Analytics.SlottingManage,

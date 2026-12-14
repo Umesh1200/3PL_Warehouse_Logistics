@@ -152,6 +152,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff, UserType.Client],
           icon: 'Truck',
         },
+        {
+          label: 'Profitability & Cost-to-Serve',
+          path: '/app/analytics/profitability',
+          permissions: ['analytics:profitability:view'],
+          allowedUserTypes: [UserType.Staff],
+          icon: 'TrendingUp',
+        },
       ],
     },
     {
