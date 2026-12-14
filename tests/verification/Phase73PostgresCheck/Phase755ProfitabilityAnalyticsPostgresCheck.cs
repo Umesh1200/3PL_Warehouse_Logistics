@@ -336,6 +336,7 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
 
         using (var scope = app.Services.CreateScope())
         {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var npCount = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day);
             var usRow = await db.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == usFacId && d.DateUtc == day);

@@ -191,7 +191,7 @@ test.describe('Phase 7.5.5 Live Backend Profitability & Cost-to-Serve Analytics'
         480, 420, 30, 30,
         20, 200, 40, 10, 2,
         8, 8, 100, 87.5,
-        25, 5, 1.25, 2.5, 'MeetsExpectations',
+        25, 5, 1.25, 2.5, 'Standard',
         1250, 10000.00, 50, 500,
         'NPR', 'Authoritative', NOW() AT TIME ZONE 'utc'
       );
