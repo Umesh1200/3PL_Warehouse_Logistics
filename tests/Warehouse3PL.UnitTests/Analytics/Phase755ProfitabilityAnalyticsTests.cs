@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Billing;
@@ -38,6 +39,15 @@ public class Phase755ProfitabilityAnalyticsTests
         var clientB = new Client { Id = Guid.NewGuid(), AccountCode = "CLI-755-B", CompanyName = "Summit LossCo", Status = ClientStatus.Active };
         var clientC = new Client { Id = Guid.NewGuid(), AccountCode = "CLI-755-C", CompanyName = "Berlin Global", Status = ClientStatus.Active };
         ctx.Clients.AddRange(clientA, clientB, clientC);
+
+        // P755-F03-R01: Seed authoritative ClientFacilityAccess relationships (no empty-registry fallback!)
+        var effDate = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        ctx.ClientFacilityAccesses.AddRange(
+            new ClientFacilityAccess { ClientId = clientA.Id, FacilityId = npFac.Id, EffectiveDate = effDate, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = clientB.Id, FacilityId = npFac.Id, EffectiveDate = effDate, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = clientA.Id, FacilityId = usFac.Id, EffectiveDate = effDate, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = clientB.Id, FacilityId = usFac.Id, EffectiveDate = effDate, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = clientC.Id, FacilityId = deFac.Id, EffectiveDate = effDate, Status = FacilityAccessStatus.Active });
 
         await ctx.SaveChangesAsync();
         return (dbName, npFac.Id, usFac.Id, deFac.Id, clientA.Id, clientB.Id, clientC.Id);
@@ -532,5 +542,168 @@ public class Phase755ProfitabilityAnalyticsTests
         var emptySvc = new ProfitabilityAnalyticsService(emptyCtx);
         await Assert.ThrowsAsync<ValidationException>(() =>
             emptySvc.GetProfitabilityOverviewAsync(day, day, requestedReportingCurrency: "USD"));
+    }
+
+    [Fact]
+    public async Task P755_F02_R01_CrossPeriodCarrierLifecycleReplacement_AndAdjustmentDeduplication()
+    {
+        var (dbName, npFacId, _, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day1 = DateTime.UtcNow.Date.AddDays(-5);
+        var day2 = DateTime.UtcNow.Date.AddDays(-4);
+
+        // Same underlying shipment charge: Day 1 ActualConfirmed NPR 28,000 -> Day 2 Reconciled NPR 30,000!
+        var shpCross = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, npFacId, shpCross, "NPL", CarrierServiceLevel.StandardGround, 28000m, 0m, 0m, "NPR", "cp-act", day1.AddHours(10), status: CarrierCostStatus.ActualConfirmed),
+            CarrierCostRecord.Create(clientAId, npFacId, shpCross, "NPL", CarrierServiceLevel.StandardGround, 30000m, 0m, 0m, "NPR", "cp-rec", day2.AddHours(10), status: CarrierCostStatus.Reconciled));
+
+        // Shipment with adjustment NOT yet incorporated into TotalCarrierCost (10,000 + 2,500 delta = 12,500)
+        var shpAdjUninc = Guid.NewGuid();
+        var recUninc = CarrierCostRecord.Create(clientAId, npFacId, shpAdjUninc, "NPL", CarrierServiceLevel.StandardGround, 10000m, 0m, 0m, "NPR", "adj-uninc", day2.AddHours(11), status: CarrierCostStatus.Reconciled);
+        recUninc.Adjustments.Add(CarrierCostAdjustment.Create(clientAId, npFacId, recUninc.Id, CarrierCostAdjustmentType.WeightDiscrepancy, "CINV-1", 10000m, 12500m, 0m, "NPR", "reweigh", "adj-k1", day2.AddHours(12)));
+
+        // Shipment with adjustment ALREADY incorporated into TotalCarrierCost (TotalCarrierCost == AdjustedCarrierCost == 15,000 -> must NOT double-add +3,000!)
+        var shpAdjInc = Guid.NewGuid();
+        var recInc = CarrierCostRecord.Create(clientAId, npFacId, shpAdjInc, "NPL", CarrierServiceLevel.StandardGround, 15000m, 0m, 0m, "NPR", "adj-inc", day2.AddHours(13), status: CarrierCostStatus.Reconciled);
+        recInc.Adjustments.Add(CarrierCostAdjustment.Create(clientAId, npFacId, recInc.Id, CarrierCostAdjustmentType.WeightDiscrepancy, "CINV-2", 12000m, 15000m, 0m, "NPR", "already applied", "adj-k2", day2.AddHours(14)));
+
+        ctx.CarrierCostRecords.AddRange(recUninc, recInc);
+        await ctx.SaveChangesAsync();
+
+        var svc = new ProfitabilityAnalyticsService(ctx);
+
+        // Day 1 alone: superseded by Day 2 Reconciled -> ZERO NPR cost on Day 1!
+        var ovD1 = await svc.GetProfitabilityOverviewAsync(day1, day1, npFacId);
+        Assert.Empty(ovD1.CurrencyPartitions);
+
+        // Day 2 alone: 30,000 (cross-period Reconciled winner) + 12,500 (unincorporated adj) + 15,000 (already incorporated adj) = 57,500!
+        var ovD2 = await svc.GetProfitabilityOverviewAsync(day2, day2, npFacId);
+        Assert.Equal(57500m, Assert.Single(ovD2.CurrencyPartitions).DirectTransportationCost);
+
+        // Combined Day 1..Day 2: EXACT SAME 57,500 (zero double-counting of Day 1 28,000!)
+        var ovBoth = await svc.GetProfitabilityOverviewAsync(day1, day2, npFacId);
+        Assert.Equal(57500m, Assert.Single(ovBoth.CurrencyPartitions).DirectTransportationCost);
+
+        // Separate & combined persisted recalculation produce exact same persisted total (57,500)
+        await svc.RecalculateProfitabilityAsync(npFacId, day1, day1);
+        await svc.RecalculateProfitabilityAsync(npFacId, day2, day2);
+        var sumAfterSeparate = await ctx.DailyClientProfitabilityPartitions.Where(p => p.FacilityId == npFacId).SumAsync(p => p.DirectTransportationCost);
+        Assert.Equal(57500m, sumAfterSeparate);
+
+        await svc.RecalculateProfitabilityAsync(npFacId, day1, day2);
+        var sumAfterCombined = await ctx.DailyClientProfitabilityPartitions.Where(p => p.FacilityId == npFacId).SumAsync(p => p.DirectTransportationCost);
+        Assert.Equal(57500m, sumAfterCombined);
+    }
+
+    [Fact]
+    public async Task P755_F03_R01_FailClosedAllocationOwnership_EmptyRegistry_PreGrant_PostRevocation_ValidHistorical_AndPolicyAuthority()
+    {
+        var dbName = $"Phase755_F03R01_{Guid.NewGuid():N}";
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        ctx.Currencies.Add(CurrencyMaster.Create("USD", "840", "US Dollar", "$", 2));
+        var fac = new Facility { Id = Guid.NewGuid(), FacilityCode = "FAC-F03R01", Name = "F03R01 Hub", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
+        var cli = new Client { Id = Guid.NewGuid(), AccountCode = "CLI-F03R01", CompanyName = "Access Test Client", Status = ClientStatus.Active };
+        ctx.Facilities.Add(fac);
+        ctx.Clients.Add(cli);
+
+        var dayPre = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dayValid = new DateTime(2026, 6, 5, 0, 0, 0, DateTimeKind.Utc);
+        var dayPost = new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc);
+
+        ctx.BillableActivities.AddRange(
+            BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O-PRE", 10m, "LINE", dayPre.AddHours(9), "k-pre", "pre"),
+            BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O-VAL", 10m, "LINE", dayValid.AddHours(9), "k-val", "valid"),
+            BillableActivity.Create(cli.Id, fac.Id, BillableActivityType.PickLine, "Order", Guid.NewGuid(), "O-POST", 10m, "LINE", dayPost.AddHours(9), "k-post", "post"));
+
+        ctx.WorkerTaskExecutionLogs.AddRange(
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), fac.Id, "Outbound", 10, 1, 0, 0, dayPre.AddHours(8), dayPre.AddHours(9), 3600m, 100m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage"),
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), fac.Id, "Outbound", 10, 1, 0, 0, dayValid.AddHours(8), dayValid.AddHours(9), 3600m, 100m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage"),
+            WorkerTaskExecutionLog.Create(Guid.NewGuid(), WarehouseLaborActivityType.Picking, Guid.NewGuid(), fac.Id, "Outbound", 10, 1, 0, 0, dayPost.AddHours(8), dayPost.AddHours(9), 3600m, 100m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeEventWage"));
+        await ctx.SaveChangesAsync();
+
+        var svc = new ProfitabilityAnalyticsService(ctx);
+
+        // 1. EMPTY ClientFacilityAccess registry -> FAIL CLOSED! 100% remains Unallocated!
+        var ctsEmpty = await svc.GetCostToServeAnalysisAsync(dayValid, dayValid, fac.Id);
+        var pEmpty = Assert.Single(ctsEmpty.AllocationPools);
+        Assert.Equal("BuiltInAnalyticalConvention", pEmpty.PolicyAuthority);
+        Assert.Null(pEmpty.PolicyEffectiveFromUtc);
+        Assert.Equal("UnallocatedNoAuthorizedDriver", pEmpty.DriverBasis);
+        Assert.Equal(0m, pEmpty.TotalAllocatedAmount);
+        Assert.Equal(100m, pEmpty.UnallocatedAmount);
+        Assert.True(pEmpty.IsConservationVerified);
+
+        // 2. Grant historical access strictly from June 3 to June 8 (revoked June 8):
+        //    - June 1 (pre-grant) -> Unallocated!
+        //    - June 5 (valid historical before revocation) -> Allocated ($100)!
+        //    - June 10 (post-revocation) -> Unallocated!
+        ctx.ClientFacilityAccesses.Add(new ClientFacilityAccess
+        {
+            ClientId = cli.Id,
+            FacilityId = fac.Id,
+            EffectiveDate = new DateTime(2026, 6, 3, 0, 0, 0, DateTimeKind.Utc),
+            Status = FacilityAccessStatus.Revoked,
+            RevokedAtUtc = new DateTime(2026, 6, 8, 0, 0, 0, DateTimeKind.Utc)
+        });
+        await ctx.SaveChangesAsync();
+
+        var ctsAll = await svc.GetCostToServeAnalysisAsync(dayPre, dayPost, fac.Id);
+        Assert.Equal(3, ctsAll.AllocationPools.Count);
+        Assert.Equal(100m, ctsAll.AllocationPools[0].UnallocatedAmount); // Pre-grant rejected
+        Assert.Equal(100m, ctsAll.AllocationPools[1].TotalAllocatedAmount); // Valid historical allocated!
+        Assert.Equal("HomogeneousActivityUom", ctsAll.AllocationPools[1].DriverBasis);
+        Assert.Equal(100m, ctsAll.AllocationPools[2].UnallocatedAmount); // Post-revocation rejected
+    }
+
+    [Fact]
+    public async Task P755_F05_R01_CanonicalDownstreamConsumption_ThreeCurrenciesSameClientDay_AndControlTowerGuard()
+    {
+        var (dbName, npFacId, _, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day = DateTime.UtcNow.Date.AddDays(-2);
+        var bpId = Guid.NewGuid();
+
+        // Same client/facility/day with NPR, USD, AND EUR!
+        ctx.Invoices.AddRange(
+            MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-3C-NPR", day, "NPR", 50000m, 0m, category: InvoiceChargeCategory.Freight),
+            MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-3C-USD", day, "USD", 1000m, 0m, category: InvoiceChargeCategory.Freight),
+            MakeIssuedInvoice(clientAId, npFacId, bpId, "INV-3C-EUR", day, "EUR", 800m, 0m, category: InvoiceChargeCategory.Freight));
+        ctx.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "NPL", CarrierServiceLevel.StandardGround, 20000m, 0m, 0m, "NPR", "3c-np", day, status: CarrierCostStatus.Reconciled),
+            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "UPS", CarrierServiceLevel.StandardGround, 300m, 0m, 0m, "USD", "3c-us", day, status: CarrierCostStatus.Reconciled),
+            CarrierCostRecord.Create(clientAId, npFacId, Guid.NewGuid(), "DHL", CarrierServiceLevel.StandardGround, 200m, 0m, 0m, "EUR", "3c-eu", day, status: CarrierCostStatus.Reconciled));
+        await ctx.SaveChangesAsync();
+
+        var svc = new ProfitabilityAnalyticsService(ctx);
+        var recalc = await svc.RecalculateProfitabilityAsync(npFacId, day, day);
+
+        // All 3 canonical partitions persisted; ZERO misleading single-currency legacy summary fabricated for mixed-currency day!
+        Assert.Equal(3, recalc.CurrencyPartitionsRebuilt);
+        Assert.Equal(0, recalc.DailySummariesRebuilt);
+        Assert.Empty(await ctx.DailyClientProfitabilitySummaries.Where(d => d.FacilityId == npFacId && d.DateUtc == day).ToListAsync());
+
+        // Downstream AnalyticsQueryService.GetClientProfitabilityAsync reads canonical partitions -> returns ALL 3 currencies!
+        var querySvc = new AnalyticsQueryService(ctx, new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] }, NullLogger<AnalyticsQueryService>.Instance);
+        var clientProf = await querySvc.GetClientProfitabilityAsync(clientAId, day, day, npFacId);
+        Assert.Equal(3, clientProf.Count);
+        Assert.Equal(["EUR", "NPR", "USD"], clientProf.Select(c => c.Currency).OrderBy(c => c).ToArray());
+
+        // Control Tower MUST NOT sum raw NPR + USD + EUR into a single scalar TotalBilledRevenue!
+        var ct = await querySvc.GetControlTowerSummaryAsync(npFacId, day);
+        Assert.Equal(0m, ct.TotalBilledRevenueToday);
+        Assert.Equal(0m, ct.NetFreightMarginToday);
     }
 }

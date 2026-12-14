@@ -575,14 +575,15 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                 .OrderBy(g => g.Key.DateUtc)
                 .ThenBy(g => g.Key.ClientId))
             {
-                // Legacy unique index only allows 1 currency per (ClientId, FacilityId, DateUtc, TimeGrain).
-                // Full multi-currency fidelity lives in DailyClientProfitabilityPartitions above; legacy table
-                // receives the deterministic highest-activity single currency without clamping negative revenue.
-                var rep = group
-                    .OrderByDescending(p => Math.Abs(p.NetOperatingRevenue) + p.TotalAuthoritativeCost)
-                    .ThenBy(p => p.CurrencyCode, StringComparer.OrdinalIgnoreCase)
-                    .First();
+                // P755-F05-R01: NEVER select an arbitrary representative currency by raw monetary magnitude
+                // (Math.Abs(Rev) + Cost) when multiple currencies exist on the same client/facility/day!
+                // Full multi-currency fidelity lives in DailyClientProfitabilityPartitions.
+                // Legacy DailyClientProfitabilitySummary only mirrors unambiguous single-currency client-days.
+                var currencyGroup = group.ToList();
+                if (currencyGroup.Count != 1)
+                    continue;
 
+                var rep = currencyGroup[0];
                 var legacy = DailyClientProfitabilitySummary.Create(rep.ClientId, rep.DateUtc, TimeGrain.Daily, facilityId, rep.CurrencyCode);
                 legacy.InvoicesIssuedCount = rep.IssuedInvoiceCount;
                 legacy.TotalInvoicedAmount = rep.PostedInvoiceSubtotal + rep.TaxCollectedExcluded;
@@ -601,8 +602,11 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                 legacy.FreightMarginPercent = rep.FreightRevenue > 0m
                     ? Math.Round(legacy.NetFreightMargin / rep.FreightRevenue * 100m, 2, MidpointRounding.AwayFromZero)
                     : 0m;
-                legacy.NetCommercialMargin = rep.AuthoritativeContribution ?? (rep.NetOperatingRevenue - rep.TotalAuthoritativeCost);
-                legacy.CommercialMarginPercent = rep.PartialContributionMarginPercent ?? 0m;
+                // Do NOT fabricate numerical margin when canonical AuthoritativeContribution is unavailable (null)
+                legacy.NetCommercialMargin = rep.AuthoritativeContribution ?? 0m;
+                legacy.CommercialMarginPercent = rep.AuthoritativeContribution.HasValue
+                    ? (rep.PartialContributionMarginPercent ?? 0m)
+                    : 0m;
 
                 _dbContext.DailyClientProfitabilitySummaries.Add(legacy);
                 legacyBuilt++;
@@ -1045,48 +1049,48 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
         }
 
         // ─────────────────────────────────────────────────────────────────────────
-        // 4. CarrierCostRecords (P755-F02: Lifecycle Deduplication + Cross-Period Actual Check)
+        // 4. CarrierCostRecords (P755-F02-R01: Date-Range-Independent Lifecycle Resolution)
         // ─────────────────────────────────────────────────────────────────────────
-        var ccQuery = _dbContext.CarrierCostRecords
+        var windowCcQuery = _dbContext.CarrierCostRecords
             .AsNoTracking()
-            .Include(c => c.Adjustments)
             .Where(c => c.CostAssessedAtUtc >= start && c.CostAssessedAtUtc < endExclusive);
-        if (facilityId.HasValue) ccQuery = ccQuery.Where(c => c.FacilityId == facilityId.Value);
-        if (clientId.HasValue) ccQuery = ccQuery.Where(c => c.ClientId == clientId.Value);
-        var windowCarrierCosts = await ccQuery.ToListAsync(cancellationToken);
-        result.TotalCarrierCostsEvaluated = windowCarrierCosts.Count;
+        if (facilityId.HasValue) windowCcQuery = windowCcQuery.Where(c => c.FacilityId == facilityId.Value);
+        if (clientId.HasValue) windowCcQuery = windowCcQuery.Where(c => c.ClientId == clientId.Value);
 
-        // Cross-period check: for any shipment that has an Estimated record in the window,
-        // verify whether an authoritative cost record exists in ANY period so expected and actual are never double-counted!
-        var estimatedShipmentIds = windowCarrierCosts
-            .Where(c => c.Status == CarrierCostStatus.Estimated)
+        var candidateShipmentIds = await windowCcQuery
             .Select(c => c.ShipmentId)
             .Distinct()
-            .ToList();
+            .ToListAsync(cancellationToken);
 
-        var shipmentsWithAnyAuthoritativeCost = windowCarrierCosts
+        // Load COMPLETE lifecycle history across ALL dates for candidate shipments BEFORE deduplication
+        // so that Day 1 ActualConfirmed + Day 2 Reconciled resolves identically regardless of reporting range!
+        var fullHistoryQuery = candidateShipmentIds.Count > 0
+            ? _dbContext.CarrierCostRecords
+                .AsNoTracking()
+                .Include(c => c.Adjustments)
+                .Where(c => candidateShipmentIds.Contains(c.ShipmentId))
+            : _dbContext.CarrierCostRecords.AsNoTracking().Where(_ => false);
+        if (facilityId.HasValue) fullHistoryQuery = fullHistoryQuery.Where(c => c.FacilityId == facilityId.Value);
+        if (clientId.HasValue) fullHistoryQuery = fullHistoryQuery.Where(c => c.ClientId == clientId.Value);
+
+        var allShipmentCarrierCosts = await fullHistoryQuery.ToListAsync(cancellationToken);
+        result.TotalCarrierCostsEvaluated = allShipmentCarrierCosts.Count;
+
+        var shipmentsWithAnyAuthoritativeCost = allShipmentCarrierCosts
             .Where(c => c.Status != CarrierCostStatus.Estimated)
             .Select(c => c.ShipmentId)
             .ToHashSet();
 
-        if (estimatedShipmentIds.Count > 0)
-        {
-            var missingCheckIds = estimatedShipmentIds.Where(id => !shipmentsWithAnyAuthoritativeCost.Contains(id)).ToList();
-            if (missingCheckIds.Count > 0)
-            {
-                var crossPeriodAuthIds = await _dbContext.CarrierCostRecords
-                    .AsNoTracking()
-                    .Where(c => missingCheckIds.Contains(c.ShipmentId) && c.Status != CarrierCostStatus.Estimated)
-                    .Select(c => c.ShipmentId)
-                    .Distinct()
-                    .ToListAsync(cancellationToken);
-                foreach (var sid in crossPeriodAuthIds)
-                    shipmentsWithAnyAuthoritativeCost.Add(sid);
-            }
-        }
+        var (allCanonicalAuthCharges, allCanonicalEstCharges, invalidCurrencyTransport) =
+            DeduplicateCarrierCostRecords(allShipmentCarrierCosts, shipmentsWithAnyAuthoritativeCost, activeCurrencies);
 
-        var (authoritativeCarrierCharges, estimatedCarrierCharges, invalidCurrencyTransport) =
-            DeduplicateCarrierCostRecords(windowCarrierCosts, shipmentsWithAnyAuthoritativeCost, activeCurrencies);
+        // Attribute each canonical charge strictly to its winning record's CostAssessedAtUtc date within [start, endExclusive)
+        var authoritativeCarrierCharges = allCanonicalAuthCharges
+            .Where(ch => ch.AssessedAtUtc >= start && ch.AssessedAtUtc < endExclusive)
+            .ToList();
+        var estimatedCarrierCharges = allCanonicalEstCharges
+            .Where(est => est.AssessedAtUtc >= start && est.AssessedAtUtc < endExclusive)
+            .ToList();
 
         int authTransportCount = 0, estTransportCount = 0;
         foreach (var ch in authoritativeCarrierCharges)
@@ -1269,16 +1273,16 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                 .Where(a => allFacilityIds.Contains(a.FacilityId))
                 .ToListAsync(cancellationToken)
             : [];
-        var facilitiesWithAccessRegistry = accessRows.Select(a => a.FacilityId).ToHashSet();
 
+        // P755-F03-R01: FAIL CLOSED! Never authorize clients when ClientFacilityAccess is empty or missing!
+        // Require activity to occur on/after EffectiveDate and before RevokedAtUtc (or Active with no earlier revocation).
         bool IsClientAuthorizedAtFacilityOnDate(Guid cId, Guid fId, DateTime occurredAtUtc)
         {
-            if (!facilitiesWithAccessRegistry.Contains(fId))
-                return true; // No access registry seeded for this facility (unit test / legacy context)
             return accessRows.Any(a =>
                 a.FacilityId == fId &&
                 a.ClientId == cId &&
-                (a.Status == FacilityAccessStatus.Active ||
+                occurredAtUtc >= a.EffectiveDate &&
+                ((a.Status == FacilityAccessStatus.Active && (!a.RevokedAtUtc.HasValue || occurredAtUtc <= a.RevokedAtUtc.Value)) ||
                  (a.RevokedAtUtc.HasValue && occurredAtUtc <= a.RevokedAtUtc.Value)));
         }
 
@@ -1323,6 +1327,7 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
 
                 // Compatible driver units: homogeneous UOM if all activities share 1 UOM; otherwise NormalizedBillableActivityCount
                 // (NEVER summing incompatible physical UOMs like PALLET + UNIT + KG, NEVER substituting 1 for Quantity <= 0, NEVER invoice-count fallback!)
+                var hasMissingUom = dayActs.Any(a => string.IsNullOrWhiteSpace(a.UnitOfMeasure));
                 var distinctUoms = dayActs
                     .Select(a => a.UnitOfMeasure?.Trim().ToUpperInvariant() ?? "")
                     .Where(u => !string.IsNullOrWhiteSpace(u))
@@ -1330,10 +1335,17 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                     .ToList();
 
                 string driverUnit;
+                string driverBasis;
                 var weights = new Dictionary<Guid, decimal>();
-                if (distinctUoms.Count == 1)
+                if (dayActs.Count == 0)
+                {
+                    driverUnit = "None";
+                    driverBasis = "UnallocatedNoAuthorizedDriver";
+                }
+                else if (!hasMissingUom && distinctUoms.Count == 1)
                 {
                     driverUnit = distinctUoms[0];
+                    driverBasis = "HomogeneousActivityUom";
                     foreach (var act in dayActs)
                     {
                         weights.TryGetValue(act.ClientId, out var q);
@@ -1343,6 +1355,7 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                 else
                 {
                     driverUnit = "NormalizedBillableActivityCount";
+                    driverBasis = "AnalyticalFallbackNormalizedActivityCount";
                     foreach (var act in dayActs)
                     {
                         weights.TryGetValue(act.ClientId, out var q);
@@ -1431,9 +1444,11 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                         SourceCostPool = poolName,
                         PolicyIdentity = CanonicalAllocationPolicyId,
                         PolicyVersion = CanonicalAllocationPolicyVersion,
-                        PolicyEffectiveFromUtc = CanonicalAllocationPolicyEffectiveUtc,
+                        PolicyAuthority = "BuiltInAnalyticalConvention",
+                        PolicyEffectiveFromUtc = null,
                         AllocationBasis = allocationBasis,
                         AllocationDriver = "FacilityDailyClientActivity",
+                        DriverBasis = driverBasis,
                         DriverUnit = driverUnit,
                         CurrencyCode = curr,
                         CurrencyMinorUnits = minorUnits,
@@ -1828,9 +1843,24 @@ public class ProfitabilityAnalyticsService : IProfitabilityAnalyticsService
                     .ThenBy(r => r.Id)
                     .First();
 
-                var adjSum = winner.Adjustments
+                // P755-F02-R01: Prevent duplicate adjustment recognition!
+                // If winner.TotalCarrierCost already equals the latest adjustment's AdjustedCarrierCost, do NOT add CarrierCostDelta again.
+                var dedupAdjs = winner.Adjustments
                     .GroupBy(a => a.Id)
-                    .Sum(g => g.First().CarrierCostDelta);
+                    .Select(g => g.First())
+                    .OrderBy(a => a.AdjustedAtUtc)
+                    .ThenBy(a => a.Id)
+                    .ToList();
+
+                decimal adjSum = 0m;
+                if (dedupAdjs.Count > 0)
+                {
+                    var latestAdj = dedupAdjs[^1];
+                    if (Math.Abs(winner.TotalCarrierCost - latestAdj.AdjustedCarrierCost) > 0.0001m)
+                    {
+                        adjSum = dedupAdjs.Sum(a => a.CarrierCostDelta);
+                    }
+                }
 
                 authoritative.Add(new CanonicalCarrierCharge(
                     winner.ClientId,

@@ -161,8 +161,8 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
             clientBId = cliB.Id;
 
             db.ClientFacilityAccesses.AddRange(
-                new ClientFacilityAccess { ClientId = clientAId, FacilityId = npFacId, Status = FacilityAccessStatus.Active },
-                new ClientFacilityAccess { ClientId = clientBId, FacilityId = usFacId, Status = FacilityAccessStatus.Active });
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = npFacId, EffectiveDate = day1.AddDays(-30), Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = clientBId, FacilityId = usFacId, EffectiveDate = day1.AddDays(-30), Status = FacilityAccessStatus.Active });
 
             var bpNp = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, PeriodCode = $"BP-NP-{suffix}", Name = "PG140 NP Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
             var bpUs = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientBId, FacilityId = usFacId, PeriodCode = $"BP-US-{suffix}", Name = "PG140 US Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
@@ -372,6 +372,35 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
         if (revokedResp.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException($"PG-140.4 live DB permission revocation failed: expected 403, got {revokedResp.StatusCode}");
 
-        Console.WriteLine("PASS PG-140: Phase 7.5.5 (P755-F01..F07) Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16 (multi-currency same-client-day persistence, negative net revenue, lifecycle deduplication, daily conservation, live-vs-persisted parity, RBAC & live revocation, concurrent advisory-locked recalculation).");
+        // PG-140.5 (P755-F06-R01): Real PostgreSQL concurrent ordinary AnalyticsProjectionService.ProcessInvoiceIssuedAsync
+        // vs manual ProfitabilityAnalyticsService.RecalculateProfitabilityAsync on the SAME facility using independent scopes!
+        var projEventId = Guid.NewGuid();
+        var projTask = Task.Run(async () =>
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await proj.ProcessInvoiceIssuedAsync(projEventId, 99001, clientAId, npFacId, day2, 1000m, 130m);
+        });
+        var manualRecalcTask = client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d2Str }));
+
+        await Task.WhenAll(projTask, manualRecalcTask);
+        var manualResp = await manualRecalcTask;
+        if (manualResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-140.5 concurrent projection vs manual recalculation failed: {manualResp.StatusCode}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var dedupExists = await db.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.EventId == projEventId);
+            var npPartCount = await db.DailyClientProfitabilityPartitions.CountAsync(p => p.FacilityId == npFacId && p.DateUtc >= day1 && p.DateUtc <= day2);
+            // Day 1 has 2 currencies (NPR + USD) -> P755-F05-R01: legacy summary MUST NOT fabricate a single-currency row for mixed-currency Day 1!
+            var legacyD1Count = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
+            if (!dedupExists || npPartCount != 3 || legacyD1Count != 0)
+                throw new InvalidOperationException($"PG-140.5 concurrent projection/recalc integrity failed: dedup={dedupExists}, npPartCount={npPartCount}, legacyD1Count={legacyD1Count}");
+        }
+
+        Console.WriteLine("PASS PG-140: Phase 7.5.5 (P755-F01..F07 + R01 residuals) Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16.");
     }
 }

@@ -211,9 +211,11 @@ public record SharedCostAllocationPoolDto
     public string SourceCostPool { get; init; } = string.Empty;
     public string PolicyIdentity { get; init; } = string.Empty;
     public int PolicyVersion { get; init; } = 2;
-    public DateTime PolicyEffectiveFromUtc { get; init; } = new(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    public string PolicyAuthority { get; init; } = "BuiltInAnalyticalConvention";
+    public DateTime? PolicyEffectiveFromUtc { get; init; }
     public string AllocationBasis { get; init; } = "Authoritative"; // Authoritative | Estimated
     public string AllocationDriver { get; init; } = string.Empty;
+    public string DriverBasis { get; init; } = "HomogeneousActivityUom"; // HomogeneousActivityUom | AnalyticalFallbackNormalizedActivityCount | UnallocatedNoAuthorizedDriver
     public string DriverUnit { get; init; } = string.Empty;
     public string CurrencyCode { get; init; } = string.Empty;
     public int CurrencyMinorUnits { get; init; } = 2;

@@ -131,8 +131,56 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ValidateFacilityAccess(facilityId.Value);
         }
 
-        var start = startDateUtc.Date;
-        var end = endDateUtc.Date;
+        var start = DateTime.SpecifyKind(startDateUtc.Date, DateTimeKind.Utc);
+        var end = DateTime.SpecifyKind(endDateUtc.Date, DateTimeKind.Utc);
+
+        // P755-F05-R01: Prefer canonical currency-partitioned DailyClientProfitabilityPartitions for facility-daily reads
+        // so all currency partitions (NPR, USD, EUR) and negative net revenue are preserved without losing secondary currencies.
+        if (facilityId.HasValue && grain == TimeGrain.Daily)
+        {
+            var canonicalParts = await _dbContext.DailyClientProfitabilityPartitions
+                .AsNoTracking()
+                .Where(p => p.ClientId == clientId &&
+                            p.FacilityId == facilityId.Value &&
+                            p.DateUtc >= start &&
+                            p.DateUtc <= end)
+                .OrderBy(p => p.DateUtc)
+                .ThenBy(p => p.CurrencyCode)
+                .ToListAsync(cancellationToken);
+
+            if (canonicalParts.Count > 0)
+            {
+                return canonicalParts.Select(p => new ClientProfitabilityDto
+                {
+                    ClientId = p.ClientId,
+                    FacilityId = p.FacilityId,
+                    DateUtc = p.DateUtc,
+                    TimeGrain = TimeGrain.Daily,
+                    Currency = p.CurrencyCode,
+                    BilledStorageRevenue = p.StorageRevenue,
+                    BilledHandlingRevenue = p.HandlingRevenue,
+                    BilledFreightRevenue = p.FreightRevenue,
+                    BilledVasRevenue = p.VasRevenue,
+                    TotalBilledRevenue = p.NetOperatingRevenue,
+                    CarrierFreightCost = p.DirectTransportationCost,
+                    NetFreightMargin = p.FreightRevenue - p.DirectTransportationCost,
+                    FreightMarginPercent = p.FreightRevenue > 0m
+                        ? Math.Round((p.FreightRevenue - p.DirectTransportationCost) / p.FreightRevenue * 100m, 2)
+                        : 0m,
+                    DirectLaborEstimatedCost = p.AllocatedAuthoritativeLaborCost + p.AllocatedAuthoritativeIdleCost,
+                    NetCommercialMargin = p.AuthoritativeContribution ?? 0m,
+                    CommercialMarginPercent = p.AuthoritativeContribution.HasValue
+                        ? (p.PartialContributionMarginPercent ?? 0m)
+                        : 0m,
+                    InvoicesIssuedCount = p.IssuedInvoiceCount,
+                    TotalInvoicedAmount = p.PostedInvoiceSubtotal + p.TaxCollectedExcluded,
+                    TotalTaxAmount = p.TaxCollectedExcluded,
+                    PaymentsCollectedAmount = p.PaymentsReceivedNotNewRevenue,
+                    CreditsAppliedAmount = p.CreditNotesRevenueDeducted,
+                    OutstandingArBalance = p.OutstandingReceivablesBalance
+                }).ToList();
+            }
+        }
 
         var query = _dbContext.DailyClientProfitabilitySummaries
             .AsNoTracking()
@@ -773,19 +821,62 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var sameDayDispatched = prodRecords.Sum(p => p.SameDayDispatchedCutoffCount);
         var sda = eligibleCutoff > 0 ? Math.Round((decimal)sameDayDispatched / eligibleCutoff * 100m, 2) : 0m;
 
-        // 2. Commercial profitability today
-        var clientQuery = _dbContext.DailyClientProfitabilitySummaries
+        // 2. Commercial profitability today (P755-F05-R01: prefer canonical currency-partitioned rows;
+        //    NEVER sum raw incomparable currencies into TotalBilledRevenue / NetFreightMargin!)
+        var canonicalPartQuery = _dbContext.DailyClientProfitabilityPartitions
             .AsNoTracking()
-            .Where(c => c.DateUtc == date && c.TimeGrain == TimeGrain.Daily && c.FacilityId == null);
-
+            .Where(p => p.DateUtc == date);
+        if (facilityId.HasValue)
+        {
+            canonicalPartQuery = canonicalPartQuery.Where(p => p.FacilityId == facilityId.Value);
+        }
         if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
         {
-            clientQuery = clientQuery.Where(c => c.ClientId == _currentUser.TenantId.Value);
+            canonicalPartQuery = canonicalPartQuery.Where(p => p.ClientId == _currentUser.TenantId.Value);
         }
 
-        var clientRecords = await clientQuery.ToListAsync(cancellationToken);
-        var totalBilledRevenue = clientRecords.Sum(c => c.TotalBilledRevenue);
-        var netFreightMargin = clientRecords.Sum(c => c.NetFreightMargin);
+        var canonicalPartsToday = await canonicalPartQuery.ToListAsync(cancellationToken);
+        decimal totalBilledRevenue;
+        decimal netFreightMargin;
+
+        if (canonicalPartsToday.Count > 0)
+        {
+            var distinctCurrencies = canonicalPartsToday
+                .Select(p => p.CurrencyCode)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            if (distinctCurrencies == 1)
+            {
+                totalBilledRevenue = canonicalPartsToday.Sum(p => p.NetOperatingRevenue);
+                netFreightMargin = canonicalPartsToday.Sum(p => p.FreightRevenue - p.DirectTransportationCost);
+            }
+            else
+            {
+                // Mixed currencies cannot be summed raw into a single scalar Control Tower total
+                totalBilledRevenue = 0m;
+                netFreightMargin = 0m;
+            }
+        }
+        else
+        {
+            var clientQuery = _dbContext.DailyClientProfitabilitySummaries
+                .AsNoTracking()
+                .Where(c => c.DateUtc == date && c.TimeGrain == TimeGrain.Daily && c.FacilityId == null);
+
+            if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
+            {
+                clientQuery = clientQuery.Where(c => c.ClientId == _currentUser.TenantId.Value);
+            }
+
+            var clientRecords = await clientQuery.ToListAsync(cancellationToken);
+            var distinctLegacyCurrencies = clientRecords
+                .Select(c => c.Currency)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+            totalBilledRevenue = distinctLegacyCurrencies <= 1 ? clientRecords.Sum(c => c.TotalBilledRevenue) : 0m;
+            netFreightMargin = distinctLegacyCurrencies <= 1 ? clientRecords.Sum(c => c.NetFreightMargin) : 0m;
+        }
 
         // 3. Carrier performance today
         var carrierQuery = _dbContext.DailyCarrierPerformanceRecords
