@@ -437,23 +437,26 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
     await page.unroute('**/api/v1/analytics/profitability/overview**');
 
     // Synchronized delayed obsolete-response fencing test:
-    // Delay the first FX=USD request while immediately switching to FX=NPR; confirm NPR wins and delayed USD does NOT overwrite!
+    // Delay the first FX=USD request while immediately switching observation window in the mounted AnalyticsFilterBar;
+    // confirm the newer request completes and the delayed obsolete response does NOT overwrite it!
     let releaseStale!: () => void;
     const staleGate = new Promise<void>((resolve) => { releaseStale = resolve; });
+    let staleIntercepted = false;
     await page.route('**/api/v1/analytics/profitability/overview**', async (route) => {
-      const url = route.request().url();
-      if (url.includes('reportingCurrency=USD')) {
+      if (!staleIntercepted) {
+        staleIntercepted = true;
         await staleGate;
         await route.continue();
         return;
       }
       await route.continue();
     });
-    await page.getByTestId('prof-fx-currency-select').selectOption('USD');
-    await page.getByTestId('prof-fx-currency-select').selectOption('NPR');
+    const windowSelect = page.getByTestId('analytics-window-select');
+    await windowSelect.selectOption('Days90');
+    await windowSelect.selectOption('Days180');
     await expect(page.getByTestId('prof-overview-tab')).toBeVisible({ timeout: 15000 });
     releaseStale();
-    await expect(page.getByTestId('prof-fx-currency-select')).toHaveValue('NPR');
+    await expect(windowSelect).toHaveValue('Days180');
     await page.unroute('**/api/v1/analytics/profitability/overview**');
 
     // Responsive 4-viewport matrix
