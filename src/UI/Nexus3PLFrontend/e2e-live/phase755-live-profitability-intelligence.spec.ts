@@ -135,8 +135,8 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
 
       INSERT INTO clients (client_id, account_code, company_name, normalized_account_code, status, sla_tier, currency, config_revision, country_normalization_status, is_deleted, created_at)
       VALUES
-        ('${cliAId}', 'P755-A-${suffix}', 'Everest Alpha ${suffix}', 'P755-A-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc'),
-        ('${cliBId}', 'P755-B-${suffix}', 'Himalaya Beta ${suffix}', 'P755-B-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Verified', false, NOW() AT TIME ZONE 'utc');
+        ('${cliAId}', 'P755-A-${suffix}', 'Everest Alpha ${suffix}', 'P755-A-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Normalized', false, NOW() AT TIME ZONE 'utc'),
+        ('${cliBId}', 'P755-B-${suffix}', 'Himalaya Beta ${suffix}', 'P755-B-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Normalized', false, NOW() AT TIME ZONE 'utc');
 
       INSERT INTO client_facility_access (client_id, facility_id, effective_date, status, primary_operating_facility, created_at)
       VALUES
@@ -301,7 +301,7 @@ test.describe('Phase 7.5.5 (P755-F07) Deterministic Live Backend Profitability &
       `${API_BASE}/api/v1/analytics/profitability/overview?facilityId=${npFacId}&startDateUtc=${day1}&endDateUtc=${day2}&reportingCurrency=USD`,
       { headers: { Authorization: `Bearer ${admin.token}` } },
     );
-    expect(npOvRes.status()).toBe(200);
+    expect(npOvRes.status(), `npOvRes failed: ${await npOvRes.text()}`).toBe(200);
     const npOv = await npOvRes.json();
     expect(npOv.metricLabel).toBe('Partial Operational Contribution');
     expect(npOv.reportingMode).toBe('CurrentStatePeriodWithFxValuationAsOf');
