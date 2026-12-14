@@ -512,7 +512,7 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
             using var liveDoc = JsonDocument.Parse(await liveResp.Content.ReadAsStringAsync());
             var liveNprRev = liveDoc.RootElement.GetProperty("currencyPartitions").EnumerateArray()
                 .Single(e => e.GetProperty("currencyCode").GetString() == "NPR")
-                .GetProperty("netOperatingRevenue").GetDecimal();
+                .GetProperty("operatingRevenue").GetDecimal();
             if (liveNprRev != persistedNprSum || persistedNprSum != 99000m)
                 throw new InvalidOperationException($"PG-140.5c live-vs-persisted NPR parity mismatch: live={liveNprRev}, persisted={persistedNprSum}");
         }
