@@ -702,8 +702,213 @@ public class Phase755ProfitabilityAnalyticsTests
         Assert.Equal(["EUR", "NPR", "USD"], clientProf.Select(c => c.Currency).OrderBy(c => c).ToArray());
 
         // Control Tower MUST NOT sum raw NPR + USD + EUR into a single scalar TotalBilledRevenue!
+        // P755-F05-R01-T01: Explicitly exposes UnavailableMixedCurrency with null authoritative totals + native partitions!
         var ct = await querySvc.GetControlTowerSummaryAsync(npFacId, day);
         Assert.Equal(0m, ct.TotalBilledRevenueToday);
         Assert.Equal(0m, ct.NetFreightMarginToday);
+        Assert.Equal("UnavailableMixedCurrency", ct.FinancialValuationStatus);
+        Assert.Null(ct.FinancialCurrencyCode);
+        Assert.Null(ct.AuthoritativeBilledRevenueToday);
+        Assert.Null(ct.AuthoritativeNetFreightMarginToday);
+        Assert.Equal(3, ct.FinancialCurrencyPartitions.Count);
+        Assert.Equal(["EUR", "NPR", "USD"], ct.FinancialCurrencyPartitions.Select(p => p.CurrencyCode).ToArray());
+        Assert.Equal(50000m, ct.FinancialCurrencyPartitions.Single(p => p.CurrencyCode == "NPR").NetOperatingRevenue);
+        Assert.Equal(30000m, ct.FinancialCurrencyPartitions.Single(p => p.CurrencyCode == "NPR").AuthoritativeFreightMargin);
+    }
+
+    [Fact]
+    public async Task P755_F05_R01_T01_DownstreamFinancialAvailability_DistinguishesBreakEvenUnavailablePartialNegativeAndLegacy()
+    {
+        var (dbName, npFacId, _, _, clientAId, _, _) = await SeedMultiCountryProfitabilityEnvAsync();
+        using var ctx = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] },
+            dbName);
+
+        var day1 = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 7, 2, 0, 0, 0, DateTimeKind.Utc);
+        var day3 = new DateTime(2026, 7, 3, 0, 0, 0, DateTimeKind.Utc);
+        var day4 = new DateTime(2026, 7, 4, 0, 0, 0, DateTimeKind.Utc);
+        var day5 = new DateTime(2026, 7, 5, 0, 0, 0, DateTimeKind.Utc);
+        var legacyOnlyDay = new DateTime(2026, 7, 10, 0, 0, 0, DateTimeKind.Utc);
+
+        // Day 1: Single-currency NPR actual break-even (Revenue = 10,000, Cost = 10,000 -> AuthoritativeContribution = 0m, Margin = 0%)
+        var pBreakEven = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day1, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        pBreakEven.HasRevenueEvidence = true;
+        pBreakEven.HasAuthoritativeCostEvidence = true;
+        pBreakEven.FreightRevenue = 10000m;
+        pBreakEven.NetOperatingRevenue = 10000m;
+        pBreakEven.DirectTransportationCost = 10000m;
+        pBreakEven.TotalAuthoritativeCost = 10000m;
+        pBreakEven.AuthoritativeContribution = 0m;
+        pBreakEven.PartialContributionMarginPercent = 0m;
+        pBreakEven.ValuationCompletenessStatus = "PartialContribution";
+
+        // Day 2: Revenue present (NPR 5,000), NO authoritative cost evidence -> Contribution & Margin MUST be NULL (Unavailable!)
+        var pNoCost = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day2, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        pNoCost.HasRevenueEvidence = true;
+        pNoCost.HasAuthoritativeCostEvidence = false;
+        pNoCost.StorageRevenue = 5000m;
+        pNoCost.NetOperatingRevenue = 5000m;
+        pNoCost.AuthoritativeContribution = null;
+        pNoCost.PartialContributionMarginPercent = null;
+        pNoCost.ValuationCompletenessStatus = "IncompleteNoCostEvidence";
+
+        // Day 3: Missing revenue (HasRevenueEvidence = false) -> UnavailableNoRevenue, Freight margin NULL
+        var pNoRev = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day3, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        pNoRev.HasRevenueEvidence = false;
+        pNoRev.HasAuthoritativeCostEvidence = true;
+        pNoRev.AllocatedAuthoritativeLaborCost = 1200m;
+        pNoRev.TotalAuthoritativeCost = 1200m;
+        pNoRev.AuthoritativeContribution = null;
+        pNoRev.PartialContributionMarginPercent = null;
+        pNoRev.ValuationCompletenessStatus = "UnavailableNoRevenue";
+
+        // Day 4: Negative net billed revenue (NPR -4,000) with authoritative cost (1,000) -> Contribution = -5,000, Margin NULL!
+        var pNegRev = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day4, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        pNegRev.HasRevenueEvidence = true;
+        pNegRev.HasAuthoritativeCostEvidence = true;
+        pNegRev.NetOperatingRevenue = -4000m;
+        pNegRev.DirectTransportationCost = 1000m;
+        pNegRev.TotalAuthoritativeCost = 1000m;
+        pNegRev.AuthoritativeContribution = -5000m;
+        pNegRev.PartialContributionMarginPercent = null;
+        pNegRev.ValuationCompletenessStatus = "NegativeNetRevenue";
+
+        // Day 5: Legacy-only summary inside [day1..day5] to trigger explicit CanonicalPartialCoverage!
+        var legacyDay5 = DailyClientProfitabilitySummary.Create(clientAId, day5, TimeGrain.Daily, npFacId, "NPR");
+        legacyDay5.BilledStorageRevenue = 3000m;
+        legacyDay5.TotalBilledRevenue = 3000m;
+        legacyDay5.NetCommercialMargin = 3000m;
+
+        // Legacy-only reporting window on July 10 (no canonical partitions at all)
+        var legacyOnly = DailyClientProfitabilitySummary.Create(clientAId, legacyOnlyDay, TimeGrain.Daily, npFacId, "USD");
+        legacyOnly.BilledFreightRevenue = 2000m;
+        legacyOnly.TotalBilledRevenue = 2000m;
+        legacyOnly.CarrierFreightCost = 1200m;
+        legacyOnly.NetFreightMargin = 800m;
+        legacyOnly.FreightMarginPercent = 40m;
+        legacyOnly.NetCommercialMargin = 800m;
+        legacyOnly.CommercialMarginPercent = 40m;
+
+        var legacyOnlyAgg = DailyClientProfitabilitySummary.Create(clientAId, legacyOnlyDay, TimeGrain.Daily, null, "USD");
+        legacyOnlyAgg.BilledFreightRevenue = 2000m;
+        legacyOnlyAgg.TotalBilledRevenue = 2000m;
+        legacyOnlyAgg.CarrierFreightCost = 1200m;
+        legacyOnlyAgg.NetFreightMargin = 800m;
+
+        ctx.DailyClientProfitabilityPartitions.AddRange(pBreakEven, pNoCost, pNoRev, pNegRev);
+        ctx.DailyClientProfitabilitySummaries.AddRange(legacyDay5, legacyOnly, legacyOnlyAgg);
+        await ctx.SaveChangesAsync();
+
+        var superUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        var querySvc = new AnalyticsQueryService(ctx, superUser, NullLogger<AnalyticsQueryService>.Instance);
+
+        // 1. GetClientProfitabilityAsync over [day1..day5] -> CanonicalPartialCoverage (Day 5 is legacy-only!)
+        var rows = await querySvc.GetClientProfitabilityAsync(clientAId, day1, day5, npFacId);
+        Assert.Equal(4, rows.Count);
+        Assert.All(rows, r =>
+        {
+            Assert.Equal("CanonicalPartition", r.DataSourceBasis);
+            Assert.Equal("CanonicalPartialCoverage", r.CoverageStatus);
+            Assert.True(r.HasPartialCanonicalDateCoverage);
+        });
+
+        // Day 1: Actual zero break-even -> IsContributionAvailable = true, AuthoritativeContribution = 0m, Margin = 0%
+        var r1 = rows.Single(r => r.DateUtc == day1);
+        Assert.True(r1.IsContributionAvailable);
+        Assert.True(r1.IsMarginAvailable);
+        Assert.Equal(0m, r1.AuthoritativeContribution);
+        Assert.Equal(0m, r1.AuthoritativeContributionMarginPercent);
+        Assert.Equal(0m, r1.AuthoritativeFreightMargin);
+
+        // Day 2: Unavailable contribution (no cost evidence) -> AuthoritativeContribution = NULL, IsContributionAvailable = false, FreightMargin = NULL!
+        var r2 = rows.Single(r => r.DateUtc == day2);
+        Assert.False(r2.IsContributionAvailable);
+        Assert.False(r2.IsMarginAvailable);
+        Assert.Null(r2.AuthoritativeContribution);
+        Assert.Null(r2.AuthoritativeContributionMarginPercent);
+        Assert.Null(r2.AuthoritativeFreightMargin);
+        Assert.Equal("IncompleteNoCostEvidence", r2.ValuationCompletenessStatus);
+
+        // Day 3: Missing revenue -> UnavailableNoRevenue, AuthoritativeContribution = NULL, AuthoritativeFreightMargin = NULL
+        var r3 = rows.Single(r => r.DateUtc == day3);
+        Assert.False(r3.HasAuthoritativeRevenueEvidence);
+        Assert.False(r3.IsContributionAvailable);
+        Assert.Null(r3.AuthoritativeContribution);
+        Assert.Null(r3.AuthoritativeFreightMargin);
+        Assert.Equal("UnavailableNoRevenue", r3.ValuationCompletenessStatus);
+
+        // Day 4: Negative net revenue -> TotalBilledRevenue = -4000m, AuthoritativeContribution = -5000m, Margin = NULL!
+        var r4 = rows.Single(r => r.DateUtc == day4);
+        Assert.Equal(-4000m, r4.TotalBilledRevenue);
+        Assert.True(r4.IsContributionAvailable);
+        Assert.Equal(-5000m, r4.AuthoritativeContribution);
+        Assert.False(r4.IsMarginAvailable);
+        Assert.Null(r4.AuthoritativeContributionMarginPercent);
+        Assert.Equal("NegativeNetRevenue", r4.ValuationCompletenessStatus);
+
+        // 2. Single-currency Control Tower on Day 1 (break-even NPR) vs Day 2 (no freight evidence -> AuthoritativeNetFreightMarginToday = NULL)
+        var ctDay1 = await querySvc.GetControlTowerSummaryAsync(npFacId, day1);
+        Assert.Equal("AvailableSingleCurrency", ctDay1.FinancialValuationStatus);
+        Assert.Equal("NPR", ctDay1.FinancialCurrencyCode);
+        Assert.Equal(10000m, ctDay1.AuthoritativeBilledRevenueToday);
+        Assert.Equal(0m, ctDay1.AuthoritativeNetFreightMarginToday);
+
+        var ctDay2 = await querySvc.GetControlTowerSummaryAsync(npFacId, day2);
+        Assert.Equal("AvailableSingleCurrency", ctDay2.FinancialValuationStatus);
+        Assert.Equal(5000m, ctDay2.AuthoritativeBilledRevenueToday);
+        Assert.Null(ctDay2.AuthoritativeNetFreightMarginToday);
+
+        // 3. Legacy-only reporting period (July 10) -> explicit LegacyFallback / LegacySingleCurrency
+        var legacyRows = await querySvc.GetClientProfitabilityAsync(clientAId, legacyOnlyDay, legacyOnlyDay, npFacId);
+        var lRow = Assert.Single(legacyRows);
+        Assert.Equal("LegacySummary", lRow.DataSourceBasis);
+        Assert.Equal("LegacyFallback", lRow.CoverageStatus);
+        Assert.False(lRow.HasPartialCanonicalDateCoverage);
+        Assert.Equal(2000m, lRow.TotalBilledRevenue);
+        Assert.Equal(800m, lRow.AuthoritativeFreightMargin);
+
+        var ctLegacy = await querySvc.GetControlTowerSummaryAsync(null, legacyOnlyDay);
+        Assert.Equal("LegacySingleCurrency", ctLegacy.FinancialValuationStatus);
+        Assert.Equal("USD", ctLegacy.FinancialCurrencyCode);
+        Assert.Equal(2000m, ctLegacy.AuthoritativeBilledRevenueToday);
+        Assert.Equal(800m, ctLegacy.AuthoritativeNetFreightMarginToday);
+
+        // 4. ProfitabilityIntelligenceService.GetReportAsync:
+        //    - Multi-day group [day1..day2] has 1 costed day + 1 uncosted day -> NEVER treats Any(HasAuthoritativeCostEvidence) as complete!
+        //    - Also detects uncovered legacy Day 5 when queried over [day1..day5]!
+        var intelSvc = new ProfitabilityIntelligenceService(ctx, AnalyticsTestAuthHelper.CreateTransportAuth(ctx, superUser));
+
+        var reportPartialCost = await intelSvc.GetReportAsync(day1, day2, clientAId, npFacId);
+        Assert.Equal("CanonicalComplete", reportPartialCost.DataSourceBasis);
+        Assert.False(reportPartialCost.HasPartialCanonicalDateCoverage);
+        var cPartial = Assert.Single(reportPartialCost.Current);
+        Assert.False(cPartial.HasCompleteAuthoritativeCostCoverage);
+        Assert.Equal(1, cPartial.AuthoritativeCostCoveredDays);
+        Assert.False(cPartial.IsContributionAvailable);
+        Assert.False(cPartial.IsMarginAvailable);
+        Assert.Null(cPartial.AuthoritativeContribution);
+        Assert.Null(cPartial.ContributionPercent);
+        Assert.Equal("IncompletePartialCostCoverage", cPartial.ValuationCompletenessStatus);
+        Assert.Null(Assert.Single(reportPartialCost.Comparisons).ContributionDelta);
+
+        var reportPartialDates = await intelSvc.GetReportAsync(day1, day5, clientAId, npFacId);
+        Assert.Equal("CanonicalPartialCoverage", reportPartialDates.DataSourceBasis);
+        Assert.True(reportPartialDates.HasPartialCanonicalDateCoverage);
+        Assert.Equal(4, reportPartialDates.CanonicalCoveredDaysCount);
+        Assert.Equal(1, reportPartialDates.LegacyOnlyUncoveredDaysCount);
+
+        var reportBreakEvenOnly = await intelSvc.GetReportAsync(day1, day1, clientAId, npFacId);
+        var cBreakEven = Assert.Single(reportBreakEvenOnly.Current);
+        Assert.True(cBreakEven.HasCompleteAuthoritativeCostCoverage);
+        Assert.True(cBreakEven.IsContributionAvailable);
+        Assert.True(cBreakEven.IsMarginAvailable);
+        Assert.Equal(0m, cBreakEven.AuthoritativeContribution);
+        Assert.Equal(0m, cBreakEven.ContributionPercent);
+
+        var reportLegacyOnly = await intelSvc.GetReportAsync(legacyOnlyDay, legacyOnlyDay, clientAId, npFacId);
+        Assert.Equal("LegacySummaryFallback", reportLegacyOnly.DataSourceBasis);
+        Assert.Equal(800m, Assert.Single(reportLegacyOnly.Current).AuthoritativeContribution);
     }
 }

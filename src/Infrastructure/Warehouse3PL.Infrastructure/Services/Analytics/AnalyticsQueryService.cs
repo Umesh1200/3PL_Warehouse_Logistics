@@ -150,34 +150,70 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
             if (canonicalParts.Count > 0)
             {
-                return canonicalParts.Select(p => new ClientProfitabilityDto
+                // P755-F05-R01-T01: Detect partial canonical date-range coverage explicitly when legacy-only dates
+                // exist inside [start, end] without silently mixing incompatible methodologies.
+                var canonicalDates = canonicalParts.Select(p => p.DateUtc.Date).ToHashSet();
+                var legacyDatesInRange = await _dbContext.DailyClientProfitabilitySummaries
+                    .AsNoTracking()
+                    .Where(s => s.ClientId == clientId &&
+                                s.FacilityId == facilityId.Value &&
+                                s.DateUtc >= start &&
+                                s.DateUtc <= end &&
+                                s.TimeGrain == TimeGrain.Daily)
+                    .Select(s => s.DateUtc)
+                    .ToListAsync(cancellationToken);
+                var hasPartialCanonicalCoverage = legacyDatesInRange.Any(d => !canonicalDates.Contains(d.Date));
+                var coverageStatus = hasPartialCanonicalCoverage ? "CanonicalPartialCoverage" : "CanonicalComplete";
+
+                return canonicalParts.Select(p =>
                 {
-                    ClientId = p.ClientId,
-                    FacilityId = p.FacilityId,
-                    DateUtc = p.DateUtc,
-                    TimeGrain = TimeGrain.Daily,
-                    Currency = p.CurrencyCode,
-                    BilledStorageRevenue = p.StorageRevenue,
-                    BilledHandlingRevenue = p.HandlingRevenue,
-                    BilledFreightRevenue = p.FreightRevenue,
-                    BilledVasRevenue = p.VasRevenue,
-                    TotalBilledRevenue = p.NetOperatingRevenue,
-                    CarrierFreightCost = p.DirectTransportationCost,
-                    NetFreightMargin = p.FreightRevenue - p.DirectTransportationCost,
-                    FreightMarginPercent = p.FreightRevenue > 0m
+                    var isContributionAvailable = p.AuthoritativeContribution.HasValue;
+                    var isMarginAvailable = p.AuthoritativeContribution.HasValue && p.NetOperatingRevenue > 0m && p.PartialContributionMarginPercent.HasValue;
+                    var hasFreightEvidence = p.FreightRevenue != 0m || p.DirectTransportationCost != 0m;
+                    decimal? authoritativeFreightMargin = hasFreightEvidence ? p.FreightRevenue - p.DirectTransportationCost : null;
+                    decimal? authoritativeFreightMarginPct = p.FreightRevenue > 0m && (p.DirectTransportationCost > 0m || p.HasAuthoritativeCostEvidence)
                         ? Math.Round((p.FreightRevenue - p.DirectTransportationCost) / p.FreightRevenue * 100m, 2)
-                        : 0m,
-                    DirectLaborEstimatedCost = p.AllocatedAuthoritativeLaborCost + p.AllocatedAuthoritativeIdleCost,
-                    NetCommercialMargin = p.AuthoritativeContribution ?? 0m,
-                    CommercialMarginPercent = p.AuthoritativeContribution.HasValue
-                        ? (p.PartialContributionMarginPercent ?? 0m)
-                        : 0m,
-                    InvoicesIssuedCount = p.IssuedInvoiceCount,
-                    TotalInvoicedAmount = p.PostedInvoiceSubtotal + p.TaxCollectedExcluded,
-                    TotalTaxAmount = p.TaxCollectedExcluded,
-                    PaymentsCollectedAmount = p.PaymentsReceivedNotNewRevenue,
-                    CreditsAppliedAmount = p.CreditNotesRevenueDeducted,
-                    OutstandingArBalance = p.OutstandingReceivablesBalance
+                        : null;
+
+                    return new ClientProfitabilityDto
+                    {
+                        ClientId = p.ClientId,
+                        FacilityId = p.FacilityId,
+                        DateUtc = p.DateUtc,
+                        TimeGrain = TimeGrain.Daily,
+                        Currency = p.CurrencyCode,
+                        BilledStorageRevenue = p.StorageRevenue,
+                        BilledHandlingRevenue = p.HandlingRevenue,
+                        BilledFreightRevenue = p.FreightRevenue,
+                        BilledVasRevenue = p.VasRevenue,
+                        TotalBilledRevenue = p.NetOperatingRevenue,
+                        CarrierFreightCost = p.DirectTransportationCost,
+                        NetFreightMargin = authoritativeFreightMargin ?? 0m,
+                        FreightMarginPercent = authoritativeFreightMarginPct ?? 0m,
+                        DirectLaborEstimatedCost = p.AllocatedAuthoritativeLaborCost + p.AllocatedAuthoritativeIdleCost,
+                        NetCommercialMargin = p.AuthoritativeContribution ?? 0m,
+                        CommercialMarginPercent = isMarginAvailable
+                            ? p.PartialContributionMarginPercent!.Value
+                            : 0m,
+                        InvoicesIssuedCount = p.IssuedInvoiceCount,
+                        TotalInvoicedAmount = p.PostedInvoiceSubtotal + p.TaxCollectedExcluded,
+                        TotalTaxAmount = p.TaxCollectedExcluded,
+                        PaymentsCollectedAmount = p.PaymentsReceivedNotNewRevenue,
+                        CreditsAppliedAmount = p.CreditNotesRevenueDeducted,
+                        OutstandingArBalance = p.OutstandingReceivablesBalance,
+                        DataSourceBasis = "CanonicalPartition",
+                        CoverageStatus = coverageStatus,
+                        HasPartialCanonicalDateCoverage = hasPartialCanonicalCoverage,
+                        ValuationCompletenessStatus = p.ValuationCompletenessStatus,
+                        HasAuthoritativeRevenueEvidence = p.HasRevenueEvidence,
+                        HasAuthoritativeCostEvidence = p.HasAuthoritativeCostEvidence,
+                        IsContributionAvailable = isContributionAvailable,
+                        IsMarginAvailable = isMarginAvailable,
+                        AuthoritativeContribution = p.AuthoritativeContribution,
+                        AuthoritativeContributionMarginPercent = isMarginAvailable ? p.PartialContributionMarginPercent : null,
+                        AuthoritativeFreightMargin = authoritativeFreightMargin,
+                        AuthoritativeFreightMarginPercent = authoritativeFreightMarginPct
+                    };
                 }).ToList();
             }
         }
@@ -220,7 +256,19 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 TotalTaxAmount = s.TotalTaxAmount,
                 PaymentsCollectedAmount = s.PaymentsCollectedAmount,
                 CreditsAppliedAmount = s.CreditsAppliedAmount,
-                OutstandingArBalance = s.OutstandingArBalance
+                OutstandingArBalance = s.OutstandingArBalance,
+                DataSourceBasis = "LegacySummary",
+                CoverageStatus = "LegacyFallback",
+                HasPartialCanonicalDateCoverage = false,
+                ValuationCompletenessStatus = "LegacySummaryEstimate",
+                HasAuthoritativeRevenueEvidence = s.TotalBilledRevenue != 0m || s.InvoicesIssuedCount > 0,
+                HasAuthoritativeCostEvidence = s.CarrierFreightCost != 0m || s.DirectLaborEstimatedCost != 0m,
+                IsContributionAvailable = true,
+                IsMarginAvailable = s.TotalBilledRevenue > 0m,
+                AuthoritativeContribution = s.NetCommercialMargin,
+                AuthoritativeContributionMarginPercent = s.TotalBilledRevenue > 0m ? s.CommercialMarginPercent : null,
+                AuthoritativeFreightMargin = (s.BilledFreightRevenue != 0m || s.CarrierFreightCost != 0m) ? s.NetFreightMargin : null,
+                AuthoritativeFreightMarginPercent = s.BilledFreightRevenue > 0m ? s.FreightMarginPercent : null
             })
             .ToListAsync(cancellationToken);
 
@@ -838,23 +886,73 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var canonicalPartsToday = await canonicalPartQuery.ToListAsync(cancellationToken);
         decimal totalBilledRevenue;
         decimal netFreightMargin;
+        string financialValuationStatus;
+        string? financialCurrencyCode = null;
+        decimal? authoritativeBilledRevenueToday = null;
+        decimal? authoritativeNetFreightMarginToday = null;
+        var financialCurrencyPartitions = new List<ControlTowerCurrencyFinancialSummaryDto>();
 
         if (canonicalPartsToday.Count > 0)
         {
-            var distinctCurrencies = canonicalPartsToday
-                .Select(p => p.CurrencyCode)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count();
-            if (distinctCurrencies == 1)
+            foreach (var g in canonicalPartsToday
+                .GroupBy(p => p.CurrencyCode, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
             {
-                totalBilledRevenue = canonicalPartsToday.Sum(p => p.NetOperatingRevenue);
-                netFreightMargin = canonicalPartsToday.Sum(p => p.FreightRevenue - p.DirectTransportationCost);
+                var items = g.ToList();
+                var curr = items[0].CurrencyCode;
+                var netRev = items.Sum(p => p.NetOperatingRevenue);
+                var freightRev = items.Sum(p => p.FreightRevenue);
+                var carrierCost = items.Sum(p => p.DirectTransportationCost);
+                var hasFreightEvidence = freightRev != 0m || carrierCost != 0m;
+                decimal? authFreightMargin = hasFreightEvidence ? freightRev - carrierCost : null;
+                var hasCompleteCost = items.All(p => p.HasAuthoritativeCostEvidence && p.AuthoritativeContribution.HasValue);
+                var hasAnyRev = items.Any(p => p.HasRevenueEvidence);
+                var isContribAvail = hasAnyRev && hasCompleteCost;
+                decimal? authContrib = isContribAvail ? items.Sum(p => p.AuthoritativeContribution!.Value) : null;
+                var status = !hasAnyRev
+                    ? "UnavailableNoRevenue"
+                    : !items.Any(p => p.HasAuthoritativeCostEvidence)
+                        ? "IncompleteNoCostEvidence"
+                        : !hasCompleteCost
+                            ? "IncompletePartialCostCoverage"
+                            : netRev < 0m
+                                ? "NegativeNetRevenue"
+                                : "PartialContribution";
+
+                financialCurrencyPartitions.Add(new ControlTowerCurrencyFinancialSummaryDto
+                {
+                    CurrencyCode = curr,
+                    NetOperatingRevenue = netRev,
+                    FreightRevenue = freightRev,
+                    DirectTransportationCost = carrierCost,
+                    AuthoritativeFreightMargin = authFreightMargin,
+                    AuthoritativeContribution = authContrib,
+                    IsContributionAvailable = isContribAvail,
+                    ValuationCompletenessStatus = status,
+                    DataSourceBasis = "CanonicalPartition"
+                });
+            }
+
+            if (financialCurrencyPartitions.Count == 1)
+            {
+                var single = financialCurrencyPartitions[0];
+                financialValuationStatus = "AvailableSingleCurrency";
+                financialCurrencyCode = single.CurrencyCode;
+                totalBilledRevenue = single.NetOperatingRevenue;
+                authoritativeBilledRevenueToday = single.NetOperatingRevenue;
+                netFreightMargin = single.AuthoritativeFreightMargin ?? 0m;
+                authoritativeNetFreightMarginToday = single.AuthoritativeFreightMargin;
             }
             else
             {
-                // Mixed currencies cannot be summed raw into a single scalar Control Tower total
+                // P755-F05-R01-T01: Mixed currencies cannot be summed raw into a single scalar Control Tower total.
+                // Expose UnavailableMixedCurrency with null authoritative totals + native currency partitions!
+                financialValuationStatus = "UnavailableMixedCurrency";
+                financialCurrencyCode = null;
                 totalBilledRevenue = 0m;
                 netFreightMargin = 0m;
+                authoritativeBilledRevenueToday = null;
+                authoritativeNetFreightMarginToday = null;
             }
         }
         else
@@ -869,13 +967,57 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             }
 
             var clientRecords = await clientQuery.ToListAsync(cancellationToken);
-            var distinctLegacyCurrencies = clientRecords
-                .Select(c => c.Currency)
-                .Where(c => !string.IsNullOrWhiteSpace(c))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count();
-            totalBilledRevenue = distinctLegacyCurrencies <= 1 ? clientRecords.Sum(c => c.TotalBilledRevenue) : 0m;
-            netFreightMargin = distinctLegacyCurrencies <= 1 ? clientRecords.Sum(c => c.NetFreightMargin) : 0m;
+            if (clientRecords.Count == 0)
+            {
+                financialValuationStatus = "NoData";
+                totalBilledRevenue = 0m;
+                netFreightMargin = 0m;
+            }
+            else
+            {
+                foreach (var g in clientRecords
+                    .GroupBy(c => string.IsNullOrWhiteSpace(c.Currency) ? "UNKNOWN" : c.Currency.Trim().ToUpperInvariant(), StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    var items = g.ToList();
+                    var netRev = items.Sum(c => c.TotalBilledRevenue);
+                    var freightRev = items.Sum(c => c.BilledFreightRevenue);
+                    var carrierCost = items.Sum(c => c.CarrierFreightCost);
+                    var hasFreightEv = freightRev != 0m || carrierCost != 0m;
+                    financialCurrencyPartitions.Add(new ControlTowerCurrencyFinancialSummaryDto
+                    {
+                        CurrencyCode = g.Key,
+                        NetOperatingRevenue = netRev,
+                        FreightRevenue = freightRev,
+                        DirectTransportationCost = carrierCost,
+                        AuthoritativeFreightMargin = hasFreightEv ? items.Sum(c => c.NetFreightMargin) : null,
+                        AuthoritativeContribution = items.Sum(c => c.NetCommercialMargin),
+                        IsContributionAvailable = true,
+                        ValuationCompletenessStatus = "LegacySummaryEstimate",
+                        DataSourceBasis = "LegacySummary"
+                    });
+                }
+
+                if (financialCurrencyPartitions.Count == 1)
+                {
+                    var single = financialCurrencyPartitions[0];
+                    financialValuationStatus = "LegacySingleCurrency";
+                    financialCurrencyCode = single.CurrencyCode;
+                    totalBilledRevenue = single.NetOperatingRevenue;
+                    authoritativeBilledRevenueToday = single.NetOperatingRevenue;
+                    netFreightMargin = single.AuthoritativeFreightMargin ?? 0m;
+                    authoritativeNetFreightMarginToday = single.AuthoritativeFreightMargin;
+                }
+                else
+                {
+                    financialValuationStatus = "UnavailableMixedCurrency";
+                    financialCurrencyCode = null;
+                    totalBilledRevenue = 0m;
+                    netFreightMargin = 0m;
+                    authoritativeBilledRevenueToday = null;
+                    authoritativeNetFreightMarginToday = null;
+                }
+            }
         }
 
         // 3. Carrier performance today
@@ -930,6 +1072,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             SameDayDispatchAdherencePercent = sda,
             TotalBilledRevenueToday = totalBilledRevenue,
             NetFreightMarginToday = netFreightMargin,
+            FinancialValuationStatus = financialValuationStatus,
+            FinancialCurrencyCode = financialCurrencyCode,
+            AuthoritativeBilledRevenueToday = authoritativeBilledRevenueToday,
+            AuthoritativeNetFreightMarginToday = authoritativeNetFreightMarginToday,
+            FinancialCurrencyPartitions = financialCurrencyPartitions,
             OnTimeDeliveryRatePercent = otd,
             ActiveDeliveryExceptionsCount = exceptions,
             PalletPositionOccupancyPercent = palletOccupancy,

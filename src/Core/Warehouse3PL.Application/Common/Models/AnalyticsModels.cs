@@ -85,6 +85,20 @@ public record ClientProfitabilityDto
     public decimal PaymentsCollectedAmount { get; init; }
     public decimal CreditsAppliedAmount { get; init; }
     public decimal OutstandingArBalance { get; init; }
+
+    // Phase 7.5.5 (P755-F05-R01-T01): Explicit authoritative nullable valuation & completeness semantics
+    public string DataSourceBasis { get; init; } = "LegacySummary";
+    public string CoverageStatus { get; init; } = "LegacyFallback";
+    public bool HasPartialCanonicalDateCoverage { get; init; }
+    public string ValuationCompletenessStatus { get; init; } = "LegacySummaryEstimate";
+    public bool HasAuthoritativeRevenueEvidence { get; init; }
+    public bool HasAuthoritativeCostEvidence { get; init; }
+    public bool IsContributionAvailable { get; init; }
+    public bool IsMarginAvailable { get; init; }
+    public decimal? AuthoritativeContribution { get; init; }
+    public decimal? AuthoritativeContributionMarginPercent { get; init; }
+    public decimal? AuthoritativeFreightMargin { get; init; }
+    public decimal? AuthoritativeFreightMarginPercent { get; init; }
 }
 
 public record InventoryUtilizationDto
@@ -291,9 +305,29 @@ public record ControlTowerSummaryDto
     public decimal OnTimeDeliveryRatePercent { get; init; }
     public int ActiveDeliveryExceptionsCount { get; init; }
 
+    // Phase 7.5.5 (P755-F05-R01-T01): Explicit financial valuation availability & native currency partitions
+    public string FinancialValuationStatus { get; init; } = "NoData";
+    public string? FinancialCurrencyCode { get; init; }
+    public decimal? AuthoritativeBilledRevenueToday { get; init; }
+    public decimal? AuthoritativeNetFreightMarginToday { get; init; }
+    public IReadOnlyList<ControlTowerCurrencyFinancialSummaryDto> FinancialCurrencyPartitions { get; init; } = [];
+
     // Capacity
     public decimal PalletPositionOccupancyPercent { get; init; }
     public decimal VolumetricCubeFillPercent { get; init; }
+}
+
+public record ControlTowerCurrencyFinancialSummaryDto
+{
+    public string CurrencyCode { get; init; } = string.Empty;
+    public decimal NetOperatingRevenue { get; init; }
+    public decimal FreightRevenue { get; init; }
+    public decimal DirectTransportationCost { get; init; }
+    public decimal? AuthoritativeFreightMargin { get; init; }
+    public decimal? AuthoritativeContribution { get; init; }
+    public bool IsContributionAvailable { get; init; }
+    public string ValuationCompletenessStatus { get; init; } = string.Empty;
+    public string DataSourceBasis { get; init; } = "CanonicalPartition";
 }
 
 public record ControlTowerExecutiveOverviewDto

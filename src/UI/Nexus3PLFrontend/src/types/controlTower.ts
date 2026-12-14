@@ -67,6 +67,18 @@ export interface OrderFulfillmentSlaDashboardDto {
   urgentOrders: OrderSlaItemDto[];
 }
 
+export interface ControlTowerCurrencyFinancialSummaryDto {
+  currencyCode: string;
+  netOperatingRevenue: number;
+  freightRevenue: number;
+  directTransportationCost: number;
+  authoritativeFreightMargin?: number | null;
+  authoritativeContribution?: number | null;
+  isContributionAvailable: boolean;
+  valuationCompletenessStatus: string;
+  dataSourceBasis: string;
+}
+
 export interface ControlTowerSummaryDto {
   facilityId?: string | null;
   asOfUtc: string;
@@ -91,6 +103,13 @@ export interface ControlTowerSummaryDto {
   netFreightMarginToday: number;
   onTimeDeliveryRatePercent: number;
   activeDeliveryExceptionsCount: number;
+
+  // Phase 7.5.5 (P755-F05-R01-T01): Explicit financial availability & currency partitions
+  financialValuationStatus?: string;
+  financialCurrencyCode?: string | null;
+  authoritativeBilledRevenueToday?: number | null;
+  authoritativeNetFreightMarginToday?: number | null;
+  financialCurrencyPartitions?: ControlTowerCurrencyFinancialSummaryDto[];
 
   // Capacity
   palletPositionOccupancyPercent: number;

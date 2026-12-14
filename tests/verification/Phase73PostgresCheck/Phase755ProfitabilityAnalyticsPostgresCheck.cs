@@ -128,11 +128,12 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
 
         var client = app.GetTestClient();
 
-        Guid npFacId, usFacId, clientAId, clientBId;
+        Guid npFacId, usFacId, clientAId, clientBId, bpNpId;
         Guid staffReadOnlyId, staffManageId, clientUserId, driverUserId, superAdminId;
         int readOnlyRoleId;
         var day1 = DateTime.UtcNow.Date.AddDays(-3);
         var day2 = DateTime.UtcNow.Date.AddDays(-2);
+        var day3 = DateTime.UtcNow.Date.AddDays(-1);
 
         using (var scope = app.Services.CreateScope())
         {
@@ -165,6 +166,7 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
                 new ClientFacilityAccess { ClientId = clientBId, FacilityId = usFacId, EffectiveDate = day1.AddDays(-30), Status = FacilityAccessStatus.Active });
 
             var bpNp = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, PeriodCode = $"BP-NP-{suffix}", Name = "PG140 NP Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
+            bpNpId = bpNp.Id;
             var bpUs = new BillingPeriod { Id = Guid.NewGuid(), ClientId = clientBId, FacilityId = usFacId, PeriodCode = $"BP-US-{suffix}", Name = "PG140 US Period", StartDateUtc = day1.AddDays(-20), EndDateUtc = day2.AddDays(5), Status = BillingPeriodStatus.Open, Frequency = BillingFrequency.Monthly };
             db.BillingPeriods.AddRange(bpNp, bpUs);
 
@@ -372,35 +374,149 @@ public static class Phase755ProfitabilityAnalyticsPostgresCheck
         if (revokedResp.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException($"PG-140.4 live DB permission revocation failed: expected 403, got {revokedResp.StatusCode}");
 
-        // PG-140.5 (P755-F06-R01): Real PostgreSQL concurrent ordinary AnalyticsProjectionService.ProcessInvoiceIssuedAsync
-        // vs manual ProfitabilityAnalyticsService.RecalculateProfitabilityAsync on the SAME facility using independent scopes!
-        var projEventId = Guid.NewGuid();
-        var projTask = Task.Run(async () =>
+        // PG-140.5 (P755-F06-R01-T01): Strengthened PostgreSQL concurrency & reconciliation verification.
+        // Verifies BOTH execution orders (projection-first vs recalculation-first) AND a true concurrent race
+        // using independent DI scopes on the same facility, asserting exact persisted partition & legacy summary
+        // amounts, zero lost/double-counted invoices, live-vs-persisted parity, mixed-currency Day 1 suppression,
+        // deduplication, and Facility B isolation.
+        var d3Str = day3.ToString("yyyy-MM-dd");
+        var pg1405Suffix = Guid.NewGuid().ToString("N")[..6];
+
+        // Seed durable persisted Invoice #1 on clean single-currency Day 3 (NPR 2,500 + 325 VAT = 2,825)
+        using (var scope = app.Services.CreateScope())
         {
-            using var s = app.Services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invDay3A = new Invoice
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, BillingPeriodId = bpNpId,
+                InvoiceNumber = $"PG140-D3A-{pg1405Suffix}", InvoiceDate = day3, DueDate = day3.AddDays(30),
+                Currency = "NPR", Status = InvoiceStatus.Issued,
+                SubtotalAmount = 2500m, TaxRate = 13m, TaxAmount = 325m, TotalAmount = 2825m, PaidAmount = 0m, OutstandingBalance = 2825m
+            };
+            invDay3A.Lines.Add(InvoiceLine.Create(1, InvoiceChargeCategory.Freight, "Day3 Freight A", 1m, "ORDER", 2500m, 2500m, facilityId: npFacId));
+            db.Invoices.Add(invDay3A);
+            await db.SaveChangesAsync();
+        }
+
+        // PG-140.5a (Order 1: ProcessInvoiceIssuedAsync FIRST -> RecalculateProfitabilityAsync SECOND)
+        var projEventOrder1 = Guid.NewGuid();
+        using (var s = app.Services.CreateScope())
+        {
             s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
-            await proj.ProcessInvoiceIssuedAsync(projEventId, 99001, clientAId, npFacId, day2, 1000m, 130m);
-        });
-        var manualRecalcTask = client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d2Str }));
-
-        await Task.WhenAll(projTask, manualRecalcTask);
-        var manualResp = await manualRecalcTask;
-        if (manualResp.StatusCode != HttpStatusCode.OK)
-            throw new InvalidOperationException($"PG-140.5 concurrent projection vs manual recalculation failed: {manualResp.StatusCode}");
+            await proj.ProcessInvoiceIssuedAsync(projEventOrder1, 99001, clientAId, npFacId, day3, 2500m, 325m);
+        }
+        var recalcOrder1Resp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d3Str }));
+        if (recalcOrder1Resp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-140.5a Order-1 recalculation failed: {recalcOrder1Resp.StatusCode}");
 
         using (var scope = app.Services.CreateScope())
         {
             scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var dedupExists = await db.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.EventId == projEventId);
-            var npPartCount = await db.DailyClientProfitabilityPartitions.CountAsync(p => p.FacilityId == npFacId && p.DateUtc >= day1 && p.DateUtc <= day2);
-            // Day 1 has 2 currencies (NPR + USD) -> P755-F05-R01: legacy summary MUST NOT fabricate a single-currency row for mixed-currency Day 1!
-            var legacyD1Count = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
-            if (!dedupExists || npPartCount != 3 || legacyD1Count != 0)
-                throw new InvalidOperationException($"PG-140.5 concurrent projection/recalc integrity failed: dedup={dedupExists}, npPartCount={npPartCount}, legacyD1Count={legacyD1Count}");
+            var partD3 = await db.DailyClientProfitabilityPartitions.SingleAsync(p => p.FacilityId == npFacId && p.ClientId == clientAId && p.DateUtc == day3 && p.CurrencyCode == "NPR");
+            var legacyD3 = await db.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == npFacId && d.ClientId == clientAId && d.DateUtc == day3 && d.TimeGrain == TimeGrain.Daily);
+            if (partD3.NetOperatingRevenue != 2500m || partD3.IssuedInvoiceCount != 1 || partD3.TaxCollectedExcluded != 325m ||
+                legacyD3.InvoicesIssuedCount != 1 || legacyD3.TotalBilledRevenue != 2500m || legacyD3.TotalInvoicedAmount != 2825m || legacyD3.TotalTaxAmount != 325m)
+                throw new InvalidOperationException($"PG-140.5a Order-1 exact assertion failed: partRev={partD3.NetOperatingRevenue}, legCnt={legacyD3.InvoicesIssuedCount}, legInv={legacyD3.TotalInvoicedAmount}");
         }
 
-        Console.WriteLine("PASS PG-140: Phase 7.5.5 (P755-F01..F07 + R01 residuals) Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16.");
+        // PG-140.5b (Order 2: RecalculateProfitabilityAsync FIRST -> ProcessInvoiceIssuedAsync SECOND on same durable Day 3 invoice + mixed Day 1)
+        var projEventOrder2 = Guid.NewGuid();
+        var projEventMixedD1 = Guid.NewGuid();
+        using (var s = app.Services.CreateScope())
+        {
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await proj.ProcessInvoiceIssuedAsync(projEventOrder2, 99002, clientAId, npFacId, day3, 2500m, 325m);
+            await proj.ProcessInvoiceIssuedAsync(projEventMixedD1, 99003, clientAId, npFacId, day1, 100000m, 13000m);
+        }
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var legacyD3 = await db.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == npFacId && d.ClientId == clientAId && d.DateUtc == day3 && d.TimeGrain == TimeGrain.Daily);
+            var legacyD1Count = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
+            if (legacyD3.InvoicesIssuedCount != 1 || legacyD3.TotalInvoicedAmount != 2825m || legacyD3.TotalTaxAmount != 325m || legacyD3.TotalBilledRevenue != 2500m || legacyD1Count != 0)
+                throw new InvalidOperationException($"PG-140.5b Order-2 double-count/mixed-day violation: legCnt={legacyD3.InvoicesIssuedCount}, legInv={legacyD3.TotalInvoicedAmount}, legTax={legacyD3.TotalTaxAmount}, legacyD1Count={legacyD1Count}");
+        }
+
+        // PG-140.5c (True concurrent race: seed durable Invoice #2 on Day 3 [NPR 1,500 + 195 VAT = 1,695], then run
+        // ProcessInvoiceIssuedAsync concurrently against RecalculateProfitabilityAsync via independent DI scopes!)
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var invDay3B = new Invoice
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, BillingPeriodId = bpNpId,
+                InvoiceNumber = $"PG140-D3B-{pg1405Suffix}", InvoiceDate = day3, DueDate = day3.AddDays(30),
+                Currency = "NPR", Status = InvoiceStatus.Issued,
+                SubtotalAmount = 1500m, TaxRate = 13m, TaxAmount = 195m, TotalAmount = 1695m, PaidAmount = 0m, OutstandingBalance = 1695m
+            };
+            invDay3B.Lines.Add(InvoiceLine.Create(1, InvoiceChargeCategory.Handling, "Day3 Handling B", 1m, "ORDER", 1500m, 1500m, facilityId: npFacId));
+            db.Invoices.Add(invDay3B);
+            await db.SaveChangesAsync();
+        }
+
+        var projEventConcurrent = Guid.NewGuid();
+        var projTask = Task.Run(async () =>
+        {
+            using var s = app.Services.CreateScope();
+            s.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var proj = s.ServiceProvider.GetRequiredService<IAnalyticsProjectionService>();
+            await proj.ProcessInvoiceIssuedAsync(projEventConcurrent, 99004, clientAId, npFacId, day3, 1500m, 195m);
+        });
+        var manualRecalcTask = client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/profitability/recalculate", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId, body: new { facilityId = npFacId, startDateUtc = d1Str, endDateUtc = d3Str }));
+
+        await Task.WhenAll(projTask, manualRecalcTask);
+        var manualResp = await manualRecalcTask;
+        if (manualResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-140.5c concurrent projection vs manual recalculation failed: {manualResp.StatusCode}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var dedup1 = await db.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.EventId == projEventOrder1);
+            var dedup2 = await db.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.EventId == projEventOrder2);
+            var dedup3 = await db.AnalyticsEventDeduplicationRecords.AnyAsync(d => d.EventId == projEventConcurrent);
+            var npParts = await db.DailyClientProfitabilityPartitions
+                .Where(p => p.FacilityId == npFacId && p.DateUtc >= day1 && p.DateUtc <= day3)
+                .ToListAsync();
+            var partD3 = npParts.Single(p => p.DateUtc == day3 && p.CurrencyCode == "NPR");
+            var legacyD3 = await db.DailyClientProfitabilitySummaries.SingleAsync(d => d.FacilityId == npFacId && d.ClientId == clientAId && d.DateUtc == day3 && d.TimeGrain == TimeGrain.Daily);
+            var legacyD1Count = await db.DailyClientProfitabilitySummaries.CountAsync(d => d.FacilityId == npFacId && d.DateUtc == day1);
+            var usSentinelAfter = await db.DailyClientProfitabilityPartitions.SingleAsync(p => p.FacilityId == usFacId && p.DateUtc == day1);
+
+            if (!dedup1 || !dedup2 || !dedup3 || npParts.Count != 4 || legacyD1Count != 0)
+                throw new InvalidOperationException($"PG-140.5c structural integrity failed: d1={dedup1}, d2={dedup2}, d3={dedup3}, npParts={npParts.Count}, legacyD1Count={legacyD1Count}");
+
+            // Exact Day 3 assertions: Invoice A (2500 + 325) + Invoice B (1500 + 195) = 4000 net rev, 520 tax, 4520 total invoiced, 2 invoices!
+            if (partD3.NetOperatingRevenue != 4000m || partD3.IssuedInvoiceCount != 2 || partD3.TaxCollectedExcluded != 520m || partD3.OutstandingReceivablesBalance != 4520m)
+                throw new InvalidOperationException($"PG-140.5c canonical Day3 mismatch: rev={partD3.NetOperatingRevenue}, cnt={partD3.IssuedInvoiceCount}, tax={partD3.TaxCollectedExcluded}");
+
+            if (legacyD3.InvoicesIssuedCount != 2 || legacyD3.TotalBilledRevenue != 4000m || legacyD3.TotalInvoicedAmount != 4520m || legacyD3.TotalTaxAmount != 520m || legacyD3.OutstandingArBalance != 4520m)
+                throw new InvalidOperationException($"PG-140.5c legacy Day3 mismatch (lost or double-counted!): cnt={legacyD3.InvoicesIssuedCount}, rev={legacyD3.TotalBilledRevenue}, inv={legacyD3.TotalInvoicedAmount}, tax={legacyD3.TotalTaxAmount}");
+
+            if (usSentinelAfter.NetOperatingRevenue != 7777m)
+                throw new InvalidOperationException($"PG-140.5c Facility B isolation failed: {usSentinelAfter.NetOperatingRevenue}");
+
+            // Live-vs-persisted parity across [day1, day3]
+            var persistedNprSum = npParts.Where(p => p.CurrencyCode == "NPR").Sum(p => p.NetOperatingRevenue);
+            var liveResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/profitability/overview?facilityId={npFacId}&startDateUtc={d1Str}&endDateUtc={d3Str}", staffManageId, "Staff", $"{Permissions.Analytics.ProfitabilityView},{Permissions.Analytics.ProfitabilityManage}", facId: npFacId));
+            if (liveResp.StatusCode != HttpStatusCode.OK)
+                throw new InvalidOperationException($"PG-140.5c live overview failed: {liveResp.StatusCode}");
+            using var liveDoc = JsonDocument.Parse(await liveResp.Content.ReadAsStringAsync());
+            var liveNprRev = liveDoc.RootElement.GetProperty("currencyPartitions").EnumerateArray()
+                .Single(e => e.GetProperty("currencyCode").GetString() == "NPR")
+                .GetProperty("netOperatingRevenue").GetDecimal();
+            if (liveNprRev != persistedNprSum || persistedNprSum != 99000m)
+                throw new InvalidOperationException($"PG-140.5c live-vs-persisted NPR parity mismatch: live={liveNprRev}, persisted={persistedNprSum}");
+        }
+
+        Console.WriteLine("PASS PG-140: Phase 7.5.5 (P755-F01..F07 + R01 + T01-T02) Profitability & Cost-to-Serve Analytics verified on PostgreSQL 16.");
     }
 }

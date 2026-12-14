@@ -457,11 +457,75 @@ public partial class AnalyticsProjectionService : IAnalyticsProjectionService
             return;
         }
 
-        var dateUtc = timestampUtc.Date;
-        var summaries = await GetOrCreateClientSummariesAsync(clientId, facilityId, dateUtc, TimeGrain.Daily, cancellationToken);
+        var dateUtc = DateTime.SpecifyKind(timestampUtc.Date, DateTimeKind.Utc);
+
+        // P755-F06-R01-T01: Acquire the shared PostgreSQL facility advisory lock BEFORE reading canonical
+        // partitions or mutating legacy summaries so ordinary projection events and manual facility
+        // recalculations serialize deterministically in BOTH execution orders without losing or
+        // double-counting persisted invoices or fabricating single-currency rows for mixed-currency days.
+        if (facilityId.HasValue &&
+            _dbContext is DbContext efDb &&
+            efDb.Database.IsNpgsql() &&
+            efDb.Database.CurrentTransaction != null)
+        {
+            var lockKey = $"profitability_proj:{facilityId.Value:N}";
+            await efDb.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                cancellationToken);
+        }
+
+        var canonicalFacilityPartitions = facilityId.HasValue
+            ? await _dbContext.DailyClientProfitabilityPartitions
+                .AsNoTracking()
+                .Where(p => p.ClientId == clientId &&
+                            p.FacilityId == facilityId.Value &&
+                            p.DateUtc == dateUtc)
+                .ToListAsync(cancellationToken)
+            : [];
+
+        // If canonical profitability already owns a mixed-currency client-facility-day (>1 currencies),
+        // preserve P755-F05-R01 by NOT fabricating or mutating a single-currency facility legacy summary.
+        var effectiveFacilityIdForLegacy = canonicalFacilityPartitions.Count > 1 ? null : facilityId;
+        var summaries = await GetOrCreateClientSummariesAsync(clientId, effectiveFacilityIdForLegacy, dateUtc, TimeGrain.Daily, cancellationToken);
 
         foreach (var summary in summaries)
         {
+            if (summary.FacilityId.HasValue && canonicalFacilityPartitions.Count == 1)
+            {
+                // Canonical single-currency partition already exists for this client-facility-day (e.g., manual
+                // RecalculateProfitabilityAsync ran before this projection event). Reconcile idempotently against
+                // authoritative durable non-draft/non-voided Invoices so the invoice is NEVER double-counted.
+                var nextDayUtc = dateUtc.AddDays(1);
+                var durableInvoices = await _dbContext.Invoices
+                    .AsNoTracking()
+                    .Where(i => i.ClientId == clientId &&
+                                i.FacilityId == summary.FacilityId.Value &&
+                                i.InvoiceDate >= dateUtc &&
+                                i.InvoiceDate < nextDayUtc &&
+                                i.Status != InvoiceStatus.Draft &&
+                                i.Status != InvoiceStatus.Voided)
+                    .ToListAsync(cancellationToken);
+
+                if (durableInvoices.Count > 0)
+                {
+                    var distinctDurableCurrencies = durableInvoices
+                        .Select(i => i.Currency)
+                        .Where(c => !string.IsNullOrWhiteSpace(c))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    if (distinctDurableCurrencies.Count == 1)
+                    {
+                        summary.Currency = distinctDurableCurrencies[0].Trim().ToUpperInvariant();
+                        summary.InvoicesIssuedCount = durableInvoices.Count;
+                        summary.TotalInvoicedAmount = durableInvoices.Sum(i => i.SubtotalAmount + i.TaxAmount);
+                        summary.TotalTaxAmount = durableInvoices.Sum(i => i.TaxAmount);
+                        summary.OutstandingArBalance = durableInvoices.Sum(i => i.OutstandingBalance);
+                        continue;
+                    }
+                }
+            }
+
             summary.RecordInvoiceIssued(subtotal, tax);
         }
 
