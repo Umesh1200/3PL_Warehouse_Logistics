@@ -1327,6 +1327,7 @@ public class ApplicationDbContext : DbContext, IApplicationDbContext
 
     public DbSet<MonitoringRule> MonitoringRules => Set<MonitoringRule>();
     public DbSet<MonitoringAlert> MonitoringAlerts => Set<MonitoringAlert>();
+    public DbSet<MonitoringEvaluationRun> MonitoringEvaluationRuns => Set<MonitoringEvaluationRun>();
     public DbSet<AnalyticsIngestionJournal> AnalyticsIngestionJournals => Set<AnalyticsIngestionJournal>();
     // Phase 6.4 Transportation & Carrier SLA Analytics
     public DbSet<CarrierContractualSlaPolicy> CarrierContractualSlaPolicies => Set<CarrierContractualSlaPolicy>();

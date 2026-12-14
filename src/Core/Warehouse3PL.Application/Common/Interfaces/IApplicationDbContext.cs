@@ -210,6 +210,7 @@ public interface IApplicationDbContext
 
     DbSet<MonitoringRule> MonitoringRules { get; }
     DbSet<MonitoringAlert> MonitoringAlerts { get; }
+    DbSet<MonitoringEvaluationRun> MonitoringEvaluationRuns { get; }
     DbSet<AnalyticsIngestionJournal> AnalyticsIngestionJournals { get; }
     // Phase 6.4 Transportation & Carrier SLA Analytics
     DbSet<CarrierContractualSlaPolicy> CarrierContractualSlaPolicies { get; }

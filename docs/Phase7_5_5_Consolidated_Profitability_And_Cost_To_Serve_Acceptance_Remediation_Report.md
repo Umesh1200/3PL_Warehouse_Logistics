@@ -121,6 +121,13 @@
 2. **Incremental Projection Events & Ledger:** `IAnalyticsProjectionService.ProcessInvoiceIssuedAsync` (serialized under `JournalAtomic` lock `63880001` -> facility lock `profitability_proj:{facilityId:N}`), durably recorded in `AnalyticsEventDeduplicationRecords` and `AnalyticsIngestionJournals`.
 3. **Derived Analytical Read Models:** Canonical currency-partitioned `DailyClientProfitabilityPartitions` (rebuilt strictly from durable source evidence under `profitability_proj:{facilityId:N}`) and backward-compatible single-currency `DailyClientProfitabilitySummaries` (synchronized from canonical partitions for single-currency client-days and reconciled idempotently against durable `Invoices` when canonical partitions already exist).
 
-## 7. Gate Status
+## 7. Formal Acceptance & Closure
 
-All Phase 7.5.5 consolidated findings (`P755-F01`–`P755-F07`), targeted residuals (`P755-F02-R01`, `P755-F03-R01`, `P755-F05-R01`, `P755-F06-R01`), and terminal residuals (`P755-F05-R01-T01`, `P755-F06-R01-T01`) are resolved and verified **3/3 GREEN** in CI Workflow `#535` (Run `49296367718`, Attempt `1`, SHA `972b0e95f55b3e3cf88b2b59b4fb16a84fba7903`). Execution is **STOPPED** at the **Phase 7.5.5 Terminal Acceptance Gate**. Phase 7.5.6, Phase 7.5.7, and Phase 8 have not been started.
+**Phase 7.5.5 — Profitability & Cost-to-Serve Analytics is FORMALLY ACCEPTED AND CLOSED** following independent terminal acceptance review.
+
+- **All Accepted Findings:** `P755-F01` through `P755-F07`, `P755-F02-R01`, `P755-F03-R01`, `P755-F05-R01`, `P755-F06-R01`, `P755-F05-R01-T01`, and `P755-F06-R01-T01`.
+- **Accepted Implementation SHA:** `972b0e95f55b3e3cf88b2b59b4fb16a84fba7903`
+- **Accepted Documentation Baseline:** `0f05973ce566788d0e059a3818d65d2351c6cacb`
+- **Verified CI:** Workflow `#535`, Run `49296367718`, Attempt `1` — **3 / 3 PASSED** (`.NET` 1,715/1,715, Vitest 171/171, PostgreSQL PG-1 through PG-140.5a/b/c, Live Backend Playwright 19/19).
+- **Preserved Invariants:** Canonical profitability engine, currency-partitioned persistence, fail-closed allocation ownership, authoritative vs. estimated monetary distinctions, partial contribution semantics, downstream financial availability, and invoice projection concurrency reconciliation.
+- **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`.

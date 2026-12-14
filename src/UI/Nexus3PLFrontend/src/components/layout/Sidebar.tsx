@@ -159,6 +159,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff],
           icon: 'TrendingUp',
         },
+        {
+          label: 'Monitoring & Alerts',
+          path: '/app/analytics/monitoring',
+          permissions: ['analytics:monitoring:view'],
+          allowedUserTypes: [UserType.Staff, UserType.Client],
+          icon: 'Activity',
+        },
       ],
     },
     {

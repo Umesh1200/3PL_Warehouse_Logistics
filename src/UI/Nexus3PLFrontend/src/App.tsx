@@ -34,6 +34,7 @@ import { SlottingIntelligencePage } from './pages/analytics/SlottingIntelligence
 import { WorkforceIntelligencePage } from './pages/analytics/WorkforceIntelligencePage';
 import { TransportationIntelligencePage } from './pages/analytics/Transportation/TransportationIntelligencePage';
 import { ProfitabilityIntelligencePage } from './pages/analytics/Profitability/ProfitabilityIntelligencePage';
+import { MonitoringAlertsPage } from './pages/analytics/Monitoring/MonitoringAlertsPage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -77,6 +78,10 @@ const AppRoutes: React.FC = () => {
       content = <ProfitabilityIntelligencePage />;
       pageTitle = 'Profitability & Cost-to-Serve Analytics';
       breadcrumb = 'INTELLIGENCE & OVERSIGHT / PROFITABILITY & COST-TO-SERVE';
+    } else if (path === '/app/analytics/monitoring' || path.startsWith('/app/analytics/monitoring/')) {
+      content = <MonitoringAlertsPage />;
+      pageTitle = 'Operational Monitoring & Alerts';
+      breadcrumb = 'INTELLIGENCE & OVERSIGHT / MONITORING & ALERTS';
     } else if (path === '/app/admin/users') {
       content = <UsersPage />;
       pageTitle = 'Users & Security Identities';

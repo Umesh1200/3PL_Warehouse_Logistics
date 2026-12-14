@@ -32,6 +32,9 @@ public sealed class TransportationAnalyticsAuthorization
         _analyticsAuth = analyticsAuth ?? throw new ArgumentNullException(nameof(analyticsAuth));
     }
 
+    public Task<PartnerMasterAuthorization.VerifiedCaller> VerifyCallerAsync(CancellationToken ct = default) =>
+        _analyticsAuth.VerifyCallerAsync(ct);
+
     public async Task<TransportationQueryScope> ResolveAsync(
         Guid? clientId,
         Guid? facilityId,

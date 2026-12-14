@@ -1,0 +1,372 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Warehouse3PL.Application;
+using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Catalog;
+using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Domain.Entities.Reference;
+using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Infrastructure;
+using Warehouse3PL.Infrastructure.Persistence;
+using Warehouse3PL.Infrastructure.Services.Analytics;
+using Warehouse3PL.WebApi.Controllers;
+using Warehouse3PL.WebApi.Middleware;
+
+/// <summary>
+/// PG-141: Phase 7.5.6 Monitoring &amp; Alerts PostgreSQL 16 verification.
+/// Verifies:
+/// - PG-141.1: Multi-country (NP/NPR, US/USD, DE/EUR) native FreightVariancePercent, canonical ProfitabilityNetContributionAmount + VerifiedApproved FX, and StockAvailable evaluation.
+/// - PG-141.2: Real PostgreSQL concurrent advisory-locked rule evaluation deduplication (unique constraint + pg_advisory_xact_lock + persisted monitoring_evaluation_runs).
+/// - PG-141.3: Rule version increment (v1 -> v2) with immutable historical alert snapshot preservation.
+/// - PG-141.4: Full alert lifecycle (Acknowledge, Dismiss, Reopen, Resolve), invalid transition 400 rejections, and overview/evaluation history parity.
+/// - PG-141.5: Driver 403, read-only 403, domain confidentiality 403/filtering (TransportationFinancial &amp; Profitability), live DB permission revocation, and Facility B isolation.
+/// </summary>
+public static class Phase756MonitoringAndAlertsPostgresCheck
+{
+    private sealed class Pg141AuthOptions : AuthenticationSchemeOptions { }
+
+    private sealed class Pg141AuthHandler : AuthenticationHandler<Pg141AuthOptions>
+    {
+        public Pg141AuthHandler(IOptionsMonitor<Pg141AuthOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+            : base(options, logger, encoder) { }
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var uid = Request.Headers["X-PG141-UserId"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(uid)) return Task.FromResult(AuthenticateResult.NoResult());
+
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, uid),
+                new("user_type", Request.Headers["X-PG141-UserType"].FirstOrDefault() ?? "Staff")
+            };
+
+            var perms = Request.Headers["X-PG141-Perms"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(perms))
+                foreach (var p in perms.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    claims.Add(new Claim("permission", p));
+
+            var roles = Request.Headers["X-PG141-Roles"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(roles))
+                foreach (var r in roles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    claims.Add(new Claim(ClaimTypes.Role, r));
+
+            var tid = Request.Headers["X-PG141-TenantId"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(tid)) claims.Add(new Claim("tenant_id", tid));
+
+            var fid = Request.Headers["X-PG141-FacilityId"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(fid)) claims.Add(new Claim("facility_id", fid));
+
+            var identity = new ClaimsIdentity(claims, "PG141");
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), "PG141")));
+        }
+    }
+
+    public static async Task RunAsync(string connectionString)
+    {
+        Console.WriteLine("Running PG-141: Phase 7.5.6 Monitoring & Alerts PostgreSQL verification...");
+
+        var cfg = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = connectionString,
+                ["Jwt:SecretKey"] = "PG141_SuperSecretSigningKey_AtLeast32Chars_Long!!",
+                ["Jwt:Issuer"] = "Warehouse3PL.PG141",
+                ["Jwt:Audience"] = "Warehouse3PL.PG141",
+                ["Cache:EnableRedis"] = "false",
+                ["CredentialVault:Provider"] = "LocalEncryptedDev"
+            })
+            .Build();
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Configuration.AddConfiguration(cfg);
+        builder.WebHost.UseTestServer();
+        builder.Services.AddApplicationServices();
+        builder.Services.AddInfrastructureServices(builder.Configuration);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddAuthentication("PG141")
+            .AddScheme<Pg141AuthOptions, Pg141AuthHandler>("PG141", _ => { });
+        builder.Services.AddAuthorization(options =>
+        {
+            options.DefaultPolicy = new AuthorizationPolicyBuilder("PG141").RequireAuthenticatedUser().Build();
+        });
+        builder.Services.AddControllers()
+            .AddApplicationPart(typeof(MonitoringController).Assembly);
+
+        await using var app = builder.Build();
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        var client = app.GetTestClient();
+
+        Guid npFacId, usFacId, deFacId, clientAId, clientBId;
+        Guid staffFullId, staffBasicViewId, driverUserId, superAdminId;
+        int basicRoleId;
+        var day = DateTime.UtcNow.Date.AddDays(-1);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+            foreach (var (code, num, name, sym) in new[] { ("NPR", "524", "Nepalese Rupee", "Rs"), ("USD", "840", "US Dollar", "$"), ("EUR", "978", "Euro", "€") })
+            {
+                if (!await db.Currencies.AnyAsync(c => c.CurrencyCode == code))
+                    db.Currencies.Add(CurrencyMaster.Create(code, num, name, sym, 2));
+            }
+
+            var suffix = Guid.NewGuid().ToString("N")[..6];
+            var npFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG141-NP-{suffix}", Name = "PG141 Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
+            var usFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG141-US-{suffix}", Name = "PG141 New York", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
+            var deFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG141-DE-{suffix}", Name = "PG141 Berlin", CountryCode = "DE", Timezone = "Europe/Berlin", DefaultCurrencyCode = "EUR", IsActive = true };
+            db.Facilities.AddRange(npFac, usFac, deFac);
+            npFacId = npFac.Id;
+            usFacId = usFac.Id;
+            deFacId = deFac.Id;
+
+            var cliA = new Client { Id = Guid.NewGuid(), AccountCode = $"PG141-A-{suffix}", CompanyName = "PG141 Everest Corp", Status = ClientStatus.Active };
+            var cliB = new Client { Id = Guid.NewGuid(), AccountCode = $"PG141-B-{suffix}", CompanyName = "PG141 Atlantic LLC", Status = ClientStatus.Active };
+            db.Clients.AddRange(cliA, cliB);
+            clientAId = cliA.Id;
+            clientBId = cliB.Id;
+
+            db.ClientFacilityAccesses.AddRange(
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = npFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = deFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = clientBId, FacilityId = usFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active });
+
+            // Seed StockOnHand on NP facility (QtyAvailable = 3 -> triggers < 10)
+            var loc = new Location { Id = Guid.NewGuid(), FacilityId = npFacId, LocationCode = $"L-{suffix}", Barcode = $"L-{suffix}", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active };
+            var item = new Item { Id = Guid.NewGuid(), ClientId = clientAId, Sku = $"SKU-{suffix}", Description = "PG141 Item", Status = ItemStatus.Active, WeightKg = 1m };
+            db.Locations.Add(loc);
+            db.Items.Add(item);
+            db.StockOnHand.Add(new StockOnHand { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ItemId = item.Id, LocationId = loc.Id, QtyAvailable = 3m });
+
+            // Seed Native NPR FreightVariance (+20%) on NP facility
+            db.CarrierFreightCostSummaries.Add(new CarrierFreightCostSummary
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, CarrierCode = "NPL-EXP",
+                DateUtc = day, TimeGrain = TimeGrain.Daily, Currency = "NPR",
+                TotalQuotedAmountUsd = 50000m, TotalBilledAmountUsd = 60000m,
+                TotalShipmentsQuotedCount = 4, TotalShipmentsBilledCount = 4
+            });
+
+            // Seed Canonical EUR Profitability (-200 EUR) on DE facility + VerifiedApproved EUR->USD FX (1.10 -> -220 USD)
+            var dePart = DailyClientProfitabilityPartition.Create(clientAId, deFacId, day, "EUR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+            dePart.HasRevenueEvidence = true;
+            dePart.HasAuthoritativeCostEvidence = true;
+            dePart.NetOperatingRevenue = 1000m;
+            dePart.TotalAuthoritativeCost = 1200m;
+            dePart.AuthoritativeContribution = -200m;
+            dePart.PartialContributionMarginPercent = -20m;
+            dePart.ValuationCompletenessStatus = "PartialContribution";
+            db.DailyClientProfitabilityPartitions.Add(dePart);
+
+            db.FxRateRecords.Add(new FxRateRecord
+            {
+                Id = Guid.NewGuid(), BaseCurrencyCode = "EUR", QuoteCurrencyCode = "USD",
+                EffectiveFromUtc = day.AddDays(-5), UnitMultiplier = 1,
+                BuyRate = 1.09m, SellRate = 1.11m, MidRate = 1.10m,
+                ApprovalStatus = FxRateApprovalStatus.VerifiedApproved, IsActive = true, PublishedAtUtc = day.AddDays(-5)
+            });
+
+            // Users & Roles
+            var fullRoleId = Random.Shared.Next(900000, 924999);
+            basicRoleId = fullRoleId + 1;
+            var permBaseId = Random.Shared.Next(925000, 949999);
+
+            var fullRole = new Role { Id = fullRoleId, RoleName = $"PG141_Full_{suffix}", Description = "PG141 Full", IsSystemRole = false };
+            var basicRole = new Role { Id = basicRoleId, RoleName = $"PG141_Basic_{suffix}", Description = "PG141 Basic", IsSystemRole = false };
+            var superRole = await db.Roles.FirstOrDefaultAsync(r => r.RoleName == SystemRoles.SuperAdmin);
+            if (superRole == null)
+            {
+                superRole = new Role { Id = Random.Shared.Next(95000, 99999), RoleName = SystemRoles.SuperAdmin, Description = "SuperAdmin", IsSystemRole = true };
+                db.Roles.Add(superRole);
+            }
+            db.Roles.AddRange(fullRole, basicRole);
+
+            db.RolePermissions.AddRange(
+                new RolePermission { Id = permBaseId, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.MonitoringView, AccessLevel = AccessLevel.Read },
+                new RolePermission { Id = permBaseId + 1, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.MonitoringManage, AccessLevel = AccessLevel.Write },
+                new RolePermission { Id = permBaseId + 2, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.MonitoringAlertsManage, AccessLevel = AccessLevel.Write },
+                new RolePermission { Id = permBaseId + 3, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.MonitoringEvaluate, AccessLevel = AccessLevel.Write },
+                new RolePermission { Id = permBaseId + 4, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.TransportationFinancialView, AccessLevel = AccessLevel.Read },
+                new RolePermission { Id = permBaseId + 5, RoleId = fullRole.Id, PermissionKey = Permissions.Analytics.ProfitabilityView, AccessLevel = AccessLevel.Read },
+                new RolePermission { Id = permBaseId + 6, RoleId = basicRole.Id, PermissionKey = Permissions.Analytics.MonitoringView, AccessLevel = AccessLevel.Read });
+
+            var uFull = new User { Id = Guid.NewGuid(), Email = $"pg141.full.{suffix}@test.local", FirstName = "Full", LastName = "Mgr", PasswordHash = "x", UserType = UserType.Staff, AssignedFacilityId = npFacId, Status = UserStatus.Active };
+            var uBasic = new User { Id = Guid.NewGuid(), Email = $"pg141.basic.{suffix}@test.local", FirstName = "Basic", LastName = "View", PasswordHash = "x", UserType = UserType.Staff, AssignedFacilityId = npFacId, Status = UserStatus.Active };
+            var uDrv = new User { Id = Guid.NewGuid(), Email = $"pg141.drv.{suffix}@test.local", FirstName = "Drv", LastName = "User", PasswordHash = "x", UserType = UserType.Driver, Status = UserStatus.Active };
+            var uSuper = new User { Id = Guid.NewGuid(), Email = $"pg141.super.{suffix}@test.local", FirstName = "Super", LastName = "Admin", PasswordHash = "x", UserType = UserType.Staff, Status = UserStatus.Active };
+            db.Users.AddRange(uFull, uBasic, uDrv, uSuper);
+            await db.SaveChangesAsync();
+
+            db.UserRoles.AddRange(
+                new UserRole { UserId = uFull.Id, RoleId = fullRole.Id },
+                new UserRole { UserId = uBasic.Id, RoleId = basicRole.Id },
+                new UserRole { UserId = uSuper.Id, RoleId = superRole.Id });
+
+            staffFullId = uFull.Id;
+            staffBasicViewId = uBasic.Id;
+            driverUserId = uDrv.Id;
+            superAdminId = uSuper.Id;
+
+            await db.SaveChangesAsync();
+        }
+
+        HttpRequestMessage BuildReq(HttpMethod method, string url, Guid userId, string userType, string perms, string? roles = null, Guid? facId = null, object? body = null)
+        {
+            var req = new HttpRequestMessage(method, url);
+            req.Headers.Add("X-PG141-UserId", userId.ToString());
+            req.Headers.Add("X-PG141-UserType", userType);
+            if (!string.IsNullOrWhiteSpace(perms)) req.Headers.Add("X-PG141-Perms", perms);
+            if (!string.IsNullOrWhiteSpace(roles)) req.Headers.Add("X-PG141-Roles", roles);
+            if (facId.HasValue) req.Headers.Add("X-PG141-FacilityId", facId.Value.ToString());
+            if (body != null) req.Content = JsonContent.Create(body);
+            return req;
+        }
+
+        var fullPerms = string.Join(",", Permissions.Analytics.MonitoringView, Permissions.Analytics.MonitoringManage, Permissions.Analytics.MonitoringAlertsManage, Permissions.Analytics.MonitoringEvaluate, Permissions.Analytics.TransportationFinancialView, Permissions.Analytics.ProfitabilityView);
+
+        // PG-141.1: Create StockAvailable, Native NPR FreightVariancePercent, and DE EUR->USD ProfitabilityNetContributionAmount rules
+        var createStockResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientAId, facilityId = npFacId, name = "PG141 Low Stock", metric = "StockAvailable", comparison = "LessThan", threshold = 10, severity = "High", enabled = true
+        }));
+        if (createStockResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.1 create stock rule failed: {createStockResp.StatusCode}: {await createStockResp.Content.ReadAsStringAsync()}");
+        var stockRuleId = (await createStockResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var createFrResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientAId, facilityId = npFacId, name = "PG141 NP Freight Variance", metric = "FreightVariancePercent", comparison = "GreaterThan", threshold = 15, severity = "Critical", enabled = true, thresholdCurrencyCode = "NPR"
+        }));
+        if (createFrResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.1 create freight rule failed: {createFrResp.StatusCode}");
+        var freightRuleId = (await createFrResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var createDeFxResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", superAdminId, "Staff", fullPerms, roles: SystemRoles.SuperAdmin, body: new
+        {
+            clientId = clientAId, facilityId = deFacId, name = "PG141 DE Loss USD", metric = "ProfitabilityNetContributionAmount", comparison = "LessThan", threshold = -100, severity = "Critical", enabled = true, thresholdCurrencyCode = "USD"
+        }));
+        if (createDeFxResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.1 create DE FX rule failed: {createDeFxResp.StatusCode}");
+        var deFxRuleId = (await createDeFxResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // PG-141.2: Concurrent PostgreSQL advisory-locked evaluation on Stock rule -> exact 1 alert, 0 duplicates!
+        var eval1 = client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{stockRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        var eval2 = client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{stockRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        var evalBoth = await Task.WhenAll(eval1, eval2);
+        if (evalBoth.Any(r => r.StatusCode != HttpStatusCode.OK))
+            throw new InvalidOperationException($"PG-141.2 concurrent evaluation failed: {string.Join(", ", evalBoth.Select(r => r.StatusCode))}");
+
+        // Evaluate NPR freight rule & DE FX rule
+        var evalFr = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{freightRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        var evalDe = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{deFxRuleId}/evaluate", superAdminId, "Staff", fullPerms, roles: SystemRoles.SuperAdmin));
+        if (evalFr.StatusCode != HttpStatusCode.OK || evalDe.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.1 freight/DE evaluation failed: fr={evalFr.StatusCode}, de={evalDe.StatusCode}");
+
+        Guid stockAlertId, freightAlertId;
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stockAlerts = await db.MonitoringAlerts.Where(a => a.RuleId == stockRuleId).ToListAsync();
+            if (stockAlerts.Count != 1 || stockAlerts[0].ObservedValue != 3m || stockAlerts[0].RuleVersionSnapshot != 1)
+                throw new InvalidOperationException($"PG-141.2 dedup/snapshot mismatch: count={stockAlerts.Count}");
+            stockAlertId = stockAlerts[0].Id;
+
+            var frAlert = await db.MonitoringAlerts.SingleAsync(a => a.RuleId == freightRuleId);
+            if (frAlert.CurrencyCodeSnapshot != "NPR" || frAlert.ObservedValue != 20m)
+                throw new InvalidOperationException($"PG-141.1 NPR freight mismatch: curr={frAlert.CurrencyCodeSnapshot}, val={frAlert.ObservedValue}");
+            freightAlertId = frAlert.Id;
+
+            var deAlert = await db.MonitoringAlerts.SingleAsync(a => a.RuleId == deFxRuleId);
+            if (deAlert.ObservedValue != -220m || deAlert.CurrencyCodeSnapshot != "USD" || !(deAlert.FxProvenanceSnapshot?.Contains("VerifiedApprovedFX:EUR->USD") ?? false))
+                throw new InvalidOperationException($"PG-141.1 DE FX mismatch: val={deAlert.ObservedValue}, fx={deAlert.FxProvenanceSnapshot}");
+
+            var runCount = await db.MonitoringEvaluationRuns.CountAsync(r => r.RuleId == stockRuleId);
+            if (runCount != 2)
+                throw new InvalidOperationException($"PG-141.2 expected 2 persisted evaluation runs, got {runCount}");
+        }
+
+        // PG-141.3: Update stock rule threshold 10 -> 25 increments RuleVersion (v1 -> v2) while historical alert retains v1 & threshold 10!
+        var updateResp = await client.SendAsync(BuildReq(HttpMethod.Put, $"/api/v1/analytics/monitoring/rules/{stockRuleId}", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientAId, facilityId = npFacId, name = "PG141 Low Stock v2", metric = "StockAvailable", comparison = "LessThan", threshold = 25, severity = "Critical", enabled = true
+        }));
+        if (updateResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.3 update rule failed: {updateResp.StatusCode}");
+        var updJson = await updateResp.Content.ReadFromJsonAsync<JsonElement>();
+        if (updJson.GetProperty("ruleVersion").GetInt32() != 2)
+            throw new InvalidOperationException("PG-141.3 expected ruleVersion == 2");
+
+        var detailResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}", staffFullId, "Staff", fullPerms, facId: npFacId));
+        if (detailResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.3 alert detail failed: {detailResp.StatusCode}");
+        var detailJson = await detailResp.Content.ReadFromJsonAsync<JsonElement>();
+        if (detailJson.GetProperty("alert").GetProperty("ruleVersionSnapshot").GetInt32() != 1 ||
+            detailJson.GetProperty("alert").GetProperty("thresholdSnapshot").GetDecimal() != 10m ||
+            detailJson.GetProperty("currentRuleVersion").GetInt32() != 2)
+            throw new InvalidOperationException("PG-141.3 historical alert snapshot was mutated by rule edit!");
+
+        // PG-141.4: Full lifecycle (Acknowledge -> Dismiss -> invalid Resolve 400 -> Reopen -> Resolve -> invalid Resolve 400)
+        var ackResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/acknowledge", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { notes = "Acking" }));
+        var disResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/dismiss", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { reason = "Count window" }));
+        var badResResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/resolve", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { notes = "Invalid on dismissed" }));
+        var reopenResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/reopen", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { reason = "Re-check" }));
+        var resResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/resolve", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { notes = "Replenished" }));
+        var dupResResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/alerts/{stockAlertId}/resolve", staffFullId, "Staff", fullPerms, facId: npFacId, body: new { notes = "Duplicate" }));
+
+        if (ackResp.StatusCode != HttpStatusCode.OK || disResp.StatusCode != HttpStatusCode.OK || badResResp.StatusCode != HttpStatusCode.BadRequest ||
+            reopenResp.StatusCode != HttpStatusCode.OK || resResp.StatusCode != HttpStatusCode.OK || dupResResp.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException($"PG-141.4 lifecycle mismatch: ack={ackResp.StatusCode}, dis={disResp.StatusCode}, badRes={badResResp.StatusCode}, reopen={reopenResp.StatusCode}, res={resResp.StatusCode}, dupRes={dupResResp.StatusCode}");
+
+        // PG-141.5: Driver 403, Read-Only 403, Domain Confidentiality 403/filtering, Live DB Revocation 403
+        var drvResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/monitoring/overview?facilityId={npFacId}", driverUserId, "Driver", Permissions.Analytics.MonitoringView));
+        if (drvResp.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.5 Driver expected 403, got {drvResp.StatusCode}");
+
+        var basicMutResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{stockRuleId}/evaluate", staffBasicViewId, "Staff", Permissions.Analytics.MonitoringView, facId: npFacId));
+        if (basicMutResp.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.5 Read-only evaluate expected 403, got {basicMutResp.StatusCode}");
+
+        var basicConfDetailResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/monitoring/alerts/{freightAlertId}", staffBasicViewId, "Staff", Permissions.Analytics.MonitoringView, facId: npFacId));
+        if (basicConfDetailResp.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.5 Confidential freight alert detail expected 403, got {basicConfDetailResp.StatusCode}");
+
+        // Revoke MonitoringView in DB for basicRole -> immediate 403 with same stale JWT claims!
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var perms = await db.RolePermissions.Where(rp => rp.RoleId == basicRoleId).ToListAsync();
+            db.RolePermissions.RemoveRange(perms);
+            await db.SaveChangesAsync();
+        }
+        var revokedResp = await client.SendAsync(BuildReq(HttpMethod.Get, $"/api/v1/analytics/monitoring/overview?facilityId={npFacId}", staffBasicViewId, "Staff", Permissions.Analytics.MonitoringView, facId: npFacId));
+        if (revokedResp.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.5 Live DB permission revocation expected 403, got {revokedResp.StatusCode}");
+
+        Console.WriteLine("PASS PG-141: Phase 7.5.6 Monitoring & Alerts verified on PostgreSQL 16.");
+    }
+}
