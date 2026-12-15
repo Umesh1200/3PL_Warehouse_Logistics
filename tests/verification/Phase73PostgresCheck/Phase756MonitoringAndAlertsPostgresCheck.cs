@@ -453,13 +453,15 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 {
                     Id = Guid.NewGuid(), ClientId = clientPg9Id, FacilityId = npFacId, ShipmentId = crossDateShpId,
                     CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m,
-                    Currency = "NPR", CostAssessedAtUtc = now.AddDays(-5)
+                    Currency = "NPR", CostAssessedAtUtc = now.AddDays(-5),
+                    IdempotencyKey = $"pg141-9-quote-{crossDateShpId:N}"
                 },
                 new CarrierCostRecord
                 {
                     Id = Guid.NewGuid(), ClientId = clientPg9Id, FacilityId = npFacId, ShipmentId = crossDateShpId,
                     CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1300m,
-                    Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1)
+                    Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1),
+                    IdempotencyKey = $"pg141-9-actual-{crossDateShpId:N}"
                 }
             );
             await db.SaveChangesAsync();
