@@ -1,0 +1,78 @@
+# Phase 7.5.6 — Consolidated Monitoring & Alerts Acceptance Remediation Report (`P756-F01`–`P756-F07`)
+
+## 1. Remediation Baseline & Verified CI Results
+
+- **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
+- **Branch:** `feature/phase-7-enterprise-frontend`
+- **Starting Phase 7.5.6 Baseline:** Implementation `ab34482e5c08d5d20d4fd531c06593d2e5aa1da0` / Documentation `58b7dc5b15b9c8e2ca39c8e8931b161c436d85f8` (CI Workflow `#538`)
+- **CI-Verified Remediated Implementation SHA:** `36474a921233a224794ef7b5cb27f8e6602f3a18` (preceded by `09ae9f69c2e6dc87be562310fc3243ba451084e1`)
+- **GitHub Actions CI Workflow `#541`:** Run `49502166389`, Attempt `1` — **3 / 3 PASSED**
+  - `.NET Unit & Security Regression Tests` (Job `152395101193`): **PASSED** (**1,720 / 1,720**, `0` failed, `0` skipped)
+  - `rollback-retry` (Job `152395101057`): **PASSED** (**PG-1 through PG-141.8** on PostgreSQL 16 + Redis 7)
+  - `MDM-2.6 Live Backend Playwright E2E` (Job `152395100674`): **PASSED** (**20 / 20** live scenarios)
+- **Frontend Local Verification:** `tsc --noEmit` clean, Vitest **25 / 25 files (174 / 174 tests)** passed, `vite build` clean.
+- **Additive EF Core Migration:** `20261215082556_Phase756_ImmutableAlertHistoryAndStableIdentity`
+- **Preserved `main` & `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4` (unchanged).
+- **Preserved User-Owned Artifacts Untouched:** `ProfitabilityIntelligenceController.cs`, `Warehouse3PL.slnx`, `Warehouse3PL.slnLaunch`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`.
+
+---
+
+## 2. Finding-by-Finding Remediation Matrix (`P756-F01`–`P756-F07`)
+
+| Finding | Root Cause & Exact Correction | Verification Evidence |
+| --- | --- | --- |
+| **P756-F01 — Workforce Monitoring Calculation Parity** | Replaced raw `ProductiveWorkMinutes / TotalShiftMinutes` in `MonitoringService.cs` with `ComputeCompatibleWorkforceUtilization` matching `AnalyticsQueryService.ComputeCompatibleUtilization` bit-for-bit: excludes `Math.Max(ScheduledBreakMinutes, ObservedBreakMinutes ?? 0m)` from the shift denominator, preserves explicit `0`-minute breaks, requires `HasAuthoritativeSchedule == true`, groups by `FacilityLocalDate` so `OvernightContinuationSplit` productive minutes pair strictly with their owning `(WorkerUserId, FacilityLocalDate)` denominator, labels partial worker coverage (`PartialFacilityCoverage`) vs complete facility aggregates (`AuthoritativeFacilityAggregate`), marks `ObservationScope = "FacilityWide"`, and preserves worker privacy (no worker names/wages). | `P756_F01_WorkforceCalculationParity_ExcludesBreaks_PreservesZeroBreak_OvernightContinuation_AndPartialCoverage`: 480m shift − 30m break = 450m denom, 360m work -> **80.00%** (threshold 78% -> 0 breaches); 0m break + 60m overnight continuation -> **75.00%** (1 breach, `PartialFacilityCoverage`, `FacilityWide`, `PartiallyEvaluatedAlertsActive`). |
+| **P756-F02 — Authoritative Financial Monitoring Evidence** | (1) **Profitability:** Canonical `DailyClientProfitabilityPartitions` alerts are explicitly labeled `EvidenceAvailabilityStatus = "PartialContribution"` (never `"Authoritative"`), exclude rows with `UnresolvedTaxCreditNotesCount > 0` or missing/incomplete revenue/cost evidence, and explicitly disclose exclusion of overhead/unallocated pools/estimated costs. (2) **Freight Variance:** Evaluates shipment-matched `CarrierCostRecords` (`Estimated` quote vs `Reconciled`/`ActualConfirmed` actual strictly in the same active native currency -> `AuthoritativeMatchedFreight`), rejects unmatched cohorts, zero-quote denominators, and unknown/inactive currencies, and restricts `CarrierFreightCostSummaries` fallback to matched quoted/billed shipment counts in active `CurrencyMaster` currencies (`ProjectedSummaryVariance`). (3) **Currency & FX:** Revalidates active source and threshold `CurrencyMaster` at evaluation time (fail-closed); applies `FxRateApprovalStatus.VerifiedApproved` FX strictly with `EffectiveFromUtc <= valuationDateUtc && PublishedAtUtc <= valuationDateUtc` (rejecting next-day FX rates) and preserves target `MinorUnits` precision + full FX provenance. | `P756_AuthoritativeSources_UnknownSla_UnscheduledWorkforce_PartialProfitability_AndVerifiedFx`, `P756_F02_F03_F04_F05_F06_ImmutableOccurrences_NextDayFxRejected_PerRuleFreshness_RevokedAccess_AndStableKeys`, `PG-141.1`. |
+| **P756-F03 — Immutable Alert Occurrence & Lifecycle History** | Added additive table `monitoring_alert_transitions` (`MonitoringAlertTransition`), `OccurrenceNumber` & `IsActiveOccurrence` on `MonitoringAlert`, and replaced the full unique index with a PostgreSQL partial unique index `ix_monitoring_alerts_active_occurrence (rule_id, evidence_key) WHERE is_active_occurrence = true` + unique `(rule_id, evidence_key, occurrence_number)`. Recurrence after `Resolved`/`Dismissed` now creates a brand-new immutable occurrence (`OccurrenceNumber + 1`) without overwriting prior `v1` snapshots or ack/resolve/dismiss history. Rule edits while an alert is active close the superseded occurrence (`RuleVersionSuperseded`) and open a consistent `v2` occurrence so `v1` thresholds are never mixed with `v2` severity/explanations. Exposed `Transitions` and `TotalOccurrencesForEvidence` on `MonitoringAlertDetailDto` and rendered the append-only transition table in `MonitoringAlertsPage.tsx`. | `P756_F02_F03_F04_F05_F06_...`, `MonitoringDetectorTests`, `PG-141.6` (real PostgreSQL 16 partial unique index + >=4 append-only transitions), and Playwright `alert-transition-history` assertion. |
+| **P756-F04 — Truthful Evaluation Completeness & Freshness** | Added `LastSuccessfulEvaluationAtUtc` on `MonitoringRule` (preserved intact when later evaluations fail). Added distinct outcomes `PartiallyEvaluatedNoAlerts` and `PartiallyEvaluatedAlertsActive` so `EvaluatedNoAlerts` is NEVER reported when `insufficientEvidenceCount > 0`. Added per-rule applicability and freshness accounting on `MonitoringOverviewDto` (`ApplicableRuleCount`, `OutOfWindowRuleCount`, `StaleRuleCount`, `UnevaluatedRuleCount`, `FailedRuleCount`, `PartiallyEvaluatedRuleCount`, `FreshnessThresholdMinutes`), ensuring one fresh rule never masks stale, failed, or unevaluated rules (`PartialEvaluationFailure`, `PartiallyEvaluated`, `StaleEvaluation`). Unified failure recording (`EvaluateWithFailureRecordingAsync`) across single-rule, scope-wide, and scheduled evaluations. | `P756_F02_F03_F04_F05_F06_...` (fresh + stale rule -> `IsStale == true`, `StaleRuleCount >= 1`), `MonitoringAlertsPage.tsx` updated KPIs & banners. |
+| **P756-F05 — Monitoring Ownership & Confidentiality** | Added fail-closed `ValidateActiveBusinessScopeAsync` requiring active non-deleted `Client`, active non-deleted `Facility`, and active non-revoked `ClientFacilityAccess` at create, update, manual evaluation, AND scheduled worker evaluation (revalidated inside `WithRuleLock`). Restricted `WorkforceUtilizationPercent` (`FacilityWide`) from Client and client-confined Staff callers. Restricted `SpaceCubeUtilizationPercent` strictly to `s.ClientId == rule.ClientId` (never widening to `ClientId == null` shared capacity). Preserved domain confidentiality filtering (`Workforce`, `TransportationFinancial`, `ProfitabilityFinancial`) and live DB permission revocation. | `P756_F02_F03_F04_F05_F06_...` (revoked access -> `ForbiddenException`, shared `ClientId == null` space snapshot excluded), `PG-141.5`, `PG-141.8` (revoked `ClientFacilityAccess` -> HTTP `403`). |
+| **P756-F06 — Stable Evidence Identity & Metric-Specific Freshness** | Replaced replaceable summary DB row IDs with compact, deterministic business evidence keys (`<= 71` chars within `varchar(100)`, scoped by composite FK & partial unique index `(rule_id, evidence_key)`): `stock:{ItemId:N}:{LocationId:N}`, `shipment:{ShipmentId:N}`, `sla:{ShipmentId:N}`, `freight:{Carrier}:{yyyyMMdd}:{Curr}`, `workforce:{LocalDate}`, `prof_margin:{yyyyMMdd}:{Curr}`, `prof_contrib:{yyyyMMdd}:{Src}->{Tgt}`, `space:{yyyyMMdd}`. Preserved current-state stock & long-running elapsed shipment transit without discarding old `UpdatedAt`, while tagging analytical projections older than `StaleProjectionDays` as `StaleProjection` without auto-resolving active alerts on missing/stale evidence. | `P756_F02_F03_F04_F05_F06_...` (replacing `DailyClientProfitabilityPartition` row with new DB ID -> 0 duplicates), `PG-141.7` (real PostgreSQL 16 partition replacement dedup). |
+| **P756-F07 — Deterministic Acceptance Verification** | Expanded `.NET` suite (`1,720 / 1,720`), PostgreSQL `PG-141.1`–`PG-141.8`, Vitest (`174 / 174`), and `e2e-live/phase756-live-monitoring-alerts.spec.ts` (20/20 live Playwright scenarios including NP-to-US browser facility switching, immutable `alert-transition-history` UI verification, and all 4 tabs exercised at `1440×900`, `1024×768`, `768×1024`, and `375×812`). | CI Workflow `#541` (Run `49502166389`, Attempt 1): **3 / 3 PASSED**. |
+
+---
+
+## 3. Metric-Specific Time, Calendar & Freshness Contracts
+
+| Metric | Time / Calendar Basis | Stable Business Key | Freshness Contract |
+| --- | --- | --- | --- |
+| `StockAvailable`, `DamagedStockPercent` | Current operational inventory state | `stock:{ItemId:N}:{LocationId:N}` | `AuthoritativeCurrentStock` (never discarded solely due to old `UpdatedAt`) |
+| `ShipmentTransitHours` | Continuous UTC elapsed time (`now - DispatchedAtUtc`) | `shipment:{ShipmentId:N}` | `AuthoritativeElapsedTime` (no artificial business-calendar distortion) |
+| `SlaLateHours` | Authoritative `CarrierSlaComplianceRecord` (`Evaluated` only, using configured facility/country calendars) | `sla:{ShipmentId:N}` | `AuthoritativeBusinessCalendarSla` (indeterminate/unknown SLA never breaches) |
+| `FreightVariancePercent` | UTC analytical date (`CostAssessedAtUtc.Date` / `DateUtc`) | `freight:{Carrier}:{yyyyMMdd}:{Curr}` | `AuthoritativeMatchedFreight` / `ProjectedSummaryVariance` / `StaleProjection` (>7d) |
+| `WorkforceUtilizationPercent` | `FacilityLocalDate` (reusing Phase 7.5.3 configured timezone & overnight continuation) | `workforce:{LocalDate}` | `AuthoritativeFacilityAggregate` / `PartialFacilityCoverage` / `StaleProjection` (>7d) |
+| `ProfitabilityContributionMarginPercent`, `ProfitabilityNetContributionAmount` | Canonical UTC analytical date (`DateUtc.Date`) + strict `ValuationDateUtc` FX boundary | `prof_margin:{yyyyMMdd}:{Curr}` / `prof_contrib:{yyyyMMdd}:{Src}->{Tgt}` | `PartialContribution` / `StaleProjection` (>7d) |
+| `SpaceCubeUtilizationPercent` | UTC daily snapshot (`DateUtc.Date`, strictly client-scoped) | `space:{yyyyMMdd}` | `AuthoritativePhysicalCapacity` / `StaleProjection` (>7d) |
+
+---
+
+## 4. Changed Files & Migrations
+
+- **Domain & Application:**
+  - `src/Core/Warehouse3PL.Domain/Entities/Analytics/MonitoringRule.cs`
+  - `src/Core/Warehouse3PL.Application/Common/Interfaces/IApplicationDbContext.cs`
+  - `src/Core/Warehouse3PL.Application/Common/Interfaces/IMonitoringService.cs`
+- **Infrastructure & Persistence:**
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/ApplicationDbContext.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Configurations/MonitoringConfiguration.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/20261215082556_Phase756_ImmutableAlertHistoryAndStableIdentity.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/20261215082556_Phase756_ImmutableAlertHistoryAndStableIdentity.Designer.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Migrations/ApplicationDbContextModelSnapshot.cs`
+  - `src/Infrastructure/Warehouse3PL.Infrastructure/Services/Analytics/MonitoringService.cs`
+- **Frontend:**
+  - `src/UI/Nexus3PLFrontend/src/types/monitoringAnalytics.ts`
+  - `src/UI/Nexus3PLFrontend/src/pages/analytics/Monitoring/MonitoringAlertsPage.tsx`
+- **Tests & Verification:**
+  - `tests/Warehouse3PL.UnitTests/Analytics/Phase756MonitoringAndAlertsTests.cs`
+  - `tests/Warehouse3PL.UnitTests/Analytics/MonitoringDetectorTests.cs`
+  - `tests/Warehouse3PL.UnitTests/Analytics/Phase68MonitoringResilienceTests.cs`
+  - `tests/Warehouse3PL.UnitTests/Analytics/TransportationAnalyticsApiTests.cs`
+  - `tests/verification/Phase73PostgresCheck/Phase756MonitoringAndAlertsPostgresCheck.cs`
+  - `src/UI/Nexus3PLFrontend/e2e-live/phase756-live-monitoring-alerts.spec.ts`
+
+---
+
+## 5. Remaining Limitations & Stop Gate
+
+- **Production Scheduler Activation:** `Monitoring:Enabled` remains `false` by default; scheduled background activation is deferred to Phase 8.
+- **External Notification Channels:** Email/SMS/webhook delivery remains behind disabled D2/D5 production gates; alerts are persisted internally only.
+- **Stop Gate:** All consolidated findings (`P756-F01`–`P756-F07`) are resolved and verified **3/3 GREEN** in CI Workflow `#541` (Run `49502166389`, Attempt `1`, SHA `36474a921233a224794ef7b5cb27f8e6602f3a18`). Execution is **STOPPED** at the **Phase 7.5.6 Independent Acceptance Gate**. Phase 7.5.7 and Phase 8 have not been started.
