@@ -126,7 +126,17 @@ public sealed record MonitoringOverviewDto(
     IReadOnlyList<MonitoringFacilityBreakdownDto> FacilityBreakdown,
     IReadOnlyList<MonitoringClientBreakdownDto> ClientBreakdown,
     IReadOnlyList<MonitoringTrendPointDto> Trend,
-    IReadOnlyList<string> HiddenRestrictedDomains);
+    IReadOnlyList<string> HiddenRestrictedDomains)
+{
+    // P756-F04: Per-rule freshness & applicability completeness metrics
+    public int ApplicableRuleCount { get; init; }
+    public int OutOfWindowRuleCount { get; init; }
+    public int StaleRuleCount { get; init; }
+    public int UnevaluatedRuleCount { get; init; }
+    public int FailedRuleCount { get; init; }
+    public int PartiallyEvaluatedRuleCount { get; init; }
+    public int FreshnessThresholdMinutes { get; init; } = 60;
+}
 
 public sealed record MonitoringAlertDetailDto(
     MonitoringAlert Alert,
@@ -140,7 +150,11 @@ public sealed record MonitoringAlertDetailDto(
     bool CurrentRuleEnabled,
     bool IsStaleEvidence,
     string StaleEvidenceReason,
-    bool NotificationDispatchedExternally);
+    bool NotificationDispatchedExternally)
+{
+    public IReadOnlyList<MonitoringAlertTransition> Transitions { get; init; } = [];
+    public int TotalOccurrencesForEvidence { get; init; } = 1;
+}
 
 public interface IMonitoringService
 {

@@ -368,6 +368,62 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         if (revokedResp.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException($"PG-141.5 Live DB permission revocation expected 403, got {revokedResp.StatusCode}");
 
-        Console.WriteLine("PASS PG-141: Phase 7.5.6 Monitoring & Alerts verified on PostgreSQL 16.");
+        // PG-141.6 (P756-F03): Immutable occurrence #1 (v1) preserved + append-only monitoring_alert_transitions when v2 recurs!
+        var recurEvalResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{stockRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        if (recurEvalResp.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.6 recurrence evaluation failed: {recurEvalResp.StatusCode}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var occs = await db.MonitoringAlerts.Where(a => a.RuleId == stockRuleId).OrderBy(a => a.OccurrenceNumber).ToListAsync();
+            if (occs.Count != 2 || occs[0].RuleVersionSnapshot != 1 || occs[0].ThresholdSnapshot != 10m || occs[0].IsActiveOccurrence ||
+                occs[1].RuleVersionSnapshot != 2 || occs[1].ThresholdSnapshot != 25m || !occs[1].IsActiveOccurrence)
+                throw new InvalidOperationException($"PG-141.6 immutable occurrence mismatch: count={occs.Count}");
+
+            var transCount = await db.MonitoringAlertTransitions.CountAsync(t => t.AlertId == occs[0].Id);
+            if (transCount < 4)
+                throw new InvalidOperationException($"PG-141.6 expected >=4 append-only transitions on occurrence #1, got {transCount}");
+
+            // PG-141.7 (P756-F06): Replacing DE profitability partition row with a new DB Id deduplicates via stable business key!
+            var oldDePart = await db.DailyClientProfitabilityPartitions.SingleAsync(p => p.FacilityId == deFacId && p.ClientId == clientAId && p.DateUtc == day);
+            db.DailyClientProfitabilityPartitions.Remove(oldDePart);
+            var rebuiltDePart = DailyClientProfitabilityPartition.Create(clientAId, deFacId, day, "EUR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+            rebuiltDePart.HasRevenueEvidence = true;
+            rebuiltDePart.HasAuthoritativeCostEvidence = true;
+            rebuiltDePart.NetOperatingRevenue = 1000m;
+            rebuiltDePart.TotalAuthoritativeCost = 1200m;
+            rebuiltDePart.AuthoritativeContribution = -200m;
+            rebuiltDePart.PartialContributionMarginPercent = -20m;
+            rebuiltDePart.ValuationCompletenessStatus = "PartialContribution";
+            db.DailyClientProfitabilityPartitions.Add(rebuiltDePart);
+            await db.SaveChangesAsync();
+        }
+
+        var evalDeAfterReplace = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{deFxRuleId}/evaluate", superAdminId, "Staff", fullPerms, roles: SystemRoles.SuperAdmin));
+        if (evalDeAfterReplace.StatusCode != HttpStatusCode.OK)
+            throw new InvalidOperationException($"PG-141.7 DE re-evaluation failed: {evalDeAfterReplace.StatusCode}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantProvider>().BypassTenantFilter = true;
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var activeDeCount = await db.MonitoringAlerts.CountAsync(a => a.RuleId == deFxRuleId && a.IsActiveOccurrence);
+            if (activeDeCount != 1)
+                throw new InvalidOperationException($"PG-141.7 stable key dedup failed after partition replacement: activeDeCount={activeDeCount}");
+
+            // PG-141.8 (P756-F05): Revoking ClientFacilityAccess blocks evaluation fail-closed (403)!
+            var access = await db.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientAId && a.FacilityId == npFacId);
+            access.Status = FacilityAccessStatus.Revoked;
+            access.RevokedAtUtc = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        var revokedAccessEval = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{stockRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        if (revokedAccessEval.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.8 revoked ClientFacilityAccess expected 403 on evaluation, got {revokedAccessEval.StatusCode}");
+
+        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07) Monitoring & Alerts verified on PostgreSQL 16.");
     }
 }

@@ -195,7 +195,7 @@ public class Phase756MonitoringAndAlertsTests
         Assert.Equal(0, noFxRes.Breaches);
         Assert.Equal(1, noFxRes.InsufficientEvidence);
 
-        // Add VerifiedApproved EUR->USD FX rate (1.10) -> -200 EUR = -220 USD < -100 USD -> 1 breach with FX provenance!
+        // Add VerifiedApproved EUR->USD FX rate (1.10) effective on valuation day -> -200 EUR = -220 USD < -100 USD -> 1 breach with FX provenance!
         ctx.FxRateRecords.Add(new FxRateRecord
         {
             Id = Guid.NewGuid(), BaseCurrencyCode = "EUR", QuoteCurrencyCode = "USD",
@@ -210,7 +210,202 @@ public class Phase756MonitoringAndAlertsTests
         var fxAlert = await ctx.MonitoringAlerts.SingleAsync(a => a.RuleId == rFx.Id);
         Assert.Equal(-220m, fxAlert.ObservedValue);
         Assert.Equal("USD", fxAlert.CurrencyCodeSnapshot);
+        Assert.Equal("PartialContribution", fxAlert.EvidenceAvailabilityStatus);
         Assert.Contains("VerifiedApprovedFX:EUR->USD", fxAlert.FxProvenanceSnapshot);
+    }
+
+    [Fact]
+    public async Task P756_F01_WorkforceCalculationParity_ExcludesBreaks_PreservesZeroBreak_OvernightContinuation_AndPartialCoverage()
+    {
+        var (dbName, npFacId, _, _, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+
+        var day1 = DateTime.UtcNow.Date.AddDays(-2);
+        var day2 = day1.AddDays(1);
+        var w1 = Guid.NewGuid();
+        var w2 = Guid.NewGuid();
+
+        // Day 1: 480 total shift, 30 scheduled break, 360 productive work -> 360 / 450 = 80.00% (>= 78% -> NO breach!)
+        ctx.DailyWorkerProductivitySummaries.Add(new DailyWorkerProductivitySummary
+        {
+            Id = Guid.NewGuid(), FacilityId = npFacId, WorkerUserId = w1, Department = "Outbound",
+            DateUtc = day1, FacilityLocalDate = day1.ToString("yyyy-MM-dd"),
+            TotalShiftMinutes = 480m, ScheduledBreakMinutes = 30m, ProductiveWorkMinutes = 360m,
+            HasAuthoritativeSchedule = true
+        });
+
+        // Day 2: Explicit 0-minute break (480m shift, 0m break, 300m primary + 60m overnight continuation = 360 / 480 = 75.00% < 78% -> BREACH!)
+        // PLUS 1 unscheduled worker -> PartialFacilityCoverage!
+        var localD2 = day2.ToString("yyyy-MM-dd");
+        ctx.DailyWorkerProductivitySummaries.AddRange(
+            new DailyWorkerProductivitySummary
+            {
+                Id = Guid.NewGuid(), FacilityId = npFacId, WorkerUserId = w1, Department = "Outbound",
+                DateUtc = day2, FacilityLocalDate = localD2,
+                TotalShiftMinutes = 480m, ScheduledBreakMinutes = 0m, ProductiveWorkMinutes = 300m,
+                HasAuthoritativeSchedule = true
+            },
+            new DailyWorkerProductivitySummary
+            {
+                Id = Guid.NewGuid(), FacilityId = npFacId, WorkerUserId = w1, Department = "Outbound",
+                DateUtc = day2.AddDays(1), FacilityLocalDate = localD2,
+                TotalShiftMinutes = 0m, ScheduledBreakMinutes = 0m, ProductiveWorkMinutes = 60m,
+                HasAuthoritativeSchedule = false, ShiftMinutesSource = "OvernightContinuationSplit"
+            },
+            new DailyWorkerProductivitySummary
+            {
+                Id = Guid.NewGuid(), FacilityId = npFacId, WorkerUserId = w2, Department = "Outbound",
+                DateUtc = day2, FacilityLocalDate = localD2,
+                TotalShiftMinutes = 480m, ScheduledBreakMinutes = 30m, ProductiveWorkMinutes = 100m,
+                HasAuthoritativeSchedule = false
+            });
+        await ctx.SaveChangesAsync();
+
+        var svc = CreateService(ctx, admin);
+        var wfRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "WF Util < 78%", MonitoringMetric.WorkforceUtilizationPercent, MonitoringComparison.LessThan, 78m, MonitoringSeverity.High));
+
+        var res = await svc.EvaluateAsync(wfRule.Id);
+        Assert.Equal(2, res.Observations);
+        Assert.Equal(1, res.Breaches); // Day 1 (80%) did NOT breach; Day 2 (75%) breached!
+        Assert.Equal("PartiallyEvaluatedAlertsActive", res.Outcome);
+
+        var alert = await ctx.MonitoringAlerts.SingleAsync(a => a.RuleId == wfRule.Id);
+        Assert.Equal(75.00m, alert.ObservedValue);
+        Assert.Equal("PartialFacilityCoverage", alert.EvidenceAvailabilityStatus);
+        Assert.Equal("FacilityWide", alert.ObservationScope);
+        Assert.Contains("not client-specific", alert.Explanation);
+    }
+
+    [Fact]
+    public async Task P756_F02_F03_F04_F05_F06_ImmutableOccurrences_NextDayFxRejected_PerRuleFreshness_RevokedAccess_AndStableKeys()
+    {
+        var (dbName, npFacId, _, deFacId, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+
+        var day = DateTime.UtcNow.Date.AddDays(-2);
+
+        // 1. P756-F02: Next-day FX rate (EffectiveFromUtc = day + 1d) MUST NOT be selected for earlier valuation date `day`!
+        var dePart = DailyClientProfitabilityPartition.Create(clientAId, deFacId, day, "EUR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        dePart.HasRevenueEvidence = true;
+        dePart.HasAuthoritativeCostEvidence = true;
+        dePart.NetOperatingRevenue = 1000m;
+        dePart.TotalAuthoritativeCost = 1200m;
+        dePart.AuthoritativeContribution = -200m;
+        dePart.PartialContributionMarginPercent = -20m;
+        ctx.DailyClientProfitabilityPartitions.Add(dePart);
+        ctx.FxRateRecords.Add(new FxRateRecord
+        {
+            Id = Guid.NewGuid(), BaseCurrencyCode = "EUR", QuoteCurrencyCode = "USD",
+            EffectiveFromUtc = day.AddDays(1), PublishedAtUtc = day.AddDays(1), UnitMultiplier = 1,
+            BuyRate = 1.09m, SellRate = 1.11m, MidRate = 1.10m,
+            ApprovalStatus = FxRateApprovalStatus.VerifiedApproved, IsActive = true
+        });
+
+        // 2. P756-F06: NP profitability partition that will be replaced with a new Id (simulating RecalculateProfitabilityAsync)
+        var npPart = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        npPart.HasRevenueEvidence = true;
+        npPart.HasAuthoritativeCostEvidence = true;
+        npPart.NetOperatingRevenue = 10000m;
+        npPart.TotalAuthoritativeCost = 9500m;
+        npPart.AuthoritativeContribution = 500m;
+        npPart.PartialContributionMarginPercent = 5m;
+        ctx.DailyClientProfitabilityPartitions.Add(npPart);
+
+        // 3. P756-F05: Shared facility-wide Space snapshot (ClientId = null) MUST NOT leak into client-scoped Space rule!
+        ctx.DailyInventoryUtilizationSnapshots.Add(new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = null, DateUtc = day, TimeGrain = TimeGrain.Daily,
+            TotalCapacityCubicMeters = 1000m, OccupiedCubicMeters = 950m, VolumetricCubeFillPercent = 95m
+        });
+
+        var itemId = Guid.NewGuid();
+        var locId = Guid.NewGuid();
+        ctx.StockOnHand.Add(new StockOnHand { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ItemId = itemId, LocationId = locId, QtyAvailable = 3m });
+        await ctx.SaveChangesAsync();
+
+        var svc = CreateService(ctx, admin);
+
+        // Next-day FX rejected -> 0 breaches!
+        var fxRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, deFacId, "DE NextDay FX Guard", MonitoringMetric.ProfitabilityNetContributionAmount, MonitoringComparison.LessThan, -100m, MonitoringSeverity.High, ThresholdCurrencyCode: "USD"));
+        var fxRes = await svc.EvaluateAsync(fxRule.Id);
+        Assert.Equal(0, fxRes.Breaches);
+        Assert.Equal(1, fxRes.InsufficientEvidence);
+
+        // Client-scoped Space rule ignores ClientId == null shared snapshot -> 0 observations!
+        var spaceRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "Client Space Guard", MonitoringMetric.SpaceCubeUtilizationPercent, MonitoringComparison.GreaterThan, 80m, MonitoringSeverity.Medium));
+        var spaceRes = await svc.EvaluateAsync(spaceRule.Id);
+        Assert.Equal(0, spaceRes.Observations);
+
+        // P756-F06: Stable business EvidenceKey across DailyClientProfitabilityPartition replacement!
+        var marginRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "NP Margin Stable Key", MonitoringMetric.ProfitabilityContributionMarginPercent, MonitoringComparison.LessThan, 10m, MonitoringSeverity.High, ThresholdCurrencyCode: "NPR"));
+        var mRes1 = await svc.EvaluateAsync(marginRule.Id);
+        Assert.Equal(1, mRes1.Created);
+
+        // Delete & replace partition with brand-new DB Id -> re-evaluate -> 0 duplicates!
+        ctx.DailyClientProfitabilityPartitions.Remove(npPart);
+        var npPartRebuilt = DailyClientProfitabilityPartition.Create(clientAId, npFacId, day, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, DateTime.UtcNow);
+        npPartRebuilt.HasRevenueEvidence = true;
+        npPartRebuilt.HasAuthoritativeCostEvidence = true;
+        npPartRebuilt.NetOperatingRevenue = 10000m;
+        npPartRebuilt.TotalAuthoritativeCost = 9500m;
+        npPartRebuilt.AuthoritativeContribution = 500m;
+        npPartRebuilt.PartialContributionMarginPercent = 5m;
+        ctx.DailyClientProfitabilityPartitions.Add(npPartRebuilt);
+        await ctx.SaveChangesAsync();
+
+        var mRes2 = await svc.EvaluateAsync(marginRule.Id);
+        Assert.Equal(0, mRes2.Created);
+        Assert.Equal(1, mRes2.Deduplicated);
+        Assert.Single(await ctx.MonitoringAlerts.Where(a => a.RuleId == marginRule.Id && a.IsActiveOccurrence).ToListAsync());
+
+        // P756-F03: Immutable occurrence #1 (v1) preserved when resolved and v2 recurs!
+        var stockRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "Immutable Occ Rule", MonitoringMetric.StockAvailable, MonitoringComparison.LessThan, 10m, MonitoringSeverity.High));
+        await svc.EvaluateAsync(stockRule.Id);
+        var occ1 = await ctx.MonitoringAlerts.SingleAsync(a => a.RuleId == stockRule.Id);
+        await svc.TransitionAsync(occ1.Id, false, "Ack v1");
+        await svc.TransitionAsync(occ1.Id, true, "Resolved v1");
+
+        await svc.UpdateRuleAsync(stockRule.Id, new MonitoringRuleRequest(
+            clientAId, npFacId, "Immutable Occ Rule v2", MonitoringMetric.StockAvailable, MonitoringComparison.LessThan, 20m, MonitoringSeverity.Critical));
+        var recurRes = await svc.EvaluateAsync(stockRule.Id);
+        Assert.Equal(1, recurRes.Reopened);
+
+        var allOccs = await ctx.MonitoringAlerts.Where(a => a.RuleId == stockRule.Id).OrderBy(a => a.OccurrenceNumber).ToListAsync();
+        Assert.Equal(2, allOccs.Count);
+        Assert.Equal(1, allOccs[0].RuleVersionSnapshot);
+        Assert.Equal(10m, allOccs[0].ThresholdSnapshot);
+        Assert.Equal("Ack v1", allOccs[0].AcknowledgeNotes);
+        Assert.Equal("Resolved v1", allOccs[0].ResolutionNotes);
+        Assert.False(allOccs[0].IsActiveOccurrence);
+        Assert.Equal(2, allOccs[1].RuleVersionSnapshot);
+        Assert.Equal(20m, allOccs[1].ThresholdSnapshot);
+        Assert.True(allOccs[1].IsActiveOccurrence);
+
+        var occ1Detail = await svc.GetAlertDetailAsync(allOccs[0].Id);
+        Assert.Equal(2, occ1Detail.TotalOccurrencesForEvidence);
+        Assert.Equal(3, occ1Detail.Transitions.Count); // Created, Acknowledged, Resolved
+
+        // P756-F04: Per-rule freshness (1 fresh rule + 1 stale rule -> StaleRuleCount >= 1, IsStale == true!)
+        var trackedMarginRule = await ctx.MonitoringRules.SingleAsync(r => r.Id == marginRule.Id);
+        trackedMarginRule.LastSuccessfulEvaluationAtUtc = DateTime.UtcNow.AddHours(-3);
+        await ctx.SaveChangesAsync();
+        var ov = await svc.GetOverviewAsync(clientAId, npFacId);
+        Assert.True(ov.IsStale);
+        Assert.True(ov.StaleRuleCount >= 1);
+
+        // P756-F05: Revoking ClientFacilityAccess blocks subsequent evaluation fail-closed!
+        var access = await ctx.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientAId && a.FacilityId == npFacId);
+        access.Status = FacilityAccessStatus.Revoked;
+        access.RevokedAtUtc = DateTime.UtcNow;
+        await ctx.SaveChangesAsync();
+        await Assert.ThrowsAsync<ForbiddenException>(() => svc.EvaluateAsync(stockRule.Id));
     }
 
     [Fact]

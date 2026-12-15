@@ -40,6 +40,7 @@ export interface MonitoringRuleDto {
   evaluationWindowDays: number;
   cooldownMinutes: number;
   lastEvaluatedAtUtc?: string | null;
+  lastSuccessfulEvaluationAtUtc?: string | null;
   lastEvaluationStatus: string;
   lastEvaluationError?: string | null;
   createdAt?: string;
@@ -96,6 +97,25 @@ export interface MonitoringAlertDto {
   evidenceTimestampUtc?: string | null;
   evidenceAvailabilityStatus: string;
   occurrenceCount: number;
+  occurrenceNumber?: number;
+  isActiveOccurrence?: boolean;
+  observationScope?: string;
+}
+
+export interface MonitoringAlertTransitionDto {
+  id: string;
+  alertId: string;
+  ruleId: string;
+  occurrenceNumber: number;
+  fromStatus?: string | null;
+  toStatus: string;
+  action: string;
+  ruleVersionSnapshot: number;
+  thresholdSnapshot: number;
+  observedValueSnapshot: number;
+  actorUserId?: string | null;
+  occurredAtUtc: string;
+  notes: string;
 }
 
 export interface MonitoringAlertPageDto {
@@ -118,6 +138,8 @@ export interface MonitoringAlertDetailDto {
   isStaleEvidence: boolean;
   staleEvidenceReason: string;
   notificationDispatchedExternally: boolean;
+  transitions?: MonitoringAlertTransitionDto[];
+  totalOccurrencesForEvidence?: number;
 }
 
 export interface MonitoringEvaluationRunDto {
@@ -254,6 +276,13 @@ export interface MonitoringOverviewDto {
   clientBreakdown: MonitoringClientBreakdownDto[];
   trend: MonitoringTrendPointDto[];
   hiddenRestrictedDomains: string[];
+  applicableRuleCount?: number;
+  outOfWindowRuleCount?: number;
+  staleRuleCount?: number;
+  unevaluatedRuleCount?: number;
+  failedRuleCount?: number;
+  partiallyEvaluatedRuleCount?: number;
+  freshnessThresholdMinutes?: number;
 }
 
 export interface MetricMetadataOption {

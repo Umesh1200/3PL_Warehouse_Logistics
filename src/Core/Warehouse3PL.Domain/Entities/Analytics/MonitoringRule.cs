@@ -61,6 +61,7 @@ public sealed class MonitoringRule : AuditableEntity<Guid>, ITenantEntity
     public int EvaluationWindowDays { get; set; } = 366;
     public int CooldownMinutes { get; set; } = 0;
     public DateTime? LastEvaluatedAtUtc { get; set; }
+    public DateTime? LastSuccessfulEvaluationAtUtc { get; set; }
     public string LastEvaluationStatus { get; set; } = "NotEvaluated";
     public string? LastEvaluationError { get; set; }
 }
@@ -101,6 +102,29 @@ public sealed class MonitoringAlert : AuditableEntity<Guid>, ITenantEntity
     public DateTime? DismissedAtUtc { get; set; }
     public string? DismissReason { get; set; }
     public int OccurrenceCount { get; set; } = 1;
+    // P756-F03 & P756-F05: Immutable occurrence identity & explicit observation scope
+    public int OccurrenceNumber { get; set; } = 1;
+    public bool IsActiveOccurrence { get; set; } = true;
+    public string ObservationScope { get; set; } = "ClientFacility";
+}
+
+public sealed class MonitoringAlertTransition : AuditableEntity<Guid>, ITenantEntity
+{
+    public MonitoringAlertTransition() { Id = Guid.NewGuid(); }
+    public Guid AlertId { get; set; }
+    public Guid RuleId { get; set; }
+    public Guid ClientId { get; set; }
+    public Guid FacilityId { get; set; }
+    public int OccurrenceNumber { get; set; } = 1;
+    public string? FromStatus { get; set; }
+    public string ToStatus { get; set; } = "";
+    public string Action { get; set; } = "";
+    public int RuleVersionSnapshot { get; set; } = 1;
+    public decimal ThresholdSnapshot { get; set; }
+    public decimal ObservedValueSnapshot { get; set; }
+    public Guid? ActorUserId { get; set; }
+    public DateTime OccurredAtUtc { get; set; }
+    public string Notes { get; set; } = "";
 }
 
 public sealed class MonitoringEvaluationRun : AuditableEntity<Guid>, ITenantEntity

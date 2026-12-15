@@ -48,13 +48,43 @@ public sealed class MonitoringAlertConfiguration : IEntityTypeConfiguration<Moni
         b.Property(x => x.AcknowledgeNotes).HasMaxLength(1000);
         b.Property(x => x.DismissReason).HasMaxLength(1000);
         b.Property(x => x.OccurrenceCount).HasDefaultValue(1);
-        b.HasIndex(x => new { x.RuleId, x.EvidenceKey }).IsUnique();
+        b.Property(x => x.OccurrenceNumber).HasDefaultValue(1);
+        b.Property(x => x.IsActiveOccurrence).HasDefaultValue(true);
+        b.Property(x => x.ObservationScope).HasMaxLength(32).HasDefaultValue("ClientFacility");
+        // P756-F03: Partial unique index guarantees at most ONE active/acknowledged occurrence per (rule_id, evidence_key)
+        // while preserving immutable historical Resolved/Dismissed occurrences!
+        b.HasIndex(x => new { x.RuleId, x.EvidenceKey })
+            .HasDatabaseName("ix_monitoring_alerts_active_occurrence")
+            .IsUnique()
+            .HasFilter("is_active_occurrence = true");
+        b.HasIndex(x => new { x.RuleId, x.EvidenceKey, x.OccurrenceNumber }).IsUnique();
         b.HasIndex(x => new { x.ClientId, x.FacilityId, x.Status, x.Severity });
         b.Property<uint>("xmin").IsRowVersion();
         b.HasOne<MonitoringRule>()
             .WithMany()
             .HasForeignKey(x => new { x.RuleId, x.ClientId, x.FacilityId })
             .HasPrincipalKey(x => new { x.Id, x.ClientId, x.FacilityId })
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public sealed class MonitoringAlertTransitionConfiguration : IEntityTypeConfiguration<MonitoringAlertTransition>
+{
+    public void Configure(EntityTypeBuilder<MonitoringAlertTransition> b)
+    {
+        b.ToTable("monitoring_alert_transitions");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.FromStatus).HasMaxLength(32);
+        b.Property(x => x.ToStatus).HasMaxLength(32).IsRequired();
+        b.Property(x => x.Action).HasMaxLength(48).IsRequired();
+        b.Property(x => x.ThresholdSnapshot).HasPrecision(28, 8);
+        b.Property(x => x.ObservedValueSnapshot).HasPrecision(28, 8);
+        b.Property(x => x.Notes).HasMaxLength(1000);
+        b.HasIndex(x => new { x.AlertId, x.OccurredAtUtc });
+        b.HasIndex(x => new { x.RuleId, x.OccurredAtUtc });
+        b.HasOne<MonitoringAlert>()
+            .WithMany()
+            .HasForeignKey(x => x.AlertId)
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

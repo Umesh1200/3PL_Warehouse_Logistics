@@ -366,7 +366,8 @@ public sealed class TransportationApiFixture : IAsyncLifetime
         foreach (var id in new[] { Facility1, Facility2, Facility3 }) db.Facilities.Add(new Facility { Id = id, FacilityCode = id.ToString(), Name = id.ToString(), IsActive = true });
         db.ClientFacilityAccesses.AddRange(new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility1, Status = FacilityAccessStatus.Active },
             new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility2, Status = FacilityAccessStatus.Active },
-            new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility3, Status = FacilityAccessStatus.Revoked });
+            new ClientFacilityAccess { ClientId = ClientA, FacilityId = Facility3, Status = FacilityAccessStatus.Revoked },
+            new ClientFacilityAccess { ClientId = ClientB, FacilityId = Facility1, Status = FacilityAccessStatus.Active });
         TransportationTestAuthentication.SeedAllActors(db);
         var date = DateTime.UtcNow.AddDays(-1);
         foreach (var (id, client, facility, cost) in new[] { (ShipmentA, ClientA, Facility1, 11m), (ShipmentB, ClientB, Facility1, 99m),
@@ -471,12 +472,12 @@ public sealed class TransportationReadOnlyGuard(IHttpContextAccessor accessor) :
     public bool ReadOnly { get; set; }
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
-        if (ReadOnly && eventData.Context!.ChangeTracker.Entries().Any(e => (e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) && e.Entity is not MonitoringRule && e.Entity is not MonitoringAlert && e.Entity is not MonitoringEvaluationRun)) throw new InvalidOperationException("Analytics must not save financial or operational records.");
+        if (ReadOnly && eventData.Context!.ChangeTracker.Entries().Any(e => (e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) && e.Entity is not MonitoringRule && e.Entity is not MonitoringAlert && e.Entity is not MonitoringAlertTransition && e.Entity is not MonitoringEvaluationRun)) throw new InvalidOperationException("Analytics must not save financial or operational records.");
         return result;
     }
     public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
     {
-        if (ReadOnly && eventData.Context!.ChangeTracker.Entries().Any(e => (e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) && e.Entity is not MonitoringRule && e.Entity is not MonitoringAlert && e.Entity is not MonitoringEvaluationRun)) throw new InvalidOperationException("Analytics must not save financial or operational records.");
+        if (ReadOnly && eventData.Context!.ChangeTracker.Entries().Any(e => (e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted) && e.Entity is not MonitoringRule && e.Entity is not MonitoringAlert && e.Entity is not MonitoringAlertTransition && e.Entity is not MonitoringEvaluationRun)) throw new InvalidOperationException("Analytics must not save financial or operational records.");
         return ValueTask.FromResult(result);
     }
 

@@ -136,7 +136,19 @@ function evaluationStateBanner(state: string): { tone: 'info' | 'warning' | 'dan
       return {
         tone: 'danger',
         title: 'Rule Evaluation Failed',
-        body: 'One or more rule evaluations failed. Previously valid active alerts remain preserved untouched until a successful evaluation completes.',
+        body: 'All applicable rule evaluations failed. Previously valid active alerts and last successful evaluation timestamps remain preserved untouched.',
+      };
+    case 'PartialEvaluationFailure':
+      return {
+        tone: 'danger',
+        title: 'Partial Rule Evaluation Failure',
+        body: 'Some applicable rules succeeded while others failed. Previously valid active alerts remain preserved until failed rules recover.',
+      };
+    case 'PartiallyEvaluated':
+      return {
+        tone: 'warning',
+        title: 'Partially Evaluated Scope',
+        body: 'Some applicable rules or monitored resources remain unevaluated or lack authoritative evidence. Do not interpret missing observations as verified clear status.',
       };
     case 'StaleEvaluation':
       return {
@@ -829,20 +841,20 @@ export const MonitoringAlertsPage: React.FC = () => {
                       title="Monitoring Rules"
                       value={`${overview.enabledRuleCount} / ${overview.totalRuleCount}`}
                       tone="default"
-                      subtitle={`${overview.disabledRuleCount} disabled`}
-                      definition="Enabled vs total authorized monitoring rules in the active scope."
+                      subtitle={`${overview.applicableRuleCount ?? overview.enabledRuleCount} applicable · ${overview.outOfWindowRuleCount ?? 0} out-of-window · ${overview.disabledRuleCount} disabled`}
+                      definition="Enabled, effective-window applicable, out-of-window, and disabled monitoring rules."
                       testId="kpi-rules-count"
                     />
                     <AnalyticsKpiCard
-                      title="Failed / Incomplete"
-                      value={overview.failedOrIncompleteEvaluationsCount}
-                      tone={overview.failedOrIncompleteEvaluationsCount > 0 ? 'warning' : 'success'}
+                      title="Failed / Stale / Unevaluated"
+                      value={overview.failedOrIncompleteEvaluationsCount + (overview.staleRuleCount ?? 0) + (overview.unevaluatedRuleCount ?? 0)}
+                      tone={(overview.failedOrIncompleteEvaluationsCount + (overview.staleRuleCount ?? 0) + (overview.unevaluatedRuleCount ?? 0)) > 0 ? 'warning' : 'success'}
                       subtitle={
                         overview.lastSuccessfulEvaluationUtc
                           ? `Last OK: ${formatFacilityTimestamp(overview.lastSuccessfulEvaluationUtc, activeTz)}`
                           : 'No successful evaluation yet'
                       }
-                      definition="Rules whose latest evaluation failed or had insufficient authoritative evidence."
+                      definition="Per-rule freshness & completeness: one fresh rule never masks stale, failed, or unevaluated rules."
                       testId="kpi-failed-evals"
                     />
                   </div>
@@ -1401,6 +1413,8 @@ export const MonitoringAlertsPage: React.FC = () => {
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                   <StatusBadge label={st} variant={statusVariant(st)} />
                   <StatusBadge label={sev} variant={severityVariant(sev)} />
+                  <StatusBadge label={`Occurrence #${a.occurrenceNumber ?? 1} of ${alertDetail.totalOccurrencesForEvidence ?? 1}`} variant="info" />
+                  {a.observationScope && <StatusBadge label={a.observationScope} variant="secondary" />}
                   <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                     Rule Snapshot: <strong>{a.ruleNameSnapshot} (v{a.ruleVersionSnapshot})</strong> · Current Rule: v{alertDetail.currentRuleVersion} (threshold {alertDetail.currentRuleThreshold})
                   </span>
@@ -1439,6 +1453,38 @@ export const MonitoringAlertsPage: React.FC = () => {
                   {a.resolvedAtUtc && <div>Resolved at {formatFacilityTimestamp(a.resolvedAtUtc, alertDetail.facilityTimezone)} — "{a.resolutionNotes}"</div>}
                   {a.dismissedAtUtc && <div>Dismissed at {formatFacilityTimestamp(a.dismissedAtUtc, alertDetail.facilityTimezone)} — "{a.dismissReason}" (dismissal does not establish operational recovery)</div>}
                 </div>
+
+                {alertDetail.transitions && alertDetail.transitions.length > 0 && (
+                  <div className="analytics-panel" style={{ padding: '10px' }} data-testid="alert-transition-history">
+                    <h4 style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>Immutable Lifecycle Transition History ({alertDetail.transitions.length})</h4>
+                    <div className="analytics-table-wrap">
+                      <table className="analytics-table">
+                        <thead>
+                          <tr>
+                            <th>Action</th>
+                            <th>Transition</th>
+                            <th>Rule v</th>
+                            <th>Observed</th>
+                            <th>Notes</th>
+                            <th>Occurred</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {alertDetail.transitions.map((t) => (
+                            <tr key={t.id}>
+                              <td><strong>{t.action}</strong></td>
+                              <td>{t.fromStatus ? `${t.fromStatus} → ${t.toStatus}` : t.toStatus}</td>
+                              <td>v{t.ruleVersionSnapshot}</td>
+                              <td>{t.observedValueSnapshot}</td>
+                              <td>{t.notes}</td>
+                              <td>{formatFacilityTimestamp(t.occurredAtUtc, alertDetail.facilityTimezone)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
 
                 {canManageAlerts && (
                   <div className="analytics-panel" style={{ padding: '12px' }}>

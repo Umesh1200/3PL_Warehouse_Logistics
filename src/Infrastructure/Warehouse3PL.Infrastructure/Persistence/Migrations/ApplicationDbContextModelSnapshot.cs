@@ -3395,6 +3395,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("fx_provenance_snapshot");
 
+                    b.Property<bool>("IsActiveOccurrence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active_occurrence");
+
                     b.Property<DateTime>("LastObservedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_observed_at_utc");
@@ -3407,6 +3413,14 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasDefaultValue("")
                         .HasColumnName("metric_snapshot");
 
+                    b.Property<string>("ObservationScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("ClientFacility")
+                        .HasColumnName("observation_scope");
+
                     b.Property<decimal>("ObservedValue")
                         .HasPrecision(28, 8)
                         .HasColumnType("numeric(28,8)")
@@ -3417,6 +3431,12 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(1)
                         .HasColumnName("occurrence_count");
+
+                    b.Property<int>("OccurrenceNumber")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("occurrence_number");
 
                     b.Property<string>("ResolutionNotes")
                         .IsRequired()
@@ -3490,15 +3510,120 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("RuleId", "EvidenceKey")
                         .IsUnique()
-                        .HasDatabaseName("ix_monitoring_alerts_rule_id_evidence_key");
+                        .HasDatabaseName("ix_monitoring_alerts_active_occurrence")
+                        .HasFilter("is_active_occurrence = true");
 
                     b.HasIndex("RuleId", "ClientId", "FacilityId")
                         .HasDatabaseName("ix_monitoring_alerts_rule_id_client_id_facility_id");
+
+                    b.HasIndex("RuleId", "EvidenceKey", "OccurrenceNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ix_monitoring_alerts_rule_id_evidence_key_occurrence_number");
 
                     b.HasIndex("ClientId", "FacilityId", "Status", "Severity")
                         .HasDatabaseName("ix_monitoring_alerts_client_id_facility_id_status_severity");
 
                     b.ToTable("monitoring_alerts", (string)null);
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringAlertTransition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("AlertId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("alert_id");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<Guid>("FacilityId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("facility_id");
+
+                    b.Property<string>("FromStatus")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("from_status");
+
+                    b.Property<string>("Notes")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("notes");
+
+                    b.Property<decimal>("ObservedValueSnapshot")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("numeric(28,8)")
+                        .HasColumnName("observed_value_snapshot");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<int>("OccurrenceNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("occurrence_number");
+
+                    b.Property<Guid>("RuleId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("rule_id");
+
+                    b.Property<int>("RuleVersionSnapshot")
+                        .HasColumnType("integer")
+                        .HasColumnName("rule_version_snapshot");
+
+                    b.Property<decimal>("ThresholdSnapshot")
+                        .HasPrecision(28, 8)
+                        .HasColumnType("numeric(28,8)")
+                        .HasColumnName("threshold_snapshot");
+
+                    b.Property<string>("ToStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("to_status");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("Id")
+                        .HasName("pk_monitoring_alert_transitions");
+
+                    b.HasIndex("AlertId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_monitoring_alert_transitions_alert_id_occurred_at_utc");
+
+                    b.HasIndex("RuleId", "OccurredAtUtc")
+                        .HasDatabaseName("ix_monitoring_alert_transitions_rule_id_occurred_at_utc");
+
+                    b.ToTable("monitoring_alert_transitions", (string)null);
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringEvaluationRun", b =>
@@ -3715,6 +3840,10 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(48)")
                         .HasDefaultValue("NotEvaluated")
                         .HasColumnName("last_evaluation_status");
+
+                    b.Property<DateTime?>("LastSuccessfulEvaluationAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_successful_evaluation_at_utc");
 
                     b.Property<int>("Metric")
                         .HasColumnType("integer")
@@ -23862,6 +23991,16 @@ namespace Warehouse3PL.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_monitoring_alerts_monitoring_rules_rule_id_client_id_facili");
+                });
+
+            modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringAlertTransition", b =>
+                {
+                    b.HasOne("Warehouse3PL.Domain.Entities.Analytics.MonitoringAlert", null)
+                        .WithMany()
+                        .HasForeignKey("AlertId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_monitoring_alert_transitions_monitoring_alerts_alert_id");
                 });
 
             modelBuilder.Entity("Warehouse3PL.Domain.Entities.Analytics.MonitoringEvaluationRun", b =>

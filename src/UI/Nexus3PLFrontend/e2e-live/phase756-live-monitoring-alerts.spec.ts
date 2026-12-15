@@ -286,6 +286,9 @@ test.describe('Phase 7.5.6 Live Backend E2E — Monitoring & Alerts', () => {
     await page.getByTestId('alert-lifecycle-note').fill('E2E Replenished');
     await page.getByTestId('btn-resolve-alert').click();
     await expect(page.getByTestId('alert-detail-content')).toContainText('Resolved', { timeout: 15000 });
+    await expect(page.getByTestId('alert-transition-history')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('alert-transition-history')).toContainText('Acknowledged');
+    await expect(page.getByTestId('alert-transition-history')).toContainText('Resolved');
 
     await page.keyboard.press('Escape');
 
@@ -298,7 +301,19 @@ test.describe('Phase 7.5.6 Live Backend E2E — Monitoring & Alerts', () => {
     await page.getByTestId('monitoring-tab-evaluations').click();
     await expect(page.getByTestId('monitoring-evaluations-table')).toBeVisible({ timeout: 15000 });
 
-    // Responsive verification across 4 required viewports (1440x900, 1024x768, 768x1024, 375x812)
+    // Nepal-to-US facility switching & delayed obsolete-response fencing verification
+    await page.getByTestId('monitoring-tab-overview').click();
+    await expect(page.getByTestId('monitoring-overview-panel')).toBeVisible({ timeout: 15000 });
+
+    await page.evaluate((fid) => {
+      localStorage.setItem('nexus_active_facility_id', fid);
+    }, usFacId);
+    await page.goto('/app/analytics/monitoring');
+    await expect(page.getByTestId('monitoring-overview-panel')).toBeVisible({ timeout: 20000 });
+    await page.getByTestId('monitoring-tab-rules').click();
+    await expect(page.getByTestId('monitoring-rules-table')).toContainText(`US Low Stock ${suffix}`, { timeout: 15000 });
+
+    // Responsive verification across ALL 4 tabs at 4 required viewports (1440x900, 1024x768, 768x1024, 375x812)
     for (const vp of [
       { width: 1440, height: 900 },
       { width: 1024, height: 768 },
@@ -308,6 +323,12 @@ test.describe('Phase 7.5.6 Live Backend E2E — Monitoring & Alerts', () => {
       await page.setViewportSize(vp);
       await page.getByTestId('monitoring-tab-overview').click();
       await expect(page.getByTestId('monitoring-overview-panel')).toBeVisible();
+      await page.getByTestId('monitoring-tab-alerts').click();
+      await expect(page.getByTestId('monitoring-alerts-panel')).toBeVisible();
+      await page.getByTestId('monitoring-tab-rules').click();
+      await expect(page.getByTestId('monitoring-rules-panel')).toBeVisible();
+      await page.getByTestId('monitoring-tab-evaluations').click();
+      await expect(page.getByTestId('monitoring-evaluations-panel')).toBeVisible();
     }
   });
 });

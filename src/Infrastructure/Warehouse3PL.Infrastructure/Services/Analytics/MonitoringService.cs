@@ -11,16 +11,22 @@ using Warehouse3PL.Domain.Exceptions;
 namespace Warehouse3PL.Infrastructure.Services.Analytics;
 
 /// <summary>
-/// Phase 7.5.6 — Enterprise Monitoring &amp; Alerts service.
-/// Preserves Phase 6.6/7.5.1A PostgreSQL advisory-lock concurrency, deduplication, and fail-closed
-/// DB-authoritative authorization while adding:
-/// - Rule versioning, unit/currency validation, effective-date windows, and cooldown protection
-/// - Immutable evaluation-time rule/threshold/currency/FX snapshots on MonitoringAlert
-/// - Persisted MonitoringEvaluationRun audit trail and explicit freshness/stale/not-evaluated states
-/// - Authoritative multi-domain integration (Inventory, Space, Workforce, Transportation, Profitability)
-/// - Source-domain confidentiality enforcement (Workforce, TransportationFinancial, Profitability)
-/// - Full alert lifecycle (Acknowledge, Resolve, Reopen, Dismiss) with strict transition guards
-/// - Zero mutation of stock, invoices, or other financial source records; zero external channel activation.
+/// Phase 7.5.6 — Consolidated Enterprise Monitoring &amp; Alerts service (P756-F01..F07).
+/// - P756-F01: Workforce utilization parity with AnalyticsQueryService.ComputeCompatibleUtilization
+///             (excludes scheduled/observed breaks, preserves 0-min breaks, overnight continuation ownership,
+///             partial facility coverage disclosure, facility-wide scope enforcement, worker privacy).
+/// - P756-F02: Authoritative financial evidence — PartialContribution labeling (never upgraded to complete
+///             profitability), shipment-matched native-currency freight variance, fail-closed active CurrencyMaster
+///             revalidation at evaluation time, VerifiedApproved FX with strict ValuationDateUtc (no next-day FX).
+/// - P756-F03: Immutable alert occurrences + append-only MonitoringAlertTransitions history; recurrence after
+///             recovery/dismissal creates a new immutable occurrence without wiping prior lifecycle history;
+///             rule edits while active never mix v1 threshold with v2 severity/explanation.
+/// - P756-F04: Truthful per-rule freshness &amp; completeness (LastSuccessfulEvaluationAtUtc preserved on failure,
+///             PartiallyEvaluatedNoAlerts vs EvaluatedNoAlerts, OutOfWindowRuleCount, StaleRuleCount, UnevaluatedRuleCount).
+/// - P756-F05: Fail-closed active Client, Facility, and ClientFacilityAccess revalidation at create, update,
+///             manual evaluation, and scheduled worker evaluation; strict facility-wide vs client-scoped separation.
+/// - P756-F06: Stable business evidence keys across analytical projection recalculations/replacements +
+///             metric-specific freshness semantics.
 /// </summary>
 public sealed class MonitoringService(
     IApplicationDbContext db,
@@ -31,6 +37,12 @@ public sealed class MonitoringService(
 {
     private static readonly SemaphoreSlim[] Gates = Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
+    private int FreshnessThresholdMinutes =>
+        Math.Clamp(configuration?.GetValue<int?>("Monitoring:FreshnessThresholdMinutes") ?? 60, 1, 10080);
+
+    private int StaleProjectionDays =>
+        Math.Clamp(configuration?.GetValue<int?>("Monitoring:StaleProjectionDays") ?? 7, 1, 366);
+
     private sealed record MetricSpec(
         string Category,
         string Unit,
@@ -39,19 +51,20 @@ public sealed class MonitoringService(
         decimal MinThreshold,
         decimal MaxThreshold,
         string? RequiredDomainPermission,
-        bool AllowClientAccess);
+        bool AllowClientAccess,
+        string ObservationScope);
 
     private static MetricSpec GetMetricSpec(MonitoringMetric metric) => metric switch
     {
-        MonitoringMetric.StockAvailable => new("Inventory", "Units", false, false, 0m, 1_000_000_000m, null, true),
-        MonitoringMetric.DamagedStockPercent => new("Inventory", "Percent", false, false, 0m, 100m, null, true),
-        MonitoringMetric.ShipmentTransitHours => new("Transportation", "Hours", false, false, 0m, 1_000_000_000m, null, true),
-        MonitoringMetric.SlaLateHours => new("Transportation", "Hours", false, false, 0m, 1_000_000_000m, null, true),
-        MonitoringMetric.SpaceCubeUtilizationPercent => new("SpaceAndSlotting", "Percent", false, false, 0m, 100m, null, true),
-        MonitoringMetric.FreightVariancePercent => new("TransportationFinancial", "Percent", false, true, -1000m, 10000m, Permissions.Analytics.TransportationFinancialView, false),
-        MonitoringMetric.WorkforceUtilizationPercent => new("Workforce", "Percent", false, false, 0m, 100m, Permissions.Analytics.WorkforceView, false),
-        MonitoringMetric.ProfitabilityContributionMarginPercent => new("ProfitabilityFinancial", "Percent", false, true, -1000m, 1000m, Permissions.Analytics.ProfitabilityView, false),
-        MonitoringMetric.ProfitabilityNetContributionAmount => new("ProfitabilityFinancial", "CurrencyAmount", true, true, -1_000_000_000m, 1_000_000_000m, Permissions.Analytics.ProfitabilityView, false),
+        MonitoringMetric.StockAvailable => new("Inventory", "Units", false, false, 0m, 1_000_000_000m, null, true, "ClientFacility"),
+        MonitoringMetric.DamagedStockPercent => new("Inventory", "Percent", false, false, 0m, 100m, null, true, "ClientFacility"),
+        MonitoringMetric.ShipmentTransitHours => new("Transportation", "Hours", false, false, 0m, 1_000_000_000m, null, true, "ClientFacility"),
+        MonitoringMetric.SlaLateHours => new("Transportation", "Hours", false, false, 0m, 1_000_000_000m, null, true, "ClientFacility"),
+        MonitoringMetric.SpaceCubeUtilizationPercent => new("SpaceAndSlotting", "Percent", false, false, 0m, 100m, null, true, "ClientFacility"),
+        MonitoringMetric.FreightVariancePercent => new("TransportationFinancial", "Percent", false, true, -1000m, 10000m, Permissions.Analytics.TransportationFinancialView, false, "ClientFacility"),
+        MonitoringMetric.WorkforceUtilizationPercent => new("Workforce", "Percent", false, false, 0m, 100m, Permissions.Analytics.WorkforceView, false, "FacilityWide"),
+        MonitoringMetric.ProfitabilityContributionMarginPercent => new("ProfitabilityFinancial", "Percent", false, true, -1000m, 1000m, Permissions.Analytics.ProfitabilityView, false, "ClientFacility"),
+        MonitoringMetric.ProfitabilityNetContributionAmount => new("ProfitabilityFinancial", "CurrencyAmount", true, true, -1_000_000_000m, 1_000_000_000m, Permissions.Analytics.ProfitabilityView, false, "ClientFacility"),
         _ => throw new ValidationException("metric", "Unsupported monitoring metric.")
     };
 
@@ -60,6 +73,9 @@ public sealed class MonitoringService(
         if (caller.IsSuperAdmin) return true;
         var spec = GetMetricSpec(metric);
         if (caller.UserType == UserType.Client && !spec.AllowClientAccess) return false;
+        // P756-F05: Facility-wide workforce monitoring is restricted to non-client-confined Staff with WorkforceView
+        if (spec.ObservationScope == "FacilityWide" && caller.AssignedClientId.HasValue && caller.AssignedClientId.Value != Guid.Empty)
+            return false;
         if (!string.IsNullOrWhiteSpace(spec.RequiredDomainPermission) && !caller.Permissions.Contains(spec.RequiredDomainPermission))
             return false;
         return true;
@@ -93,6 +109,37 @@ public sealed class MonitoringService(
         if (!CanAccessMetric(caller, MonitoringMetric.FreightVariancePercent)) hidden.Add("TransportationFinancial");
         if (!CanAccessMetric(caller, MonitoringMetric.ProfitabilityContributionMarginPercent)) hidden.Add("ProfitabilityFinancial");
         return hidden;
+    }
+
+    /// <summary>
+    /// P756-F05: Fail-closed authoritative business-scope validation (active non-deleted Client,
+    /// active non-deleted Facility, and active non-revoked ClientFacilityAccess).
+    /// Enforced on rule creation, update, manual evaluation, AND internal scheduled evaluation.
+    /// </summary>
+    private async Task<(bool IsValid, string? FailureReason)> ValidateActiveBusinessScopeAsync(
+        Guid clientId,
+        Guid facilityId,
+        CancellationToken ct)
+    {
+        var facilityActive = await db.Facilities.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(f => f.Id == facilityId && !f.IsDeleted && f.IsActive, ct);
+        if (!facilityActive)
+            return (false, "Target facility does not exist or is inactive.");
+
+        var clientActive = await db.Clients.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(c => c.Id == clientId && !c.IsDeleted && c.Status == ClientStatus.Active, ct);
+        if (!clientActive)
+            return (false, "Target client does not exist or is inactive.");
+
+        var activeAccess = await db.ClientFacilityAccesses.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(a => a.ClientId == clientId &&
+                           a.FacilityId == facilityId &&
+                           a.Status == FacilityAccessStatus.Active &&
+                           !a.RevokedAtUtc.HasValue, ct);
+        if (!activeAccess)
+            return (false, "Active non-revoked ClientFacilityAccess relationship is required for this monitoring scope.");
+
+        return (true, null);
     }
 
     private async Task<(string Category, string Unit, string? CurrencyCode, DateTime? EffectiveFromUtc, DateTime? EffectiveToUtc, int WindowDays, int CooldownMinutes)>
@@ -171,11 +218,9 @@ public sealed class MonitoringService(
         var effClientId = scope.ClientId ?? r.ClientId;
         var effFacilityId = scope.FacilityId ?? r.FacilityId;
 
-        if (!await db.Clients.AnyAsync(x => x.Id == effClientId, ct) ||
-            !await db.Facilities.AnyAsync(x => x.Id == effFacilityId, ct))
-        {
-            throw new ValidationException("scope", "Client and facility must exist.");
-        }
+        var (scopeValid, scopeError) = await ValidateActiveBusinessScopeAsync(effClientId, effFacilityId, ct);
+        if (!scopeValid)
+            throw new ForbiddenException(scopeError!);
 
         var rule = new MonitoringRule
         {
@@ -244,6 +289,10 @@ public sealed class MonitoringService(
             throw new ValidationException("rule", "Scope and metric are immutable; supply valid name, comparison, severity and threshold.");
         }
 
+        var (scopeValid, scopeError) = await ValidateActiveBusinessScopeAsync(r.ClientId, r.FacilityId, ct);
+        if (!scopeValid)
+            throw new ForbiddenException(scopeError!);
+
         var (category, unit, currency, effFrom, effTo, windowDays, cooldown) = await ValidateRuleParametersAsync(request, ct);
 
         return await WithRuleLock(r, async () =>
@@ -283,7 +332,7 @@ public sealed class MonitoringService(
     public async Task<MonitoringEvaluationResult> EvaluateAsync(Guid id, CancellationToken ct = default)
     {
         var rule = await Rule(id, ct);
-        return await EvaluateScopedAsync(rule, "Manual", user.UserId, ct);
+        return await EvaluateWithFailureRecordingAsync(rule, "Manual", user.UserId, rethrowValidation: true, ct);
     }
 
     public async Task<MonitoringScopeEvaluationResult> EvaluateScopeAsync(Guid? clientId, Guid? facilityId, CancellationToken ct = default)
@@ -305,63 +354,21 @@ public sealed class MonitoringService(
 
         foreach (var rule in rules)
         {
-            try
-            {
-                var res = await EvaluateScopedAsync(rule, "Manual", user.UserId, ct);
-                if (res.Outcome == "SkippedOutOfEffectiveWindow") skippedOutOfWindow++;
-                else if (res.Outcome == "InsufficientEvidence") insufficient++;
-                else succeeded++;
+            var res = await EvaluateWithFailureRecordingAsync(rule, "Manual", user.UserId, rethrowValidation: false, ct);
+            if (res.Outcome == "SkippedOutOfEffectiveWindow") skippedOutOfWindow++;
+            else if (res.Outcome == "InsufficientEvidence") insufficient++;
+            else if (res.Outcome == "Failed") failed++;
+            else succeeded++;
 
-                alertsCreated += res.Created;
-                alertsUpdated += res.Updated;
-                alertsReopened += res.Reopened;
-                alertsAutoResolved += res.AutoResolved;
-                deduplicated += res.Deduplicated;
+            alertsCreated += res.Created;
+            alertsUpdated += res.Updated;
+            alertsReopened += res.Reopened;
+            alertsAutoResolved += res.AutoResolved;
+            deduplicated += res.Deduplicated;
 
-                var persistedRun = await db.MonitoringEvaluationRuns.AsNoTracking()
-                    .FirstOrDefaultAsync(x => x.Id == res.EvaluationRunId, ct);
-                if (persistedRun != null) runs.Add(persistedRun);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                logger?.LogError(ex, "Manual scope evaluation failed for rule {RuleId}; preserving existing active alerts.", rule.Id);
-                db.ClearChangeTracker();
-
-                var failNow = DateTime.UtcNow;
-                var failedRun = new MonitoringEvaluationRun
-                {
-                    ClientId = rule.ClientId,
-                    FacilityId = rule.FacilityId,
-                    RuleId = rule.Id,
-                    RuleNameSnapshot = rule.Name,
-                    RuleVersionSnapshot = rule.RuleVersion,
-                    MetricSnapshot = rule.Metric.ToString(),
-                    CategorySnapshot = rule.Category,
-                    TriggerSource = "Manual",
-                    StartedAtUtc = startedAt,
-                    CompletedAtUtc = failNow,
-                    Outcome = "Failed",
-                    ErrorMessage = SanitizeError(ex.Message),
-                    EvidenceBasis = "Evaluation failed; previously valid active alerts were preserved untouched.",
-                    EvaluatedByUserId = user.UserId
-                };
-                db.MonitoringEvaluationRuns.Add(failedRun);
-
-                var trackedRule = await db.MonitoringRules.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == rule.Id, ct);
-                if (trackedRule != null)
-                {
-                    trackedRule.LastEvaluatedAtUtc = failNow;
-                    trackedRule.LastEvaluationStatus = "Failed";
-                    trackedRule.LastEvaluationError = failedRun.ErrorMessage;
-                }
-                await db.SaveChangesAsync(ct);
-                runs.Add(failedRun);
-            }
+            var persistedRun = await db.MonitoringEvaluationRuns.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == res.EvaluationRunId, ct);
+            if (persistedRun != null) runs.Add(persistedRun);
         }
 
         var completedAt = DateTime.UtcNow;
@@ -406,27 +413,97 @@ public sealed class MonitoringService(
             if (rules.Count == 0) break;
             foreach (var rule in rules)
             {
-                try
-                {
-                    await EvaluateScopedAsync(rule, "Scheduled", null, ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    logger?.LogError(ex, "Monitoring rule {RuleId} evaluation failed; continuing other exact scopes.", rule.Id);
-                    db.ClearChangeTracker();
-                }
+                await EvaluateWithFailureRecordingAsync(rule, "Scheduled", null, rethrowValidation: false, ct);
             }
             after = rules[^1].Id;
             db.ClearChangeTracker();
         }
     }
 
-    private Task<MonitoringEvaluationResult> EvaluateScopedAsync(MonitoringRule rule, string triggerSource, Guid? evaluatedByUserId, CancellationToken ct) =>
-        WithRuleLock(rule, () => EvaluateCoreAsync(rule, triggerSource, evaluatedByUserId, ct), ct);
+    /// <summary>
+    /// P756-F04: Consistently records genuine execution failures across single-rule, scope-wide, and worker
+    /// evaluations while preserving LastSuccessfulEvaluationAtUtc and previously valid active alerts.
+    /// </summary>
+    private async Task<MonitoringEvaluationResult> EvaluateWithFailureRecordingAsync(
+        MonitoringRule rule,
+        string triggerSource,
+        Guid? evaluatedByUserId,
+        bool rethrowValidation,
+        CancellationToken ct)
+    {
+        var startedAt = DateTime.UtcNow;
+        try
+        {
+            return await WithRuleLock(rule, () => EvaluateCoreAsync(rule, triggerSource, evaluatedByUserId, ct), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ValidationException) when (rethrowValidation)
+        {
+            throw;
+        }
+        catch (ForbiddenException) when (rethrowValidation)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "Monitoring rule {RuleId} evaluation failed ({Trigger}); preserving existing active alerts.", rule.Id, triggerSource);
+            db.ClearChangeTracker();
+
+            var failNow = DateTime.UtcNow;
+            var errMsg = SanitizeError(ex.Message);
+            var failedRun = new MonitoringEvaluationRun
+            {
+                ClientId = rule.ClientId,
+                FacilityId = rule.FacilityId,
+                RuleId = rule.Id,
+                RuleNameSnapshot = rule.Name,
+                RuleVersionSnapshot = Math.Max(1, rule.RuleVersion),
+                MetricSnapshot = rule.Metric.ToString(),
+                CategorySnapshot = string.IsNullOrWhiteSpace(rule.Category) ? GetMetricSpec(rule.Metric).Category : rule.Category,
+                TriggerSource = triggerSource,
+                StartedAtUtc = startedAt,
+                CompletedAtUtc = failNow,
+                Outcome = "Failed",
+                ErrorMessage = errMsg,
+                EvidenceBasis = "Evaluation failed; previously valid active alerts and LastSuccessfulEvaluationAtUtc were preserved untouched.",
+                EvaluatedByUserId = evaluatedByUserId
+            };
+            try
+            {
+                db.MonitoringEvaluationRuns.Add(failedRun);
+                var trackedRule = await db.MonitoringRules.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == rule.Id, ct);
+                if (trackedRule != null)
+                {
+                    trackedRule.LastEvaluatedAtUtc = failNow;
+                    // P756-F04: DO NOT overwrite trackedRule.LastSuccessfulEvaluationAtUtc on failure!
+                    trackedRule.LastEvaluationStatus = "Failed";
+                    trackedRule.LastEvaluationError = errMsg;
+                }
+                await db.SaveChangesAsync(ct);
+            }
+            catch (Exception persistEx)
+            {
+                logger?.LogWarning(persistEx, "Could not persist failed MonitoringEvaluationRun for rule {RuleId}.", rule.Id);
+                db.ClearChangeTracker();
+            }
+
+            if (rethrowValidation)
+                throw;
+
+            return new MonitoringEvaluationResult(0, 0, 0, 0, failedRun.EvidenceBasis)
+            {
+                EvaluationRunId = failedRun.Id,
+                Outcome = "Failed",
+                StartedAtUtc = startedAt,
+                CompletedAtUtc = failNow,
+                RuleVersion = Math.Max(1, rule.RuleVersion)
+            };
+        }
+    }
 
     private async Task<T> WithRuleLock<T>(MonitoringRule rule, Func<Task<T>> action, CancellationToken ct)
     {
@@ -463,9 +540,56 @@ public sealed class MonitoringService(
         string Key,
         decimal Value,
         DateTime? EvidenceTimestampUtc,
+        string EvidenceAvailabilityStatus,
         string? CurrencyCode = null,
         string? FxProvenance = null,
         string? DetailSuffix = null);
+
+    /// <summary>
+    /// P756-F01: Exact parity with AnalyticsQueryService.ComputeCompatibleUtilization.
+    /// Excludes scheduled/observed breaks from denominator, preserves explicit 0-minute breaks,
+    /// requires HasAuthoritativeSchedule == true, includes OvernightContinuationSplit productive
+    /// minutes strictly with their owning (WorkerUserId, FacilityLocalDate) shift, and reports
+    /// partial worker coverage transparently.
+    /// </summary>
+    private static (bool IsUtilAvailable, decimal UtilPercent, int ScheduledRowCount, int UnscheduledRowCount)
+        ComputeCompatibleWorkforceUtilization(IReadOnlyList<DailyWorkerProductivitySummary> rows)
+    {
+        var schedRows = rows
+            .Where(s => s.HasAuthoritativeSchedule == true &&
+                        Math.Max(0m, s.TotalShiftMinutes - Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m)) > 0m)
+            .ToList();
+
+        var ownedShiftKeys = schedRows
+            .Where(s => !string.IsNullOrWhiteSpace(s.FacilityLocalDate))
+            .Select(s => (s.WorkerUserId, s.FacilityLocalDate!))
+            .ToHashSet();
+
+        var continuationRows = rows
+            .Where(s => s.HasAuthoritativeSchedule != true &&
+                        string.Equals(s.ShiftMinutesSource, "OvernightContinuationSplit", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(s.FacilityLocalDate) &&
+                        ownedShiftKeys.Contains((s.WorkerUserId, s.FacilityLocalDate!)))
+            .ToList();
+
+        var unscheduledCount = rows.Count - schedRows.Count - continuationRows.Count;
+
+        if (schedRows.Count == 0)
+            return (false, 0m, 0, Math.Max(1, unscheduledCount));
+
+        var availMins = schedRows.Sum(s =>
+        {
+            var effBreak = Math.Max(s.ScheduledBreakMinutes, s.ObservedBreakMinutes ?? 0m);
+            return Math.Max(0m, s.TotalShiftMinutes - effBreak);
+        });
+        if (availMins <= 0m)
+            return (false, 0m, schedRows.Count, unscheduledCount);
+
+        var productiveMins = schedRows.Sum(s => s.ProductiveWorkMinutes) +
+                             continuationRows.Sum(s => s.ProductiveWorkMinutes);
+
+        return (true, Math.Round((productiveMins / availMins) * 100m, 2), schedRows.Count, unscheduledCount);
+    }
 
     private async Task<MonitoringEvaluationResult> EvaluateCoreAsync(
         MonitoringRule rule,
@@ -483,7 +607,47 @@ public sealed class MonitoringService(
         var category = string.IsNullOrWhiteSpace(rule.Category) ? spec.Category : rule.Category;
         var unit = string.IsNullOrWhiteSpace(rule.ThresholdUnit) ? spec.Unit : rule.ThresholdUnit;
 
-        // Effective-date window check (do NOT clear existing active alerts when outside effective window)
+        // P756-F05: Revalidate active Client, Facility, and ClientFacilityAccess at the protected evaluation boundary!
+        var (scopeValid, scopeError) = await ValidateActiveBusinessScopeAsync(rule.ClientId, rule.FacilityId, ct);
+        if (!scopeValid)
+        {
+            var blockedRun = new MonitoringEvaluationRun
+            {
+                ClientId = rule.ClientId,
+                FacilityId = rule.FacilityId,
+                RuleId = rule.Id,
+                RuleNameSnapshot = rule.Name,
+                RuleVersionSnapshot = ruleVersion,
+                MetricSnapshot = rule.Metric.ToString(),
+                CategorySnapshot = category,
+                TriggerSource = triggerSource,
+                StartedAtUtc = startedAt,
+                CompletedAtUtc = DateTime.UtcNow,
+                Outcome = "Failed",
+                ErrorMessage = scopeError,
+                EvidenceBasis = $"Evaluation blocked: {scopeError}",
+                EvaluatedByUserId = evaluatedByUserId
+            };
+            rule.LastEvaluatedAtUtc = blockedRun.CompletedAtUtc;
+            rule.LastEvaluationStatus = "Failed";
+            rule.LastEvaluationError = scopeError;
+            db.MonitoringEvaluationRuns.Add(blockedRun);
+            await db.SaveChangesAsync(ct);
+
+            if (triggerSource == "Manual")
+                throw new ForbiddenException(scopeError!);
+
+            return new MonitoringEvaluationResult(0, 0, 0, 0, blockedRun.EvidenceBasis)
+            {
+                EvaluationRunId = blockedRun.Id,
+                Outcome = "Failed",
+                StartedAtUtc = startedAt,
+                CompletedAtUtc = blockedRun.CompletedAtUtc,
+                RuleVersion = ruleVersion
+            };
+        }
+
+        // Effective-date window check (preserve existing active alerts)
         if ((rule.EffectiveFromUtc.HasValue && now < rule.EffectiveFromUtc.Value) ||
             (rule.EffectiveToUtc.HasValue && now > rule.EffectiveToUtc.Value))
         {
@@ -560,47 +724,68 @@ public sealed class MonitoringService(
 
         var windowDays = Math.Clamp(rule.EvaluationWindowDays <= 0 ? 366 : rule.EvaluationWindowDays, 1, 366);
         var cutoff = now.AddDays(-windowDays);
+        var staleProjectionCutoff = now.Date.AddDays(-StaleProjectionDays);
         var scope = new TransportationQueryScope(rule.ClientId, rule.FacilityId, null);
         var observations = new List<Observation>();
         var insufficientEvidenceCount = 0;
+
+        // Load active CurrencyMaster lookup once for financial metrics (P756-F02 fail-closed evaluation-time revalidation)
+        Dictionary<string, int>? activeCurrencies = null;
+        if (rule.Metric is MonitoringMetric.FreightVariancePercent or MonitoringMetric.ProfitabilityContributionMarginPercent or MonitoringMetric.ProfitabilityNetContributionAmount)
+        {
+            activeCurrencies = await db.Currencies.AsNoTracking()
+                .Where(c => c.IsActive)
+                .ToDictionaryAsync(c => c.CurrencyCode.ToUpperInvariant(), c => c.MinorUnits, StringComparer.OrdinalIgnoreCase, ct);
+        }
 
         switch (rule.Metric)
         {
             case MonitoringMetric.StockAvailable:
             case MonitoringMetric.DamagedStockPercent:
             {
+                // P756-F06: Current operational stock state — NEVER discard solely because UpdatedAt is old.
+                // Stable business key: (ClientId, FacilityId, ItemId, LocationId)
                 var stocks = await scope.Apply(db.StockOnHand.IgnoreQueryFilters().AsNoTracking()).ToListAsync(ct);
-                foreach (var s in stocks)
+                foreach (var grp in stocks.GroupBy(s => (s.ItemId, s.LocationId)))
                 {
+                    var key = $"stock:{rule.ClientId:N}:{rule.FacilityId:N}:{grp.Key.ItemId:N}:{grp.Key.LocationId:N}";
+                    var lastTs = grp.Max(s => s.UpdatedAt ?? s.CreatedAt);
                     if (rule.Metric == MonitoringMetric.StockAvailable)
                     {
-                        observations.Add(new($"stock:{s.Id}", s.QtyAvailable, s.UpdatedAt ?? s.CreatedAt));
-                    }
-                    else if (s.TotalQuantity > 0)
-                    {
-                        observations.Add(new($"stock:{s.Id}", Math.Round(s.QtyDamaged / s.TotalQuantity * 100m, 4), s.UpdatedAt ?? s.CreatedAt));
+                        observations.Add(new(key, grp.Sum(s => s.QtyAvailable), lastTs, "AuthoritativeCurrentStock"));
                     }
                     else
                     {
-                        insufficientEvidenceCount++;
+                        var totalQty = grp.Sum(s => s.TotalQuantity);
+                        if (totalQty > 0m)
+                        {
+                            var damagedPct = Math.Round(grp.Sum(s => s.QtyDamaged) / totalQty * 100m, 4);
+                            observations.Add(new(key, damagedPct, lastTs, "AuthoritativeCurrentStock"));
+                        }
+                        else
+                        {
+                            insufficientEvidenceCount++;
+                        }
                     }
                 }
                 break;
             }
             case MonitoringMetric.ShipmentTransitHours:
             {
+                // P756-F06: Elapsed transit time — preserve long-running shipments without artificial business-calendar distortion.
                 var shipments = await scope.Apply(db.Shipments.IgnoreQueryFilters().AsNoTracking())
                     .Where(x => !x.IsDeleted && x.Status == ShipmentStatus.Dispatched && x.DeliveredAtUtc == null && x.DispatchedAtUtc != null && x.DispatchedAtUtc <= now)
                     .ToListAsync(ct);
                 observations.AddRange(shipments.Select(s => new Observation(
-                    $"shipment:{s.Id}",
+                    $"shipment:{s.Id:N}",
                     Math.Round((decimal)(now - s.DispatchedAtUtc!.Value).TotalHours, 4),
-                    s.DispatchedAtUtc)));
+                    s.DispatchedAtUtc,
+                    "AuthoritativeElapsedTime")));
                 break;
             }
             case MonitoringMetric.SlaLateHours:
             {
-                // Unknown/Unavailable SLA (EvaluationStatus != Evaluated) is NEVER treated as a breach!
+                // P756-F06: Keyed by stable ShipmentId (not replaceable CarrierSlaComplianceRecord.Id); unknown SLA never breaches.
                 var allCandidateSla = await scope.Apply(db.CarrierSlaComplianceRecords.IgnoreQueryFilters().AsNoTracking())
                     .Where(x => x.DeliveredAtUtc == null &&
                                 x.EstimatedDeliveryDateUtc != null &&
@@ -619,112 +804,213 @@ public sealed class MonitoringService(
                         continue;
                     }
                     observations.Add(new(
-                        $"sla:{s.Id}",
+                        $"sla:{s.ShipmentId:N}",
                         Math.Max(0m, Math.Round((decimal)(now - s.EstimatedDeliveryDateUtc!.Value).TotalHours, 4)),
-                        s.EstimatedDeliveryDateUtc));
+                        s.EstimatedDeliveryDateUtc,
+                        "AuthoritativeBusinessCalendarSla"));
                 }
                 break;
             }
             case MonitoringMetric.FreightVariancePercent:
             {
-                // Native source currency evaluation (NPR, USD, EUR) — never sums across currencies!
-                var costQuery = scope.Apply(db.CarrierFreightCostSummaries.IgnoreQueryFilters().AsNoTracking())
-                    .Where(x => x.DateUtc >= cutoff && x.DateUtc <= now && x.TimeGrain == TimeGrain.Daily);
-                if (!string.IsNullOrWhiteSpace(rule.ThresholdCurrencyCode))
+                // P756-F02 & P756-F06: Prefer shipment-matched authoritative CarrierCostRecords (Estimated quote vs
+                // Reconciled/ActualConfirmed in SAME active native currency) with stable business key!
+                var targetCurrFilter = string.IsNullOrWhiteSpace(rule.ThresholdCurrencyCode)
+                    ? null
+                    : rule.ThresholdCurrencyCode.Trim().ToUpperInvariant();
+                if (targetCurrFilter != null && !activeCurrencies!.ContainsKey(targetCurrFilter))
                 {
-                    var targetCurr = rule.ThresholdCurrencyCode.Trim().ToUpperInvariant();
-                    costQuery = costQuery.Where(x => x.Currency == targetCurr);
+                    insufficientEvidenceCount++;
+                    break;
                 }
 
-                var costs = await costQuery.ToListAsync(ct);
-                foreach (var s in costs)
+                var costRecords = await scope.Apply(db.CarrierCostRecords.IgnoreQueryFilters().AsNoTracking())
+                    .Where(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now)
+                    .ToListAsync(ct);
+
+                if (costRecords.Count > 0)
                 {
-                    if (s.TotalQuotedAmountUsd <= 0 || s.TotalShipmentsQuotedCount <= 0 || s.TotalShipmentsBilledCount <= 0)
+                    foreach (var carrierDay in costRecords.GroupBy(c => (c.CarrierCode.Trim().ToUpperInvariant(), c.CostAssessedAtUtc.Date)))
                     {
-                        insufficientEvidenceCount++;
-                        continue;
+                        var byCurrency = new Dictionary<string, (decimal Expected, decimal Actual, int Matched)>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var shpGrp in carrierDay.GroupBy(c => c.ShipmentId))
+                        {
+                            var quotes = shpGrp.Where(c => c.Status == CarrierCostStatus.Estimated).OrderByDescending(c => c.CostAssessedAtUtc).ToList();
+                            var actuals = shpGrp.Where(c => c.Status == CarrierCostStatus.Reconciled || c.Status == CarrierCostStatus.ActualConfirmed)
+                                .OrderByDescending(c => c.Status == CarrierCostStatus.Reconciled ? 2 : 1)
+                                .ThenByDescending(c => c.CostAssessedAtUtc)
+                                .ToList();
+
+                            if (quotes.Count == 0 || actuals.Count == 0)
+                            {
+                                insufficientEvidenceCount++;
+                                continue;
+                            }
+
+                            var quote = quotes[0];
+                            var actual = actuals[0];
+                            var qCurr = quote.Currency?.Trim().ToUpperInvariant() ?? "";
+                            var aCurr = actual.Currency?.Trim().ToUpperInvariant() ?? "";
+
+                            if (string.IsNullOrWhiteSpace(qCurr) || !string.Equals(qCurr, aCurr, StringComparison.OrdinalIgnoreCase) || !activeCurrencies!.ContainsKey(qCurr))
+                            {
+                                insufficientEvidenceCount++;
+                                continue;
+                            }
+                            if (targetCurrFilter != null && !string.Equals(qCurr, targetCurrFilter, StringComparison.OrdinalIgnoreCase))
+                                continue;
+
+                            byCurrency.TryGetValue(qCurr, out var cur);
+                            byCurrency[qCurr] = (cur.Expected + quote.TotalCarrierCost, cur.Actual + actual.TotalCarrierCost, cur.Matched + 1);
+                        }
+
+                        foreach (var (curr, agg) in byCurrency)
+                        {
+                            if (agg.Expected <= 0m)
+                            {
+                                // Valid explicit zero quote -> percentage variance is mathematically undefined (unavailable)
+                                insufficientEvidenceCount++;
+                                continue;
+                            }
+                            var variancePct = Math.Round((agg.Actual - agg.Expected) / agg.Expected * 100m, 4);
+                            var avail = carrierDay.Key.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
+                            observations.Add(new(
+                                $"freight:{rule.ClientId:N}:{rule.FacilityId:N}:{carrierDay.Key.Item1}:{carrierDay.Key.Date:yyyyMMdd}:{curr}",
+                                variancePct,
+                                carrierDay.Key.Date,
+                                avail,
+                                CurrencyCode: curr,
+                                FxProvenance: "NativeCurrencyShipmentMatchedVariance",
+                                DetailSuffix: $"[{curr}, shipment-matched n={agg.Matched}]"));
+                        }
                     }
-                    var nativeCurrency = string.IsNullOrWhiteSpace(s.Currency) ? "UNKNOWN" : s.Currency.Trim().ToUpperInvariant();
-                    var variancePct = Math.Round((s.TotalBilledAmountUsd - s.TotalQuotedAmountUsd) / s.TotalQuotedAmountUsd * 100m, 4);
-                    observations.Add(new(
-                        $"freight:{s.Id}",
-                        variancePct,
-                        s.DateUtc,
-                        CurrencyCode: nativeCurrency,
-                        FxProvenance: "NativeCurrencyDimensionlessVariance",
-                        DetailSuffix: $"[{nativeCurrency}]"));
+                }
+                else
+                {
+                    // Fallback to CarrierFreightCostSummaries ONLY when quoted/billed shipment counts match & currency is active!
+                    var costQuery = scope.Apply(db.CarrierFreightCostSummaries.IgnoreQueryFilters().AsNoTracking())
+                        .Where(x => x.DateUtc >= cutoff && x.DateUtc <= now && x.TimeGrain == TimeGrain.Daily);
+                    if (targetCurrFilter != null)
+                        costQuery = costQuery.Where(x => x.Currency == targetCurrFilter);
+
+                    var costs = await costQuery.ToListAsync(ct);
+                    foreach (var s in costs)
+                    {
+                        var nativeCurr = s.Currency?.Trim().ToUpperInvariant() ?? "";
+                        if (string.IsNullOrWhiteSpace(nativeCurr) || !activeCurrencies!.ContainsKey(nativeCurr) ||
+                            s.TotalQuotedAmountUsd <= 0m || s.TotalShipmentsQuotedCount <= 0 || s.TotalShipmentsBilledCount <= 0 ||
+                            s.TotalShipmentsQuotedCount != s.TotalShipmentsBilledCount)
+                        {
+                            insufficientEvidenceCount++;
+                            continue;
+                        }
+                        var variancePct = Math.Round((s.TotalBilledAmountUsd - s.TotalQuotedAmountUsd) / s.TotalQuotedAmountUsd * 100m, 4);
+                        var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "ProjectedSummaryVariance";
+                        var carrierKey = string.IsNullOrWhiteSpace(s.CarrierCode) ? "ALL" : s.CarrierCode.Trim().ToUpperInvariant();
+                        observations.Add(new(
+                            $"freight:{rule.ClientId:N}:{rule.FacilityId:N}:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",
+                            variancePct,
+                            s.DateUtc,
+                            avail,
+                            CurrencyCode: nativeCurr,
+                            FxProvenance: "NativeCurrencySummaryVariance",
+                            DetailSuffix: $"[{nativeCurr}, matched summary n={s.TotalShipmentsBilledCount}]"));
+                    }
                 }
                 break;
             }
             case MonitoringMetric.WorkforceUtilizationPercent:
             {
-                // Facility-day aggregate of authoritative scheduled worker summaries ONLY (preserves worker-level privacy!).
-                // Missing/unscheduled rows (HasAuthoritativeSchedule == false) NEVER trigger underperformance alerts.
+                // P756-F01: Exact parity with AnalyticsQueryService.ComputeCompatibleUtilization!
+                // Group by FacilityLocalDate (when available) so overnight continuation splits on DateUtc+1
+                // share the exact shift bucket with their owning shift denominator.
                 var wfRows = await db.DailyWorkerProductivitySummaries.IgnoreQueryFilters().AsNoTracking()
                     .Where(w => w.FacilityId == rule.FacilityId && w.DateUtc >= cutoff.Date && w.DateUtc <= now.Date)
                     .ToListAsync(ct);
 
-                foreach (var dayGroup in wfRows.GroupBy(w => w.DateUtc.Date))
+                foreach (var dayGroup in wfRows.GroupBy(w => !string.IsNullOrWhiteSpace(w.FacilityLocalDate)
+                    ? w.FacilityLocalDate!.Trim()
+                    : w.DateUtc.Date.ToString("yyyy-MM-dd")))
                 {
-                    var authRows = dayGroup.Where(w => w.HasAuthoritativeSchedule == true && w.TotalShiftMinutes > 0m).ToList();
-                    if (authRows.Count == 0)
+                    var groupList = dayGroup.ToList();
+                    var (isAvail, utilPct, schedCount, unschedCount) = ComputeCompatibleWorkforceUtilization(groupList);
+                    if (!isAvail)
                     {
                         insufficientEvidenceCount++;
                         continue;
                     }
-                    var totalScheduled = authRows.Sum(w => w.TotalShiftMinutes);
-                    var totalProductive = authRows.Sum(w => w.ProductiveWorkMinutes);
-                    if (totalScheduled <= 0m)
-                    {
-                        insufficientEvidenceCount++;
-                        continue;
-                    }
-                    var utilPct = Math.Round(totalProductive / totalScheduled * 100m, 2);
+
+                    var latestDateUtc = groupList.Max(w => w.DateUtc.Date);
+                    var isPartial = unschedCount > 0;
+                    if (isPartial) insufficientEvidenceCount += unschedCount;
+                    var availStatus = latestDateUtc < staleProjectionCutoff
+                        ? "StaleProjection"
+                        : isPartial
+                            ? "PartialFacilityCoverage"
+                            : "AuthoritativeFacilityAggregate";
+
                     observations.Add(new(
-                        $"workforce:{rule.FacilityId:N}:{dayGroup.Key:yyyyMMdd}",
+                        $"workforce:{rule.FacilityId:N}:{dayGroup.Key}",
                         utilPct,
-                        dayGroup.Key,
-                        DetailSuffix: $"(facility-day aggregate, n={authRows.Count} scheduled records)"));
+                        latestDateUtc,
+                        availStatus,
+                        DetailSuffix: $"(facility-wide aggregate, {schedCount}/{schedCount + unschedCount} scheduled records; breaks excluded; not client-specific)"));
                 }
                 break;
             }
             case MonitoringMetric.ProfitabilityContributionMarginPercent:
             {
-                // Canonical currency-partitioned profitability ONLY; NEVER uses legacy zero fallback or incomplete evidence!
+                // P756-F02 & P756-F06: Canonical currency-partitioned profitability ONLY; ALWAYS labeled PartialContribution!
+                var targetCurrFilter = string.IsNullOrWhiteSpace(rule.ThresholdCurrencyCode)
+                    ? null
+                    : rule.ThresholdCurrencyCode.Trim().ToUpperInvariant();
+                if (targetCurrFilter != null && !activeCurrencies!.ContainsKey(targetCurrFilter))
+                {
+                    insufficientEvidenceCount++;
+                    break;
+                }
+
                 var partQuery = scope.Apply(db.DailyClientProfitabilityPartitions.IgnoreQueryFilters().AsNoTracking())
                     .Where(p => p.DateUtc >= cutoff.Date && p.DateUtc <= now.Date);
-                if (!string.IsNullOrWhiteSpace(rule.ThresholdCurrencyCode))
-                {
-                    var targetCurr = rule.ThresholdCurrencyCode.Trim().ToUpperInvariant();
-                    partQuery = partQuery.Where(p => p.CurrencyCode == targetCurr);
-                }
+                if (targetCurrFilter != null)
+                    partQuery = partQuery.Where(p => p.CurrencyCode == targetCurrFilter);
+
                 var parts = await partQuery.ToListAsync(ct);
                 foreach (var p in parts)
                 {
-                    if (!p.HasRevenueEvidence || !p.HasAuthoritativeCostEvidence || !p.AuthoritativeContribution.HasValue ||
-                        p.NetOperatingRevenue <= 0m || !p.PartialContributionMarginPercent.HasValue)
+                    var srcCurr = p.CurrencyCode?.Trim().ToUpperInvariant() ?? "";
+                    if (string.IsNullOrWhiteSpace(srcCurr) || !activeCurrencies!.ContainsKey(srcCurr) ||
+                        !p.HasRevenueEvidence || !p.HasAuthoritativeCostEvidence || !p.AuthoritativeContribution.HasValue ||
+                        p.NetOperatingRevenue <= 0m || !p.PartialContributionMarginPercent.HasValue ||
+                        p.UnresolvedTaxCreditNotesCount > 0)
                     {
                         insufficientEvidenceCount++;
                         continue;
                     }
+
+                    var avail = p.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "PartialContribution";
                     observations.Add(new(
-                        $"prof_margin:{p.Id}",
+                        $"prof_margin:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}",
                         p.PartialContributionMarginPercent.Value,
                         p.DateUtc,
-                        CurrencyCode: p.CurrencyCode,
+                        avail,
+                        CurrencyCode: srcCurr,
                         FxProvenance: "NativeCurrencyPartialContribution",
-                        DetailSuffix: $"[{p.CurrencyCode}, PartialContribution]"));
+                        DetailSuffix: $"[{srcCurr}, PartialContribution — excludes overhead, unallocated shared costs & estimated costs]"));
                 }
                 break;
             }
             case MonitoringMetric.ProfitabilityNetContributionAmount:
             {
+                // P756-F02: Revalidate active target CurrencyMaster, active source CurrencyMaster, and strict
+                // ValuationDateUtc FX boundary (NEVER select next-day FX rate for an earlier valuation date!).
                 var targetCurrency = rule.ThresholdCurrencyCode?.Trim().ToUpperInvariant();
-                if (string.IsNullOrWhiteSpace(targetCurrency))
+                if (string.IsNullOrWhiteSpace(targetCurrency) || !activeCurrencies!.TryGetValue(targetCurrency, out var targetMinorUnits))
                 {
                     insufficientEvidenceCount++;
                     break;
                 }
+
                 var parts = await scope.Apply(db.DailyClientProfitabilityPartitions.IgnoreQueryFilters().AsNoTracking())
                     .Where(p => p.DateUtc >= cutoff.Date && p.DateUtc <= now.Date)
                     .ToListAsync(ct);
@@ -735,56 +1021,66 @@ public sealed class MonitoringService(
 
                 foreach (var p in parts)
                 {
-                    if (!p.HasRevenueEvidence || !p.HasAuthoritativeCostEvidence || !p.AuthoritativeContribution.HasValue)
+                    var srcCurr = p.CurrencyCode?.Trim().ToUpperInvariant() ?? "";
+                    if (string.IsNullOrWhiteSpace(srcCurr) || !activeCurrencies!.ContainsKey(srcCurr) ||
+                        !p.HasRevenueEvidence || !p.HasAuthoritativeCostEvidence || !p.AuthoritativeContribution.HasValue ||
+                        p.UnresolvedTaxCreditNotesCount > 0)
                     {
                         insufficientEvidenceCount++;
                         continue;
                     }
 
-                    if (string.Equals(p.CurrencyCode, targetCurrency, StringComparison.OrdinalIgnoreCase))
+                    var valuationDateUtc = DateTime.SpecifyKind(p.DateUtc.Date, DateTimeKind.Utc);
+                    var avail = valuationDateUtc < staleProjectionCutoff ? "StaleProjection" : "PartialContribution";
+
+                    if (string.Equals(srcCurr, targetCurrency, StringComparison.OrdinalIgnoreCase))
                     {
                         observations.Add(new(
-                            $"prof_contrib:{p.Id}",
-                            p.AuthoritativeContribution.Value,
-                            p.DateUtc,
+                            $"prof_contrib:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
+                            Math.Round(p.AuthoritativeContribution.Value, targetMinorUnits, MidpointRounding.AwayFromZero),
+                            valuationDateUtc,
+                            avail,
                             CurrencyCode: targetCurrency,
                             FxProvenance: "NativeCurrency",
-                            DetailSuffix: $"[{targetCurrency}, PartialContribution]"));
+                            DetailSuffix: $"[{targetCurrency}, PartialContribution — excludes overhead & unallocated pools]"));
                     }
                     else
                     {
+                        // P756-F02: Strict ValuationDateUtc boundary: EffectiveFromUtc <= valuationDateUtc AND PublishedAtUtc <= valuationDateUtc!
                         var fx = approvedRates
-                            .Where(r => string.Equals(r.BaseCurrencyCode, p.CurrencyCode, StringComparison.OrdinalIgnoreCase) &&
-                                        r.EffectiveFromUtc <= p.DateUtc.AddDays(1) &&
-                                        (!r.EffectiveToUtc.HasValue || r.EffectiveToUtc.Value >= p.DateUtc) &&
+                            .Where(r => string.Equals(r.BaseCurrencyCode, srcCurr, StringComparison.OrdinalIgnoreCase) &&
+                                        r.EffectiveFromUtc <= valuationDateUtc &&
+                                        r.PublishedAtUtc <= valuationDateUtc &&
+                                        (!r.EffectiveToUtc.HasValue || r.EffectiveToUtc.Value >= valuationDateUtc) &&
                                         r.UnitMultiplier > 0 && r.MidRate > 0)
                             .OrderByDescending(r => r.EffectiveFromUtc)
                             .FirstOrDefault();
 
                         if (fx == null)
                         {
-                            // Incompatible currency without VerifiedApproved FX -> NEVER compare raw numbers!
                             insufficientEvidenceCount++;
                             continue;
                         }
 
-                        var converted = Math.Round(p.AuthoritativeContribution.Value * (fx.MidRate / fx.UnitMultiplier), 2, MidpointRounding.AwayFromZero);
+                        var converted = Math.Round(p.AuthoritativeContribution.Value * (fx.MidRate / fx.UnitMultiplier), targetMinorUnits, MidpointRounding.AwayFromZero);
                         observations.Add(new(
-                            $"prof_contrib:{p.Id}",
+                            $"prof_contrib:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
                             converted,
-                            p.DateUtc,
+                            valuationDateUtc,
+                            avail,
                             CurrencyCode: targetCurrency,
-                            FxProvenance: $"VerifiedApprovedFX:{p.CurrencyCode}->{targetCurrency}@{fx.MidRate}/{fx.UnitMultiplier}({fx.EffectiveFromUtc:yyyy-MM-dd})",
-                            DetailSuffix: $"[{p.CurrencyCode}->{targetCurrency} via VerifiedApproved FX]"));
+                            FxProvenance: $"VerifiedApprovedFX:{srcCurr}->{targetCurrency}@{fx.MidRate}/{fx.UnitMultiplier}(eff:{fx.EffectiveFromUtc:yyyy-MM-dd},val:{valuationDateUtc:yyyy-MM-dd})",
+                            DetailSuffix: $"[{srcCurr}->{targetCurrency} via VerifiedApproved FX, PartialContribution]"));
                     }
                 }
                 break;
             }
             case MonitoringMetric.SpaceCubeUtilizationPercent:
             {
+                // P756-F05: Strictly client-scoped snapshots (NEVER silently widen to ClientId == null shared capacity!)
                 var snaps = await db.DailyInventoryUtilizationSnapshots.IgnoreQueryFilters().AsNoTracking()
                     .Where(s => s.FacilityId == rule.FacilityId &&
-                                (s.ClientId == rule.ClientId || s.ClientId == null) &&
+                                s.ClientId == rule.ClientId &&
                                 s.DateUtc >= cutoff.Date &&
                                 s.DateUtc <= now.Date &&
                                 s.TimeGrain == TimeGrain.Daily)
@@ -797,17 +1093,20 @@ public sealed class MonitoringService(
                         insufficientEvidenceCount++;
                         continue;
                     }
+                    var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativePhysicalCapacity";
                     observations.Add(new(
-                        $"space:{s.Id}",
+                        $"space:{rule.ClientId:N}:{rule.FacilityId:N}:{s.DateUtc:yyyyMMdd}",
                         s.VolumetricCubeFillPercent,
                         s.DateUtc,
-                        DetailSuffix: "(authoritative physical cube fill)"));
+                        avail,
+                        DetailSuffix: "(authoritative client-scoped physical cube fill)"));
                 }
                 break;
             }
         }
 
-        var existing = await scope.Apply(db.MonitoringAlerts.IgnoreQueryFilters())
+        // Load all occurrences for this rule (active + historical) to compute OccurrenceNumber & enforce cooldown
+        var allRuleAlerts = await scope.Apply(db.MonitoringAlerts.IgnoreQueryFilters())
             .Where(x => x.RuleId == rule.Id)
             .ToListAsync(ct);
 
@@ -816,16 +1115,41 @@ public sealed class MonitoringService(
         foreach (var obs in observations)
         {
             bool breach = IsBreach(obs.Value, rule.Comparison, rule.Threshold);
-            var alert = existing.SingleOrDefault(x => x.EvidenceKey == obs.Key);
+            var keyAlerts = allRuleAlerts.Where(x => x.EvidenceKey == obs.Key).ToList();
+            var openAlert = keyAlerts.FirstOrDefault(x => x.IsActiveOccurrence && (x.Status == MonitoringAlertStatus.Active || x.Status == MonitoringAlertStatus.Acknowledged));
+            var latestClosed = keyAlerts
+                .Where(x => !x.IsActiveOccurrence || x.Status == MonitoringAlertStatus.Resolved || x.Status == MonitoringAlertStatus.Dismissed)
+                .OrderByDescending(x => x.OccurrenceNumber)
+                .ThenByDescending(x => x.LastObservedAtUtc)
+                .FirstOrDefault();
 
             if (!breach)
             {
-                if (alert != null && (alert.Status == MonitoringAlertStatus.Active || alert.Status == MonitoringAlertStatus.Acknowledged))
+                if (openAlert != null)
                 {
-                    alert.Status = MonitoringAlertStatus.Resolved;
-                    alert.ResolvedAtUtc = now;
-                    alert.ResolvedBy = evaluatedByUserId;
-                    alert.ResolutionNotes = "Threshold no longer breached.";
+                    var fromSt = openAlert.Status.ToString();
+                    openAlert.Status = MonitoringAlertStatus.Resolved;
+                    openAlert.IsActiveOccurrence = false;
+                    openAlert.ResolvedAtUtc = now;
+                    openAlert.ResolvedBy = evaluatedByUserId;
+                    openAlert.ResolutionNotes = "Threshold no longer breached.";
+                    db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                    {
+                        AlertId = openAlert.Id,
+                        RuleId = rule.Id,
+                        ClientId = rule.ClientId,
+                        FacilityId = rule.FacilityId,
+                        OccurrenceNumber = openAlert.OccurrenceNumber,
+                        FromStatus = fromSt,
+                        ToStatus = MonitoringAlertStatus.Resolved.ToString(),
+                        Action = "AutoResolved",
+                        RuleVersionSnapshot = openAlert.RuleVersionSnapshot,
+                        ThresholdSnapshot = openAlert.ThresholdSnapshot,
+                        ObservedValueSnapshot = obs.Value,
+                        ActorUserId = evaluatedByUserId,
+                        OccurredAtUtc = now,
+                        Notes = "Threshold no longer breached."
+                    });
                     autoResolved++;
                 }
                 continue;
@@ -834,98 +1158,143 @@ public sealed class MonitoringService(
             breaches++;
             var explanation = $"{rule.Metric}: {obs.Value} {rule.Comparison} {rule.Threshold} {unit}{(string.IsNullOrWhiteSpace(obs.DetailSuffix) ? "" : " " + obs.DetailSuffix)}. Advisory evidence only.";
 
-            if (alert == null)
+            if (openAlert != null)
             {
-                alert = new MonitoringAlert
+                if (openAlert.RuleVersionSnapshot == ruleVersion)
                 {
-                    RuleId = rule.Id,
-                    ClientId = rule.ClientId,
-                    FacilityId = rule.FacilityId,
-                    EvidenceKey = obs.Key,
-                    Status = MonitoringAlertStatus.Active,
-                    Severity = rule.Severity,
-                    FirstObservedAtUtc = now,
-                    LastObservedAtUtc = now,
-                    ObservedValue = obs.Value,
-                    Explanation = explanation,
-                    RuleVersionSnapshot = ruleVersion,
-                    RuleNameSnapshot = rule.Name,
-                    MetricSnapshot = rule.Metric.ToString(),
-                    CategorySnapshot = category,
-                    ComparisonSnapshot = rule.Comparison.ToString(),
-                    ThresholdSnapshot = rule.Threshold,
-                    ThresholdUnitSnapshot = unit,
-                    CurrencyCodeSnapshot = obs.CurrencyCode ?? rule.ThresholdCurrencyCode,
-                    FxProvenanceSnapshot = obs.FxProvenance,
-                    EvidenceTimestampUtc = obs.EvidenceTimestampUtc,
-                    EvidenceAvailabilityStatus = "Authoritative",
-                    OccurrenceCount = 1
-                };
-                db.MonitoringAlerts.Add(alert);
-                existing.Add(alert);
-                created++;
+                    // Same rule version still active -> deduplicate cleanly while preserving consistent vN snapshot!
+                    openAlert.LastObservedAtUtc = now;
+                    openAlert.ObservedValue = obs.Value;
+                    openAlert.Explanation = explanation;
+                    openAlert.EvidenceTimestampUtc = obs.EvidenceTimestampUtc;
+                    openAlert.EvidenceAvailabilityStatus = obs.EvidenceAvailabilityStatus;
+                    openAlert.OccurrenceCount = Math.Max(1, openAlert.OccurrenceCount) + 1;
+                    updated++;
+                    deduplicated++;
+                }
+                else
+                {
+                    // P756-F03: Rule was edited to a new version (e.g. v1 -> v2) while alert was active!
+                    // NEVER mix old v1 threshold snapshot with v2 severity/explanation: close v1 as superseded
+                    // (preserving v1 audit history) and create a clean v2 occurrence!
+                    var fromSt = openAlert.Status.ToString();
+                    openAlert.Status = MonitoringAlertStatus.Resolved;
+                    openAlert.IsActiveOccurrence = false;
+                    openAlert.ResolvedAtUtc = now;
+                    openAlert.ResolvedBy = evaluatedByUserId;
+                    openAlert.ResolutionNotes = $"Superseded by rule version v{ruleVersion}.";
+                    db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                    {
+                        AlertId = openAlert.Id,
+                        RuleId = rule.Id,
+                        ClientId = rule.ClientId,
+                        FacilityId = rule.FacilityId,
+                        OccurrenceNumber = openAlert.OccurrenceNumber,
+                        FromStatus = fromSt,
+                        ToStatus = MonitoringAlertStatus.Resolved.ToString(),
+                        Action = "RuleVersionSuperseded",
+                        RuleVersionSnapshot = openAlert.RuleVersionSnapshot,
+                        ThresholdSnapshot = openAlert.ThresholdSnapshot,
+                        ObservedValueSnapshot = obs.Value,
+                        ActorUserId = evaluatedByUserId,
+                        OccurredAtUtc = now,
+                        Notes = $"Superseded by rule version v{ruleVersion}."
+                    });
+
+                    var nextOcc = keyAlerts.Max(x => x.OccurrenceNumber) + 1;
+                    var nextAlert = CreateImmutableAlertOccurrence(rule, ruleVersion, category, unit, spec.ObservationScope, obs, explanation, now, nextOcc);
+                    db.MonitoringAlerts.Add(nextAlert);
+                    allRuleAlerts.Add(nextAlert);
+                    db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                    {
+                        AlertId = nextAlert.Id,
+                        RuleId = rule.Id,
+                        ClientId = rule.ClientId,
+                        FacilityId = rule.FacilityId,
+                        OccurrenceNumber = nextOcc,
+                        FromStatus = null,
+                        ToStatus = MonitoringAlertStatus.Active.ToString(),
+                        Action = "Created",
+                        RuleVersionSnapshot = ruleVersion,
+                        ThresholdSnapshot = rule.Threshold,
+                        ObservedValueSnapshot = obs.Value,
+                        ActorUserId = evaluatedByUserId,
+                        OccurredAtUtc = now,
+                        Notes = $"New occurrence under rule version v{ruleVersion} (superseding v{openAlert.RuleVersionSnapshot})."
+                    });
+                    created++;
+                }
             }
-            else if (alert.Status == MonitoringAlertStatus.Resolved || alert.Status == MonitoringAlertStatus.Dismissed)
+            else if (latestClosed != null)
             {
-                var closedAt = alert.DismissedAtUtc ?? alert.ResolvedAtUtc;
+                // P756-F03: Condition recurred after prior Resolved/Dismissed occurrence!
+                // Check cooldown without mutating or deleting the historical occurrence!
+                var closedAt = latestClosed.DismissedAtUtc ?? latestClosed.ResolvedAtUtc;
                 if (rule.CooldownMinutes > 0 && closedAt.HasValue && (now - closedAt.Value).TotalMinutes < rule.CooldownMinutes)
                 {
                     deduplicated++;
                     continue;
                 }
 
-                // Recurrence after recovery/dismissal: reopen with fresh rule-version snapshot
-                alert.Status = MonitoringAlertStatus.Active;
-                alert.AcknowledgedBy = null;
-                alert.AcknowledgedAtUtc = null;
-                alert.AcknowledgeNotes = null;
-                alert.ResolvedAtUtc = null;
-                alert.ResolvedBy = null;
-                alert.ResolutionNotes = "";
-                alert.DismissedBy = null;
-                alert.DismissedAtUtc = null;
-                alert.DismissReason = null;
-                alert.LastObservedAtUtc = now;
-                alert.ObservedValue = obs.Value;
-                alert.Severity = rule.Severity;
-                alert.Explanation = explanation;
-                alert.RuleVersionSnapshot = ruleVersion;
-                alert.RuleNameSnapshot = rule.Name;
-                alert.MetricSnapshot = rule.Metric.ToString();
-                alert.CategorySnapshot = category;
-                alert.ComparisonSnapshot = rule.Comparison.ToString();
-                alert.ThresholdSnapshot = rule.Threshold;
-                alert.ThresholdUnitSnapshot = unit;
-                alert.CurrencyCodeSnapshot = obs.CurrencyCode ?? rule.ThresholdCurrencyCode;
-                alert.FxProvenanceSnapshot = obs.FxProvenance;
-                alert.EvidenceTimestampUtc = obs.EvidenceTimestampUtc;
-                alert.EvidenceAvailabilityStatus = "Authoritative";
-                alert.OccurrenceCount = Math.Max(1, alert.OccurrenceCount) + 1;
+                // Create a BRAND-NEW immutable occurrence (preserving historical v1 occurrence & lifecycle untouched!)
+                var nextOcc = keyAlerts.Max(x => x.OccurrenceNumber) + 1;
+                var newOccurrence = CreateImmutableAlertOccurrence(rule, ruleVersion, category, unit, spec.ObservationScope, obs, explanation, now, nextOcc);
+                db.MonitoringAlerts.Add(newOccurrence);
+                allRuleAlerts.Add(newOccurrence);
+                db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                {
+                    AlertId = newOccurrence.Id,
+                    RuleId = rule.Id,
+                    ClientId = rule.ClientId,
+                    FacilityId = rule.FacilityId,
+                    OccurrenceNumber = nextOcc,
+                    FromStatus = null,
+                    ToStatus = MonitoringAlertStatus.Active.ToString(),
+                    Action = "Created",
+                    RuleVersionSnapshot = ruleVersion,
+                    ThresholdSnapshot = rule.Threshold,
+                    ObservedValueSnapshot = obs.Value,
+                    ActorUserId = evaluatedByUserId,
+                    OccurredAtUtc = now,
+                    Notes = $"Recurrence occurrence #{nextOcc} under rule v{ruleVersion} (prior occurrence #{latestClosed.OccurrenceNumber} preserved)."
+                });
                 reopened++;
             }
             else
             {
-                // Repeated evaluation of already Active/Acknowledged condition: deduplicate & preserve historical threshold snapshot!
-                alert.LastObservedAtUtc = now;
-                alert.ObservedValue = obs.Value;
-                alert.Severity = rule.Severity;
-                alert.Explanation = explanation;
-                alert.EvidenceTimestampUtc = obs.EvidenceTimestampUtc;
-                alert.EvidenceAvailabilityStatus = "Authoritative";
-                alert.OccurrenceCount = Math.Max(1, alert.OccurrenceCount) + 1;
-                updated++;
-                deduplicated++;
+                // Initial occurrence (#1)
+                var alert = CreateImmutableAlertOccurrence(rule, ruleVersion, category, unit, spec.ObservationScope, obs, explanation, now, 1);
+                db.MonitoringAlerts.Add(alert);
+                allRuleAlerts.Add(alert);
+                db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                {
+                    AlertId = alert.Id,
+                    RuleId = rule.Id,
+                    ClientId = rule.ClientId,
+                    FacilityId = rule.FacilityId,
+                    OccurrenceNumber = 1,
+                    FromStatus = null,
+                    ToStatus = MonitoringAlertStatus.Active.ToString(),
+                    Action = "Created",
+                    RuleVersionSnapshot = ruleVersion,
+                    ThresholdSnapshot = rule.Threshold,
+                    ObservedValueSnapshot = obs.Value,
+                    ActorUserId = evaluatedByUserId,
+                    OccurredAtUtc = now,
+                    Notes = $"Initial alert occurrence under rule v{ruleVersion}."
+                });
+                created++;
             }
         }
 
         var completedAt = DateTime.UtcNow;
-        var outcome = observations.Count == 0 && insufficientEvidenceCount > 0
+
+        // P756-F04: Truthful completeness outcome — NEVER report EvaluatedNoAlerts when insufficientEvidenceCount > 0!
+        var outcome = observations.Count == 0
             ? "InsufficientEvidence"
-            : observations.Count == 0
-                ? "InsufficientEvidence"
-                : breaches > 0
-                    ? "EvaluatedAlertsActive"
-                    : "EvaluatedNoAlerts";
+            : breaches > 0
+                ? (insufficientEvidenceCount > 0 ? "PartiallyEvaluatedAlertsActive" : "EvaluatedAlertsActive")
+                : (insufficientEvidenceCount > 0 ? "PartiallyEvaluatedNoAlerts" : "EvaluatedNoAlerts");
 
         const string evidenceBasis =
             "Current scoped authoritative source observations; missing sources, unknown SLA, unscheduled workforce, incomplete profitability, or unapproved FX produce no observation and never auto-resolve existing alerts.";
@@ -956,7 +1325,20 @@ public sealed class MonitoringService(
         };
 
         rule.LastEvaluatedAtUtc = completedAt;
-        rule.LastEvaluationStatus = outcome == "InsufficientEvidence" ? "InsufficientEvidence" : "Succeeded";
+        if (outcome is "EvaluatedNoAlerts" or "EvaluatedAlertsActive")
+        {
+            rule.LastSuccessfulEvaluationAtUtc = completedAt;
+            rule.LastEvaluationStatus = "Succeeded";
+        }
+        else if (outcome is "PartiallyEvaluatedNoAlerts" or "PartiallyEvaluatedAlertsActive")
+        {
+            rule.LastSuccessfulEvaluationAtUtc = completedAt;
+            rule.LastEvaluationStatus = "PartiallyEvaluated";
+        }
+        else
+        {
+            rule.LastEvaluationStatus = "InsufficientEvidence";
+        }
         rule.LastEvaluationError = null;
         db.MonitoringEvaluationRuns.Add(evalRun);
 
@@ -975,6 +1357,44 @@ public sealed class MonitoringService(
             RuleVersion = ruleVersion
         };
     }
+
+    private static MonitoringAlert CreateImmutableAlertOccurrence(
+        MonitoringRule rule,
+        int ruleVersion,
+        string category,
+        string unit,
+        string observationScope,
+        Observation obs,
+        string explanation,
+        DateTime now,
+        int occurrenceNumber) => new()
+        {
+            RuleId = rule.Id,
+            ClientId = rule.ClientId,
+            FacilityId = rule.FacilityId,
+            EvidenceKey = obs.Key,
+            Status = MonitoringAlertStatus.Active,
+            Severity = rule.Severity,
+            FirstObservedAtUtc = now,
+            LastObservedAtUtc = now,
+            ObservedValue = obs.Value,
+            Explanation = explanation,
+            RuleVersionSnapshot = ruleVersion,
+            RuleNameSnapshot = rule.Name,
+            MetricSnapshot = rule.Metric.ToString(),
+            CategorySnapshot = category,
+            ComparisonSnapshot = rule.Comparison.ToString(),
+            ThresholdSnapshot = rule.Threshold,
+            ThresholdUnitSnapshot = unit,
+            CurrencyCodeSnapshot = obs.CurrencyCode ?? rule.ThresholdCurrencyCode,
+            FxProvenanceSnapshot = obs.FxProvenance,
+            EvidenceTimestampUtc = obs.EvidenceTimestampUtc,
+            EvidenceAvailabilityStatus = obs.EvidenceAvailabilityStatus,
+            OccurrenceCount = 1,
+            OccurrenceNumber = occurrenceNumber,
+            IsActiveOccurrence = true,
+            ObservationScope = observationScope
+        };
 
     public async Task<MonitoringAlertPage> GetAlertsAsync(
         Guid? clientId,
@@ -998,7 +1418,6 @@ public sealed class MonitoringService(
         if (metric.HasValue && !allowedMetrics.Contains(metric.Value))
             throw new ForbiddenException($"Access to {metric.Value} alerts requires domain authorization.");
 
-        // SQL-side domain confidentiality join against MonitoringRules
         var authorizedRuleIds = scope.Apply(db.MonitoringRules.IgnoreQueryFilters().AsNoTracking())
             .Where(r => allowedMetrics.Contains(r.Metric))
             .Select(r => r.Id);
@@ -1050,10 +1469,21 @@ public sealed class MonitoringService(
         var client = await db.Clients.IgnoreQueryFilters().AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == alert.ClientId, ct);
 
-        var isStale = rule.LastEvaluatedAtUtc.HasValue && rule.LastEvaluatedAtUtc.Value > alert.LastObservedAtUtc.AddSeconds(1);
+        var transitions = await db.MonitoringAlertTransitions.IgnoreQueryFilters().AsNoTracking()
+            .Where(t => t.AlertId == alert.Id)
+            .OrderBy(t => t.OccurredAtUtc)
+            .ThenBy(t => t.Id)
+            .ToListAsync(ct);
+
+        var totalOccurrences = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
+            .CountAsync(a => a.RuleId == alert.RuleId && a.EvidenceKey == alert.EvidenceKey, ct);
+
+        var isStale = alert.IsActiveOccurrence &&
+                      rule.LastEvaluatedAtUtc.HasValue &&
+                      rule.LastEvaluatedAtUtc.Value > alert.LastObservedAtUtc.AddSeconds(1);
         var staleReason = isStale
             ? $"Rule was last evaluated at {rule.LastEvaluatedAtUtc:O} without a newer matching observation (source evidence may be missing or stale; alert is preserved)."
-            : "Alert reflects the latest evaluation observation.";
+            : "Alert reflects its evaluation-time observation.";
 
         return new MonitoringAlertDetailDto(
             alert,
@@ -1067,7 +1497,11 @@ public sealed class MonitoringService(
             rule.Enabled,
             isStale,
             staleReason,
-            NotificationDispatchedExternally: false);
+            NotificationDispatchedExternally: false)
+        {
+            Transitions = transitions,
+            TotalOccurrencesForEvidence = Math.Max(1, totalOccurrences)
+        };
     }
 
     public async Task<MonitoringAlert> TransitionAsync(Guid id, bool resolve, string notes, CancellationToken ct = default)
@@ -1089,29 +1523,73 @@ public sealed class MonitoringService(
                 await context.Entry(alert).ReloadAsync(ct);
             }
 
+            var now = DateTime.UtcNow;
+            var fromSt = alert.Status.ToString();
+
             if (resolve)
             {
                 if (alert.Status == MonitoringAlertStatus.Resolved || alert.Status == MonitoringAlertStatus.Dismissed)
                     throw new ValidationException("status", $"Alerts in status '{alert.Status}' cannot be resolved again.");
 
                 alert.Status = MonitoringAlertStatus.Resolved;
-                alert.ResolvedAtUtc = DateTime.UtcNow;
+                alert.IsActiveOccurrence = false;
+                alert.ResolvedAtUtc = now;
                 alert.ResolvedBy = user.UserId;
                 alert.ResolutionNotes = notes.Trim();
+
+                db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                {
+                    AlertId = alert.Id,
+                    RuleId = rule.Id,
+                    ClientId = alert.ClientId,
+                    FacilityId = alert.FacilityId,
+                    OccurrenceNumber = alert.OccurrenceNumber,
+                    FromStatus = fromSt,
+                    ToStatus = MonitoringAlertStatus.Resolved.ToString(),
+                    Action = "Resolved",
+                    RuleVersionSnapshot = alert.RuleVersionSnapshot,
+                    ThresholdSnapshot = alert.ThresholdSnapshot,
+                    ObservedValueSnapshot = alert.ObservedValue,
+                    ActorUserId = user.UserId,
+                    OccurredAtUtc = now,
+                    Notes = alert.ResolutionNotes
+                });
             }
             else
             {
                 if (alert.Status == MonitoringAlertStatus.Resolved || alert.Status == MonitoringAlertStatus.Dismissed)
-                    throw new ValidationException("status", $"{alert.Status} alerts cannot be acknowledged; reopen or a fresh breach transitions them back to Active.");
+                    throw new ValidationException("status", $"{alert.Status} alerts cannot be acknowledged; reopen or a fresh breach creates an active occurrence.");
 
+                var wasActive = alert.Status == MonitoringAlertStatus.Active;
                 alert.Status = MonitoringAlertStatus.Acknowledged;
                 if (alert.AcknowledgedAtUtc == null)
                 {
                     alert.AcknowledgedBy = user.UserId;
-                    alert.AcknowledgedAtUtc = DateTime.UtcNow;
+                    alert.AcknowledgedAtUtc = now;
                 }
                 if (!string.IsNullOrWhiteSpace(notes))
                     alert.AcknowledgeNotes = notes.Trim();
+
+                if (wasActive)
+                {
+                    db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+                    {
+                        AlertId = alert.Id,
+                        RuleId = rule.Id,
+                        ClientId = alert.ClientId,
+                        FacilityId = alert.FacilityId,
+                        OccurrenceNumber = alert.OccurrenceNumber,
+                        FromStatus = fromSt,
+                        ToStatus = MonitoringAlertStatus.Acknowledged.ToString(),
+                        Action = "Acknowledged",
+                        RuleVersionSnapshot = alert.RuleVersionSnapshot,
+                        ThresholdSnapshot = alert.ThresholdSnapshot,
+                        ObservedValueSnapshot = alert.ObservedValue,
+                        ActorUserId = user.UserId,
+                        OccurredAtUtc = now,
+                        Notes = string.IsNullOrWhiteSpace(notes) ? "Acknowledged by operator." : notes.Trim()
+                    });
+                }
             }
 
             await db.SaveChangesAsync(ct);
@@ -1141,14 +1619,36 @@ public sealed class MonitoringService(
             if (alert.Status != MonitoringAlertStatus.Resolved && alert.Status != MonitoringAlertStatus.Dismissed)
                 throw new ValidationException("status", $"Only Resolved or Dismissed alerts can be reopened (current status: {alert.Status}).");
 
+            var anotherActiveExists = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(a => a.RuleId == alert.RuleId && a.EvidenceKey == alert.EvidenceKey && a.IsActiveOccurrence && a.Id != alert.Id, ct);
+            if (anotherActiveExists)
+                throw new ValidationException("status", "Cannot reopen this historical occurrence because a newer active occurrence already exists for this condition.");
+
+            var now = DateTime.UtcNow;
+            var fromSt = alert.Status.ToString();
+
+            // P756-F03: Record append-only Reopened transition WITHOUT erasing prior ack/resolve/dismiss fields!
             alert.Status = MonitoringAlertStatus.Active;
-            alert.ResolvedAtUtc = null;
-            alert.ResolvedBy = null;
-            alert.DismissedAtUtc = null;
-            alert.DismissedBy = null;
-            alert.DismissReason = null;
-            alert.ResolutionNotes = $"Reopened by operator: {reason.Trim()}";
+            alert.IsActiveOccurrence = true;
             alert.OccurrenceCount = Math.Max(1, alert.OccurrenceCount) + 1;
+
+            db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+            {
+                AlertId = alert.Id,
+                RuleId = rule.Id,
+                ClientId = alert.ClientId,
+                FacilityId = alert.FacilityId,
+                OccurrenceNumber = alert.OccurrenceNumber,
+                FromStatus = fromSt,
+                ToStatus = MonitoringAlertStatus.Active.ToString(),
+                Action = "Reopened",
+                RuleVersionSnapshot = alert.RuleVersionSnapshot,
+                ThresholdSnapshot = alert.ThresholdSnapshot,
+                ObservedValueSnapshot = alert.ObservedValue,
+                ActorUserId = user.UserId,
+                OccurredAtUtc = now,
+                Notes = reason.Trim()
+            });
 
             await db.SaveChangesAsync(ct);
             return alert;
@@ -1177,10 +1677,31 @@ public sealed class MonitoringService(
             if (alert.Status != MonitoringAlertStatus.Active && alert.Status != MonitoringAlertStatus.Acknowledged)
                 throw new ValidationException("status", $"Only Active or Acknowledged alerts can be dismissed (current status: {alert.Status}).");
 
+            var now = DateTime.UtcNow;
+            var fromSt = alert.Status.ToString();
             alert.Status = MonitoringAlertStatus.Dismissed;
+            alert.IsActiveOccurrence = false;
             alert.DismissedBy = user.UserId;
-            alert.DismissedAtUtc = DateTime.UtcNow;
+            alert.DismissedAtUtc = now;
             alert.DismissReason = reason.Trim();
+
+            db.MonitoringAlertTransitions.Add(new MonitoringAlertTransition
+            {
+                AlertId = alert.Id,
+                RuleId = rule.Id,
+                ClientId = alert.ClientId,
+                FacilityId = alert.FacilityId,
+                OccurrenceNumber = alert.OccurrenceNumber,
+                FromStatus = fromSt,
+                ToStatus = MonitoringAlertStatus.Dismissed.ToString(),
+                Action = "Dismissed",
+                RuleVersionSnapshot = alert.RuleVersionSnapshot,
+                ThresholdSnapshot = alert.ThresholdSnapshot,
+                ObservedValueSnapshot = alert.ObservedValue,
+                ActorUserId = user.UserId,
+                OccurredAtUtc = now,
+                Notes = alert.DismissReason
+            });
 
             await db.SaveChangesAsync(ct);
             return alert;
@@ -1196,6 +1717,7 @@ public sealed class MonitoringService(
         var now = DateTime.UtcNow;
         var windowStart = now.Date.AddDays(-(windowDays - 1));
         var last24h = now.AddHours(-24);
+        var freshnessMins = FreshnessThresholdMinutes;
 
         var rules = await scope.Apply(db.MonitoringRules.AsNoTracking())
             .Where(r => allowedMetrics.Contains(r.Metric))
@@ -1218,35 +1740,54 @@ public sealed class MonitoringService(
         var ackCount = alerts.Count(a => a.Status == MonitoringAlertStatus.Acknowledged);
         var resolvedCount = alerts.Count(a => a.Status == MonitoringAlertStatus.Resolved);
         var dismissedCount = alerts.Count(a => a.Status == MonitoringAlertStatus.Dismissed);
-
         var openAlerts = alerts.Where(a => a.Status == MonitoringAlertStatus.Active || a.Status == MonitoringAlertStatus.Acknowledged).ToList();
-        var enabledRules = rules.Where(r => r.Enabled).ToList();
-        var lastSuccess = rules
-            .Where(r => r.LastEvaluatedAtUtc.HasValue && r.LastEvaluationStatus == "Succeeded")
-            .Select(r => r.LastEvaluatedAtUtc)
-            .Max();
-        var anyEvaluation = rules.Any(r => r.LastEvaluatedAtUtc.HasValue) || runs.Count > 0;
-        var failedOrIncomplete = rules.Count(r => r.LastEvaluationStatus == "Failed" || r.LastEvaluationStatus == "InsufficientEvidence");
-        var isStale = enabledRules.Count > 0 && lastSuccess.HasValue && (now - lastSuccess.Value).TotalMinutes > 60;
-        var staleReason = !anyEvaluation && enabledRules.Count > 0
-            ? "Applicable rules exist but have not yet been evaluated."
-            : isStale
-                ? $"Last successful evaluation was at {lastSuccess:O} (>60 minutes ago)."
-                : null;
 
-        var evalState = enabledRules.Count == 0
+        // P756-F04: Truthful per-rule applicability & freshness (one fresh rule NEVER masks a stale/unevaluated/failed rule!)
+        var enabledRules = rules.Where(r => r.Enabled).ToList();
+        var applicableRules = enabledRules
+            .Where(r => (!r.EffectiveFromUtc.HasValue || now >= r.EffectiveFromUtc.Value) &&
+                        (!r.EffectiveToUtc.HasValue || now <= r.EffectiveToUtc.Value))
+            .ToList();
+        var outOfWindowRuleCount = enabledRules.Count - applicableRules.Count;
+
+        var unevaluatedRuleCount = applicableRules.Count(r => !r.LastEvaluatedAtUtc.HasValue || r.LastEvaluationStatus == "NotEvaluated");
+        var failedRuleCount = applicableRules.Count(r => r.LastEvaluationStatus == "Failed");
+        var insufficientRuleCount = applicableRules.Count(r => r.LastEvaluationStatus == "InsufficientEvidence");
+        var partiallyEvaluatedRuleCount = applicableRules.Count(r => r.LastEvaluationStatus == "PartiallyEvaluated");
+        var staleRuleCount = applicableRules.Count(r =>
+            r.LastSuccessfulEvaluationAtUtc.HasValue &&
+            (now - r.LastSuccessfulEvaluationAtUtc.Value).TotalMinutes > freshnessMins);
+
+        var lastSuccess = applicableRules
+            .Where(r => r.LastSuccessfulEvaluationAtUtc.HasValue)
+            .Select(r => r.LastSuccessfulEvaluationAtUtc)
+            .Max();
+        var failedOrIncomplete = failedRuleCount + insufficientRuleCount + partiallyEvaluatedRuleCount;
+        var isStale = applicableRules.Count > 0 && (staleRuleCount > 0 || unevaluatedRuleCount > 0);
+
+        string? staleReason = null;
+        if (unevaluatedRuleCount > 0)
+            staleReason = $"{unevaluatedRuleCount} of {applicableRules.Count} applicable rules have not yet been evaluated.";
+        else if (staleRuleCount > 0)
+            staleReason = $"{staleRuleCount} of {applicableRules.Count} applicable rules have not succeeded within {freshnessMins} minutes.";
+
+        var evalState = applicableRules.Count == 0
             ? "NoApplicableRules"
-            : !anyEvaluation
+            : unevaluatedRuleCount == applicableRules.Count
                 ? "NotEvaluated"
-                : enabledRules.All(r => r.LastEvaluationStatus == "Failed")
+                : failedRuleCount == applicableRules.Count
                     ? "EvaluationFailed"
-                    : enabledRules.All(r => r.LastEvaluationStatus == "InsufficientEvidence")
-                        ? "InsufficientEvidence"
-                        : isStale
-                            ? "StaleEvaluation"
-                            : activeCount > 0 || ackCount > 0
-                                ? "EvaluatedAlertsActive"
-                                : "EvaluatedNoAlerts";
+                    : failedRuleCount > 0
+                        ? "PartialEvaluationFailure"
+                        : insufficientRuleCount == applicableRules.Count
+                            ? "InsufficientEvidence"
+                            : (unevaluatedRuleCount > 0 || partiallyEvaluatedRuleCount > 0 || insufficientRuleCount > 0)
+                                ? "PartiallyEvaluated"
+                                : staleRuleCount > 0
+                                    ? "StaleEvaluation"
+                                    : (activeCount > 0 || ackCount > 0)
+                                        ? "EvaluatedAlertsActive"
+                                        : "EvaluatedNoAlerts";
 
         var facIds = alerts.Select(a => a.FacilityId).Concat(rules.Select(r => r.FacilityId)).Distinct().ToList();
         if (scope.FacilityId.HasValue && !facIds.Contains(scope.FacilityId.Value)) facIds.Add(scope.FacilityId.Value);
@@ -1352,7 +1893,16 @@ public sealed class MonitoringService(
             facilityBreakdown,
             clientBreakdown,
             trend,
-            GetHiddenRestrictedDomains(caller));
+            GetHiddenRestrictedDomains(caller))
+        {
+            ApplicableRuleCount = applicableRules.Count,
+            OutOfWindowRuleCount = outOfWindowRuleCount,
+            StaleRuleCount = staleRuleCount,
+            UnevaluatedRuleCount = unevaluatedRuleCount,
+            FailedRuleCount = failedRuleCount,
+            PartiallyEvaluatedRuleCount = partiallyEvaluatedRuleCount,
+            FreshnessThresholdMinutes = freshnessMins
+        };
     }
 
     public async Task<MonitoringEvaluationRunPage> GetEvaluationHistoryAsync(
