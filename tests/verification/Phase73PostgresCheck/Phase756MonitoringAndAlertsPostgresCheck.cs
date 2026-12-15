@@ -16,6 +16,7 @@ using Warehouse3PL.Application;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -36,6 +37,9 @@ using Warehouse3PL.WebApi.Middleware;
 /// - PG-141.3: Rule version increment (v1 -> v2) with immutable historical alert snapshot preservation.
 /// - PG-141.4: Full alert lifecycle (Acknowledge, Dismiss, Reopen, Resolve), invalid transition 400 rejections, and overview/evaluation history parity.
 /// - PG-141.5: Driver 403, read-only 403, domain confidentiality 403/filtering (TransportationFinancial &amp; Profitability), live DB permission revocation, and Facility B isolation.
+/// - PG-141.9: Cross-date NPR freight variance matching (Day -5 quote vs Day 0 Reconciled actual = +30%, AuthoritativeMatchedFreight).
+/// - PG-141.10: Stale analytical evidence lifecycle (StaleEvidenceOnly preserves active alert, ObservedValue, and LastSuccessfulEvaluationAtUtc).
+/// - PG-141.11: Future-effective ClientFacilityAccess 403 rejection + deterministic revocation before publication -> 0 unauthorized alerts on PostgreSQL 16.
 /// </summary>
 public static class Phase756MonitoringAndAlertsPostgresCheck
 {
@@ -424,6 +428,181 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         if (revokedAccessEval.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException($"PG-141.8 revoked ClientFacilityAccess expected 403 on evaluation, got {revokedAccessEval.StatusCode}");
 
-        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07) Monitoring & Alerts verified on PostgreSQL 16.");
+        // ─── PG-141.9: Cross-date NPR freight variance (Day -5 quote vs Day 0 Reconciled actual = +30%) ───
+        var clientPg9Id = Guid.NewGuid();
+        var crossDateShpId = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var now = DateTime.UtcNow;
+            db.Clients.Add(new Client { Id = clientPg9Id, CompanyName = "PG141 CrossDate Freight", AccountCode = "PG9F", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess
+            {
+                ClientId = clientPg9Id, FacilityId = npFacId,
+                Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-10)
+            });
+            db.CarrierCostRecords.AddRange(
+                new CarrierCostRecord
+                {
+                    Id = Guid.NewGuid(), ClientId = clientPg9Id, FacilityId = npFacId, ShipmentId = crossDateShpId,
+                    CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m,
+                    Currency = "NPR", CostAssessedAtUtc = now.AddDays(-5)
+                },
+                new CarrierCostRecord
+                {
+                    Id = Guid.NewGuid(), ClientId = clientPg9Id, FacilityId = npFacId, ShipmentId = crossDateShpId,
+                    CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1300m,
+                    Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1)
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        var pg9RuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg9Id, facilityId = npFacId, name = "PG141.9 CrossDate NPR Freight",
+            metric = "FreightVariancePercent", comparison = "GreaterThan", threshold = 20, severity = "High",
+            enabled = true, thresholdCurrencyCode = "NPR", evaluationWindowDays = 3
+        }));
+        pg9RuleResp.EnsureSuccessStatusCode();
+        var pg9RuleId = (await pg9RuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var pg9EvalResp = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{pg9RuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        pg9EvalResp.EnsureSuccessStatusCode();
+        var pg9Eval = await pg9EvalResp.Content.ReadFromJsonAsync<JsonElement>();
+        if (pg9Eval.GetProperty("breaches").GetInt32() != 1 || pg9Eval.GetProperty("created").GetInt32() != 1)
+            throw new InvalidOperationException($"PG-141.9 expected 1 cross-date freight breach & alert, got {pg9Eval}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pg9Alert = await db.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.RuleId == pg9RuleId);
+            if (pg9Alert.ObservedValue != 30m || pg9Alert.EvidenceAvailabilityStatus != "AuthoritativeMatchedFreight")
+                throw new InvalidOperationException($"PG-141.9 expected ObservedValue=30 & AuthoritativeMatchedFreight, got {pg9Alert.ObservedValue} / {pg9Alert.EvidenceAvailabilityStatus}");
+        }
+
+        // ─── PG-141.10: Stale analytical evidence lifecycle & LastSuccessfulEvaluationAtUtc preservation ───
+        var freshSnapId = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.DailyInventoryUtilizationSnapshots.Add(new DailyInventoryUtilizationSnapshot
+            {
+                Id = freshSnapId, ClientId = clientPg9Id, FacilityId = npFacId, DateUtc = DateTime.UtcNow.Date,
+                TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 90m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pg10RuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg9Id, facilityId = npFacId, name = "PG141.10 Space Stale Guard",
+            metric = "SpaceCubeUtilizationPercent", comparison = "GreaterThan", threshold = 80, severity = "High",
+            enabled = true, evaluationWindowDays = 30
+        }));
+        pg10RuleResp.EnsureSuccessStatusCode();
+        var pg10RuleId = (await pg10RuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var pg10Eval1 = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{pg10RuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        pg10Eval1.EnsureSuccessStatusCode();
+
+        DateTime? savedLastSuccess;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            savedLastSuccess = (await db.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == pg10RuleId)).LastSuccessfulEvaluationAtUtc;
+            var snap = await db.DailyInventoryUtilizationSnapshots.SingleAsync(s => s.Id == freshSnapId);
+            db.DailyInventoryUtilizationSnapshots.Remove(snap);
+            db.DailyInventoryUtilizationSnapshots.Add(new DailyInventoryUtilizationSnapshot
+            {
+                Id = Guid.NewGuid(), ClientId = clientPg9Id, FacilityId = npFacId, DateUtc = DateTime.UtcNow.Date.AddDays(-10),
+                TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 50m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pg10Eval2 = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{pg10RuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        pg10Eval2.EnsureSuccessStatusCode();
+        var pg10Res2 = await pg10Eval2.Content.ReadFromJsonAsync<JsonElement>();
+        if (pg10Res2.GetProperty("outcome").GetString() != "StaleEvidenceOnly" || pg10Res2.GetProperty("autoResolved").GetInt32() != 0)
+            throw new InvalidOperationException($"PG-141.10 expected StaleEvidenceOnly with 0 autoResolved, got {pg10Res2}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var ruleAfter = await db.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == pg10RuleId);
+            var alertAfter = await db.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.RuleId == pg10RuleId);
+            if (ruleAfter.LastSuccessfulEvaluationAtUtc != savedLastSuccess || alertAfter.Status != MonitoringAlertStatus.Active || alertAfter.ObservedValue != 90m)
+                throw new InvalidOperationException($"PG-141.10 stale evidence mutated alert or advanced LastSuccessfulEvaluationAtUtc!");
+        }
+
+        // ─── PG-141.11: Future-effective ClientFacilityAccess 403 + deterministic revocation before publication -> 0 alerts ───
+        var clientPg11Id = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Clients.Add(new Client { Id = clientPg11Id, CompanyName = "PG141 Future & Revoke", AccountCode = "PG11", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess
+            {
+                ClientId = clientPg11Id, FacilityId = npFacId,
+                Status = FacilityAccessStatus.Active, EffectiveDate = DateTime.UtcNow.AddDays(5)
+            });
+            db.StockOnHand.Add(new StockOnHand
+            {
+                Id = Guid.NewGuid(), ClientId = clientPg11Id, FacilityId = npFacId,
+                ItemId = Guid.NewGuid(), LocationId = Guid.NewGuid(), QtyAvailable = 1m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var futureAccessCreate = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg11Id, facilityId = npFacId, name = "PG141.11 Future Access Rule",
+            metric = "StockAvailable", comparison = "LessThan", threshold = 10, severity = "High", enabled = true
+        }));
+        if (futureAccessCreate.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException($"PG-141.11 future-effective ClientFacilityAccess expected 403, got {futureAccessCreate.StatusCode}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var acc = await db.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
+            acc.EffectiveDate = DateTime.UtcNow.AddDays(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var pg11RuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg11Id, facilityId = npFacId, name = "PG141.11 Revoke Before Publish",
+            metric = "StockAvailable", comparison = "LessThan", threshold = 10, severity = "High", enabled = true
+        }));
+        pg11RuleResp.EnsureSuccessStatusCode();
+        var pg11RuleId = (await pg11RuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var monSvc = (MonitoringService)scope.ServiceProvider.GetRequiredService<IMonitoringService>();
+            monSvc.BeforePublishHook = async ruleId =>
+            {
+                if (ruleId != pg11RuleId) return;
+                using var revokeScope = app.Services.CreateScope();
+                var revokeDb = revokeScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var acc = await revokeDb.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
+                acc.Status = FacilityAccessStatus.Revoked;
+                acc.RevokedAtUtc = DateTime.UtcNow;
+                await revokeDb.SaveChangesAsync();
+            };
+            await monSvc.EvaluateScheduledAsync(CancellationToken.None);
+            monSvc.BeforePublishHook = null;
+
+            var verifyDb = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pubAlerts = await verifyDb.MonitoringAlerts.AsNoTracking().CountAsync(a => a.RuleId == pg11RuleId);
+            var pubTransitions = await verifyDb.MonitoringAlertTransitions.AsNoTracking().CountAsync(t => t.RuleId == pg11RuleId);
+            var pg11Run = await verifyDb.MonitoringEvaluationRuns.AsNoTracking().Where(r => r.RuleId == pg11RuleId).OrderByDescending(r => r.StartedAtUtc).FirstOrDefaultAsync();
+            if (pubAlerts != 0 || pubTransitions != 0 || pg11Run?.Outcome != "Failed")
+                throw new InvalidOperationException($"PG-141.11 expected 0 alerts, 0 transitions, Failed run; got alerts={pubAlerts}, transitions={pubTransitions}, outcome={pg11Run?.Outcome}");
+        }
+
+        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + F02-R01/F04-R01/F05-R01/F06-R01) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.11).");
     }
 }

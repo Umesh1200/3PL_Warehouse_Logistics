@@ -99,12 +99,16 @@ function outcomeVariant(outcome: string): 'success' | 'warning' | 'danger' | 'in
     case 'Completed':
       return 'success';
     case 'EvaluatedAlertsActive':
+    case 'PartiallyEvaluatedAlertsActive':
+    case 'PartiallyEvaluatedNoAlerts':
+    case 'PartiallyEvaluated':
     case 'CompletedWithFailures':
       return 'warning';
     case 'Failed':
     case 'EvaluationFailed':
       return 'danger';
     case 'InsufficientEvidence':
+    case 'StaleEvidenceOnly':
     case 'StaleEvaluation':
       return 'info';
     default:
@@ -154,7 +158,7 @@ function evaluationStateBanner(state: string): { tone: 'info' | 'warning' | 'dan
       return {
         tone: 'warning',
         title: 'Stale Monitoring Evaluation',
-        body: 'Last successful evaluation is older than 60 minutes. Run a manual evaluation to refresh observations for this scope.',
+        body: 'One or more applicable rules observed only stale analytical projections or have not succeeded within the freshness window. Stale evidence never creates, reopens, or auto-resolves alerts.',
       };
     case 'EvaluatedNoAlerts':
       return {
@@ -623,7 +627,7 @@ export const MonitoringAlertsPage: React.FC = () => {
       const res = await monitoringAnalyticsApi.evaluateRule(rule.id);
       if (mutationScopeRef.current !== capturedScope) return;
       setActionBanner({
-        tone: res.outcome === 'Failed' ? 'danger' : res.outcome === 'InsufficientEvidence' ? 'warning' : 'info',
+        tone: res.outcome === 'Failed' ? 'danger' : (res.outcome === 'InsufficientEvidence' || res.outcome === 'StaleEvidenceOnly') ? 'warning' : 'info',
         message: `Evaluated "${rule.name}" (v${res.ruleVersion}): ${res.outcome} — ${res.observations} observations, ${res.breaches} breaches (${res.created} created, ${res.updated} updated, ${res.reopened} reopened, ${res.deduplicated} deduplicated).`,
       });
       triggerRefresh();
@@ -1320,6 +1324,9 @@ export const MonitoringAlertsPage: React.FC = () => {
                       <option value="">All Outcomes</option>
                       <option value="EvaluatedAlertsActive">EvaluatedAlertsActive</option>
                       <option value="EvaluatedNoAlerts">EvaluatedNoAlerts</option>
+                      <option value="PartiallyEvaluatedAlertsActive">PartiallyEvaluatedAlertsActive</option>
+                      <option value="PartiallyEvaluatedNoAlerts">PartiallyEvaluatedNoAlerts</option>
+                      <option value="StaleEvidenceOnly">StaleEvidenceOnly</option>
                       <option value="InsufficientEvidence">InsufficientEvidence</option>
                       <option value="Failed">Failed</option>
                       <option value="SkippedOutOfEffectiveWindow">SkippedOutOfEffectiveWindow</option>

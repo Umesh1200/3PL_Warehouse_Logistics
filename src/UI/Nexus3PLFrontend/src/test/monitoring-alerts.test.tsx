@@ -242,4 +242,58 @@ describe('Phase 7.5.6: Monitoring & Alerts Frontend Module', () => {
     fireEvent.click(screen.getByTestId('monitoring-tab-evaluations'));
     await waitFor(() => expect(screen.getByTestId('monitoring-evaluations-table')).toBeTruthy());
   });
+
+  it('surfaces StaleEvaluation overview banner and StaleEvidenceOnly evaluation outcome cleanly', async () => {
+    vi.mocked(monitoringAnalyticsApi.getOverview).mockResolvedValue({
+      ...sampleOverview,
+      evaluationState: 'StaleEvaluation',
+      isStale: true,
+      staleReason: '1 of 1 applicable rules observed only stale analytical projections.',
+      lastSuccessfulEvaluationUtc: '2026-12-10T09:55:00Z',
+    });
+    vi.mocked(monitoringAnalyticsApi.getEvaluations).mockResolvedValue({
+      items: [
+        {
+          id: 'run-stale-1',
+          clientId: 'cli-1',
+          facilityId: 'fac-np',
+          ruleId: 'rule-1',
+          ruleNameSnapshot: 'NP Freight Variance',
+          ruleVersionSnapshot: 1,
+          metricSnapshot: 'FreightVariancePercent',
+          categorySnapshot: 'Transportation',
+          triggerSource: 'Manual',
+          startedAtUtc: '2026-12-14T09:59:59Z',
+          completedAtUtc: '2026-12-14T10:00:00Z',
+          outcome: 'StaleEvidenceOnly',
+          observationsCount: 0,
+          breachesCount: 0,
+          alertsCreatedCount: 0,
+          alertsUpdatedCount: 0,
+          alertsReopenedCount: 0,
+          alertsAutoResolvedCount: 0,
+          deduplicatedCount: 0,
+          insufficientEvidenceCount: 1,
+          evidenceBasis: 'Stale analytical projections never create, reopen, or auto-resolve alerts.',
+        },
+      ],
+      totalCount: 1,
+      pageNumber: 1,
+      pageSize: 20,
+    });
+
+    render(<RouterProvider><MonitoringAlertsPage /></RouterProvider>);
+
+    await waitFor(() => {
+      const banner = screen.getByTestId('monitoring-eval-state-banner').textContent ?? '';
+      expect(banner).toContain('Stale Monitoring Evaluation');
+      expect(banner).toContain('stale analytical projections');
+    });
+
+    fireEvent.click(screen.getByTestId('monitoring-tab-evaluations'));
+    await waitFor(() => {
+      const table = screen.getByTestId('monitoring-evaluations-table').textContent ?? '';
+      expect(table).toContain('StaleEvidenceOnly');
+    });
+  });
 });

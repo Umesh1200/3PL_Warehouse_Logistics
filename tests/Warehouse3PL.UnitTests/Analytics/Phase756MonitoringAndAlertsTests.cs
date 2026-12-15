@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
@@ -493,5 +494,268 @@ public class Phase756MonitoringAndAlertsTests
         Assert.Contains("TransportationFinancial", overview.HiddenRestrictedDomains);
         Assert.Contains("ProfitabilityFinancial", overview.HiddenRestrictedDomains);
         Assert.Contains("Workforce", overview.HiddenRestrictedDomains);
+    }
+
+    [Fact]
+    public async Task P756_F02_R01_CrossDateFreightVariance_MatchesAcrossDates_LifecycleReplacements_IndependentPackages_AndLabelsUnverifiedSummary()
+    {
+        var (dbName, npFacId, _, _, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+        var svc = CreateService(ctx, admin);
+        var now = DateTime.UtcNow;
+
+        // 1. Cross-date shipment: Day -5 NPR 1,000 quote (outside 3-day window) vs Day -1 ActualConfirmed 1,250 superseded by Day 0 Reconciled 1,300 -> exact +30.00%
+        var shp1 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-5) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1250m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-1) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1300m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
+        );
+
+        // 2. Independent package charge units on same shipment: pkgA (+40% breach) vs pkgB (+4% non-breach)
+        var shp2 = Guid.NewGuid();
+        var pkgA = Guid.NewGuid();
+        var pkgB = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 700m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 520m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) }
+        );
+
+        // 3. Zero-quote shipment & currency-mismatched shipment -> excluded as insufficient evidence (0 breaches)
+        var shpZero = Guid.NewGuid();
+        var shpMismatch = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpZero, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 0m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpZero, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 300m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMismatch, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMismatch, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1500m, Currency = "USD", CostAssessedAtUtc = now.AddHours(-1) }
+        );
+        await ctx.SaveChangesAsync();
+
+        var rule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "Cross-Date NPR Freight", MonitoringMetric.FreightVariancePercent, MonitoringComparison.GreaterThan, 20m, MonitoringSeverity.High,
+            ThresholdCurrencyCode: "NPR", EvaluationWindowDays: 3));
+        var res = await svc.EvaluateAsync(rule.Id);
+
+        // 3 valid observations (shp1=30%, shp2/pkgA=40%, shp2/pkgB=4%), 2 breaches (shp1, pkgA), 2 insufficient (zero, mismatch)
+        Assert.Equal(3, res.Observations);
+        Assert.Equal(2, res.Breaches);
+        Assert.Equal(2, res.Created);
+        Assert.Equal(2, res.InsufficientEvidence);
+        Assert.Equal("PartiallyEvaluatedAlertsActive", res.Outcome);
+
+        var alerts = await ctx.MonitoringAlerts.Where(a => a.RuleId == rule.Id).OrderBy(a => a.ObservedValue).ToListAsync();
+        Assert.Equal(2, alerts.Count);
+        Assert.Equal(30m, alerts[0].ObservedValue);
+        Assert.Equal($"freight:{shp1:N}:shp:NPR", alerts[0].EvidenceKey);
+        Assert.True(alerts[0].EvidenceKey.Length <= 100);
+        Assert.Equal("AuthoritativeMatchedFreight", alerts[0].EvidenceAvailabilityStatus);
+
+        Assert.Equal(40m, alerts[1].ObservedValue);
+        Assert.Equal($"freight:{shp2:N}:{pkgA.ToString("N")[..8]}:NPR", alerts[1].EvidenceKey);
+        Assert.Equal("AuthoritativeMatchedFreight", alerts[1].EvidenceAvailabilityStatus);
+
+        // 4. Summary fallback when no CarrierCostRecords exist: NEVER classified as AuthoritativeMatchedFreight!
+        var clientSumId = Guid.NewGuid();
+        ctx.Clients.Add(new Client { Id = clientSumId, CompanyName = "Summary Client", AccountCode = "SUM1", Status = ClientStatus.Active });
+        ctx.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientSumId, FacilityId = npFacId, Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-5) });
+        ctx.CarrierFreightCostSummaries.Add(new CarrierFreightCostSummary
+        {
+            Id = Guid.NewGuid(), ClientId = clientSumId, FacilityId = npFacId, CarrierCode = "NPL-SUM",
+            DateUtc = now.Date, TimeGrain = TimeGrain.Daily, Currency = "NPR",
+            TotalQuotedAmountUsd = 1000m, TotalBilledAmountUsd = 1300m,
+            TotalShipmentsQuotedCount = 2, TotalShipmentsBilledCount = 2
+        });
+        await ctx.SaveChangesAsync();
+
+        var sumRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientSumId, npFacId, "Summary Fallback Freight", MonitoringMetric.FreightVariancePercent, MonitoringComparison.GreaterThan, 20m, MonitoringSeverity.Medium,
+            ThresholdCurrencyCode: "NPR"));
+        await svc.EvaluateAsync(sumRule.Id);
+        var sumAlert = await ctx.MonitoringAlerts.SingleAsync(a => a.RuleId == sumRule.Id);
+        Assert.Equal("UnverifiedProjectedSummaryVariance", sumAlert.EvidenceAvailabilityStatus);
+        Assert.NotEqual("AuthoritativeMatchedFreight", sumAlert.EvidenceAvailabilityStatus);
+    }
+
+    [Fact]
+    public async Task P756_F04_R01_F06_R01_StaleEvidence_NeverCreatesResolvesReopensOrOverwrites_AndPreservesLastSuccessTimestamp()
+    {
+        var (dbName, npFacId, _, _, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+        var svc = CreateService(ctx, admin);
+        var now = DateTime.UtcNow;
+
+        // Seed fresh Day 0 breach (90% > 80%)
+        var freshSnap = new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date,
+            TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 90m
+        };
+        ctx.DailyInventoryUtilizationSnapshots.Add(freshSnap);
+        await ctx.SaveChangesAsync();
+
+        var rule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "Cube Fill Stale Guard", MonitoringMetric.SpaceCubeUtilizationPercent, MonitoringComparison.GreaterThan, 80m, MonitoringSeverity.High,
+            EvaluationWindowDays: 30));
+
+        // Step A: Fresh breach -> alert created, LastSuccessfulEvaluationAtUtc recorded
+        var r1 = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal("EvaluatedAlertsActive", r1.Outcome);
+        Assert.Equal(1, r1.Created);
+        var savedSuccessTs = (await ctx.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == rule.Id)).LastSuccessfulEvaluationAtUtc;
+        Assert.NotNull(savedSuccessTs);
+        var alert1 = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.RuleId == rule.Id);
+        var savedObservedTs = alert1.LastObservedAtUtc;
+        Assert.Equal(90m, alert1.ObservedValue);
+
+        // Step B: Replace fresh snapshot with STALE non-breaching snapshot (Day -10, 50%)
+        ctx.DailyInventoryUtilizationSnapshots.Remove(freshSnap);
+        var staleNonBreach = new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date.AddDays(-10),
+            TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 50m
+        };
+        ctx.DailyInventoryUtilizationSnapshots.Add(staleNonBreach);
+        await ctx.SaveChangesAsync();
+
+        var r2 = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal("StaleEvidenceOnly", r2.Outcome);
+        Assert.Equal(0, r2.Observations);
+        Assert.Equal(0, r2.AutoResolved);
+        Assert.Equal(1, r2.InsufficientEvidence);
+
+        // Existing active alert MUST remain Active with untouched ObservedValue & LastObservedAtUtc!
+        var alertAfterStale = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == alert1.Id);
+        Assert.Equal(MonitoringAlertStatus.Active, alertAfterStale.Status);
+        Assert.Equal(90m, alertAfterStale.ObservedValue);
+        Assert.Equal(savedObservedTs, alertAfterStale.LastObservedAtUtc);
+
+        // LastSuccessfulEvaluationAtUtc MUST NOT advance on StaleEvidenceOnly!
+        var ruleAfterStale = await ctx.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == rule.Id);
+        Assert.Equal("StaleEvidenceOnly", ruleAfterStale.LastEvaluationStatus);
+        Assert.Equal(savedSuccessTs, ruleAfterStale.LastSuccessfulEvaluationAtUtc);
+
+        // Overview MUST classify StaleEvidenceOnly as StaleEvaluation!
+        var ov = await svc.GetOverviewAsync(clientAId, npFacId);
+        Assert.Equal("StaleEvaluation", ov.EvaluationState);
+        Assert.True(ov.IsStale);
+        Assert.Equal(1, ov.StaleRuleCount);
+
+        // Step C: Stale BREACHING snapshot (Day -10, 95%) MUST NOT create alert on a new rule & MUST NOT reopen closed alert!
+        staleNonBreach.VolumetricCubeFillPercent = 95m;
+        await ctx.SaveChangesAsync();
+
+        await svc.TransitionAsync(alert1.Id, true, "Manually cleared");
+        var r3 = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal("StaleEvidenceOnly", r3.Outcome);
+        Assert.Equal(0, r3.Reopened);
+        Assert.Equal(0, r3.Created);
+
+        var staleNewRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "New Rule Stale Only", MonitoringMetric.SpaceCubeUtilizationPercent, MonitoringComparison.GreaterThan, 80m, MonitoringSeverity.Medium,
+            EvaluationWindowDays: 30));
+        var r4 = await svc.EvaluateAsync(staleNewRule.Id);
+        Assert.Equal("StaleEvidenceOnly", r4.Outcome);
+        Assert.Equal(0, r4.Created);
+        Assert.Null((await ctx.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == staleNewRule.Id)).LastSuccessfulEvaluationAtUtc);
+
+        // Step D: Fresh recovery auto-resolves active alert cleanly!
+        var freshBreach2 = new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date,
+            TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 92m
+        };
+        ctx.DailyInventoryUtilizationSnapshots.Add(freshBreach2);
+        await ctx.SaveChangesAsync();
+        var r5 = await svc.EvaluateAsync(staleNewRule.Id);
+        Assert.Equal(1, r5.Created);
+
+        // Remove stale snapshot and drop fresh to 55% -> clean AutoResolved!
+        ctx.DailyInventoryUtilizationSnapshots.Remove(staleNonBreach);
+        freshBreach2.VolumetricCubeFillPercent = 55m;
+        await ctx.SaveChangesAsync();
+        var r6 = await svc.EvaluateAsync(staleNewRule.Id);
+        Assert.Equal(1, r6.AutoResolved);
+        Assert.Equal("EvaluatedNoAlerts", r6.Outcome);
+
+        // Step E: Current-state operational StockAvailable with old UpdatedAt (20 days ago) STILL evaluates normally!
+        ctx.StockOnHand.Add(new StockOnHand
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ItemId = Guid.NewGuid(), LocationId = Guid.NewGuid(),
+            QtyAvailable = 2m, QtyDamaged = 0m, CreatedAt = now.AddDays(-25), UpdatedAt = now.AddDays(-20)
+        });
+        await ctx.SaveChangesAsync();
+        var stockRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "Old UpdatedAt Current Stock", MonitoringMetric.StockAvailable, MonitoringComparison.LessThan, 10m, MonitoringSeverity.High));
+        var rStock = await svc.EvaluateAsync(stockRule.Id);
+        Assert.Equal("EvaluatedAlertsActive", rStock.Outcome);
+        Assert.Equal(1, rStock.Created);
+    }
+
+    [Fact]
+    public async Task P756_F05_R01_FutureEffectiveAccessDenied_AndRevocationBeforePublicationPublishesZeroAlerts()
+    {
+        var (dbName, npFacId, _, _, _, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+        var svc = CreateService(ctx, admin);
+        var now = DateTime.UtcNow;
+
+        // 1. Future-effective ClientFacilityAccess MUST be rejected on rule creation!
+        var futureClientId = Guid.NewGuid();
+        ctx.Clients.Add(new Client { Id = futureClientId, CompanyName = "Future Effective Client", AccountCode = "FUT1", Status = ClientStatus.Active });
+        var access = new ClientFacilityAccess
+        {
+            ClientId = futureClientId, FacilityId = npFacId,
+            Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(3)
+        };
+        ctx.ClientFacilityAccesses.Add(access);
+        ctx.StockOnHand.Add(new StockOnHand
+        {
+            Id = Guid.NewGuid(), ClientId = futureClientId, FacilityId = npFacId,
+            ItemId = Guid.NewGuid(), LocationId = Guid.NewGuid(), QtyAvailable = 1m
+        });
+        await ctx.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<ForbiddenException>(() => svc.CreateRuleAsync(new MonitoringRuleRequest(
+            futureClientId, npFacId, "Future Access Stock Rule", MonitoringMetric.StockAvailable, MonitoringComparison.LessThan, 10m, MonitoringSeverity.High)));
+
+        // 2. Make access effective, create rule, then revoke deterministically right before publication!
+        access.EffectiveDate = now.AddDays(-1);
+        await ctx.SaveChangesAsync();
+
+        var rule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            futureClientId, npFacId, "Revoked Before Publish Rule", MonitoringMetric.StockAvailable, MonitoringComparison.LessThan, 10m, MonitoringSeverity.High));
+
+        svc.BeforePublishHook = async _ =>
+        {
+            // Simulate concurrent admin revocation on an independent DbContext before MonitoringService commits!
+            using var revokeCtx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+            var accToRevoke = await revokeCtx.ClientFacilityAccesses.SingleAsync(a => a.ClientId == futureClientId && a.FacilityId == npFacId);
+            accToRevoke.Status = FacilityAccessStatus.Revoked;
+            accToRevoke.RevokedAtUtc = DateTime.UtcNow;
+            await revokeCtx.SaveChangesAsync();
+        };
+
+        await svc.EvaluateScheduledAsync(CancellationToken.None);
+
+        // ZERO unauthorized alerts or transitions published, Failed run recorded, LastSuccessfulEvaluationAtUtc remains null!
+        Assert.Empty(await ctx.MonitoringAlerts.Where(a => a.RuleId == rule.Id).ToListAsync());
+        Assert.Empty(await ctx.MonitoringAlertTransitions.Where(t => t.RuleId == rule.Id).ToListAsync());
+        var run = await ctx.MonitoringEvaluationRuns.SingleAsync(r => r.RuleId == rule.Id);
+        Assert.Equal("Failed", run.Outcome);
+        Assert.Contains("publication aborted", run.EvidenceBasis, StringComparison.OrdinalIgnoreCase);
+        var updatedRule = await ctx.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == rule.Id);
+        Assert.Equal("Failed", updatedRule.LastEvaluationStatus);
+        Assert.Null(updatedRule.LastSuccessfulEvaluationAtUtc);
+
+        // Manual evaluation after revocation throws ForbiddenException and publishes zero alerts
+        svc.BeforePublishHook = null;
+        await Assert.ThrowsAsync<ForbiddenException>(() => svc.EvaluateAsync(rule.Id));
+        Assert.Empty(await ctx.MonitoringAlerts.Where(a => a.RuleId == rule.Id).ToListAsync());
     }
 }
