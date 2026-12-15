@@ -748,7 +748,7 @@ public sealed class MonitoringService(
                 var stocks = await scope.Apply(db.StockOnHand.IgnoreQueryFilters().AsNoTracking()).ToListAsync(ct);
                 foreach (var grp in stocks.GroupBy(s => (s.ItemId, s.LocationId)))
                 {
-                    var key = $"stock:{rule.ClientId:N}:{rule.FacilityId:N}:{grp.Key.ItemId:N}:{grp.Key.LocationId:N}";
+                    var key = $"stock:{grp.Key.ItemId:N}:{grp.Key.LocationId:N}";
                     var lastTs = grp.Max(s => s.UpdatedAt ?? s.CreatedAt);
                     if (rule.Metric == MonitoringMetric.StockAvailable)
                     {
@@ -875,7 +875,7 @@ public sealed class MonitoringService(
                             var variancePct = Math.Round((agg.Actual - agg.Expected) / agg.Expected * 100m, 4);
                             var avail = carrierDay.Key.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
                             observations.Add(new(
-                                $"freight:{rule.ClientId:N}:{rule.FacilityId:N}:{carrierDay.Key.Item1}:{carrierDay.Key.Date:yyyyMMdd}:{curr}",
+                                $"freight:{carrierDay.Key.Item1}:{carrierDay.Key.Date:yyyyMMdd}:{curr}",
                                 variancePct,
                                 carrierDay.Key.Date,
                                 avail,
@@ -908,7 +908,7 @@ public sealed class MonitoringService(
                         var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "ProjectedSummaryVariance";
                         var carrierKey = string.IsNullOrWhiteSpace(s.CarrierCode) ? "ALL" : s.CarrierCode.Trim().ToUpperInvariant();
                         observations.Add(new(
-                            $"freight:{rule.ClientId:N}:{rule.FacilityId:N}:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",
+                            $"freight:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",
                             variancePct,
                             s.DateUtc,
                             avail,
@@ -950,7 +950,7 @@ public sealed class MonitoringService(
                             : "AuthoritativeFacilityAggregate";
 
                     observations.Add(new(
-                        $"workforce:{rule.FacilityId:N}:{dayGroup.Key}",
+                        $"workforce:{dayGroup.Key}",
                         utilPct,
                         latestDateUtc,
                         availStatus,
@@ -990,7 +990,7 @@ public sealed class MonitoringService(
 
                     var avail = p.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "PartialContribution";
                     observations.Add(new(
-                        $"prof_margin:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}",
+                        $"prof_margin:{p.DateUtc:yyyyMMdd}:{srcCurr}",
                         p.PartialContributionMarginPercent.Value,
                         p.DateUtc,
                         avail,
@@ -1036,7 +1036,7 @@ public sealed class MonitoringService(
                     if (string.Equals(srcCurr, targetCurrency, StringComparison.OrdinalIgnoreCase))
                     {
                         observations.Add(new(
-                            $"prof_contrib:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
+                            $"prof_contrib:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
                             Math.Round(p.AuthoritativeContribution.Value, targetMinorUnits, MidpointRounding.AwayFromZero),
                             valuationDateUtc,
                             avail,
@@ -1064,7 +1064,7 @@ public sealed class MonitoringService(
 
                         var converted = Math.Round(p.AuthoritativeContribution.Value * (fx.MidRate / fx.UnitMultiplier), targetMinorUnits, MidpointRounding.AwayFromZero);
                         observations.Add(new(
-                            $"prof_contrib:{rule.ClientId:N}:{rule.FacilityId:N}:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
+                            $"prof_contrib:{p.DateUtc:yyyyMMdd}:{srcCurr}->{targetCurrency}",
                             converted,
                             valuationDateUtc,
                             avail,
@@ -1095,7 +1095,7 @@ public sealed class MonitoringService(
                     }
                     var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativePhysicalCapacity";
                     observations.Add(new(
-                        $"space:{rule.ClientId:N}:{rule.FacilityId:N}:{s.DateUtc:yyyyMMdd}",
+                        $"space:{s.DateUtc:yyyyMMdd}",
                         s.VolumetricCubeFillPercent,
                         s.DateUtc,
                         avail,
