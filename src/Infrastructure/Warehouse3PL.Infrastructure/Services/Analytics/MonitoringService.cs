@@ -944,7 +944,7 @@ public sealed class MonitoringService(
                             continue;
                         }
                         var variancePct = Math.Round((s.TotalBilledAmountUsd - s.TotalQuotedAmountUsd) / s.TotalQuotedAmountUsd * 100m, 4);
-                        var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "UnverifiedProjectedSummaryVariance";
+                        var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "UnverifiedSummaryVariance";
                         var carrierKey = string.IsNullOrWhiteSpace(s.CarrierCode) ? "ALL" : s.CarrierCode.Trim().ToUpperInvariant();
                         observations.Add(new(
                             $"freight:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",

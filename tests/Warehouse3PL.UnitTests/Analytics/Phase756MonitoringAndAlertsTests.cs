@@ -576,7 +576,7 @@ public class Phase756MonitoringAndAlertsTests
             ThresholdCurrencyCode: "NPR"));
         await svc.EvaluateAsync(sumRule.Id);
         var sumAlert = await ctx.MonitoringAlerts.SingleAsync(a => a.RuleId == sumRule.Id);
-        Assert.Equal("UnverifiedProjectedSummaryVariance", sumAlert.EvidenceAvailabilityStatus);
+        Assert.Equal("UnverifiedSummaryVariance", sumAlert.EvidenceAvailabilityStatus);
         Assert.NotEqual("AuthoritativeMatchedFreight", sumAlert.EvidenceAvailabilityStatus);
     }
 
