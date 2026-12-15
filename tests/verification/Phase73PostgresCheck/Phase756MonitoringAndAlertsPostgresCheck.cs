@@ -20,6 +20,7 @@ using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
+using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
@@ -441,6 +442,12 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 ClientId = clientPg9Id, FacilityId = npFacId,
                 Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-10)
             });
+            db.Shipments.Add(new Shipment
+            {
+                Id = crossDateShpId, ClientId = clientPg9Id, FacilityId = npFacId,
+                ShipmentNumber = $"PG141-SHP-{crossDateShpId.ToString("N")[..8]}",
+                CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+            });
             db.CarrierCostRecords.AddRange(
                 new CarrierCostRecord
                 {
@@ -547,10 +554,15 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 ClientId = clientPg11Id, FacilityId = npFacId,
                 Status = FacilityAccessStatus.Active, EffectiveDate = DateTime.UtcNow.AddDays(5)
             });
+            var pg11Suffix = clientPg11Id.ToString("N")[..6];
+            var pg11Loc = new Location { Id = Guid.NewGuid(), FacilityId = npFacId, LocationCode = $"L11-{pg11Suffix}", Barcode = $"L11-{pg11Suffix}", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active };
+            var pg11Item = new Item { Id = Guid.NewGuid(), ClientId = clientPg11Id, Sku = $"SKU11-{pg11Suffix}", Description = "PG141.11 Item", Status = ItemStatus.Active, WeightKg = 1m };
+            db.Locations.Add(pg11Loc);
+            db.Items.Add(pg11Item);
             db.StockOnHand.Add(new StockOnHand
             {
                 Id = Guid.NewGuid(), ClientId = clientPg11Id, FacilityId = npFacId,
-                ItemId = Guid.NewGuid(), LocationId = Guid.NewGuid(), QtyAvailable = 1m
+                ItemId = pg11Item.Id, LocationId = pg11Loc.Id, QtyAvailable = 1m
             });
             await db.SaveChangesAsync();
         }
