@@ -76,3 +76,36 @@
 - **Production Scheduler Activation:** `Monitoring:Enabled` remains `false` by default; scheduled background activation is deferred to Phase 8.
 - **External Notification Channels:** Email/SMS/webhook delivery remains behind disabled D2/D5 production gates; alerts are persisted internally only.
 - **Stop Gate:** All consolidated findings (`P756-F01`–`P756-F07`) are resolved and verified **3/3 GREEN** in CI Workflow `#541` (Run `49502166389`, Attempt `1`, SHA `36474a921233a224794ef7b5cb27f8e6602f3a18`). Execution is **STOPPED** at the **Phase 7.5.6 Independent Acceptance Gate**. Phase 7.5.7 and Phase 8 have not been started.
+
+---
+
+## Targeted Final Residual Acceptance Closure (`P756-F02-R01`, `P756-F04-R01`, `P756-F05-R01`, `P756-F06-R01`)
+
+### 1. Summary of Residual Corrections (Zero New Migrations)
+
+| Finding | Correction Implemented | Primary Files |
+|---|---|---|
+| **`P756-F02-R01`** — Cross-date freight variance evidence matching | Replaced single-day `CarrierCostRecords` grouping with cross-period shipment/package resolution: identifies candidate `ShipmentId`s with activity in `[cutoff, now]`, loads complete cross-period records for those shipments, groups by `(ShipmentId, PackageId ?? Guid.Empty)` to preserve independent charge components, deduplicates lifecycle replacements (`Reconciled` > `ActualConfirmed` > `Invoiced`), matches authoritative `Estimated` quotes across dates (including quotes prior to `cutoff`) against the winning actual in the same active native currency, attributes deterministically to `winningActual.CostAssessedAtUtc` inside `[cutoff, now]`, excludes zero-quote denominators and inactive/mismatched currencies as insufficient evidence, and uses compact stable keys `freight:{ShipmentId:N}:{pkg8\|shp}:{Curr}` (`<= 53` chars). Reclassified `CarrierFreightCostSummaries` fallback explicitly as `UnverifiedSummaryVariance` (`<= 32` chars, never `AuthoritativeMatchedFreight`) so equal quoted/billed counts are never treated as proof of shipment-level identity. | `MonitoringService.cs` |
+| **`P756-F04-R01` & `P756-F06-R01`** — Stale evidence lifecycle & freshness semantics | Partitioned observations into `freshObservations` and `staleObservations` (`EvidenceAvailabilityStatus == "StaleProjection"`). Stale analytical observations are counted in `InsufficientEvidenceCount` and excluded from the alert lifecycle loop so they never create alerts, auto-resolve active alerts, reopen closed occurrences, or overwrite `ObservedValue` / `LastObservedAtUtc`. When only stale projections exist, emits `Outcome = "StaleEvidenceOnly"` and `LastEvaluationStatus = "StaleEvidenceOnly"` without advancing `LastSuccessfulEvaluationAtUtc`. `GetOverviewAsync` classifies `StaleEvidenceOnly` rules under `StaleRuleCount` / `StaleEvaluation`. Current-state operational metrics (`StockAvailable`, `DamagedStockPercent`, `ShipmentTransitHours`, `SlaLateHours`) remain unaffected. Updated `MonitoringAlertsPage.tsx` outcome badges, filter options, and stale-evaluation banner. | `MonitoringService.cs`, `MonitoringAlertsPage.tsx` |
+| **`P756-F05-R01`** — Effective `ClientFacilityAccess` boundary & protected pre-publication revalidation | Updated `ValidateActiveBusinessScopeAsync` to require `a.EffectiveDate <= asOfUtc` in addition to `Status == Active` and `!RevokedAtUtc.HasValue`, rejecting future-effective relationships until their effective date arrives. Added protected pre-publication business-scope revalidation immediately before `db.SaveChangesAsync(ct)` in `EvaluateCoreAsync` (with an `internal` `BeforePublishHook` seam exposed via `InternalsVisibleTo` for deterministic testing): if access is revoked during an in-flight evaluation, pending `MonitoringAlert` and `MonitoringAlertTransition` mutations are detached/reverted, zero alerts are published, and a `Failed` evaluation run is recorded without advancing `LastSuccessfulEvaluationAtUtc`. | `MonitoringService.cs`, `Warehouse3PL.Infrastructure.csproj` |
+
+### 2. Targeted Residual Verification Evidence
+
+- **Implementation SHA (CI-Verified):** `7a70e34893b21d6fad2f07b86b6efd1c1e7d8329`
+- **GitHub Actions CI Workflow:** `#547`, Run `49535808329`, Attempt `1`, **3/3 Jobs Passed**:
+  - `.NET Unit & Security Regression Tests` (`152511669480`): **success** — **1,723 / 1,723 passed** (0 failed, 0 skipped), including 3 new exact-value residual tests in `Phase756MonitoringAndAlertsTests.cs` (`P756_F02_R01_CrossDateFreightVariance_*`, `P756_F04_R01_F06_R01_StaleEvidence_*`, `P756_F05_R01_FutureEffectiveAccessDenied_*`).
+  - `rollback-retry` (`152511668966`): **success** — PostgreSQL 16 + Redis 7 verification **`PG-1` through `PG-141.11`**, including:
+    - **`PG-141.9`**: Cross-date NPR freight variance (`Day -5` NPR 1,000 `Estimated` quote vs `Day 0` NPR 1,300 `Reconciled` actual -> exact `+30%`, `AuthoritativeMatchedFreight`).
+    - **`PG-141.10`**: Stale analytical evidence lifecycle (`StaleEvidenceOnly` preserves active alert, `ObservedValue = 90`, and `LastSuccessfulEvaluationAtUtc`).
+    - **`PG-141.11`**: Future-effective `ClientFacilityAccess` HTTP 403 rejection + deterministic revocation before publication via independent PostgreSQL `DbContext` -> `0` alerts, `0` transitions, `Failed` evaluation run.
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`152511669392`): **success** — **20 / 20 passed**.
+- **Frontend Verification (Local):**
+  - `npx tsc --noEmit`: **0 errors**
+  - `npx vitest run --maxWorkers=2`: **25 / 25 files (175 / 175 tests) passed** (including new `StaleEvaluation` / `StaleEvidenceOnly` test in `monitoring-alerts.test.tsx`)
+  - `npm run build`: **succeeded cleanly**
+- **Migrations & Gates:**
+  - Zero new migrations introduced.
+  - `Monitoring:Enabled = false`, external notification channels remain disabled, D2/D5 production gates remain disabled.
+  - `main` and `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`.
+  - All user-owned artifacts preserved untouched.
+- **Stop Gate:** All targeted final residual findings (`P756-F02-R01`, `P756-F04-R01`, `P756-F05-R01`, `P756-F06-R01`) are resolved and verified **3/3 GREEN** in CI Workflow `#547` (Run `49535808329`, Attempt `1`, SHA `7a70e34893b21d6fad2f07b86b6efd1c1e7d8329`). Execution is **STOPPED** at the **Phase 7.5.6 Final Residual Acceptance Gate**. Phase 7.5.7 and Phase 8 have not been started.
