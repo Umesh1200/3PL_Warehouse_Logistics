@@ -485,7 +485,7 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var pg9Alert = await db.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.RuleId == pg9RuleId);
+            var pg9Alert = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking().SingleAsync(a => a.RuleId == pg9RuleId);
             if (pg9Alert.ObservedValue != 30m || pg9Alert.EvidenceAvailabilityStatus != "AuthoritativeMatchedFreight")
                 throw new InvalidOperationException($"PG-141.9 expected ObservedValue=30 & AuthoritativeMatchedFreight, got {pg9Alert.ObservedValue} / {pg9Alert.EvidenceAvailabilityStatus}");
         }
@@ -519,8 +519,8 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            savedLastSuccess = (await db.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == pg10RuleId)).LastSuccessfulEvaluationAtUtc;
-            var snap = await db.DailyInventoryUtilizationSnapshots.SingleAsync(s => s.Id == freshSnapId);
+            savedLastSuccess = (await db.MonitoringRules.IgnoreQueryFilters().AsNoTracking().SingleAsync(r => r.Id == pg10RuleId)).LastSuccessfulEvaluationAtUtc;
+            var snap = await db.DailyInventoryUtilizationSnapshots.IgnoreQueryFilters().SingleAsync(s => s.Id == freshSnapId);
             db.DailyInventoryUtilizationSnapshots.Remove(snap);
             db.DailyInventoryUtilizationSnapshots.Add(new DailyInventoryUtilizationSnapshot
             {
@@ -539,8 +539,8 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var ruleAfter = await db.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == pg10RuleId);
-            var alertAfter = await db.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.RuleId == pg10RuleId);
+            var ruleAfter = await db.MonitoringRules.IgnoreQueryFilters().AsNoTracking().SingleAsync(r => r.Id == pg10RuleId);
+            var alertAfter = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking().SingleAsync(a => a.RuleId == pg10RuleId);
             if (ruleAfter.LastSuccessfulEvaluationAtUtc != savedLastSuccess || alertAfter.Status != MonitoringAlertStatus.Active || alertAfter.ObservedValue != 90m)
                 throw new InvalidOperationException($"PG-141.10 stale evidence mutated alert or advanced LastSuccessfulEvaluationAtUtc!");
         }
@@ -580,7 +580,7 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var acc = await db.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
+            var acc = await db.ClientFacilityAccesses.IgnoreQueryFilters().SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
             acc.EffectiveDate = DateTime.UtcNow.AddDays(-1);
             await db.SaveChangesAsync();
         }
@@ -601,7 +601,7 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 if (ruleId != pg11RuleId) return;
                 using var revokeScope = app.Services.CreateScope();
                 var revokeDb = revokeScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-                var acc = await revokeDb.ClientFacilityAccesses.SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
+                var acc = await revokeDb.ClientFacilityAccesses.IgnoreQueryFilters().SingleAsync(a => a.ClientId == clientPg11Id && a.FacilityId == npFacId);
                 acc.Status = FacilityAccessStatus.Revoked;
                 acc.RevokedAtUtc = DateTime.UtcNow;
                 await revokeDb.SaveChangesAsync();
@@ -610,9 +610,9 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
             monSvc.BeforePublishHook = null;
 
             var verifyDb = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var pubAlerts = await verifyDb.MonitoringAlerts.AsNoTracking().CountAsync(a => a.RuleId == pg11RuleId);
-            var pubTransitions = await verifyDb.MonitoringAlertTransitions.AsNoTracking().CountAsync(t => t.RuleId == pg11RuleId);
-            var pg11Run = await verifyDb.MonitoringEvaluationRuns.AsNoTracking().Where(r => r.RuleId == pg11RuleId).OrderByDescending(r => r.StartedAtUtc).FirstOrDefaultAsync();
+            var pubAlerts = await verifyDb.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking().CountAsync(a => a.RuleId == pg11RuleId);
+            var pubTransitions = await verifyDb.MonitoringAlertTransitions.IgnoreQueryFilters().AsNoTracking().CountAsync(t => t.RuleId == pg11RuleId);
+            var pg11Run = await verifyDb.MonitoringEvaluationRuns.IgnoreQueryFilters().AsNoTracking().Where(r => r.RuleId == pg11RuleId).OrderByDescending(r => r.StartedAtUtc).FirstOrDefaultAsync();
             if (pubAlerts != 0 || pubTransitions != 0 || pg11Run?.Outcome != "Failed")
                 throw new InvalidOperationException($"PG-141.11 expected 0 alerts, 0 transitions, Failed run; got alerts={pubAlerts}, transitions={pubTransitions}, outcome={pg11Run?.Outcome}");
         }
