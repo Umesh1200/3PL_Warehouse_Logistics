@@ -860,6 +860,79 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
             }
         }
 
+        // Step 3 (Ambiguous legacy 8-char prefix): seed a colliding package sharing pg13LegPkgId's first 8 hex chars
+        // + a second active legacy alert on a dedicated shipment where pk1 (+40%) and pk2 (+5%) collide on 'feedbeef':
+        // pk2 (+5%) MUST NEVER auto-resolve the ambiguous 'feedbeef' legacy alert on PostgreSQL 16!
+        var pg13AmbShpId = Guid.NewGuid();
+        var pg13AmbHu1 = Guid.NewGuid();
+        var pg13AmbHu2 = Guid.NewGuid();
+        var pg13AmbPkg1 = Guid.Parse("feedbeef-0000-0000-0000-000000000001");
+        var pg13AmbPkg2 = Guid.Parse("feedbeef-0000-0000-0000-000000000002");
+        var ambLegacyKey = $"freight:{pg13AmbShpId:N}:feedbeef:NPR";
+        Guid ambRuleId;
+        Guid ambAlertId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var now = DateTime.UtcNow;
+            var sfx = pg13AmbShpId.ToString("N")[..6];
+            db.HandlingUnits.AddRange(
+                new HandlingUnit { Id = pg13AmbHu1, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13C1-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse },
+                new HandlingUnit { Id = pg13AmbHu2, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13C2-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse }
+            );
+            db.Shipments.Add(new Shipment { Id = pg13AmbShpId, ClientId = clientPg13Id, FacilityId = npFacId, ShipmentNumber = $"SHP13AMB-{sfx}", CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1 });
+            db.Packages.AddRange(
+                new Package { Id = pg13AmbPkg1, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13AmbShpId, HandlingUnitId = pg13AmbHu1, PackageNumber = $"P13C1-{sfx}", GrossWeightKg = 1m },
+                new Package { Id = pg13AmbPkg2, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13AmbShpId, HandlingUnitId = pg13AmbHu2, PackageNumber = $"P13C2-{sfx}", GrossWeightKg = 1m }
+            );
+            db.CarrierCostRecords.AddRange(
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13AmbShpId, PackageId = pg13AmbPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2), IdempotencyKey = $"p13-amb-q2-{sfx}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13AmbShpId, PackageId = pg13AmbPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1050m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1), IdempotencyKey = $"p13-amb-a2-{sfx}" }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        var ambRuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg13Id, facilityId = npFacId, name = "PG141.13 Ambiguous Prefix Guard",
+            metric = "FreightVariancePercent", comparison = "GreaterThan", threshold = 20, severity = "High",
+            enabled = true, thresholdCurrencyCode = "NPR", evaluationWindowDays = 5
+        }));
+        ambRuleResp.EnsureSuccessStatusCode();
+        ambRuleId = (await ambRuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var ambAlert = new MonitoringAlert
+            {
+                RuleId = ambRuleId, ClientId = clientPg13Id, FacilityId = npFacId,
+                EvidenceKey = ambLegacyKey,
+                Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, OccurrenceNumber = 1, OccurrenceCount = 1,
+                ObservedValue = 40m, ThresholdSnapshot = 20m, RuleVersionSnapshot = 1,
+                FirstObservedAtUtc = DateTime.UtcNow.AddHours(-5), LastObservedAtUtc = DateTime.UtcNow.AddHours(-5),
+                MetricSnapshot = "FreightVariancePercent", CategorySnapshot = "Transportation", ComparisonSnapshot = "GreaterThan", ThresholdUnitSnapshot = "Percent",
+                Explanation = "Ambiguous historical 8-char alert"
+            };
+            db.MonitoringAlerts.Add(ambAlert);
+            await db.SaveChangesAsync();
+            ambAlertId = ambAlert.Id;
+        }
+
+        var ambEval = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{ambRuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        ambEval.EnsureSuccessStatusCode();
+        var ambRes = await ambEval.Content.ReadFromJsonAsync<JsonElement>();
+        if (ambRes.GetProperty("autoResolved").GetInt32() != 0 || ambRes.GetProperty("outcome").GetString() != "PartiallyEvaluatedNoAlerts")
+            throw new InvalidOperationException($"PG-141.13 step 3 ambiguous legacy key must NOT auto-resolve; got {ambRes}");
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var preserved = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking().SingleAsync(a => a.Id == ambAlertId);
+            if (preserved.Status != MonitoringAlertStatus.Active || preserved.OccurrenceCount != 1 || preserved.ObservedValue != 40m)
+                throw new InvalidOperationException($"PG-141.13 step 3 expected preserved ambiguous alert Active/occ=1/val=40, got {preserved.Status}/occ={preserved.OccurrenceCount}/val={preserved.ObservedValue}");
+        }
+
         Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + R01 + F02-R02) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.13).");
     }
 }

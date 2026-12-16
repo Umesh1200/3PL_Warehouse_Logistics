@@ -1013,4 +1013,98 @@ public class Phase756MonitoringAndAlertsTests
         // Reopening historical occurrence #1 must remain blocked while full-key occurrence #2 is Active!
         await Assert.ThrowsAsync<ValidationException>(() => svc.ReopenAlertAsync(afterReopenAlerts[0].Id, "Duplicate legacy reopen"));
     }
+
+    [Fact]
+    public async Task P756_F02_R02_AmbiguousLegacyEightCharKey_PreservedForManualReconciliation_AndNeverAutoResolvedByCollidingPackage()
+    {
+        var (dbName, npFacId, _, _, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+        var svc = CreateService(ctx, admin);
+        var now = DateTime.UtcNow;
+
+        var ambClientId = Guid.NewGuid();
+        ctx.Clients.Add(new Client { Id = ambClientId, CompanyName = "Ambiguous Prefix Client", AccountCode = "AMB1", Status = ClientStatus.Active });
+        ctx.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = ambClientId, FacilityId = npFacId, Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-10) });
+
+        var ambShp = Guid.NewGuid();
+        var ambPkg1 = Guid.Parse("abcdef01-0000-0000-0000-000000000001"); // +40% breach
+        var ambPkg2 = Guid.Parse("abcdef01-0000-0000-0000-000000000002"); // +5% non-breach (shares abcdef01 prefix!)
+        ctx.Shipments.Add(new Shipment
+        {
+            Id = ambShp, ClientId = ambClientId, FacilityId = npFacId, ShipmentNumber = "SHP-AMB-LEGACY",
+            CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+        });
+        ctx.Packages.AddRange(
+            new Package { Id = ambPkg1, ClientId = ambClientId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = ambShp, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-AMB-1", GrossWeightKg = 1m },
+            new Package { Id = ambPkg2, ClientId = ambClientId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = ambShp, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-AMB-2", GrossWeightKg = 1m }
+        );
+
+        // First test Scenario A: ONLY ambPkg2 (+5%) has cost records in the evaluation window (ambPkg1 exists on shipment but no cost record yet)
+        // Must STILL recognize abcdef01 prefix ambiguity and NEVER auto-resolve the historical alert!
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = ambClientId, FacilityId = npFacId, ShipmentId = ambShp, PackageId = ambPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = ambClientId, FacilityId = npFacId, ShipmentId = ambShp, PackageId = ambPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1050m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
+        );
+        await ctx.SaveChangesAsync();
+
+        var rule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            ambClientId, npFacId, "Ambiguous Legacy Prefix Guard", MonitoringMetric.FreightVariancePercent, MonitoringComparison.GreaterThan, 20m, MonitoringSeverity.High,
+            ThresholdCurrencyCode: "NPR"));
+
+        var ambiguousLegacyKey = $"freight:{ambShp:N}:abcdef01:NPR";
+        var ambAlert = new MonitoringAlert
+        {
+            RuleId = rule.Id, ClientId = ambClientId, FacilityId = npFacId,
+            EvidenceKey = ambiguousLegacyKey,
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, OccurrenceNumber = 1, OccurrenceCount = 1,
+            ObservedValue = 40m, ThresholdSnapshot = 20m, RuleVersionSnapshot = 1,
+            FirstObservedAtUtc = now.AddDays(-1), LastObservedAtUtc = now.AddDays(-1),
+            MetricSnapshot = "FreightVariancePercent", CategorySnapshot = "Transportation", ComparisonSnapshot = "GreaterThan", ThresholdUnitSnapshot = "Percent",
+            Explanation = "Ambiguous historical 8-char alert"
+        };
+        ctx.MonitoringAlerts.Add(ambAlert);
+        await ctx.SaveChangesAsync();
+
+        var resOnlyPkg2 = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal(1, resOnlyPkg2.Observations); // ambPkg2 (+5%)
+        Assert.Equal(0, resOnlyPkg2.AutoResolved); // NEVER auto-resolves ambAlert!
+        Assert.Equal(1, resOnlyPkg2.InsufficientEvidence); // Open ambiguous legacy alert reported truthfully
+        Assert.Equal("PartiallyEvaluatedNoAlerts", resOnlyPkg2.Outcome);
+
+        var untouchedLegacy = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == ambAlert.Id);
+        Assert.Equal(MonitoringAlertStatus.Active, untouchedLegacy.Status);
+        Assert.Equal(40m, untouchedLegacy.ObservedValue);
+        Assert.Equal(1, untouchedLegacy.OccurrenceCount);
+        Assert.Equal(ambiguousLegacyKey, untouchedLegacy.EvidenceKey);
+
+        // Scenario B: Now ALSO add ambPkg1 (+40%) -> ambPkg1 creates its own unambiguous 32-char alert, leaving ambAlert untouched for manual reconciliation!
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = ambClientId, FacilityId = npFacId, ShipmentId = ambShp, PackageId = ambPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = ambClientId, FacilityId = npFacId, ShipmentId = ambShp, PackageId = ambPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1400m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1) }
+        );
+        await ctx.SaveChangesAsync();
+
+        var resBoth = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal(2, resBoth.Observations);
+        Assert.Equal(1, resBoth.Breaches);
+        Assert.Equal(1, resBoth.Created);
+        Assert.Equal(0, resBoth.Updated);
+        Assert.Equal(0, resBoth.AutoResolved);
+        Assert.Equal("PartiallyEvaluatedAlertsActive", resBoth.Outcome);
+
+        var alertsAfterBoth = await ctx.MonitoringAlerts.AsNoTracking().Where(a => a.RuleId == rule.Id).ToListAsync();
+        Assert.Equal(2, alertsAfterBoth.Count);
+        Assert.Contains(alertsAfterBoth, a => a.Id == ambAlert.Id && a.Status == MonitoringAlertStatus.Active && a.OccurrenceCount == 1);
+        Assert.Contains(alertsAfterBoth, a => a.EvidenceKey == $"freight:{ambShp:N}:{ambPkg1:N}:NPR" && a.ObservedValue == 40m);
+
+        // Scenario C: Operator manually resolves the ambiguous legacy alert -> subsequent clean state reports clean full-key status
+        await svc.TransitionAsync(ambAlert.Id, true, "Manually reconciled to PKG-AMB-1");
+        ctx.CarrierCostRecords.Add(new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = ambClientId, FacilityId = npFacId, ShipmentId = ambShp, PackageId = ambPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1050m, Currency = "NPR", CostAssessedAtUtc = now });
+        await ctx.SaveChangesAsync();
+
+        var resAfterManual = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal(1, resAfterManual.AutoResolved); // Auto-resolves ONLY ambPkg1's unambiguous 32-char alert
+        Assert.Equal("EvaluatedNoAlerts", resAfterManual.Outcome);
+    }
 }

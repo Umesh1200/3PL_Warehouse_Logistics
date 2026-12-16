@@ -787,6 +787,7 @@ public sealed class MonitoringService(
         var scope = new TransportationQueryScope(rule.ClientId, rule.FacilityId, null);
         var observations = new List<Observation>();
         var insufficientEvidenceCount = 0;
+        var ambiguousLegacyPrefixesForRule = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Load active CurrencyMaster lookup once for financial metrics (P756-F02 fail-closed evaluation-time revalidation)
         Dictionary<string, int>? activeCurrencies = null;
@@ -919,6 +920,22 @@ public sealed class MonitoringService(
                         var shpOnly = shipRecords.Where(c => !c.PackageId.HasValue || c.PackageId == Guid.Empty).ToList();
                         var pkgOnly = shipRecords.Where(c => c.PackageId.HasValue && c.PackageId != Guid.Empty).ToList();
 
+                        // Establish unambiguous package prefix ownership across BOTH CarrierCostRecords and db.Packages:
+                        // automatic legacy 8-char EvidenceKey matching is allowed ONLY when 1 single package maps to that 8-char prefix.
+                        expectedPackagesByShipment.TryGetValue(shipGrp.Key, out var expectedPackageIds);
+                        var ambiguousPkgPrefixes = (expectedPackageIds ?? Enumerable.Empty<Guid>())
+                            .Concat(pkgOnly.Select(c => c.PackageId!.Value))
+                            .Distinct()
+                            .GroupBy(pid => pid.ToString("N")[..8], StringComparer.OrdinalIgnoreCase)
+                            .Where(g => g.Count() > 1)
+                            .Select(g => g.Key)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                        foreach (var ambPrefix in ambiguousPkgPrefixes)
+                        {
+                            ambiguousLegacyPrefixesForRule.Add($"freight:{shipGrp.Key:N}:{ambPrefix}:");
+                        }
+
                         if (shpOnly.Count > 0 && pkgOnly.Count == 0)
                         {
                             // Pure shipment-level records
@@ -932,8 +949,9 @@ public sealed class MonitoringService(
                             // Pure package-level records (each PackageId preserved independently with full 32-char PackageId:N)
                             foreach (var pkgGrp in pkgOnly.GroupBy(c => c.PackageId!.Value))
                             {
+                                var allowLegacyCompat = !ambiguousPkgPrefixes.Contains(pkgGrp.Key.ToString("N")[..8]);
                                 var (obs, isInsuff) = TryResolveFreightUnitObservation(
-                                    shipGrp.Key, pkgGrp.Key, [.. pkgGrp], cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                                    shipGrp.Key, pkgGrp.Key, [.. pkgGrp], cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter, allowLegacyCompat);
                                 if (obs != null) observations.Add(obs);
                                 else if (isInsuff) insufficientEvidenceCount++;
                             }
@@ -945,7 +963,15 @@ public sealed class MonitoringService(
                             var pkgEvaluations = pkgOnly
                                 .GroupBy(c => c.PackageId!.Value)
                                 .Select(pkgGrp => TryResolveFreightUnitObservation(
-                                    shipGrp.Key, pkgGrp.Key, [.. pkgGrp], cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter))
+                                    shipGrp.Key,
+                                    pkgGrp.Key,
+                                    [.. pkgGrp],
+                                    cutoff,
+                                    now,
+                                    staleProjectionCutoff,
+                                    activeCurrencies!,
+                                    targetCurrFilter,
+                                    !ambiguousPkgPrefixes.Contains(pkgGrp.Key.ToString("N")[..8])))
                                 .ToList();
 
                             if (pkgEvaluations.Any(e => e.Obs != null))
@@ -969,7 +995,6 @@ public sealed class MonitoringService(
                                 else
                                 {
                                     // Cross-granularity complement check (P756-F02-R02): requires complete authoritative package cohort!
-                                    expectedPackagesByShipment.TryGetValue(shipGrp.Key, out var expectedPackageIds);
                                     var (compObs, compInsuff) = TryResolveCrossGranularityShipmentObservation(
                                         shipGrp.Key,
                                         activeShipmentIds.Contains(shipGrp.Key),
@@ -1226,6 +1251,18 @@ public sealed class MonitoringService(
         var allRuleAlerts = await scope.Apply(db.MonitoringAlerts.IgnoreQueryFilters())
             .Where(x => x.RuleId == rule.Id)
             .ToListAsync(ct);
+
+        // If any active/acknowledged historical alert uses an AMBIGUOUS 8-char package key shared by >=2 packages on the
+        // same shipment, preserve it untouched for manual reconciliation and report incomplete coverage truthfully.
+        if (ambiguousLegacyPrefixesForRule.Count > 0)
+        {
+            var ambiguousOpenCount = allRuleAlerts.Count(x =>
+                x.IsActiveOccurrence &&
+                ambiguousLegacyPrefixesForRule.Any(p => x.EvidenceKey.StartsWith(p, StringComparison.OrdinalIgnoreCase) &&
+                    x.EvidenceKey.Length == p.Length + 3));
+            if (ambiguousOpenCount > 0)
+                insufficientEvidenceCount += ambiguousOpenCount;
+        }
 
         int created = 0, updated = 0, reopened = 0, breaches = 0, autoResolved = 0, deduplicated = 0;
         var consumedLegacyAlertIds = new HashSet<Guid>();
@@ -2204,7 +2241,8 @@ public sealed class MonitoringService(
         DateTime now,
         DateTime staleProjectionCutoff,
         IReadOnlyDictionary<string, int> activeCurrencies,
-        string? targetCurrFilter)
+        string? targetCurrFilter,
+        bool allowLegacyKeyCompat = true)
     {
         if (!unitRecords.Any(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now))
             return (null, false);
@@ -2238,7 +2276,7 @@ public sealed class MonitoringService(
         var variancePct = Math.Round((winningActual.TotalCarrierCost - quote.TotalCarrierCost) / quote.TotalCarrierCost * 100m, 4);
         var avail = winningActual.CostAssessedAtUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
         var unitTag = packageId.HasValue && packageId.Value != Guid.Empty ? packageId.Value.ToString("N") : "shp";
-        var legacyKey = packageId.HasValue && packageId.Value != Guid.Empty
+        var legacyKey = allowLegacyKeyCompat && packageId.HasValue && packageId.Value != Guid.Empty
             ? $"freight:{shipmentId:N}:{packageId.Value.ToString("N")[..8]}:{qCurr}"
             : null;
         var carrierTag = string.IsNullOrWhiteSpace(winningActual.CarrierCode) ? "CARRIER" : winningActual.CarrierCode.Trim().ToUpperInvariant();
