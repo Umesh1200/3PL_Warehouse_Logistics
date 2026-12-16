@@ -151,4 +151,27 @@ Following independent inspection of the three remaining acceptance review questi
   - `rollback-retry` (`153363246199`): **success** — PostgreSQL 16 + Redis 7 verification **`PG-1` through `PG-141.13`**, including new check **`PG-141.13`** verifying incomplete vs completed (`+32%`) cross-granularity cohorts, mixed fresh/stale composite suppression, and legacy 8-char key deduplication cleanly on PostgreSQL 16.
   - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`153363245713`): **success** — **20 / 20 passed**.
 - **Baselines & Gates Preserved:** Zero new migrations; `main` & `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; all user-owned artifacts untouched; `Monitoring:Enabled = false` and external notification/production gates remain disabled.
-- **Stop Gate:** All residual and terminal acceptance findings for Phase 7.5.6 (`P756-F02-R02`) are resolved and verified **3/3 GREEN** in CI Workflow `#551`. Execution is **STOPPED** at the **Phase 7.5.6 Terminal Residual Acceptance Gate**. Phase 7.5.7, merge into `main`, and Phase 8 remain unstarted.
+- **Stop Gate:** `P756-F02-R02` cross-granularity cohort completeness, composite freshness, and unambiguous legacy compatibility were verified in CI Workflow `#551` (`5a78c7f378be1d94dd43ca4e037f5a4545173429`), leaving only the ambiguous legacy 8-char prefix compatibility exception.
+
+---
+
+## Ambiguous Legacy-Key Compatibility Exception Closure
+
+### 1. Exception Resolved (Zero New Migrations)
+
+- **Requirement:** Allow automatic legacy 8-character package `EvidenceKey` matching (`freight:{ShipmentId:N}:{prefix8}:{Curr}`) **only** when the historical identity maps unambiguously to one single package; preserve ambiguous historical records (where `>= 2` packages on the shipment share the same 8-character prefix) untouched for manual reconciliation rather than guessing ownership.
+- **Implementation ([MonitoringService.cs](file:///c:/Code/3PL_Warehouse_Logistics/src/Infrastructure/Warehouse3PL.Infrastructure/Services/Analytics/MonitoringService.cs)):**
+  - Across **both** `CarrierCostRecords` (`pkgOnly`) and authoritative `db.Packages` (`expectedPackagesByShipment`) for each shipment, any 8-character `PackageId` prefix mapped to `> 1` distinct package GUID is recorded in `ambiguousPkgPrefixes` and `ambiguousLegacyPrefixesForRule`.
+  - When emitting package-level freight observations in `TryResolveFreightUnitObservation(..., allowLegacyKeyCompat)`, `LegacyEvidenceKey` is populated **only** when `!ambiguousPkgPrefixes.Contains(prefix8)`; colliding packages receive `LegacyEvidenceKey = null` and evaluate independently under their full 32-character `PackageId:N` keys.
+  - Consequently, neither a non-breaching colliding package (e.g., `+5%`) nor a breaching sibling (e.g., `+40%`) can hijack, overwrite, supersede, or auto-resolve an ambiguous historical 8-character alert — even if only one sibling has cost records in the active evaluation window while the other exists on `db.Packages`.
+  - Open (`IsActiveOccurrence == true`) ambiguous historical alerts remain intact for manual reconciliation (`Acknowledge` / `Resolve` / `Dismiss`) and count toward `InsufficientEvidenceCount`, ensuring truthful `PartiallyEvaluated*` completeness rather than `EvaluatedNoAlerts` while unresolved. Once manually resolved, subsequent evaluations run cleanly under unambiguous full 32-character package identities.
+
+### 2. Verification Evidence (`b767fe61cf704dd5197755ab58d03d74d3005e66`)
+
+- **CI-Verified Implementation SHA:** `b767fe61cf704dd5197755ab58d03d74d3005e66`
+- **GitHub Actions CI Workflow:** `#554`, Run `49788342555`, Attempt `1`, **3/3 Jobs Passed**:
+  - `.NET Unit & Security Regression Tests` (`153389163921`): **success** — **1,725 / 1,725 passed** (verified locally and in CI), including `P756_F02_R02_AmbiguousLegacyEightCharKey_PreservedForManualReconciliation_AndNeverAutoResolvedByCollidingPackage` covering: (a) non-breaching `+5%` `abcdef01-...0002` evaluated alone while `abcdef01-...0001` exists on shipment -> ambiguous legacy alert stays `Active` untouched (`autoResolved == 0`, `PartiallyEvaluatedNoAlerts`); (b) adding `+40%` `abcdef01-...0001` creates its own 32-char alert leaving legacy alert untouched; (c) manual resolution restores normal full-key `EvaluatedNoAlerts`; and (d) unambiguous legacy deduplication/auto-resolution continues passing.
+  - `rollback-retry` (`153389164015`): **success** — PostgreSQL 16 + Redis 7 **`PG-1` through `PG-141.13`**, including `PG-141.13` Step 3 verifying that non-breaching `feedbeef-...0002` (`+5%`) never auto-resolves an active ambiguous `feedbeef` legacy alert on PostgreSQL 16 (`autoResolved == 0`, `PartiallyEvaluatedNoAlerts`, `ObservedValue == 40`, `OccurrenceCount == 1`).
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`153389163425`): **success** — **20 / 20 passed**.
+- **Preserved Constraints:** Zero new migrations; `main` & `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; all user-owned artifacts untouched; `Monitoring:Enabled = false` and external notification/production gates remain disabled.
+- **Stop Gate:** The sole remaining compatibility exception is resolved and verified **3/3 GREEN** in CI Workflow `#554`. Execution is **STOPPED** at the **Phase 7.5.6 Formal Closure Acceptance Gate**. Phase 7.5.7, merge into `main`, and Phase 8 remain unstarted.
