@@ -601,7 +601,8 @@ public sealed class MonitoringService(
         string EvidenceAvailabilityStatus,
         string? CurrencyCode = null,
         string? FxProvenance = null,
-        string? DetailSuffix = null);
+        string? DetailSuffix = null,
+        string? LegacyEvidenceKey = null);
 
     /// <summary>
     /// P756-F01: Exact parity with AnalyticsQueryService.ComputeCompatibleUtilization.
@@ -899,6 +900,19 @@ public sealed class MonitoringService(
                         .Where(c => candidateShipmentIds.Contains(c.ShipmentId) && c.CostAssessedAtUtc <= now)
                         .ToListAsync(ct);
 
+                    var activeShipmentIds = (await scope.Apply(db.Shipments.IgnoreQueryFilters().AsNoTracking())
+                        .Where(s => candidateShipmentIds.Contains(s.Id) && !s.IsDeleted)
+                        .Select(s => s.Id)
+                        .ToListAsync(ct))
+                        .ToHashSet();
+
+                    var expectedPackagesByShipment = (await scope.Apply(db.Packages.IgnoreQueryFilters().AsNoTracking())
+                        .Where(p => p.ShipmentId.HasValue && candidateShipmentIds.Contains(p.ShipmentId.Value) && !p.IsDeleted)
+                        .Select(p => new { ShipmentId = p.ShipmentId!.Value, p.Id })
+                        .ToListAsync(ct))
+                        .GroupBy(p => p.ShipmentId)
+                        .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToHashSet());
+
                     foreach (var shipGrp in allShipmentCosts.GroupBy(c => c.ShipmentId))
                     {
                         var shipRecords = shipGrp.ToList();
@@ -954,9 +968,19 @@ public sealed class MonitoringService(
                                 }
                                 else
                                 {
-                                    // Cross-granularity complement check (e.g., shipment-level Estimated quote vs package-level Actuals, or vice versa)
+                                    // Cross-granularity complement check (P756-F02-R02): requires complete authoritative package cohort!
+                                    expectedPackagesByShipment.TryGetValue(shipGrp.Key, out var expectedPackageIds);
                                     var (compObs, compInsuff) = TryResolveCrossGranularityShipmentObservation(
-                                        shipGrp.Key, shpOnly, pkgOnly, cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                                        shipGrp.Key,
+                                        activeShipmentIds.Contains(shipGrp.Key),
+                                        expectedPackageIds,
+                                        shpOnly,
+                                        pkgOnly,
+                                        cutoff,
+                                        now,
+                                        staleProjectionCutoff,
+                                        activeCurrencies!,
+                                        targetCurrFilter);
                                     if (compObs != null) observations.Add(compObs);
                                     else if (compInsuff || shpInsuff || pkgEvaluations.Any(e => e.Insufficient))
                                         insufficientEvidenceCount++;
@@ -1204,17 +1228,31 @@ public sealed class MonitoringService(
             .ToListAsync(ct);
 
         int created = 0, updated = 0, reopened = 0, breaches = 0, autoResolved = 0, deduplicated = 0;
+        var consumedLegacyAlertIds = new HashSet<Guid>();
 
         foreach (var obs in freshObservations)
         {
             bool breach = IsBreach(obs.Value, rule.Comparison, rule.Threshold);
-            var keyAlerts = allRuleAlerts.Where(x => x.EvidenceKey == obs.Key).ToList();
-            var openAlert = keyAlerts.FirstOrDefault(x => x.IsActiveOccurrence && (x.Status == MonitoringAlertStatus.Active || x.Status == MonitoringAlertStatus.Acknowledged));
+            var exactAlerts = allRuleAlerts.Where(x => x.EvidenceKey == obs.Key).ToList();
+            var legacyAlerts = !string.IsNullOrWhiteSpace(obs.LegacyEvidenceKey)
+                ? allRuleAlerts.Where(x => x.EvidenceKey == obs.LegacyEvidenceKey && !consumedLegacyAlertIds.Contains(x.Id)).ToList()
+                : [];
+            var keyAlerts = exactAlerts.Count > 0 && legacyAlerts.Count > 0
+                ? exactAlerts.Concat(legacyAlerts).ToList()
+                : exactAlerts.Count > 0 ? exactAlerts : legacyAlerts;
+
+            var openAlert = exactAlerts.FirstOrDefault(x => x.IsActiveOccurrence && (x.Status == MonitoringAlertStatus.Active || x.Status == MonitoringAlertStatus.Acknowledged))
+                ?? legacyAlerts.FirstOrDefault(x => x.IsActiveOccurrence && (x.Status == MonitoringAlertStatus.Active || x.Status == MonitoringAlertStatus.Acknowledged));
             var latestClosed = keyAlerts
                 .Where(x => !x.IsActiveOccurrence || x.Status == MonitoringAlertStatus.Resolved || x.Status == MonitoringAlertStatus.Dismissed)
                 .OrderByDescending(x => x.OccurrenceNumber)
                 .ThenByDescending(x => x.LastObservedAtUtc)
                 .FirstOrDefault();
+
+            if (openAlert != null && openAlert.EvidenceKey == obs.LegacyEvidenceKey)
+                consumedLegacyAlertIds.Add(openAlert.Id);
+            else if (openAlert == null && latestClosed != null && latestClosed.EvidenceKey == obs.LegacyEvidenceKey)
+                consumedLegacyAlertIds.Add(latestClosed.Id);
 
             if (!breach)
             {
@@ -1780,9 +1818,11 @@ public sealed class MonitoringService(
             if (alert.Status != MonitoringAlertStatus.Resolved && alert.Status != MonitoringAlertStatus.Dismissed)
                 throw new ValidationException("status", $"Only Resolved or Dismissed alerts can be reopened (current status: {alert.Status}).");
 
-            var anotherActiveExists = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
-                .AnyAsync(a => a.RuleId == alert.RuleId && a.EvidenceKey == alert.EvidenceKey && a.IsActiveOccurrence && a.Id != alert.Id, ct);
-            if (anotherActiveExists)
+            var activeRuleAlerts = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
+                .Where(a => a.RuleId == alert.RuleId && a.IsActiveOccurrence && a.Id != alert.Id)
+                .Select(a => a.EvidenceKey)
+                .ToListAsync(ct);
+            if (activeRuleAlerts.Any(k => k == alert.EvidenceKey || AreEquivalentFreightPackageKeys(k, alert.EvidenceKey)))
                 throw new ValidationException("status", "Cannot reopen this historical occurrence because a newer active occurrence already exists for this condition.");
 
             var now = DateTime.UtcNow;
@@ -2198,6 +2238,9 @@ public sealed class MonitoringService(
         var variancePct = Math.Round((winningActual.TotalCarrierCost - quote.TotalCarrierCost) / quote.TotalCarrierCost * 100m, 4);
         var avail = winningActual.CostAssessedAtUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
         var unitTag = packageId.HasValue && packageId.Value != Guid.Empty ? packageId.Value.ToString("N") : "shp";
+        var legacyKey = packageId.HasValue && packageId.Value != Guid.Empty
+            ? $"freight:{shipmentId:N}:{packageId.Value.ToString("N")[..8]}:{qCurr}"
+            : null;
         var carrierTag = string.IsNullOrWhiteSpace(winningActual.CarrierCode) ? "CARRIER" : winningActual.CarrierCode.Trim().ToUpperInvariant();
         var obs = new Observation(
             $"freight:{shipmentId:N}:{unitTag}:{qCurr}",
@@ -2206,12 +2249,19 @@ public sealed class MonitoringService(
             avail,
             CurrencyCode: qCurr,
             FxProvenance: "NativeCurrencyShipmentMatchedVariance",
-            DetailSuffix: $"[{qCurr}, shipment-matched {carrierTag}, quote {quote.CostAssessedAtUtc:yyyy-MM-dd} vs actual {winningActual.CostAssessedAtUtc:yyyy-MM-dd}]");
+            DetailSuffix: $"[{qCurr}, shipment-matched {carrierTag}, quote {quote.CostAssessedAtUtc:yyyy-MM-dd} vs actual {winningActual.CostAssessedAtUtc:yyyy-MM-dd}]",
+            LegacyEvidenceKey: legacyKey);
         return (obs, false);
     }
 
+    /// <summary>
+    /// P756-F02-R02: Cross-granularity shipment-vs-package freight resolution with authoritative cohort completeness
+    /// and strict composite freshness (min actual timestamp &lt; staleProjectionCutoff => StaleProjection).
+    /// </summary>
     private static (Observation? Obs, bool Insufficient) TryResolveCrossGranularityShipmentObservation(
         Guid shipmentId,
+        bool isShipmentActive,
+        IReadOnlySet<Guid>? expectedPackageIds,
         IReadOnlyList<CarrierCostRecord> shpOnly,
         IReadOnlyList<CarrierCostRecord> pkgOnly,
         DateTime cutoff,
@@ -2226,42 +2276,66 @@ public sealed class MonitoringService(
             return (null, false);
         }
 
-        var shpActual = SelectWinningActual(shpOnly);
-        var pkgActuals = pkgOnly
-            .GroupBy(c => c.PackageId!.Value)
-            .Select(g => SelectWinningActual(g))
-            .Where(a => a != null)
-            .Cast<CarrierCostRecord>()
-            .ToList();
-
-        // Determine actual baseline at one non-overlapping granularity level
-        IReadOnlyList<CarrierCostRecord> actualWinners;
-        if (shpActual != null && pkgActuals.Count == 0)
-            actualWinners = [shpActual];
-        else if (shpActual == null && pkgActuals.Count > 0)
-            actualWinners = pkgActuals;
-        else
+        // Fail closed unless authoritative Shipment + non-empty Package cohort can be verified,
+        // and all package cost records belong strictly to that expected package cohort.
+        if (!isShipmentActive || expectedPackageIds == null || expectedPackageIds.Count == 0)
             return (null, true);
 
+        if (pkgOnly.Any(c => !c.PackageId.HasValue || !expectedPackageIds.Contains(c.PackageId.Value)))
+            return (null, true);
+
+        var shpActual = SelectWinningActual(shpOnly);
+        var pkgActualsByPkg = pkgOnly
+            .GroupBy(c => c.PackageId!.Value)
+            .Select(g => (PackageId: g.Key, Actual: SelectWinningActual(g)))
+            .Where(x => x.Actual != null)
+            .ToDictionary(x => x.PackageId, x => x.Actual!);
+
+        // Determine actual baseline at one non-overlapping granularity level, requiring COMPLETE package cohort when using packages!
+        IReadOnlyList<CarrierCostRecord> actualWinners;
+        if (shpActual != null && pkgActualsByPkg.Count == 0)
+        {
+            actualWinners = [shpActual];
+        }
+        else if (shpActual == null &&
+                 pkgActualsByPkg.Count == expectedPackageIds.Count &&
+                 expectedPackageIds.All(pkgActualsByPkg.ContainsKey))
+        {
+            actualWinners = [.. pkgActualsByPkg.Values];
+        }
+        else
+        {
+            return (null, true);
+        }
+
         var maxActualUtc = actualWinners.Max(a => a.CostAssessedAtUtc);
+        var minActualUtc = actualWinners.Min(a => a.CostAssessedAtUtc);
         if (maxActualUtc < cutoff || maxActualUtc > now)
             return (null, false);
 
         var shpQuote = SelectLatestQuote(shpOnly, maxActualUtc);
-        var pkgQuotes = pkgOnly
+        var pkgQuotesByPkg = pkgOnly
             .GroupBy(c => c.PackageId!.Value)
-            .Select(g => SelectLatestQuote(g, maxActualUtc))
-            .Where(q => q != null)
-            .Cast<CarrierCostRecord>()
-            .ToList();
+            .Select(g => (PackageId: g.Key, Quote: SelectLatestQuote(g, maxActualUtc)))
+            .Where(x => x.Quote != null)
+            .ToDictionary(x => x.PackageId, x => x.Quote!);
 
+        // Reverse cross-granularity completeness: require COMPLETE package quotes across expectedPackageIds when using package quotes!
         IReadOnlyList<CarrierCostRecord> quoteWinners;
-        if (shpQuote != null && pkgQuotes.Count == 0)
+        if (shpQuote != null && pkgQuotesByPkg.Count == 0)
+        {
             quoteWinners = [shpQuote];
-        else if (shpQuote == null && pkgQuotes.Count > 0)
-            quoteWinners = pkgQuotes;
+        }
+        else if (shpQuote == null &&
+                 pkgQuotesByPkg.Count == expectedPackageIds.Count &&
+                 expectedPackageIds.All(pkgQuotesByPkg.ContainsKey))
+        {
+            quoteWinners = [.. pkgQuotesByPkg.Values];
+        }
         else
+        {
             return (null, true);
+        }
 
         var currencies = quoteWinners.Concat(actualWinners)
             .Select(r => r.Currency?.Trim().ToUpperInvariant() ?? "")
@@ -2280,16 +2354,38 @@ public sealed class MonitoringService(
             return (null, true);
 
         var variancePct = Math.Round((totalActual - totalQuoted) / totalQuoted * 100m, 4);
-        var avail = maxActualUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
+        // Composite freshness guard (P756-F02-R02): a single recent actual must NEVER mask stale actual components!
+        var hasStaleActualComponent = minActualUtc.Date < staleProjectionCutoff;
+        var avail = hasStaleActualComponent ? "StaleProjection" : "AuthoritativeMatchedFreight";
+        var evidenceTs = hasStaleActualComponent ? minActualUtc : maxActualUtc;
         var carrierTag = string.IsNullOrWhiteSpace(actualWinners[0].CarrierCode) ? "CARRIER" : actualWinners[0].CarrierCode.Trim().ToUpperInvariant();
         var obs = new Observation(
             $"freight:{shipmentId:N}:shp:{curr}",
             variancePct,
-            maxActualUtc,
+            evidenceTs,
             avail,
             CurrencyCode: curr,
             FxProvenance: "NativeCurrencyShipmentMatchedVariance",
-            DetailSuffix: $"[{curr}, shipment-matched {carrierTag}, cross-granularity n={actualWinners.Count}]");
+            DetailSuffix: $"[{curr}, shipment-matched {carrierTag}, cross-granularity cohort n={expectedPackageIds.Count}]");
         return (obs, false);
+    }
+
+    private static bool AreEquivalentFreightPackageKeys(string keyA, string keyB)
+    {
+        if (!keyA.StartsWith("freight:", StringComparison.Ordinal) || !keyB.StartsWith("freight:", StringComparison.Ordinal))
+            return false;
+        var partsA = keyA.Split(':');
+        var partsB = keyB.Split(':');
+        if (partsA.Length != 4 || partsB.Length != 4)
+            return false;
+        if (!string.Equals(partsA[1], partsB[1], StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(partsA[3], partsB[3], StringComparison.OrdinalIgnoreCase))
+            return false;
+        // Equivalent ONLY when one is legacy 8-char PackageId prefix and the other is full 32-char PackageId
+        if (partsA[2].Length == 8 && partsB[2].Length == 32)
+            return partsB[2].StartsWith(partsA[2], StringComparison.OrdinalIgnoreCase);
+        if (partsB[2].Length == 8 && partsA[2].Length == 32)
+            return partsA[2].StartsWith(partsB[2], StringComparison.OrdinalIgnoreCase);
+        return false;
     }
 }

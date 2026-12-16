@@ -541,10 +541,19 @@ public class Phase756MonitoringAndAlertsTests
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = redPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 625m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
         );
 
-        // 2c. Cross-granularity shipment (shipment-level quote NPR 1,000 + package-level actuals NPR 600 + 720 = 1,320 -> +32%)
+        // 2c. Cross-granularity shipment with authoritative Shipment + complete Package cohort (shipment-level quote NPR 1,000 + package-level actuals NPR 600 + 720 = 1,320 -> +32%)
         var shpCrossGran = Guid.NewGuid();
         var cgPkg1 = Guid.NewGuid();
         var cgPkg2 = Guid.NewGuid();
+        ctx.Shipments.Add(new Shipment
+        {
+            Id = shpCrossGran, ClientId = clientAId, FacilityId = npFacId, ShipmentNumber = "SHP-CG-COMPLETE",
+            CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+        });
+        ctx.Packages.AddRange(
+            new Package { Id = cgPkg1, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpCrossGran, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-CG-1", GrossWeightKg = 1m },
+            new Package { Id = cgPkg2, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpCrossGran, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-CG-2", GrossWeightKg = 1m }
+        );
         ctx.CarrierCostRecords.AddRange(
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpCrossGran, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpCrossGran, PackageId = cgPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) },
@@ -822,5 +831,186 @@ public class Phase756MonitoringAndAlertsTests
         svc.BeforePublishHook = null;
         await Assert.ThrowsAsync<ForbiddenException>(() => svc.EvaluateAsync(rule.Id));
         Assert.Empty(await ctx.MonitoringAlerts.Where(a => a.RuleId == rule.Id).ToListAsync());
+    }
+
+    [Fact]
+    public async Task P756_F02_R02_CrossGranularityCompleteness_CompositeStaleProtection_AndLegacyEightCharKeyCompat()
+    {
+        var (dbName, npFacId, _, _, clientAId, _) = await SeedMultiCountryMonitoringEnvAsync();
+        var admin = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = [SystemRoles.SuperAdmin] };
+        using var ctx = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, admin, dbName);
+        var svc = CreateService(ctx, admin);
+        var now = DateTime.UtcNow;
+
+        // 1. Cross-granularity with MISSING package B actual (shipment quote NPR 1,000, pkgA actual NPR 600, pkgB pending):
+        //    Must NEVER calculate -40%, must classify InsufficientEvidence, and must NEVER auto-resolve an active alert!
+        var shpIncompleteActual = Guid.NewGuid();
+        var incPkgA = Guid.NewGuid();
+        var incPkgB = Guid.NewGuid();
+        ctx.Shipments.Add(new Shipment
+        {
+            Id = shpIncompleteActual, ClientId = clientAId, FacilityId = npFacId, ShipmentNumber = "SHP-INC-ACT",
+            CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+        });
+        ctx.Packages.AddRange(
+            new Package { Id = incPkgA, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpIncompleteActual, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-INC-A", GrossWeightKg = 1m },
+            new Package { Id = incPkgB, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpIncompleteActual, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-INC-B", GrossWeightKg = 1m }
+        );
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpIncompleteActual, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpIncompleteActual, PackageId = incPkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
+        );
+
+        // 2. Reverse cross-granularity with MISSING package quote (shipment actual NPR 1,320, quote ONLY for revPkgA NPR 500, revPkgB quote missing):
+        var shpMissingQuote = Guid.NewGuid();
+        var revPkgA = Guid.NewGuid();
+        var revPkgB = Guid.NewGuid();
+        ctx.Shipments.Add(new Shipment
+        {
+            Id = shpMissingQuote, ClientId = clientAId, FacilityId = npFacId, ShipmentNumber = "SHP-INC-QUO",
+            CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+        });
+        ctx.Packages.AddRange(
+            new Package { Id = revPkgA, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpMissingQuote, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-REV-A", GrossWeightKg = 1m },
+            new Package { Id = revPkgB, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpMissingQuote, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-REV-B", GrossWeightKg = 1m }
+        );
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMissingQuote, PackageId = revPkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMissingQuote, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1320m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
+        );
+
+        // 3. Mixed fresh + stale package actuals on complete cross-granularity shipment (mxPkgA actual Day -10 STALE, mxPkgB actual Day 0 FRESH):
+        //    Recent pkgB MUST NOT mask stale pkgA -> tagged StaleProjection -> 0 fresh observations!
+        var shpMixedFreshStale = Guid.NewGuid();
+        var mxPkgA = Guid.NewGuid();
+        var mxPkgB = Guid.NewGuid();
+        ctx.Shipments.Add(new Shipment
+        {
+            Id = shpMixedFreshStale, ClientId = clientAId, FacilityId = npFacId, ShipmentNumber = "SHP-CG-STALE",
+            CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1
+        });
+        ctx.Packages.AddRange(
+            new Package { Id = mxPkgA, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpMixedFreshStale, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-MX-A", GrossWeightKg = 1m },
+            new Package { Id = mxPkgB, ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = Guid.NewGuid(), ShipmentId = shpMixedFreshStale, HandlingUnitId = Guid.NewGuid(), PackageNumber = "PKG-MX-B", GrossWeightKg = 1m }
+        );
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMixedFreshStale, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-12) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMixedFreshStale, PackageId = mxPkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-10) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpMixedFreshStale, PackageId = mxPkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 720m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1) }
+        );
+        await ctx.SaveChangesAsync();
+
+        var rule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientAId, npFacId, "P756-F02-R02 Cohort & Stale Guard", MonitoringMetric.FreightVariancePercent, MonitoringComparison.GreaterThan, 20m, MonitoringSeverity.High,
+            ThresholdCurrencyCode: "NPR", EvaluationWindowDays: 30));
+
+        // Seed a pre-existing Active alert for shpIncompleteActual to prove incomplete cohort NEVER auto-resolves an active alert!
+        var preAlert = new MonitoringAlert
+        {
+            RuleId = rule.Id, ClientId = clientAId, FacilityId = npFacId,
+            EvidenceKey = $"freight:{shpIncompleteActual:N}:shp:NPR",
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, OccurrenceNumber = 1, OccurrenceCount = 1,
+            ObservedValue = 25m, ThresholdSnapshot = 20m, RuleVersionSnapshot = 1,
+            FirstObservedAtUtc = now.AddDays(-1), LastObservedAtUtc = now.AddDays(-1),
+            MetricSnapshot = "FreightVariancePercent", CategorySnapshot = "Transportation", ComparisonSnapshot = "GreaterThan", ThresholdUnitSnapshot = "Percent",
+            Explanation = "Prior breach"
+        };
+        ctx.MonitoringAlerts.Add(preAlert);
+        await ctx.SaveChangesAsync();
+
+        var res1 = await svc.EvaluateAsync(rule.Id);
+        // 0 fresh observations! 2 insufficient incomplete cohorts + 1 stale mixed composite -> InsufficientEvidence = 3, StaleEvidenceOnly!
+        Assert.Equal(0, res1.Observations);
+        Assert.Equal(0, res1.Created);
+        Assert.Equal(0, res1.AutoResolved);
+        Assert.Equal(3, res1.InsufficientEvidence);
+        Assert.Equal("StaleEvidenceOnly", res1.Outcome);
+        var preAlertAfter = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == preAlert.Id);
+        Assert.Equal(MonitoringAlertStatus.Active, preAlertAfter.Status);
+
+        // Now add pending incPkgB actual NPR 720 (total NPR 1,320 vs NPR 1,000 -> +32.00%)
+        ctx.CarrierCostRecords.Add(new CarrierCostRecord
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpIncompleteActual, PackageId = incPkgB,
+            CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 720m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1)
+        });
+        await ctx.SaveChangesAsync();
+
+        var res2 = await svc.EvaluateAsync(rule.Id);
+        Assert.Equal(1, res2.Observations);
+        Assert.Equal(1, res2.Breaches);
+        Assert.Equal(1, res2.Updated);
+        Assert.Equal(1, res2.Deduplicated);
+        Assert.Equal(2, res2.InsufficientEvidence); // shpMissingQuote + stale shpMixedFreshStale remain unpromoted
+        Assert.Equal("PartiallyEvaluatedAlertsActive", res2.Outcome);
+        var updatedPreAlert = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == preAlert.Id);
+        Assert.Equal(32m, updatedPreAlert.ObservedValue);
+        Assert.Equal("AuthoritativeMatchedFreight", updatedPreAlert.EvidenceAvailabilityStatus);
+
+        // 4. Backward compatibility for previously persisted 8-char package EvidenceKey:
+        //    Deduplicates continuing breach, preserves immutable legacy key, then cleanly auto-resolves on recovery!
+        var clientLegacyId = Guid.NewGuid();
+        ctx.Clients.Add(new Client { Id = clientLegacyId, CompanyName = "Legacy Key Client", AccountCode = "LEG1", Status = ClientStatus.Active });
+        ctx.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientLegacyId, FacilityId = npFacId, Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-5) });
+        var shpLegacy = Guid.NewGuid();
+        var pkgLegacy = Guid.NewGuid();
+        var legActual = new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientLegacyId, FacilityId = npFacId, ShipmentId = shpLegacy, PackageId = pkgLegacy, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1400m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1) };
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientLegacyId, FacilityId = npFacId, ShipmentId = shpLegacy, PackageId = pkgLegacy, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2) },
+            legActual
+        );
+        await ctx.SaveChangesAsync();
+
+        var legRule = await svc.CreateRuleAsync(new MonitoringRuleRequest(
+            clientLegacyId, npFacId, "Legacy 8-Char Key Compat", MonitoringMetric.FreightVariancePercent, MonitoringComparison.GreaterThan, 20m, MonitoringSeverity.High,
+            ThresholdCurrencyCode: "NPR"));
+        var legacyKeyStr = $"freight:{shpLegacy:N}:{pkgLegacy.ToString("N")[..8]}:NPR";
+        var legAlert = new MonitoringAlert
+        {
+            RuleId = legRule.Id, ClientId = clientLegacyId, FacilityId = npFacId,
+            EvidenceKey = legacyKeyStr,
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, OccurrenceNumber = 1, OccurrenceCount = 1,
+            ObservedValue = 40m, ThresholdSnapshot = 20m, RuleVersionSnapshot = 1,
+            FirstObservedAtUtc = now.AddHours(-5), LastObservedAtUtc = now.AddHours(-5),
+            MetricSnapshot = "FreightVariancePercent", CategorySnapshot = "Transportation", ComparisonSnapshot = "GreaterThan", ThresholdUnitSnapshot = "Percent",
+            Explanation = "Historical 8-char alert"
+        };
+        ctx.MonitoringAlerts.Add(legAlert);
+        await ctx.SaveChangesAsync();
+
+        var legEval1 = await svc.EvaluateAsync(legRule.Id);
+        // Must deduplicate onto legAlert without creating a second Active alert or rewriting legacyKeyStr!
+        Assert.Equal(0, legEval1.Created);
+        Assert.Equal(1, legEval1.Updated);
+        Assert.Equal(1, legEval1.Deduplicated);
+        var allLegAlerts = await ctx.MonitoringAlerts.AsNoTracking().Where(a => a.RuleId == legRule.Id).ToListAsync();
+        Assert.Single(allLegAlerts);
+        Assert.Equal(legacyKeyStr, allLegAlerts[0].EvidenceKey);
+        Assert.Equal(2, allLegAlerts[0].OccurrenceCount);
+
+        // Now drop variance below threshold (Reconciled 1050 = +5%) -> legacy alert AutoResolved cleanly!
+        ctx.CarrierCostRecords.Add(new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientLegacyId, FacilityId = npFacId, ShipmentId = shpLegacy, PackageId = pkgLegacy, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1050m, Currency = "NPR", CostAssessedAtUtc = now });
+        await ctx.SaveChangesAsync();
+
+        var legEval2 = await svc.EvaluateAsync(legRule.Id);
+        Assert.Equal(1, legEval2.AutoResolved);
+        var resolvedLeg = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == legAlert.Id);
+        Assert.Equal(MonitoringAlertStatus.Resolved, resolvedLeg.Status);
+        Assert.Equal(legacyKeyStr, resolvedLeg.EvidenceKey); // Immutable historical EvidenceKey preserved!
+
+        // Now trigger recurrence (update Reconciled to 1350 = +35%) -> creates Occurrence #2 with full 32-char PackageId:N!
+        var newerRev = await ctx.CarrierCostRecords.SingleAsync(c => c.ShipmentId == shpLegacy && c.Status == CarrierCostStatus.Reconciled);
+        newerRev.TotalCarrierCost = 1350m;
+        await ctx.SaveChangesAsync();
+        var legEval3 = await svc.EvaluateAsync(legRule.Id);
+        Assert.Equal(1, legEval3.Reopened);
+        var afterReopenAlerts = await ctx.MonitoringAlerts.AsNoTracking().Where(a => a.RuleId == legRule.Id).OrderBy(a => a.OccurrenceNumber).ToListAsync();
+        Assert.Equal(2, afterReopenAlerts.Count);
+        Assert.Equal(legacyKeyStr, afterReopenAlerts[0].EvidenceKey);
+        Assert.Equal(1, afterReopenAlerts[0].OccurrenceNumber);
+        Assert.Equal($"freight:{shpLegacy:N}:{pkgLegacy:N}:NPR", afterReopenAlerts[1].EvidenceKey);
+        Assert.Equal(2, afterReopenAlerts[1].OccurrenceNumber);
+        // Reopening historical occurrence #1 must remain blocked while full-key occurrence #2 is Active!
+        await Assert.ThrowsAsync<ValidationException>(() => svc.ReopenAlertAsync(afterReopenAlerts[0].Id, "Duplicate legacy reopen"));
     }
 }

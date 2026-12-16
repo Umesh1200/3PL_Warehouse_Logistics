@@ -42,6 +42,7 @@ using Warehouse3PL.WebApi.Middleware;
 /// - PG-141.10: Stale analytical evidence lifecycle (StaleEvidenceOnly preserves active alert, ObservedValue, and LastSuccessfulEvaluationAtUtc).
 /// - PG-141.11: Future-effective ClientFacilityAccess 403 rejection + deterministic revocation before publication -> 0 unauthorized alerts on PostgreSQL 16.
 /// - PG-141.12: True 2-connection PostgreSQL 16 concurrent revocation vs publication fence (shared advisory + FOR SHARE locks) -> 0 unauthorized alerts.
+/// - PG-141.13: Cross-granularity package cohort completeness (missing pkgB -> insufficient; complete pkgA+pkgB NPR 1,320 vs 1,000 -> +32%), mixed fresh/stale composite -> StaleProjection, and legacy 8-char EvidenceKey deduplication/auto-resolution on PostgreSQL 16.
 /// </summary>
 public static class Phase756MonitoringAndAlertsPostgresCheck
 {
@@ -704,6 +705,161 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 throw new InvalidOperationException($"PG-141.12 expected 0 alerts, 0 transitions, Failed run after concurrent revocation; got alerts={pg12Alerts}, transitions={pg12Transitions}, outcome={pg12Run?.Outcome}");
         }
 
-        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + F02-R01/F04-R01/F05-R01/F06-R01) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.12).");
+        // ─── PG-141.13: Cross-granularity cohort completeness, mixed fresh/stale composite, and legacy 8-char key compat ───
+        var clientPg13Id = Guid.NewGuid();
+        var pg13OrdId = Guid.NewGuid();
+        var pg13ShpId = Guid.NewGuid();
+        var pg13HuAId = Guid.NewGuid();
+        var pg13HuBId = Guid.NewGuid();
+        var pg13PkgAId = Guid.NewGuid();
+        var pg13PkgBId = Guid.NewGuid();
+        var pg13StaleShpId = Guid.NewGuid();
+        var pg13StaleHuA = Guid.NewGuid();
+        var pg13StaleHuB = Guid.NewGuid();
+        var pg13StalePkgA = Guid.NewGuid();
+        var pg13StalePkgB = Guid.NewGuid();
+        var pg13LegShpId = Guid.NewGuid();
+        var pg13LegHuId = Guid.NewGuid();
+        var pg13LegPkgId = Guid.NewGuid();
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var now = DateTime.UtcNow;
+            var sfx = clientPg13Id.ToString("N")[..6];
+
+            db.Clients.Add(new Client { Id = clientPg13Id, CompanyName = "PG141.13 Cohort Compat", AccountCode = $"P13-{sfx}", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess
+            {
+                ClientId = clientPg13Id, FacilityId = npFacId,
+                Status = FacilityAccessStatus.Active, EffectiveDate = now.AddDays(-20)
+            });
+
+            db.HandlingUnits.AddRange(
+                new HandlingUnit { Id = pg13HuAId, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13A-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse },
+                new HandlingUnit { Id = pg13HuBId, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13B-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse },
+                new HandlingUnit { Id = pg13StaleHuA, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13SA-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse },
+                new HandlingUnit { Id = pg13StaleHuB, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13SB-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse },
+                new HandlingUnit { Id = pg13LegHuId, ClientId = clientPg13Id, FacilityId = npFacId, LpnCode = $"HU13L-{sfx}", UnitType = HandlingUnitType.ShippingCarton, Status = HandlingUnitStatus.InUse }
+            );
+
+            db.OutboundOrders.Add(new OutboundOrder
+            {
+                Id = pg13OrdId, ClientId = clientPg13Id, FacilityId = npFacId,
+                OrderNumber = $"ORD13-{sfx}", CustomerName = "PG13 Buyer", Status = OutboundOrderStatus.InProgress,
+                ShippingAddress = new ShippingAddress
+                {
+                    OutboundOrderId = pg13OrdId, RecipientName = "Buyer", AddressLine1 = "Ring Rd",
+                    City = "Kathmandu", StateOrProvince = "Bagmati", PostalCode = "44600", CountryCode = "NPL"
+                }
+            });
+
+            db.Shipments.AddRange(
+                new Shipment { Id = pg13ShpId, ClientId = clientPg13Id, FacilityId = npFacId, ShipmentNumber = $"SHP13-{sfx}", CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1 },
+                new Shipment { Id = pg13StaleShpId, ClientId = clientPg13Id, FacilityId = npFacId, ShipmentNumber = $"SHP13S-{sfx}", CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1 },
+                new Shipment { Id = pg13LegShpId, ClientId = clientPg13Id, FacilityId = npFacId, ShipmentNumber = $"SHP13L-{sfx}", CarrierCode = "NPL-EXP", Status = ShipmentStatus.Dispatched, Version = 1 }
+            );
+
+            db.Packages.AddRange(
+                new Package { Id = pg13PkgAId, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13ShpId, HandlingUnitId = pg13HuAId, PackageNumber = $"P13A-{sfx}", GrossWeightKg = 1m },
+                new Package { Id = pg13PkgBId, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13ShpId, HandlingUnitId = pg13HuBId, PackageNumber = $"P13B-{sfx}", GrossWeightKg = 1m },
+                new Package { Id = pg13StalePkgA, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13StaleShpId, HandlingUnitId = pg13StaleHuA, PackageNumber = $"P13SA-{sfx}", GrossWeightKg = 1m },
+                new Package { Id = pg13StalePkgB, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13StaleShpId, HandlingUnitId = pg13StaleHuB, PackageNumber = $"P13SB-{sfx}", GrossWeightKg = 1m },
+                new Package { Id = pg13LegPkgId, ClientId = clientPg13Id, FacilityId = npFacId, OutboundOrderId = pg13OrdId, ShipmentId = pg13LegShpId, HandlingUnitId = pg13LegHuId, PackageNumber = $"P13L-{sfx}", GrossWeightKg = 1m }
+            );
+
+            // Step 1: pg13ShpId has quote 1000 + only pg13PkgA actual 600 (pg13PkgB missing!), PLUS pg13StaleShpId has stale pkgA (Day -10) + fresh pkgB (Day 0),
+            // PLUS pg13LegShpId/pg13LegPkgId has continuing breach (1000 -> 1400 = +40%) matching a seeded legacy 8-char alert!
+            db.CarrierCostRecords.AddRange(
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13ShpId, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2), IdempotencyKey = $"p13-q-{pg13ShpId:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13ShpId, PackageId = pg13PkgAId, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2), IdempotencyKey = $"p13-a1-{pg13PkgAId:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13StaleShpId, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-12), IdempotencyKey = $"p13-sq-{pg13StaleShpId:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13StaleShpId, PackageId = pg13StalePkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-10), IdempotencyKey = $"p13-sa1-{pg13StalePkgA:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13StaleShpId, PackageId = pg13StalePkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 720m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1), IdempotencyKey = $"p13-sa2-{pg13StalePkgB:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13LegShpId, PackageId = pg13LegPkgId, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-2), IdempotencyKey = $"p13-lq-{pg13LegPkgId:N}" },
+                new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13LegShpId, PackageId = pg13LegPkgId, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 1400m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1), IdempotencyKey = $"p13-la-{pg13LegPkgId:N}" }
+            );
+            await db.SaveChangesAsync();
+        }
+
+        var pg13RuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg13Id, facilityId = npFacId, name = "PG141.13 Cohort Completeness & Compat",
+            metric = "FreightVariancePercent", comparison = "GreaterThan", threshold = 20, severity = "High",
+            enabled = true, thresholdCurrencyCode = "NPR", evaluationWindowDays = 30
+        }));
+        pg13RuleResp.EnsureSuccessStatusCode();
+        var pg13RuleId = (await pg13RuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var legacyKey8 = $"freight:{pg13LegShpId:N}:{pg13LegPkgId.ToString("N")[..8]}:NPR";
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.MonitoringAlerts.Add(new MonitoringAlert
+            {
+                RuleId = pg13RuleId, ClientId = clientPg13Id, FacilityId = npFacId,
+                EvidenceKey = legacyKey8,
+                Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, OccurrenceNumber = 1, OccurrenceCount = 1,
+                ObservedValue = 40m, ThresholdSnapshot = 20m, RuleVersionSnapshot = 1,
+                FirstObservedAtUtc = DateTime.UtcNow.AddHours(-4), LastObservedAtUtc = DateTime.UtcNow.AddHours(-4),
+                MetricSnapshot = "FreightVariancePercent", CategorySnapshot = "Transportation", ComparisonSnapshot = "GreaterThan", ThresholdUnitSnapshot = "Percent",
+                Explanation = "PG13 Legacy 8-char alert"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pg13Eval1 = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{pg13RuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        pg13Eval1.EnsureSuccessStatusCode();
+        var pg13Res1 = await pg13Eval1.Content.ReadFromJsonAsync<JsonElement>();
+        // Only pg13LegShpId (1 obs) should evaluate as fresh & deduplicate onto legacyKey8 (0 created, 1 updated)!
+        // pg13ShpId (missing pkgB) + pg13StaleShpId (mixed Day -10 & Day 0) => InsufficientEvidence = 2!
+        if (pg13Res1.GetProperty("observations").GetInt32() != 1 ||
+            pg13Res1.GetProperty("created").GetInt32() != 0 ||
+            pg13Res1.GetProperty("updated").GetInt32() != 1 ||
+            pg13Res1.GetProperty("insufficientEvidence").GetInt32() != 2 ||
+            pg13Res1.GetProperty("outcome").GetString() != "PartiallyEvaluatedAlertsActive")
+        {
+            throw new InvalidOperationException($"PG-141.13 step 1 unexpected result: {pg13Res1}");
+        }
+
+        // Step 2: Complete pg13ShpId by adding pg13PkgBId actual NPR 720 (NPR 1,320 vs NPR 1,000 => exactly +32%)
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.CarrierCostRecords.Add(new CarrierCostRecord
+            {
+                Id = Guid.NewGuid(), ClientId = clientPg13Id, FacilityId = npFacId, ShipmentId = pg13ShpId, PackageId = pg13PkgBId,
+                CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 720m, Currency = "NPR",
+                CostAssessedAtUtc = DateTime.UtcNow.AddMinutes(-15), IdempotencyKey = $"p13-a2-{pg13PkgBId:N}"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pg13Eval2 = await client.SendAsync(BuildReq(HttpMethod.Post, $"/api/v1/analytics/monitoring/rules/{pg13RuleId}/evaluate", staffFullId, "Staff", fullPerms, facId: npFacId));
+        pg13Eval2.EnsureSuccessStatusCode();
+        var pg13Res2 = await pg13Eval2.Content.ReadFromJsonAsync<JsonElement>();
+        if (pg13Res2.GetProperty("observations").GetInt32() != 2 ||
+            pg13Res2.GetProperty("created").GetInt32() != 1 ||
+            pg13Res2.GetProperty("insufficientEvidence").GetInt32() != 1)
+        {
+            throw new InvalidOperationException($"PG-141.13 step 2 expected complete cohort creation (+32%) + 1 stale insufficient, got {pg13Res2}");
+        }
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pg13Alerts = await db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
+                .Where(a => a.RuleId == pg13RuleId).ToListAsync();
+            var completeAlert = pg13Alerts.Single(a => a.EvidenceKey == $"freight:{pg13ShpId:N}:shp:NPR");
+            var legAlertRow = pg13Alerts.Single(a => a.EvidenceKey == legacyKey8);
+            if (completeAlert.ObservedValue != 32m || completeAlert.EvidenceAvailabilityStatus != "AuthoritativeMatchedFreight" ||
+                pg13Alerts.Any(a => a.EvidenceKey == $"freight:{pg13StaleShpId:N}:shp:NPR") ||
+                pg13Alerts.Count != 2 || legAlertRow.OccurrenceCount != 3)
+            {
+                throw new InvalidOperationException($"PG-141.13 alert invariant failed: count={pg13Alerts.Count}, complete={completeAlert.ObservedValue}/{completeAlert.EvidenceAvailabilityStatus}, legOcc={legAlertRow.OccurrenceCount}");
+            }
+        }
+
+        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + R01 + F02-R02) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.13).");
     }
 }
