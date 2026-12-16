@@ -41,6 +41,7 @@ using Warehouse3PL.WebApi.Middleware;
 /// - PG-141.9: Cross-date NPR freight variance matching (Day -5 quote vs Day 0 Reconciled actual = +30%, AuthoritativeMatchedFreight).
 /// - PG-141.10: Stale analytical evidence lifecycle (StaleEvidenceOnly preserves active alert, ObservedValue, and LastSuccessfulEvaluationAtUtc).
 /// - PG-141.11: Future-effective ClientFacilityAccess 403 rejection + deterministic revocation before publication -> 0 unauthorized alerts on PostgreSQL 16.
+/// - PG-141.12: True 2-connection PostgreSQL 16 concurrent revocation vs publication fence (shared advisory + FOR SHARE locks) -> 0 unauthorized alerts.
 /// </summary>
 public static class Phase756MonitoringAndAlertsPostgresCheck
 {
@@ -617,6 +618,92 @@ public static class Phase756MonitoringAndAlertsPostgresCheck
                 throw new InvalidOperationException($"PG-141.11 expected 0 alerts, 0 transitions, Failed run; got alerts={pubAlerts}, transitions={pubTransitions}, outcome={pg11Run?.Outcome}");
         }
 
-        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + F02-R01/F04-R01/F05-R01/F06-R01) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.11).");
+        // ─── PG-141.12: True 2-connection PostgreSQL 16 concurrent revocation vs publication fence ───
+        var clientPg12Id = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Clients.Add(new Client { Id = clientPg12Id, CompanyName = "PG141 Concurrent Fence", AccountCode = "PG12", Status = ClientStatus.Active });
+            db.ClientFacilityAccesses.Add(new ClientFacilityAccess
+            {
+                ClientId = clientPg12Id, FacilityId = npFacId,
+                Status = FacilityAccessStatus.Active, EffectiveDate = DateTime.UtcNow.AddDays(-1)
+            });
+            var pg12Suffix = clientPg12Id.ToString("N")[..6];
+            var pg12Loc = new Location { Id = Guid.NewGuid(), FacilityId = npFacId, LocationCode = $"L12-{pg12Suffix}", Barcode = $"L12-{pg12Suffix}", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active };
+            var pg12Item = new Item { Id = Guid.NewGuid(), ClientId = clientPg12Id, Sku = $"SKU12-{pg12Suffix}", Description = "PG141.12 Item", Status = ItemStatus.Active, WeightKg = 1m };
+            db.Locations.Add(pg12Loc);
+            db.Items.Add(pg12Item);
+            db.StockOnHand.Add(new StockOnHand
+            {
+                Id = Guid.NewGuid(), ClientId = clientPg12Id, FacilityId = npFacId,
+                ItemId = pg12Item.Id, LocationId = pg12Loc.Id, QtyAvailable = 1m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pg12RuleResp = await client.SendAsync(BuildReq(HttpMethod.Post, "/api/v1/analytics/monitoring/rules", staffFullId, "Staff", fullPerms, facId: npFacId, body: new
+        {
+            clientId = clientPg12Id, facilityId = npFacId, name = "PG141.12 Concurrent Publication Fence",
+            metric = "StockAvailable", comparison = "LessThan", threshold = 10, severity = "High", enabled = true
+        }));
+        pg12RuleResp.EnsureSuccessStatusCode();
+        var pg12RuleId = (await pg12RuleResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var tx1Revoking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tx2ReachedFence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowTx1Commit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var tx1Task = Task.Run(async () =>
+        {
+            using var s1 = app.Services.CreateScope();
+            var db1 = s1.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            await db1.ExecuteWithClientFacilityAccessLockAsync(clientPg12Id, npFacId, async () =>
+            {
+                var acc = await db1.ClientFacilityAccesses.IgnoreQueryFilters()
+                    .SingleAsync(a => a.ClientId == clientPg12Id && a.FacilityId == npFacId);
+                acc.Status = FacilityAccessStatus.Revoked;
+                acc.RevokedAtUtc = DateTime.UtcNow;
+                await db1.SaveChangesAsync();
+                tx1Revoking.TrySetResult();
+                await allowTx1Commit.Task;
+                return true;
+            });
+        });
+
+        await tx1Revoking.Task;
+
+        var tx2Task = Task.Run(async () =>
+        {
+            using var s2 = app.Services.CreateScope();
+            var mon2 = (MonitoringService)s2.ServiceProvider.GetRequiredService<IMonitoringService>();
+            mon2.BeforePublishHook = id =>
+            {
+                if (id == pg12RuleId) tx2ReachedFence.TrySetResult();
+                return Task.CompletedTask;
+            };
+            await mon2.EvaluateScheduledAsync(CancellationToken.None);
+        });
+
+        await tx2ReachedFence.Task;
+        await Task.Delay(150);
+        if (tx2Task.IsCompleted)
+            throw new InvalidOperationException("PG-141.12 expected Tx2 to block at PostgreSQL publication fence while Tx1 holds uncommitted revocation!");
+
+        allowTx1Commit.TrySetResult();
+        await Task.WhenAll(tx1Task, tx2Task);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var verifyDb = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var pg12Alerts = await verifyDb.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking().CountAsync(a => a.RuleId == pg12RuleId);
+            var pg12Transitions = await verifyDb.MonitoringAlertTransitions.IgnoreQueryFilters().AsNoTracking().CountAsync(t => t.RuleId == pg12RuleId);
+            var pg12Run = await verifyDb.MonitoringEvaluationRuns.IgnoreQueryFilters().AsNoTracking()
+                .Where(r => r.RuleId == pg12RuleId).OrderByDescending(r => r.StartedAtUtc).FirstOrDefaultAsync();
+            if (pg12Alerts != 0 || pg12Transitions != 0 || pg12Run?.Outcome != "Failed")
+                throw new InvalidOperationException($"PG-141.12 expected 0 alerts, 0 transitions, Failed run after concurrent revocation; got alerts={pg12Alerts}, transitions={pg12Transitions}, outcome={pg12Run?.Outcome}");
+        }
+
+        Console.WriteLine("PASS PG-141: Phase 7.5.6 (P756-F01..F07 + F02-R01/F04-R01/F05-R01/F06-R01) Monitoring & Alerts verified on PostgreSQL 16 (PG-141.1..PG-141.12).");
     }
 }

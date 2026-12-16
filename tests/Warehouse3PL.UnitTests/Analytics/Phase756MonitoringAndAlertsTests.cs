@@ -513,15 +513,42 @@ public class Phase756MonitoringAndAlertsTests
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1300m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
         );
 
-        // 2. Independent package charge units on same shipment: pkgA (+40% breach) vs pkgB (+4% non-breach)
+        // 2. Independent package charge units on same shipment WITH identical 8-char GUID prefix: pkgA (+40% breach) vs pkgB (+35% breach) vs pkgC (+4% non-breach)
+        // Verifies full 32-char PackageId:N prevents 8-char prefix collisions!
         var shp2 = Guid.NewGuid();
-        var pkgA = Guid.NewGuid();
-        var pkgB = Guid.NewGuid();
+        var pkgA = Guid.Parse("abcdef01-0000-0000-0000-000000000001");
+        var pkgB = Guid.Parse("abcdef01-0000-0000-0000-000000000002");
+        var pkgC = Guid.NewGuid();
         ctx.CarrierCostRecords.AddRange(
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgA, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 700m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) },
             new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
-            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 520m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) }
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgB, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 675m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgC, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shp2, PackageId = pkgC, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 520m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-3) }
+        );
+
+        // 2b. Redundant shipment-level AND package-level costs on the SAME shipment -> zero double-counting!
+        var shpRedundant = Guid.NewGuid();
+        var redPkg1 = Guid.NewGuid();
+        var redPkg2 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 1250m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = redPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = redPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 625m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = redPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 500m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpRedundant, PackageId = redPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Reconciled, TotalCarrierCost = 625m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) }
+        );
+
+        // 2c. Cross-granularity shipment (shipment-level quote NPR 1,000 + package-level actuals NPR 600 + 720 = 1,320 -> +32%)
+        var shpCrossGran = Guid.NewGuid();
+        var cgPkg1 = Guid.NewGuid();
+        var cgPkg2 = Guid.NewGuid();
+        ctx.CarrierCostRecords.AddRange(
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpCrossGran, PackageId = null, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.Estimated, TotalCarrierCost = 1000m, Currency = "NPR", CostAssessedAtUtc = now.AddDays(-4) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpCrossGran, PackageId = cgPkg1, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 600m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-2) },
+            new CarrierCostRecord { Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, ShipmentId = shpCrossGran, PackageId = cgPkg2, CarrierCode = "NPL-EXP", Status = CarrierCostStatus.ActualConfirmed, TotalCarrierCost = 720m, Currency = "NPR", CostAssessedAtUtc = now.AddHours(-1) }
         );
 
         // 3. Zero-quote shipment & currency-mismatched shipment -> excluded as insufficient evidence (0 breaches)
@@ -540,23 +567,25 @@ public class Phase756MonitoringAndAlertsTests
             ThresholdCurrencyCode: "NPR", EvaluationWindowDays: 3));
         var res = await svc.EvaluateAsync(rule.Id);
 
-        // 3 valid observations (shp1=30%, shp2/pkgA=40%, shp2/pkgB=4%), 2 breaches (shp1, pkgA), 2 insufficient (zero, mismatch)
-        Assert.Equal(3, res.Observations);
-        Assert.Equal(2, res.Breaches);
-        Assert.Equal(2, res.Created);
+        // Valid observations: shp1=30%, shp2(pkgA=40%, pkgB=35%, pkgC=4%), shpRedundant(redPkg1=25%, redPkg2=25%, shp suppressed!), shpCrossGran=32% -> 7 obs, 6 breaches, 2 insufficient (zero, mismatch)
+        Assert.Equal(7, res.Observations);
+        Assert.Equal(6, res.Breaches);
+        Assert.Equal(6, res.Created);
         Assert.Equal(2, res.InsufficientEvidence);
         Assert.Equal("PartiallyEvaluatedAlertsActive", res.Outcome);
 
         var alerts = await ctx.MonitoringAlerts.Where(a => a.RuleId == rule.Id).OrderBy(a => a.ObservedValue).ToListAsync();
-        Assert.Equal(2, alerts.Count);
-        Assert.Equal(30m, alerts[0].ObservedValue);
-        Assert.Equal($"freight:{shp1:N}:shp:NPR", alerts[0].EvidenceKey);
-        Assert.True(alerts[0].EvidenceKey.Length <= 100);
-        Assert.Equal("AuthoritativeMatchedFreight", alerts[0].EvidenceAvailabilityStatus);
-
-        Assert.Equal(40m, alerts[1].ObservedValue);
-        Assert.Equal($"freight:{shp2:N}:{pkgA.ToString("N")[..8]}:NPR", alerts[1].EvidenceKey);
-        Assert.Equal("AuthoritativeMatchedFreight", alerts[1].EvidenceAvailabilityStatus);
+        Assert.Equal(6, alerts.Count);
+        // Redundant shipment-level duplicate suppressed!
+        Assert.DoesNotContain(alerts, a => a.EvidenceKey == $"freight:{shpRedundant:N}:shp:NPR");
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shpRedundant:N}:{redPkg1:N}:NPR" && a.ObservedValue == 25m);
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shpRedundant:N}:{redPkg2:N}:NPR" && a.ObservedValue == 25m);
+        // Cross-granularity complement matched once!
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shpCrossGran:N}:shp:NPR" && a.ObservedValue == 32m);
+        // Same 8-char prefix pkgA & pkgB remain distinct 77-char keys!
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shp2:N}:{pkgA:N}:NPR" && a.ObservedValue == 40m && a.EvidenceKey.Length == 77);
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shp2:N}:{pkgB:N}:NPR" && a.ObservedValue == 35m && a.EvidenceKey.Length == 77);
+        Assert.Contains(alerts, a => a.EvidenceKey == $"freight:{shp1:N}:shp:NPR" && a.ObservedValue == 30m && a.EvidenceAvailabilityStatus == "AuthoritativeMatchedFreight");
 
         // 4. Summary fallback when no CarrierCostRecords exist: NEVER classified as AuthoritativeMatchedFreight!
         var clientSumId = Guid.NewGuid();
@@ -663,7 +692,43 @@ public class Phase756MonitoringAndAlertsTests
         Assert.Equal(0, r4.Created);
         Assert.Null((await ctx.MonitoringRules.AsNoTracking().SingleAsync(r => r.Id == staleNewRule.Id)).LastSuccessfulEvaluationAtUtc);
 
-        // Step D: Fresh recovery auto-resolves active alert cleanly!
+        // Step D: Mixed fresh AND stale observations in the SAME evaluation!
+        // Re-open alert1 on a fresh date scenario: create a second active alert via Day -10? No, simulate an active
+        // alert whose evidence date (Day -10) is now stale non-breach (50%) PLUS a second stale breach (Day -9, 95%)
+        // PLUS a FRESH non-breaching Day 0 observation (40%) in the exact same evaluation!
+        await svc.ReopenAlertAsync(alert1.Id, "Verify mixed fresh+stale isolation");
+        staleNonBreach.VolumetricCubeFillPercent = 50m;
+        var staleBreachDay9 = new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date.AddDays(-9),
+            TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 95m
+        };
+        var freshNonBreachToday = new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date.AddDays(-1),
+            TimeGrain = TimeGrain.Daily, TotalCapacityCubicMeters = 100m, VolumetricCubeFillPercent = 40m
+        };
+        ctx.DailyInventoryUtilizationSnapshots.AddRange(staleBreachDay9, freshNonBreachToday);
+        await ctx.SaveChangesAsync();
+
+        var rMixed = await svc.EvaluateAsync(rule.Id);
+        // Only the 1 fresh observation (Day -1 = 40%) is evaluated; BOTH stale rows (Day -10, Day -9) are counted in InsufficientEvidence
+        // and CANNOT create Day -9 alerts or auto-resolve alert1!
+        Assert.Equal(1, rMixed.Observations);
+        Assert.Equal(0, rMixed.AutoResolved);
+        Assert.Equal(0, rMixed.Created);
+        Assert.Equal(2, rMixed.InsufficientEvidence);
+        Assert.Equal("PartiallyEvaluatedNoAlerts", rMixed.Outcome);
+        var alert1AfterMixed = await ctx.MonitoringAlerts.AsNoTracking().SingleAsync(a => a.Id == alert1.Id);
+        Assert.Equal(MonitoringAlertStatus.Active, alert1AfterMixed.Status);
+        var mixedOv = await svc.GetOverviewAsync(clientAId, npFacId);
+        Assert.Equal("PartiallyEvaluated", mixedOv.EvaluationState);
+
+        // Clear Day -1 non-breach & stale Day -9 so Step D2 tests clean fresh recovery
+        ctx.DailyInventoryUtilizationSnapshots.RemoveRange(staleBreachDay9, freshNonBreachToday);
+        await ctx.SaveChangesAsync();
+
+        // Step D2: Fresh recovery auto-resolves active alert cleanly!
         var freshBreach2 = new DailyInventoryUtilizationSnapshot
         {
             Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, DateUtc = now.Date,

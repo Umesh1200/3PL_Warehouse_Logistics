@@ -5,6 +5,7 @@ using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -113,21 +114,70 @@ public sealed class MonitoringService(
 
     /// <summary>
     /// Internal test seam for deterministic P756-F05-R01 revocation-before-publication verification.
-    /// Invoked immediately prior to the protected pre-publication business-scope revalidation.
+    /// Invoked immediately prior to the protected pre-publication business-scope fence and revalidation.
     /// </summary>
     internal Func<Guid, Task>? BeforePublishHook { get; set; }
 
     /// <summary>
-    /// P756-F05 & P756-F05-R01: Fail-closed authoritative business-scope validation (active non-deleted Client,
+    /// P756-F05 &amp; P756-F05-R01: Fail-closed authoritative business-scope validation (active non-deleted Client,
     /// active non-deleted Facility, and active effective non-revoked ClientFacilityAccess where EffectiveDate &lt;= asOfUtc).
-    /// Enforced on rule creation, update, manual evaluation, internal scheduled evaluation, and pre-publication commit.
+    /// When <paramref name="acquirePublicationFence"/> is true on PostgreSQL, acquires shared transaction advisory locks
+    /// matching ApplicationDbContext.ExecuteWithClientFacilityAccessLockAsync and row-level FOR SHARE locks on
+    /// facilities, clients, and client_facility_access, held until transaction COMMIT so no concurrent revocation or
+    /// deactivation can commit between revalidation and alert publication.
     /// </summary>
     private async Task<(bool IsValid, string? FailureReason)> ValidateActiveBusinessScopeAsync(
         Guid clientId,
         Guid facilityId,
         DateTime asOfUtc,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool acquirePublicationFence = false)
     {
+        if (acquirePublicationFence &&
+            db is Warehouse3PL.Infrastructure.Persistence.ApplicationDbContext relDb &&
+            relDb.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true &&
+            relDb.Database.CurrentTransaction != null)
+        {
+            // Canonical shared lock hierarchy matching ApplicationDbContext.ExecuteWithClientFacilityAccessLockAsync
+            var clientLockKey = $"CLIENT_LIFECYCLE:{clientId:N}";
+            var facLockKey = $"FACILITY_LIFECYCLE:{facilityId:N}";
+            var accessLockKey = $"CLIENT_FACILITY_ACCESS:{clientId:N}:{facilityId:N}";
+            await relDb.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock_shared(hashtextextended({clientLockKey}, 0::bigint))", ct);
+            await relDb.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock_shared(hashtextextended({facLockKey}, 0::bigint))", ct);
+            await relDb.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock_shared(hashtextextended({accessLockKey}, 0::bigint))", ct);
+
+            // Row-level FOR SHARE locks prevent any transaction (even direct SQL outside ExecuteWithClientFacilityAccessLockAsync)
+            // from committing a revocation/deactivation between revalidation and transaction COMMIT.
+            var lockedFacs = await db.Facilities
+                .FromSqlInterpolated($"SELECT * FROM facilities WHERE facility_id = {facilityId} FOR SHARE")
+                .IgnoreQueryFilters().AsNoTracking()
+                .ToListAsync(ct);
+            var fac = lockedFacs.FirstOrDefault();
+            if (fac == null || fac.IsDeleted || !fac.IsActive)
+                return (false, "Target facility does not exist or is inactive.");
+
+            var lockedClients = await db.Clients
+                .FromSqlInterpolated($"SELECT * FROM clients WHERE client_id = {clientId} FOR SHARE")
+                .IgnoreQueryFilters().AsNoTracking()
+                .ToListAsync(ct);
+            var cli = lockedClients.FirstOrDefault();
+            if (cli == null || cli.IsDeleted || cli.Status != ClientStatus.Active)
+                return (false, "Target client does not exist or is inactive.");
+
+            var lockedAccesses = await db.ClientFacilityAccesses
+                .FromSqlInterpolated($"SELECT * FROM client_facility_access WHERE client_id = {clientId} AND facility_id = {facilityId} FOR SHARE")
+                .IgnoreQueryFilters().AsNoTracking()
+                .ToListAsync(ct);
+            var acc = lockedAccesses.FirstOrDefault();
+            if (acc == null || acc.Status != FacilityAccessStatus.Active || acc.RevokedAtUtc.HasValue || acc.EffectiveDate > asOfUtc)
+                return (false, "Active, effective, non-revoked ClientFacilityAccess relationship is required for this monitoring scope.");
+
+            return (true, null);
+        }
+
         var facilityActive = await db.Facilities.IgnoreQueryFilters().AsNoTracking()
             .AnyAsync(f => f.Id == facilityId && !f.IsDeleted && f.IsActive, ct);
         if (!facilityActive)
@@ -849,77 +899,70 @@ public sealed class MonitoringService(
                         .Where(c => candidateShipmentIds.Contains(c.ShipmentId) && c.CostAssessedAtUtc <= now)
                         .ToListAsync(ct);
 
-                    foreach (var unitGrp in allShipmentCosts.GroupBy(c => (c.ShipmentId, PackageId: c.PackageId ?? Guid.Empty)))
+                    foreach (var shipGrp in allShipmentCosts.GroupBy(c => c.ShipmentId))
                     {
-                        var unitRecords = unitGrp.ToList();
-                        var hasWindowActivity = unitRecords.Any(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now);
-                        if (!hasWindowActivity)
-                            continue;
+                        var shipRecords = shipGrp.ToList();
+                        var shpOnly = shipRecords.Where(c => !c.PackageId.HasValue || c.PackageId == Guid.Empty).ToList();
+                        var pkgOnly = shipRecords.Where(c => c.PackageId.HasValue && c.PackageId != Guid.Empty).ToList();
 
-                        var winningActual = unitRecords
-                            .Where(c => c.Status is CarrierCostStatus.Reconciled or CarrierCostStatus.ActualConfirmed or CarrierCostStatus.Invoiced)
-                            .OrderByDescending(c => c.Status == CarrierCostStatus.Reconciled ? 3 : c.Status == CarrierCostStatus.ActualConfirmed ? 2 : 1)
-                            .ThenByDescending(c => c.CostAssessedAtUtc)
-                            .ThenBy(c => c.Id)
-                            .FirstOrDefault();
-
-                        if (winningActual == null)
+                        if (shpOnly.Count > 0 && pkgOnly.Count == 0)
                         {
-                            // Unmatched quote-only or disputed unit in window -> insufficient evidence
-                            insufficientEvidenceCount++;
-                            continue;
+                            // Pure shipment-level records
+                            var (obs, isInsuff) = TryResolveFreightUnitObservation(
+                                shipGrp.Key, null, shpOnly, cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                            if (obs != null) observations.Add(obs);
+                            else if (isInsuff) insufficientEvidenceCount++;
                         }
-
-                        // Attribute deterministically to winningActual.CostAssessedAtUtc inside [cutoff, now]
-                        if (winningActual.CostAssessedAtUtc < cutoff || winningActual.CostAssessedAtUtc > now)
-                            continue;
-
-                        // Resolve authoritative Estimated quote across ALL dates (even if quoted prior to cutoff)
-                        var quote = unitRecords
-                            .Where(c => c.Status == CarrierCostStatus.Estimated)
-                            .OrderByDescending(c => c.CostAssessedAtUtc <= winningActual.CostAssessedAtUtc ? 1 : 0)
-                            .ThenByDescending(c => c.CostAssessedAtUtc)
-                            .ThenBy(c => c.Id)
-                            .FirstOrDefault();
-
-                        if (quote == null)
+                        else if (pkgOnly.Count > 0 && shpOnly.Count == 0)
                         {
-                            insufficientEvidenceCount++;
-                            continue;
+                            // Pure package-level records (each PackageId preserved independently with full 32-char PackageId:N)
+                            foreach (var pkgGrp in pkgOnly.GroupBy(c => c.PackageId!.Value))
+                            {
+                                var (obs, isInsuff) = TryResolveFreightUnitObservation(
+                                    shipGrp.Key, pkgGrp.Key, [.. pkgGrp], cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                                if (obs != null) observations.Add(obs);
+                                else if (isInsuff) insufficientEvidenceCount++;
+                            }
                         }
-
-                        var qCurr = quote.Currency?.Trim().ToUpperInvariant() ?? "";
-                        var aCurr = winningActual.Currency?.Trim().ToUpperInvariant() ?? "";
-                        if (string.IsNullOrWhiteSpace(qCurr) ||
-                            !string.Equals(qCurr, aCurr, StringComparison.OrdinalIgnoreCase) ||
-                            !activeCurrencies!.ContainsKey(qCurr))
+                        else
                         {
-                            insufficientEvidenceCount++;
-                            continue;
+                            // Mixed shipment-level AND package-level records on the SAME shipment:
+                            // NEVER double-count redundant levels!
+                            var pkgEvaluations = pkgOnly
+                                .GroupBy(c => c.PackageId!.Value)
+                                .Select(pkgGrp => TryResolveFreightUnitObservation(
+                                    shipGrp.Key, pkgGrp.Key, [.. pkgGrp], cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter))
+                                .ToList();
+
+                            if (pkgEvaluations.Any(e => e.Obs != null))
+                            {
+                                // Package-level has complete matched pair(s) -> emit package units ONLY; suppress redundant shipment-level aggregate.
+                                foreach (var (obs, isInsuff) in pkgEvaluations)
+                                {
+                                    if (obs != null) observations.Add(obs);
+                                    else if (isInsuff) insufficientEvidenceCount++;
+                                }
+                            }
+                            else
+                            {
+                                var (shpObs, shpInsuff) = TryResolveFreightUnitObservation(
+                                    shipGrp.Key, null, shpOnly, cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                                if (shpObs != null)
+                                {
+                                    // Shipment-level has complete matched pair -> emit shipment-level ONLY; suppress redundant/partial package rows.
+                                    observations.Add(shpObs);
+                                }
+                                else
+                                {
+                                    // Cross-granularity complement check (e.g., shipment-level Estimated quote vs package-level Actuals, or vice versa)
+                                    var (compObs, compInsuff) = TryResolveCrossGranularityShipmentObservation(
+                                        shipGrp.Key, shpOnly, pkgOnly, cutoff, now, staleProjectionCutoff, activeCurrencies!, targetCurrFilter);
+                                    if (compObs != null) observations.Add(compObs);
+                                    else if (compInsuff || shpInsuff || pkgEvaluations.Any(e => e.Insufficient))
+                                        insufficientEvidenceCount++;
+                                }
+                            }
                         }
-
-                        if (targetCurrFilter != null && !string.Equals(qCurr, targetCurrFilter, StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        if (quote.TotalCarrierCost <= 0m)
-                        {
-                            // Explicit zero or non-positive quote -> percentage variance is mathematically undefined
-                            insufficientEvidenceCount++;
-                            continue;
-                        }
-
-                        var variancePct = Math.Round((winningActual.TotalCarrierCost - quote.TotalCarrierCost) / quote.TotalCarrierCost * 100m, 4);
-                        var avail = winningActual.CostAssessedAtUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
-                        var unitTag = unitGrp.Key.PackageId == Guid.Empty ? "shp" : unitGrp.Key.PackageId.ToString("N")[..8];
-                        var carrierTag = string.IsNullOrWhiteSpace(winningActual.CarrierCode) ? "CARRIER" : winningActual.CarrierCode.Trim().ToUpperInvariant();
-                        observations.Add(new(
-                            $"freight:{unitGrp.Key.ShipmentId:N}:{unitTag}:{qCurr}",
-                            variancePct,
-                            winningActual.CostAssessedAtUtc,
-                            avail,
-                            CurrencyCode: qCurr,
-                            FxProvenance: "NativeCurrencyShipmentMatchedVariance",
-                            DetailSuffix: $"[{qCurr}, shipment-matched {carrierTag}, quote {quote.CostAssessedAtUtc:yyyy-MM-dd} vs actual {winningActual.CostAssessedAtUtc:yyyy-MM-dd}]"));
                     }
                 }
                 else
@@ -1337,14 +1380,15 @@ public sealed class MonitoringService(
             }
         }
 
-        // P756-F05-R01: Protected pre-publication boundary revalidation!
-        // Reverify active, effective ClientFacilityAccess immediately before persisting alert mutations.
+        // P756-F05-R01: Protected pre-publication boundary revalidation with PostgreSQL publication fence!
+        // Shared advisory locks + FOR SHARE row locks eliminate any TOCTOU window between revalidation and COMMIT.
         if (BeforePublishHook != null)
         {
             await BeforePublishHook(rule.Id);
         }
 
-        var (publishScopeValid, publishScopeError) = await ValidateActiveBusinessScopeAsync(rule.ClientId, rule.FacilityId, DateTime.UtcNow, ct);
+        var (publishScopeValid, publishScopeError) = await ValidateActiveBusinessScopeAsync(
+            rule.ClientId, rule.FacilityId, DateTime.UtcNow, ct, acquirePublicationFence: true);
         if (!publishScopeValid)
         {
             // Abort all pending alert and transition mutations so ZERO unauthorized alerts are published!
@@ -2094,5 +2138,158 @@ public sealed class MonitoringService(
     {
         if (string.IsNullOrWhiteSpace(message)) return "Rule evaluation failed.";
         return message.Length > 950 ? message[..950] : message;
+    }
+
+    private static CarrierCostRecord? SelectWinningActual(IEnumerable<CarrierCostRecord> records) =>
+        records
+            .Where(c => c.Status is CarrierCostStatus.Reconciled or CarrierCostStatus.ActualConfirmed or CarrierCostStatus.Invoiced)
+            .OrderByDescending(c => c.Status == CarrierCostStatus.Reconciled ? 3 : c.Status == CarrierCostStatus.ActualConfirmed ? 2 : 1)
+            .ThenByDescending(c => c.CostAssessedAtUtc)
+            .ThenBy(c => c.Id)
+            .FirstOrDefault();
+
+    private static CarrierCostRecord? SelectLatestQuote(IEnumerable<CarrierCostRecord> records, DateTime asOfActualUtc) =>
+        records
+            .Where(c => c.Status == CarrierCostStatus.Estimated)
+            .OrderByDescending(c => c.CostAssessedAtUtc <= asOfActualUtc ? 1 : 0)
+            .ThenByDescending(c => c.CostAssessedAtUtc)
+            .ThenBy(c => c.Id)
+            .FirstOrDefault();
+
+    private static (Observation? Obs, bool Insufficient) TryResolveFreightUnitObservation(
+        Guid shipmentId,
+        Guid? packageId,
+        IReadOnlyList<CarrierCostRecord> unitRecords,
+        DateTime cutoff,
+        DateTime now,
+        DateTime staleProjectionCutoff,
+        IReadOnlyDictionary<string, int> activeCurrencies,
+        string? targetCurrFilter)
+    {
+        if (!unitRecords.Any(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now))
+            return (null, false);
+
+        var winningActual = SelectWinningActual(unitRecords);
+        if (winningActual == null)
+            return (null, true);
+
+        if (winningActual.CostAssessedAtUtc < cutoff || winningActual.CostAssessedAtUtc > now)
+            return (null, false);
+
+        var quote = SelectLatestQuote(unitRecords, winningActual.CostAssessedAtUtc);
+        if (quote == null)
+            return (null, true);
+
+        var qCurr = quote.Currency?.Trim().ToUpperInvariant() ?? "";
+        var aCurr = winningActual.Currency?.Trim().ToUpperInvariant() ?? "";
+        if (string.IsNullOrWhiteSpace(qCurr) ||
+            !string.Equals(qCurr, aCurr, StringComparison.OrdinalIgnoreCase) ||
+            !activeCurrencies.ContainsKey(qCurr))
+        {
+            return (null, true);
+        }
+
+        if (targetCurrFilter != null && !string.Equals(qCurr, targetCurrFilter, StringComparison.OrdinalIgnoreCase))
+            return (null, false);
+
+        if (quote.TotalCarrierCost <= 0m)
+            return (null, true);
+
+        var variancePct = Math.Round((winningActual.TotalCarrierCost - quote.TotalCarrierCost) / quote.TotalCarrierCost * 100m, 4);
+        var avail = winningActual.CostAssessedAtUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
+        var unitTag = packageId.HasValue && packageId.Value != Guid.Empty ? packageId.Value.ToString("N") : "shp";
+        var carrierTag = string.IsNullOrWhiteSpace(winningActual.CarrierCode) ? "CARRIER" : winningActual.CarrierCode.Trim().ToUpperInvariant();
+        var obs = new Observation(
+            $"freight:{shipmentId:N}:{unitTag}:{qCurr}",
+            variancePct,
+            winningActual.CostAssessedAtUtc,
+            avail,
+            CurrencyCode: qCurr,
+            FxProvenance: "NativeCurrencyShipmentMatchedVariance",
+            DetailSuffix: $"[{qCurr}, shipment-matched {carrierTag}, quote {quote.CostAssessedAtUtc:yyyy-MM-dd} vs actual {winningActual.CostAssessedAtUtc:yyyy-MM-dd}]");
+        return (obs, false);
+    }
+
+    private static (Observation? Obs, bool Insufficient) TryResolveCrossGranularityShipmentObservation(
+        Guid shipmentId,
+        IReadOnlyList<CarrierCostRecord> shpOnly,
+        IReadOnlyList<CarrierCostRecord> pkgOnly,
+        DateTime cutoff,
+        DateTime now,
+        DateTime staleProjectionCutoff,
+        IReadOnlyDictionary<string, int> activeCurrencies,
+        string? targetCurrFilter)
+    {
+        if (!shpOnly.Any(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now) &&
+            !pkgOnly.Any(c => c.CostAssessedAtUtc >= cutoff && c.CostAssessedAtUtc <= now))
+        {
+            return (null, false);
+        }
+
+        var shpActual = SelectWinningActual(shpOnly);
+        var pkgActuals = pkgOnly
+            .GroupBy(c => c.PackageId!.Value)
+            .Select(g => SelectWinningActual(g))
+            .Where(a => a != null)
+            .Cast<CarrierCostRecord>()
+            .ToList();
+
+        // Determine actual baseline at one non-overlapping granularity level
+        IReadOnlyList<CarrierCostRecord> actualWinners;
+        if (shpActual != null && pkgActuals.Count == 0)
+            actualWinners = [shpActual];
+        else if (shpActual == null && pkgActuals.Count > 0)
+            actualWinners = pkgActuals;
+        else
+            return (null, true);
+
+        var maxActualUtc = actualWinners.Max(a => a.CostAssessedAtUtc);
+        if (maxActualUtc < cutoff || maxActualUtc > now)
+            return (null, false);
+
+        var shpQuote = SelectLatestQuote(shpOnly, maxActualUtc);
+        var pkgQuotes = pkgOnly
+            .GroupBy(c => c.PackageId!.Value)
+            .Select(g => SelectLatestQuote(g, maxActualUtc))
+            .Where(q => q != null)
+            .Cast<CarrierCostRecord>()
+            .ToList();
+
+        IReadOnlyList<CarrierCostRecord> quoteWinners;
+        if (shpQuote != null && pkgQuotes.Count == 0)
+            quoteWinners = [shpQuote];
+        else if (shpQuote == null && pkgQuotes.Count > 0)
+            quoteWinners = pkgQuotes;
+        else
+            return (null, true);
+
+        var currencies = quoteWinners.Concat(actualWinners)
+            .Select(r => r.Currency?.Trim().ToUpperInvariant() ?? "")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (currencies.Count != 1 || string.IsNullOrWhiteSpace(currencies[0]) || !activeCurrencies.ContainsKey(currencies[0]))
+            return (null, true);
+
+        var curr = currencies[0];
+        if (targetCurrFilter != null && !string.Equals(curr, targetCurrFilter, StringComparison.OrdinalIgnoreCase))
+            return (null, false);
+
+        var totalQuoted = quoteWinners.Sum(q => q.TotalCarrierCost);
+        var totalActual = actualWinners.Sum(a => a.TotalCarrierCost);
+        if (totalQuoted <= 0m)
+            return (null, true);
+
+        var variancePct = Math.Round((totalActual - totalQuoted) / totalQuoted * 100m, 4);
+        var avail = maxActualUtc.Date < staleProjectionCutoff ? "StaleProjection" : "AuthoritativeMatchedFreight";
+        var carrierTag = string.IsNullOrWhiteSpace(actualWinners[0].CarrierCode) ? "CARRIER" : actualWinners[0].CarrierCode.Trim().ToUpperInvariant();
+        var obs = new Observation(
+            $"freight:{shipmentId:N}:shp:{curr}",
+            variancePct,
+            maxActualUtc,
+            avail,
+            CurrencyCode: curr,
+            FxProvenance: "NativeCurrencyShipmentMatchedVariance",
+            DetailSuffix: $"[{curr}, shipment-matched {carrierTag}, cross-granularity n={actualWinners.Count}]");
+        return (obs, false);
     }
 }
