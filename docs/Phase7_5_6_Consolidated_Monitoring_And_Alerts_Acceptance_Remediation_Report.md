@@ -130,4 +130,25 @@ Following independent inspection of the three remaining acceptance review questi
   - `rollback-retry` (`153343041096`): **success** — PostgreSQL 16 + Redis 7 verification **`PG-1` through `PG-141.12`**.
   - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`153343040600`): **success** — **20 / 20 passed**.
 - **Frontend Verification (Local, unchanged since `7a70e34`):** `npx tsc --noEmit` (0 errors), `npx vitest run --maxWorkers=2` (**25 / 25 files, 175 / 175 passed**), `npm run build` clean.
-- **Stop Gate:** Execution remains **STOPPED** at the **Phase 7.5.6 Final Residual Acceptance Gate**. Phase 7.5.7, merge to `main`, and Phase 8 production monitoring activation remain unauthorized.
+
+---
+
+## Targeted Terminal Residual Closure (`P756-F02-R02` — Cross-Granularity Cohort Completeness, Composite Freshness & Legacy 8-Char Key Compatibility)
+
+### 1. Summary of Terminal Corrections (Zero New Migrations)
+
+| Component | Correction Implemented | Primary Files |
+|---|---|---|
+| **Authoritative cross-granularity cohort completeness** | Updated `MonitoringService` freight evaluation to load authoritative non-deleted `Shipments` and `Packages` for `candidateShipmentIds` (`ClientId` & `FacilityId` scoped). `TryResolveCrossGranularityShipmentObservation` now requires an active non-deleted shipment, a non-empty expected `Package` cohort, no foreign/unlinked `PackageId`s in `pkgOnly`, **100% coverage of every expected `PackageId`** when aggregating package-level actuals against a shipment-level quote (preventing partial `-40%` false observations while waiting on pending packages), AND **100% coverage of every expected `PackageId`** in the reverse cross-granularity direction (package-level `Estimated` quotes against a shipment-level actual). Incomplete cohorts fail closed as `InsufficientEvidence` without creating, mutating, or auto-resolving alerts. | `MonitoringService.cs` |
+| **Composite observation freshness guard** | Changed `TryResolveCrossGranularityShipmentObservation` freshness classification from `maxActualUtc` to `minActualUtc`: whenever any package actual in the composite cohort has `CostAssessedAtUtc.Date < staleProjectionCutoff`, the composite observation is classified as `"StaleProjection"` (`EvidenceTimestampUtc = minActualUtc`) and routed into `staleObservations` / `InsufficientEvidenceCount`, ensuring a single recent package actual can never mask stale components. | `MonitoringService.cs` |
+| **Backward compatibility for legacy 8-char package evidence keys** | Attached `LegacyEvidenceKey` (`freight:{ShipmentId:N}:{pkg[..8]}:{Curr}`) to `Observation` while preserving full 32-char `PackageId:N` primary keys (`77` chars `<= varchar(100)`). During `EvaluateCoreAsync`, active and closed historical alerts with matching unclaimed `LegacyEvidenceKey` values are deduplicated on continuing breaches, auto-resolved cleanly on recovery, or referenced for sequential `OccurrenceNumber` / cooldown checks on supersession/recurrence **without rewriting immutable historical `EvidenceKey` values**; `ReopenAlertAsync` also prevents reopening a historical 8-char occurrence while a newer equivalent 32-char occurrence is active. | `MonitoringService.cs` |
+
+### 2. Terminal Verification Evidence (`P756-F02-R02`)
+
+- **CI-Verified Implementation SHA:** `5a78c7f378be1d94dd43ca4e037f5a4545173429`
+- **GitHub Actions CI Workflow:** `#551`, Run `49780790872`, Attempt `1`, **3/3 Jobs Passed**:
+  - `.NET Unit & Security Regression Tests` (`153363246210`): **success** — **1,724 / 1,724 passed** (0 failed, 0 skipped), including new test `P756_F02_R02_CrossGranularityCompleteness_CompositeStaleProtection_AndLegacyEightCharKeyCompat` covering complete cohort (`+32%`), missing package actual (insufficient + active alert preserved), missing package quote in reverse cross-granularity (insufficient), mixed Day `-10` stale + Day `0` fresh composite actuals (`StaleProjection` -> `StaleEvidenceOnly`), package 8-char prefix collision & double-counting preservation, and legacy 8-char `EvidenceKey` deduplication/auto-resolution/recurrence transition without mutating immutable historical rows.
+  - `rollback-retry` (`153363246199`): **success** — PostgreSQL 16 + Redis 7 verification **`PG-1` through `PG-141.13`**, including new check **`PG-141.13`** verifying incomplete vs completed (`+32%`) cross-granularity cohorts, mixed fresh/stale composite suppression, and legacy 8-char key deduplication cleanly on PostgreSQL 16.
+  - `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` (`153363245713`): **success** — **20 / 20 passed**.
+- **Baselines & Gates Preserved:** Zero new migrations; `main` & `origin/main` preserved at `a198f02090194ce4d59dec2941c89d519757f4b4`; all user-owned artifacts untouched; `Monitoring:Enabled = false` and external notification/production gates remain disabled.
+- **Stop Gate:** All residual and terminal acceptance findings for Phase 7.5.6 (`P756-F02-R02`) are resolved and verified **3/3 GREEN** in CI Workflow `#551`. Execution is **STOPPED** at the **Phase 7.5.6 Terminal Residual Acceptance Gate**. Phase 7.5.7, merge into `main`, and Phase 8 remain unstarted.
