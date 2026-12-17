@@ -184,7 +184,7 @@ test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control 
         status, delivery_status, priority, order_date_utc, required_ship_date_utc, version, is_deleted, created_at
       ) VALUES (
         '${orderId}', '${clientAId}', '${npFacId}', 'E757-ORD-${suffix}', 'SalesOrder', 'Pokhara Mart',
-        'StandardGround', 'NPL-AIR', 'Allocated', 'PendingHandover', 1,
+        'StandardGround', 'NPL-AIR', 'Allocated', 'PendingShipment', 1,
         (NOW() AT TIME ZONE 'utc') - INTERVAL '8 hours', (NOW() AT TIME ZONE 'utc') - INTERVAL '30 minutes',
         1, false, NOW() AT TIME ZONE 'utc'
       );
@@ -202,7 +202,7 @@ test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control 
         allocated_at_utc, version, is_deleted, created_at
       ) VALUES (
         '${allocId}', '${clientAId}', '${npFacId}', '${orderId}', '${orderLineId}', '${stockId}', '${npItem.id}', '${npLoc.id}',
-        100, 100, 0, 0, 'Active', 'FIFO', NOW() AT TIME ZONE 'utc', 1, false, NOW() AT TIME ZONE 'utc'
+        100, 100, 0, 0, 'Allocated', 'FIFO', NOW() AT TIME ZONE 'utc', 1, false, NOW() AT TIME ZONE 'utc'
       );
 
       INSERT INTO pick_waves (
