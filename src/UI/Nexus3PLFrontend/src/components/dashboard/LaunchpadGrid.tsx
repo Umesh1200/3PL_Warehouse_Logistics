@@ -21,6 +21,16 @@ export const LaunchpadGrid: React.FC = () => {
 
   const items: LaunchpadItem[] = [
     {
+      id: 'decision-intelligence',
+      title: 'Decision Intelligence Hub',
+      description: 'Cross-domain advisory recommendations, labor clearance estimates, and carrier reliability benchmarks.',
+      path: '/app/analytics/decisions',
+      icon: 'Compass',
+      permissions: ['analytics:decisions:labor:view', 'analytics:decisions:transportation:view'],
+      allowedUserTypes: [UserType.Staff, UserType.Client],
+      badge: 'Advisory Hub',
+    },
+    {
       id: 'outbound-orders',
       title: 'Outbound Orders & Allocation',
       description: 'Order entry, bulk import, stock availability checks, and FIFO/FEFO inventory reservations.',

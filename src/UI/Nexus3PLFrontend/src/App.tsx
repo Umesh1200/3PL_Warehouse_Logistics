@@ -35,6 +35,7 @@ import { WorkforceIntelligencePage } from './pages/analytics/WorkforceIntelligen
 import { TransportationIntelligencePage } from './pages/analytics/Transportation/TransportationIntelligencePage';
 import { ProfitabilityIntelligencePage } from './pages/analytics/Profitability/ProfitabilityIntelligencePage';
 import { MonitoringAlertsPage } from './pages/analytics/Monitoring/MonitoringAlertsPage';
+import { DecisionIntelligencePage } from './pages/analytics/Decisions/DecisionIntelligencePage';
 import { UserType } from './types/auth';
 import './styles/base.css';
 
@@ -82,6 +83,10 @@ const AppRoutes: React.FC = () => {
       content = <MonitoringAlertsPage />;
       pageTitle = 'Operational Monitoring & Alerts';
       breadcrumb = 'INTELLIGENCE & OVERSIGHT / MONITORING & ALERTS';
+    } else if (path === '/app/analytics/decisions' || path.startsWith('/app/analytics/decisions/')) {
+      content = <DecisionIntelligencePage />;
+      pageTitle = 'Decision Intelligence & Advisory Action Hub';
+      breadcrumb = 'INTELLIGENCE & OVERSIGHT / DECISION INTELLIGENCE';
     } else if (path === '/app/admin/users') {
       content = <UsersPage />;
       pageTitle = 'Users & Security Identities';

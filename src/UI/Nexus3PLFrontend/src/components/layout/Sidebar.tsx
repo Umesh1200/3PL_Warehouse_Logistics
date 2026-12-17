@@ -166,6 +166,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen = false, onClose }) => 
           allowedUserTypes: [UserType.Staff, UserType.Client],
           icon: 'Activity',
         },
+        {
+          label: 'Decision Intelligence',
+          path: '/app/analytics/decisions',
+          permissions: ['analytics:decisions:labor:view', 'analytics:decisions:transportation:view'],
+          allowedUserTypes: [UserType.Staff, UserType.Client],
+          icon: 'Compass',
+        },
       ],
     },
     {

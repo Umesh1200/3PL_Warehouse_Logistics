@@ -632,6 +632,127 @@ public class ExecutiveControlTowerTests
         Assert.Equal(1, await context.FacilityDockYardSnapshots.CountAsync());
     }
 
+    [Fact]
+    public async Task Test_15_Bottlenecks_Compute_Real_Packing_And_Dispatch_Delays_And_Facility_LocalDate()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var ktmFacId = Guid.NewGuid();
+        await context.Facilities.AddAsync(new Facility
+        {
+            Id = ktmFacId,
+            FacilityCode = "KTM-01",
+            Name = "Kathmandu Logistics Hub",
+            CountryCode = "NP",
+            Timezone = "Asia/Kathmandu",
+            IsActive = true
+        });
+        var locId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var now = new DateTime(2026, 12, 17, 20, 0, 0, DateTimeKind.Utc); // 2026-12-18 01:45 in Asia/Kathmandu (+05:45)
+
+        // Seed 6 active/suspended packing sessions with > 125m dwell (Critical PackingDelays = -25)
+        for (int i = 0; i < 6; i++)
+        {
+            await context.PackingSessions.AddAsync(new PackingSession
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = ktmFacId,
+                ClientId = fix.ClientAlphaId,
+                PackingStationLocationId = locId,
+                OutboundOrderId = orderId,
+                OperatorUserId = Guid.NewGuid(),
+                StartedAtUtc = now.AddMinutes(-(130 + i)),
+                Status = i == 0 ? PackingSessionStatus.Suspended : PackingSessionStatus.Active
+            });
+        }
+
+        // Seed 7 staged ReadyForDispatch shipments with 100m dwell (Warning DispatchDelays = -10)
+        for (int i = 0; i < 7; i++)
+        {
+            await context.Shipments.AddAsync(new Shipment
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = ktmFacId,
+                ClientId = fix.ClientAlphaId,
+                ShipmentNumber = $"SHP-STG-{i:D2}",
+                CarrierCode = "FEDEX",
+                Status = ShipmentStatus.ReadyForDispatch,
+                CreatedAt = now.AddMinutes(-100),
+                SnapshotCapturedAtUtc = now.AddMinutes(-100)
+            });
+        }
+        await context.SaveChangesAsync();
+
+        var queryService = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var bottlenecks = await queryService.GetFacilityBottlenecksAsync(ktmFacId, now);
+
+        Assert.Equal("Asia/Kathmandu", bottlenecks.FacilityTimezone);
+        Assert.Equal("2026-12-18", bottlenecks.FacilityLocalDate);
+        Assert.False(bottlenecks.ReceivingCongestion.HasOperationalEvidence);
+        Assert.Equal("NoDockYardSnapshot", bottlenecks.ReceivingCongestion.EvidenceBasis);
+
+        Assert.Equal(BottleneckSeverity.Critical, bottlenecks.PackingDelays.Severity);
+        Assert.Equal(6, bottlenecks.PackingDelays.QueueDepth);
+        Assert.True(bottlenecks.PackingDelays.MetricValue >= 130m);
+        Assert.Equal("LivePackingSessions", bottlenecks.PackingDelays.EvidenceBasis);
+
+        Assert.Equal(BottleneckSeverity.Warning, bottlenecks.DispatchDelays.Severity);
+        Assert.Equal(7, bottlenecks.DispatchDelays.QueueDepth);
+        Assert.Equal(100m, bottlenecks.DispatchDelays.MetricValue);
+        Assert.Equal("LiveStagedShipments", bottlenecks.DispatchDelays.EvidenceBasis);
+
+        // 100 - 25 (Packing Critical) - 10 (Dispatch Warning) = 65
+        Assert.Equal(65, bottlenecks.OverallHealthScore);
+    }
+
+    [Fact]
+    public async Task Test_16_MultiFacility_And_Overview_Reflect_Real_Freshness_Bottlenecks_And_SlaBreaches()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = DateTime.UtcNow;
+        var staleTimestamp = now.AddHours(-3);
+        var staleSummary = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, now.Date, TimeGrain.Daily);
+        staleSummary.UpdatedAt = staleTimestamp;
+        await context.DailyFacilityProductivitySummaries.AddAsync(staleSummary);
+
+        // Seed 2 breached outbound orders and 22 allocated orders at Dallas -> 1 bottleneck & 2 SLA breaches
+        for (int i = 0; i < 22; i++)
+        {
+            await context.OutboundOrders.AddAsync(new OutboundOrder
+            {
+                Id = Guid.NewGuid(),
+                OrderNumber = $"DAL-ORD-{i:D2}",
+                ClientId = fix.ClientBetaId,
+                FacilityId = fix.DallasFacilityId,
+                CustomerName = "SLA Risk Buyer",
+                Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-5),
+                RequiredShipDateUtc = i < 2 ? now.AddMinutes(-20) : now.AddHours(4)
+            });
+        }
+        await context.SaveChangesAsync();
+
+        var queryService = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var overview = await queryService.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, now);
+        Assert.True(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.Equal(DataFreshnessStatus.Stale, overview.FreshnessMetadata.FreshnessStatus);
+
+        var multi = await queryService.GetMultiFacilityComparisonAsync(now);
+        var dal = multi.Facilities.Single(f => f.FacilityId == fix.DallasFacilityId);
+        Assert.Equal(1, dal.ActiveBottlenecksCount);
+        Assert.Equal(2, dal.CriticalSlaBreachesCount);
+    }
+
     #endregion
 }
 

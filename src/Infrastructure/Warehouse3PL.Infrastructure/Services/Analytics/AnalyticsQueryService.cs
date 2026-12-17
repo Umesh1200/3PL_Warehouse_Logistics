@@ -387,6 +387,40 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         return records;
     }
 
+    public async Task<(string Timezone, string LocalDate, DateTime LocalDayStartUtc, DateTime LocalDayEndUtc)> GetFacilityLocalDayWindowUtcAsync(
+        Guid facilityId,
+        DateTime utcReference,
+        CancellationToken cancellationToken = default)
+    {
+        var timezone = await GetFacilityTimezoneAsync(facilityId, cancellationToken);
+        var (localDate, startUtc, endUtc) = ComputeLocalDayWindowUtc(timezone, utcReference);
+        return (timezone, localDate, startUtc, endUtc);
+    }
+
+    private static (string LocalDate, DateTime LocalDayStartUtc, DateTime LocalDayEndUtc) ComputeLocalDayWindowUtc(
+        string? timezoneId,
+        DateTime utcReference)
+    {
+        var normalizedUtc = utcReference.Kind == DateTimeKind.Utc
+            ? utcReference
+            : DateTime.SpecifyKind(utcReference, DateTimeKind.Utc);
+        var tz = ResolveFacilityTimeZoneInfo(timezoneId);
+        var localNow = TimeZoneInfo.ConvertTimeFromUtc(normalizedUtc, tz);
+        var localMidnight = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Unspecified);
+        if (tz.IsInvalidTime(localMidnight))
+        {
+            localMidnight = localMidnight.AddHours(1);
+        }
+        var localNextMidnight = DateTime.SpecifyKind(localNow.Date.AddDays(1), DateTimeKind.Unspecified);
+        if (tz.IsInvalidTime(localNextMidnight))
+        {
+            localNextMidnight = localNextMidnight.AddHours(1);
+        }
+        var startUtc = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(localMidnight, tz), DateTimeKind.Utc);
+        var endUtc = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(localNextMidnight, tz).AddTicks(-1), DateTimeKind.Utc);
+        return (localNow.ToString("yyyy-MM-dd"), startUtc, endUtc);
+    }
+
     public async Task<DockYardOperationalStatusDto> GetDockYardStatusAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
@@ -394,7 +428,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
     {
         ValidateFacilityAccess(facilityId);
 
-        var date = (asOfUtc ?? DateTime.UtcNow).Date;
+        var now = asOfUtc ?? DateTime.UtcNow;
+        var date = now.Date;
+        var (timezone, localDate, _, _) = await GetFacilityLocalDayWindowUtcAsync(facilityId, now, cancellationToken);
         var snapshot = await _dbContext.FacilityDockYardSnapshots
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.FacilityId == facilityId && s.DateUtc == date && s.TimeGrain == TimeGrain.Daily, cancellationToken);
@@ -405,7 +441,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             {
                 FacilityId = facilityId,
                 DateUtc = date,
-                TimeGrain = TimeGrain.Daily
+                TimeGrain = TimeGrain.Daily,
+                FacilityTimezone = timezone,
+                FacilityLocalDate = localDate,
+                HasSnapshotEvidence = false
             };
         }
 
@@ -426,7 +465,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             TrucksAtDockCount = snapshot.TrucksAtDockCount,
             AverageYardWaitTimeMinutes = snapshot.AverageYardWaitTimeMinutes,
             AverageDockServiceTimeMinutes = snapshot.AverageDockServiceTimeMinutes,
-            AverageTotalTurnTimeMinutes = snapshot.AverageTotalTurnTimeMinutes
+            AverageTotalTurnTimeMinutes = snapshot.AverageTotalTurnTimeMinutes,
+            FacilityTimezone = timezone,
+            FacilityLocalDate = localDate,
+            HasSnapshotEvidence = true
         };
     }
 
@@ -549,6 +591,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ? Math.Round(((decimal)(completedWithin + onTrack + approaching) / totalOrders) * 100m, 2)
             : 100m;
 
+        var slaTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
+        var (slaLocalDate, _, _) = ComputeLocalDayWindowUtc(slaTimezone, now);
+
         return new OrderFulfillmentSlaDashboardDto
         {
             FacilityId = facilityId,
@@ -561,7 +606,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CompletedWithinSlaCount = completedWithin,
             CompletedOutsideSlaCount = completedOutside,
             SlaAdherencePercent = adherence,
-            UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList()
+            UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList(),
+            FacilityTimezone = slaTimezone,
+            FacilityLocalDate = slaLocalDate
         };
     }
 
@@ -574,19 +621,25 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var now = asOfUtc ?? DateTime.UtcNow;
         var date = now.Date;
+        var (timezone, localDate, localDayStartUtc, localDayEndUtc) = await GetFacilityLocalDayWindowUtcAsync(facilityId, now, cancellationToken);
 
         // 1. Receiving Congestion
         var dockSnapshot = await _dbContext.FacilityDockYardSnapshots
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.FacilityId == facilityId && s.DateUtc == date && s.TimeGrain == TimeGrain.Daily, cancellationToken);
 
+        var hasDockEvidence = dockSnapshot != null;
         var waitingTrucks = dockSnapshot?.TrucksWaitingInYardCount ?? 0;
         var avgWaitMins = dockSnapshot?.AverageYardWaitTimeMinutes ?? 0m;
         var yardOcc = dockSnapshot?.YardOccupancyPercent ?? 0m;
 
         var recSeverity = BottleneckSeverity.Normal;
-        var recMsg = "Receiving queue operating within capacity.";
-        var recAction = "Normal operations.";
+        var recMsg = hasDockEvidence
+            ? "Receiving queue operating within capacity."
+            : "No dock/yard telemetry snapshot recorded for this business date.";
+        var recAction = hasDockEvidence
+            ? "Normal operations."
+            : "Record dock check-ins or telemetry events before treating yard congestion as verified clear.";
 
         if (avgWaitMins > 60m || yardOcc > 85m || waitingTrucks > 5)
         {
@@ -608,7 +661,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .CountAsync(cancellationToken);
 
         var pickSeverity = BottleneckSeverity.Normal;
-        var pickMsg = "Picking throughput pacing matches wave plan.";
+        var pickMsg = allocatedOrders > 0
+            ? $"Picking throughput pacing matches wave plan ({allocatedOrders} active orders)."
+            : "No active allocated or in-progress picking orders in queue.";
         var pickAction = "Maintain current picker wave allocations.";
 
         if (allocatedOrders > 50)
@@ -624,23 +679,99 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             pickAction = "Release expedited pick waves for urgent order profiles.";
         }
 
-        // 3. Packing Delays
+        // 3. Packing Delays (authoritative live query over PackingSessions)
+        var openPackingSessions = await _dbContext.PackingSessions
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId && !p.IsDeleted &&
+                        (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended))
+            .Select(p => new { p.Status, p.StartedAtUtc })
+            .ToListAsync(cancellationToken);
+
+        var completedPackingToday = await _dbContext.PackingSessions
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId && !p.IsDeleted && p.Status == PackingSessionStatus.Completed &&
+                        p.CompletedAtUtc.HasValue && p.CompletedAtUtc.Value >= localDayStartUtc && p.CompletedAtUtc.Value <= localDayEndUtc)
+            .CountAsync(cancellationToken);
+
+        var openPackCount = openPackingSessions.Count;
+        var suspendedPackCount = openPackingSessions.Count(p => p.Status == PackingSessionStatus.Suspended);
+        var maxPackDwellMinutes = openPackCount > 0
+            ? Math.Round(openPackingSessions.Max(p => Math.Max(0m, (decimal)(now - p.StartedAtUtc).TotalMinutes)), 1)
+            : 0m;
+        var hasPackEvidence = openPackCount > 0 || completedPackingToday > 0;
+
         var packingSeverity = BottleneckSeverity.Normal;
-        var packMsg = "Packing stations operating with minimal dwell.";
-        var packAction = "Regular packing station cadence.";
+        var packMsg = hasPackEvidence
+            ? openPackCount > 0
+                ? $"Packing stations active: {openPackCount} open session(s), max dwell {maxPackDwellMinutes}m."
+                : $"Packing stations operating cleanly ({completedPackingToday} completed today)."
+            : "No active or completed packing sessions recorded for this facility business date.";
+        var packAction = hasPackEvidence
+            ? "Regular packing station cadence."
+            : "No packing congestion detected; queue reflects zero active packing sessions.";
 
-        // 4. Dispatch Delays
+        if (openPackCount > 15 || maxPackDwellMinutes > 120m || suspendedPackCount > 5)
+        {
+            packingSeverity = BottleneckSeverity.Critical;
+            packMsg = $"Critical packing bottleneck: {openPackCount} open session(s) ({suspendedPackCount} suspended, max dwell {maxPackDwellMinutes}m).";
+            packAction = "Resolve suspended packing holds and add packers to congested stations.";
+        }
+        else if (openPackCount > 5 || maxPackDwellMinutes > 60m || suspendedPackCount > 2)
+        {
+            packingSeverity = BottleneckSeverity.Warning;
+            packMsg = $"Packing queue elevated: {openPackCount} open session(s) (max dwell {maxPackDwellMinutes}m).";
+            packAction = "Rebalance pack benches and prioritize aging active sessions.";
+        }
+
+        // 4. Dispatch Delays (authoritative live query over ReadyForDispatch Shipments)
+        var stagedShipments = await _dbContext.Shipments
+            .AsNoTracking()
+            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch)
+            .Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc })
+            .ToListAsync(cancellationToken);
+
+        var dispatchedTodayCount = await _dbContext.Shipments
+            .AsNoTracking()
+            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.Dispatched &&
+                        s.DispatchedAtUtc.HasValue && s.DispatchedAtUtc.Value >= localDayStartUtc && s.DispatchedAtUtc.Value <= localDayEndUtc)
+            .CountAsync(cancellationToken);
+
+        var stagedShipmentCount = stagedShipments.Count;
+        var maxDispatchWaitMinutes = stagedShipmentCount > 0
+            ? Math.Round(stagedShipments.Max(s => Math.Max(0m, (decimal)(now - (s.SnapshotCapturedAtUtc ?? s.CreatedAt)).TotalMinutes)), 1)
+            : 0m;
+        var hasDispatchEvidence = stagedShipmentCount > 0 || dispatchedTodayCount > 0;
+
         var dispatchSeverity = BottleneckSeverity.Normal;
-        var dispMsg = "Shipping staging clear; on-time carrier handovers.";
-        var dispAction = "Monitor upcoming carrier pull times.";
+        var dispMsg = hasDispatchEvidence
+            ? stagedShipmentCount > 0
+                ? $"Dispatch staging flowing: {stagedShipmentCount} ready shipment(s), max staging dwell {maxDispatchWaitMinutes}m."
+                : $"Shipping staging clear ({dispatchedTodayCount} dispatched today)."
+            : "No staged or dispatched shipments recorded for this facility business date.";
+        var dispAction = hasDispatchEvidence
+            ? "Monitor upcoming carrier pull times."
+            : "No dispatch delay detected; queue reflects zero staged un-dispatched shipments.";
 
-        // Calculate health score: 100 - (10 per warning) - (25 per critical)
+        if (stagedShipmentCount > 15 || maxDispatchWaitMinutes > 180m)
+        {
+            dispatchSeverity = BottleneckSeverity.Critical;
+            dispMsg = $"Critical dispatch delay: {stagedShipmentCount} shipments awaiting carrier handover (max wait {maxDispatchWaitMinutes}m).";
+            dispAction = "Escalate carrier dock spotting, BOL sign-off, and trailer dispatch.";
+        }
+        else if (stagedShipmentCount > 5 || maxDispatchWaitMinutes > 90m)
+        {
+            dispatchSeverity = BottleneckSeverity.Warning;
+            dispMsg = $"Dispatch staging backlog: {stagedShipmentCount} ready shipments awaiting handover (max wait {maxDispatchWaitMinutes}m).";
+            dispAction = "Prioritize dock staging and carrier manifest release.";
+        }
+
+        // Calculate health score: 100 - (10 per warning) - (25 per critical) across all 4 stages
         int penalties = 0;
-        if (recSeverity == BottleneckSeverity.Critical) penalties += 25;
-        else if (recSeverity == BottleneckSeverity.Warning) penalties += 10;
-
-        if (pickSeverity == BottleneckSeverity.Critical) penalties += 25;
-        else if (pickSeverity == BottleneckSeverity.Warning) penalties += 10;
+        foreach (var sev in new[] { recSeverity, pickSeverity, packingSeverity, dispatchSeverity })
+        {
+            if (sev == BottleneckSeverity.Critical) penalties += 25;
+            else if (sev == BottleneckSeverity.Warning) penalties += 10;
+        }
 
         int healthScore = Math.Max(0, 100 - penalties);
 
@@ -648,6 +779,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             FacilityId = facilityId,
             EvaluatedAtUtc = now,
+            FacilityTimezone = timezone,
+            FacilityLocalDate = localDate,
             ReceivingCongestion = new BottleneckStageHealthDto
             {
                 Stage = OperationalBottleneckStage.ReceivingCongestion,
@@ -656,7 +789,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 MetricValue = avgWaitMins,
                 MetricUnit = "Minutes",
                 SummaryMessage = recMsg,
-                RecommendedAction = recAction
+                RecommendedAction = recAction,
+                HasOperationalEvidence = hasDockEvidence,
+                EvidenceBasis = hasDockEvidence ? "FacilityDockYardSnapshot" : "NoDockYardSnapshot"
             },
             PickingBacklog = new BottleneckStageHealthDto
             {
@@ -666,27 +801,33 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 MetricValue = allocatedOrders,
                 MetricUnit = "Orders",
                 SummaryMessage = pickMsg,
-                RecommendedAction = pickAction
+                RecommendedAction = pickAction,
+                HasOperationalEvidence = true,
+                EvidenceBasis = "LiveOutboundOrders"
             },
             PackingDelays = new BottleneckStageHealthDto
             {
                 Stage = OperationalBottleneckStage.PackingDelays,
                 Severity = packingSeverity,
-                QueueDepth = 0,
-                MetricValue = 0m,
-                MetricUnit = "Cartons",
+                QueueDepth = openPackCount,
+                MetricValue = maxPackDwellMinutes,
+                MetricUnit = "Minutes",
                 SummaryMessage = packMsg,
-                RecommendedAction = packAction
+                RecommendedAction = packAction,
+                HasOperationalEvidence = hasPackEvidence,
+                EvidenceBasis = hasPackEvidence ? "LivePackingSessions" : "NoPackingActivityRecorded"
             },
             DispatchDelays = new BottleneckStageHealthDto
             {
                 Stage = OperationalBottleneckStage.DispatchDelays,
                 Severity = dispatchSeverity,
-                QueueDepth = 0,
-                MetricValue = 0m,
-                MetricUnit = "Packages",
+                QueueDepth = stagedShipmentCount,
+                MetricValue = maxDispatchWaitMinutes,
+                MetricUnit = "Minutes",
                 SummaryMessage = dispMsg,
-                RecommendedAction = dispAction
+                RecommendedAction = dispAction,
+                HasOperationalEvidence = hasDispatchEvidence,
+                EvidenceBasis = hasDispatchEvidence ? "LiveStagedShipments" : "NoDispatchActivityRecorded"
             },
             OverallHealthScore = healthScore
         };
@@ -696,21 +837,29 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         DateTime? asOfUtc = null,
         CancellationToken cancellationToken = default)
     {
+        if (_currentUser.UserType == UserType.Driver)
+        {
+            throw new ForbiddenException("Driver accounts are forbidden from accessing multi-facility analytics.");
+        }
+
         var now = asOfUtc ?? DateTime.UtcNow;
         var date = now.Date;
 
-        var facilityQuery = _dbContext.Facilities.AsNoTracking().Where(f => f.IsActive);
+        var facilityQuery = _dbContext.Facilities.AsNoTracking().Where(f => f.IsActive && !f.IsDeleted);
 
         if (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.FacilityId.HasValue)
         {
             facilityQuery = facilityQuery.Where(f => f.Id == _currentUser.FacilityId.Value);
         }
 
-        var facilities = await facilityQuery.ToListAsync(cancellationToken);
+        var facilities = await facilityQuery.OrderBy(f => f.FacilityCode).ToListAsync(cancellationToken);
         var facilityItems = new List<FacilityComparisonItemDto>();
 
         foreach (var fac in facilities)
         {
+            var facTz = string.IsNullOrWhiteSpace(fac.Timezone) ? "UTC" : fac.Timezone.Trim();
+            var (facLocalDate, _, _) = ComputeLocalDayWindowUtc(facTz, now);
+
             var prod = await _dbContext.DailyFacilityProductivitySummaries
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.FacilityId == fac.Id && p.DateUtc == date && p.TimeGrain == TimeGrain.Daily, cancellationToken);
@@ -723,11 +872,53 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 .AsNoTracking()
                 .FirstOrDefaultAsync(i => i.FacilityId == fac.Id && i.DateUtc == date && i.TimeGrain == TimeGrain.Daily && i.ClientId == null, cancellationToken);
 
+            var allocatedOrders = await _dbContext.OutboundOrders
+                .AsNoTracking()
+                .CountAsync(o => o.FacilityId == fac.Id && (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress), cancellationToken);
+
+            var openPacking = await _dbContext.PackingSessions
+                .AsNoTracking()
+                .Where(p => p.FacilityId == fac.Id && !p.IsDeleted &&
+                            (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended))
+                .Select(p => new { p.Status, p.StartedAtUtc })
+                .ToListAsync(cancellationToken);
+
+            var stagedShipments = await _dbContext.Shipments
+                .AsNoTracking()
+                .Where(s => s.FacilityId == fac.Id && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch)
+                .Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc })
+                .ToListAsync(cancellationToken);
+
+            var bottleneckCount = 0;
+            if (dock != null && (dock.AverageYardWaitTimeMinutes > 30m || dock.YardOccupancyPercent > 70m || dock.TrucksWaitingInYardCount > 2))
+                bottleneckCount++;
+            if (allocatedOrders > 20)
+                bottleneckCount++;
+            if (openPacking.Count > 5 ||
+                openPacking.Count(p => p.Status == PackingSessionStatus.Suspended) > 2 ||
+                (openPacking.Count > 0 && openPacking.Max(p => (decimal)(now - p.StartedAtUtc).TotalMinutes) > 60m))
+                bottleneckCount++;
+            if (stagedShipments.Count > 5 ||
+                (stagedShipments.Count > 0 && stagedShipments.Max(s => (decimal)(now - (s.SnapshotCapturedAtUtc ?? s.CreatedAt)).TotalMinutes) > 90m))
+                bottleneckCount++;
+
+            var criticalSlaBreaches = await _dbContext.OutboundOrders
+                .AsNoTracking()
+                .CountAsync(o => o.FacilityId == fac.Id &&
+                                 o.Status != OutboundOrderStatus.Cancelled &&
+                                 o.Status != OutboundOrderStatus.Completed &&
+                                 (o.RequiredShipDateUtc.HasValue
+                                     ? o.RequiredShipDateUtc.Value < now
+                                     : o.OrderDateUtc.AddHours(24) < now), cancellationToken);
+
             facilityItems.Add(new FacilityComparisonItemDto
             {
                 FacilityId = fac.Id,
                 FacilityCode = fac.FacilityCode,
                 FacilityName = fac.Name,
+                CountryCode = fac.CountryCode,
+                FacilityTimezone = facTz,
+                FacilityLocalDate = facLocalDate,
                 OrdersReceivedToday = prod?.OrdersReceivedCount ?? 0,
                 OrdersDispatchedToday = prod?.OrdersDispatchedCount ?? 0,
                 UnitsPickedToday = prod?.UnitsPickedCount ?? 0,
@@ -740,8 +931,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 YardOccupancyPercent = dock?.YardOccupancyPercent ?? 0m,
                 PalletPositionOccupancyPercent = inv?.PalletPositionOccupancyPercent ?? 0m,
                 VolumetricCubeFillPercent = inv?.VolumetricCubeFillPercent ?? 0m,
-                ActiveBottlenecksCount = 0,
-                CriticalSlaBreachesCount = 0
+                ActiveBottlenecksCount = bottleneckCount,
+                CriticalSlaBreachesCount = criticalSlaBreaches
             });
         }
 
@@ -779,37 +970,68 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var slaDashboard = await GetOrderFulfillmentSlaDashboardAsync(facilityId, null, now, cancellationToken);
         var dockYard = facilityId.HasValue
             ? await GetDockYardStatusAsync(facilityId.Value, now, cancellationToken)
-            : new DockYardOperationalStatusDto { DateUtc = now.Date };
+            : new DockYardOperationalStatusDto { DateUtc = now.Date, HasSnapshotEvidence = false };
         var bottlenecks = facilityId.HasValue
             ? await GetFacilityBottlenecksAsync(facilityId.Value, now, cancellationToken)
             : new FacilityBottleneckAnalysisDto { EvaluatedAtUtc = now };
 
         // Authoritative facility timezone resolution (never hardcode America/Chicago)
-        string facilityTimezone = "UTC";
-        if (facilityId.HasValue)
-        {
-            var tz = await _dbContext.Facilities
-                .AsNoTracking()
-                .Where(f => f.Id == facilityId.Value)
-                .Select(f => f.Timezone)
-                .FirstOrDefaultAsync(cancellationToken);
-            if (!string.IsNullOrWhiteSpace(tz))
-            {
-                facilityTimezone = tz.Trim();
-            }
-        }
+        string facilityTimezone = facilityId.HasValue
+            ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken)
+            : "UTC";
+        var (facilityLocalDate, localDayStartUtc, localDayEndUtc) = ComputeLocalDayWindowUtc(facilityTimezone, now);
 
-        // Freshness determination
-        var lastUpdate = DateTime.UtcNow; // Projections reflect latest captured event
+        // Freshness determination from real snapshot timestamps when present
+        var date = now.Date;
+        DateTime? latestProdTs = await _dbContext.DailyFacilityProductivitySummaries.AsNoTracking()
+            .Where(p => p.DateUtc == date && p.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || p.FacilityId == facilityId.Value))
+            .Select(p => (DateTime?)(p.UpdatedAt ?? p.CreatedAt))
+            .OrderByDescending(x => x)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        DateTime? latestDockTs = await _dbContext.FacilityDockYardSnapshots.AsNoTracking()
+            .Where(d => d.DateUtc == date && d.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || d.FacilityId == facilityId.Value))
+            .Select(d => (DateTime?)(d.UpdatedAt ?? d.CreatedAt))
+            .OrderByDescending(x => x)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        DateTime? latestInvTs = await _dbContext.DailyInventoryUtilizationSnapshots.AsNoTracking()
+            .Where(i => i.DateUtc == date && i.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || i.FacilityId == facilityId.Value))
+            .Select(i => (DateTime?)(i.UpdatedAt ?? i.CreatedAt))
+            .OrderByDescending(x => x)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var latestObserved = new[] { latestProdTs, latestDockTs, latestInvTs }
+            .Where(x => x.HasValue)
+            .Select(x => DateTime.SpecifyKind(x!.Value, DateTimeKind.Utc))
+            .OrderByDescending(x => x)
+            .FirstOrDefault();
+
+        var hasProjectionEvidence = latestObserved != default;
+        var utcNow = DateTime.UtcNow;
         var freshness = DataFreshnessStatus.Live;
+        DateTime lastUpdate = hasProjectionEvidence ? latestObserved : utcNow;
+        if (hasProjectionEvidence)
+        {
+            var age = utcNow - latestObserved;
+            if (age > TimeSpan.FromMinutes(60)) freshness = DataFreshnessStatus.Stale;
+            else if (age > TimeSpan.FromMinutes(15)) freshness = DataFreshnessStatus.Delayed;
+            else if (age > TimeSpan.FromMinutes(2)) freshness = DataFreshnessStatus.NearRealTime;
+            else freshness = DataFreshnessStatus.Live;
+        }
 
         var freshnessMeta = new MetricFreshnessMetadataDto
         {
             LastProjectionUpdateUtc = lastUpdate,
             FreshnessStatus = freshness,
-            ReportingWindowStartUtc = now.Date,
+            ReportingWindowStartUtc = localDayStartUtc,
             ReportingWindowEndUtc = now,
             FacilityTimezone = facilityTimezone,
+            FacilityLocalDate = facilityLocalDate,
+            FacilityLocalDayStartUtc = localDayStartUtc,
+            FacilityLocalDayEndUtc = localDayEndUtc,
+            HasProjectionEvidence = hasProjectionEvidence,
+            ProjectionEvidenceStatus = hasProjectionEvidence ? "AuthoritativeSnapshots" : "NoProjectionSnapshotYet",
             ProjectionVersion = 1
         };
 
@@ -835,7 +1057,20 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ValidateFacilityAccess(facilityId.Value);
         }
 
-        var date = (asOfUtc ?? DateTime.UtcNow).Date;
+        var refNow = asOfUtc ?? DateTime.UtcNow;
+        var date = refNow.Date;
+        IReadOnlyList<Guid>? clientAuthorizedFacilities = null;
+        if (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.TenantId.HasValue && !facilityId.HasValue)
+        {
+            clientAuthorizedFacilities = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.ClientId == _currentUser.TenantId.Value &&
+                            a.Status == FacilityAccessStatus.Active &&
+                            !a.RevokedAtUtc.HasValue)
+                .Select(a => a.FacilityId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+        }
 
         // 1. Facility productivity
         var prodQuery = _dbContext.DailyFacilityProductivitySummaries
@@ -845,6 +1080,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         if (facilityId.HasValue)
         {
             prodQuery = prodQuery.Where(p => p.FacilityId == facilityId.Value);
+        }
+        else if (clientAuthorizedFacilities != null)
+        {
+            prodQuery = prodQuery.Where(p => clientAuthorizedFacilities.Contains(p.FacilityId));
         }
 
         var prodRecords = await prodQuery.ToListAsync(cancellationToken);
@@ -1029,6 +1268,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             carrierQuery = carrierQuery.Where(r => r.FacilityId == facilityId.Value);
         }
+        else if (clientAuthorizedFacilities != null)
+        {
+            carrierQuery = carrierQuery.Where(r => clientAuthorizedFacilities.Contains(r.FacilityId));
+        }
 
         var carrierRecords = await carrierQuery.ToListAsync(cancellationToken);
         var delivered = carrierRecords.Sum(r => r.DeliveredShipmentsCount);
@@ -1045,6 +1288,10 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             invQuery = invQuery.Where(i => i.FacilityId == facilityId.Value);
         }
+        else if (clientAuthorizedFacilities != null)
+        {
+            invQuery = invQuery.Where(i => clientAuthorizedFacilities.Contains(i.FacilityId));
+        }
 
         var invRecords = await invQuery.ToListAsync(cancellationToken);
         var totalLoc = invRecords.Sum(i => i.TotalStorageLocations);
@@ -1055,10 +1302,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var occCbm = invRecords.Sum(i => i.OccupiedCubicMeters);
         var cubeFill = totalCbm > 0 ? Math.Round(occCbm / totalCbm * 100m, 2) : 0m;
 
+        var summaryTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
+        var (summaryLocalDate, _, _) = ComputeLocalDayWindowUtc(summaryTimezone, refNow);
+
         return new ControlTowerSummaryDto
         {
             FacilityId = facilityId,
             AsOfUtc = date,
+            FacilityTimezone = summaryTimezone,
+            FacilityLocalDate = summaryLocalDate,
+            HasProductivityEvidence = prodRecords.Count > 0,
+            ProductivityEvidenceStatus = prodRecords.Count > 0 ? "AuthoritativeProjection" : "NoProductivitySnapshotYet",
             OrdersReceivedToday = ordersReceived,
             OrdersDispatchedToday = ordersDispatched,
             PackagesDispatchedToday = packagesDispatched,

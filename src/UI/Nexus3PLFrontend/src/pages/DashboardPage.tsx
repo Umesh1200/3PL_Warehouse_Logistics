@@ -5,15 +5,23 @@ import { ControlTowerHeader, TelemetryFreshnessStatus } from '../components/dash
 import { KpiMetricsGrid } from '../components/dashboard/KpiMetricsGrid';
 import { WorkQueuesSection } from '../components/dashboard/WorkQueuesSection';
 import { BottlenecksCard } from '../components/dashboard/BottlenecksCard';
+import { ControlTowerTelemetryPanels } from '../components/dashboard/ControlTowerTelemetryPanels';
 import { LaunchpadGrid } from '../components/dashboard/LaunchpadGrid';
 import { controlTowerApi } from '../services/controlTowerApi';
+import { inventoryIntelligenceApi } from '../services/inventoryIntelligenceApi';
 import { putawayApi } from '../services/putawayApi';
 import { receivingApi } from '../services/receivingApi';
 import {
+  ControlTowerExecutiveOverviewDto,
   ControlTowerSummaryDto,
   FacilityBottleneckAnalysisDto,
   DockYardOperationalStatusDto,
+  HourlyThroughputPacingDto,
+  MultiFacilityComparisonDto,
+  OrderFulfillmentSlaDashboardDto,
 } from '../types/controlTower';
+import { UserType, normalizeUserTypeStrict } from '../types/auth';
+import '../styles/analytics.css';
 import { PutawayTaskDto, ReceivingSessionDto, PutawayTaskStatus, ReceivingStatus } from '../types/inbound';
 
 export const DashboardPage: React.FC = () => {
@@ -34,6 +42,21 @@ export const DashboardPage: React.FC = () => {
   const [dockYard, setDockYard] = useState<DockYardOperationalStatusDto | null>(null);
   const [loadingDockYard, setLoadingDockYard] = useState<boolean>(false);
   const [dockYardError, setDockYardError] = useState<string | null>(null);
+
+  const [overviewMeta, setOverviewMeta] = useState<ControlTowerExecutiveOverviewDto | null>(null);
+  const [slaData, setSlaData] = useState<OrderFulfillmentSlaDashboardDto | null>(null);
+  const [loadingSla, setLoadingSla] = useState<boolean>(false);
+  const [slaError, setSlaError] = useState<string | null>(null);
+  const [slaClientFilter, setSlaClientFilter] = useState<string>('');
+  const [clientOptions, setClientOptions] = useState<Array<{ id: string; accountCode: string; companyName: string }>>([]);
+
+  const [hourlyPacing, setHourlyPacing] = useState<HourlyThroughputPacingDto[]>([]);
+  const [loadingHourly, setLoadingHourly] = useState<boolean>(false);
+  const [hourlyError, setHourlyError] = useState<string | null>(null);
+
+  const [multiFacility, setMultiFacility] = useState<MultiFacilityComparisonDto | null>(null);
+  const [loadingMultiFacility, setLoadingMultiFacility] = useState<boolean>(false);
+  const [multiFacilityError, setMultiFacilityError] = useState<string | null>(null);
 
   // Operational Queues state (P-CT-01 & P-CT-02)
   const [putawayTasks, setPutawayTasks] = useState<PutawayTaskDto[]>([]);
@@ -71,8 +94,15 @@ export const DashboardPage: React.FC = () => {
     currentFacilityRef.current = activeFacility?.id;
   }, [activeFacility?.id]);
 
+  const normalizedUserType = user ? normalizeUserTypeStrict(user.userType) : null;
+  const isClientUser = normalizedUserType === UserType.Client;
+
   // Backend RBAC permissions (verified Staff + SuperAdmin handled centrally in AuthContext)
   const canViewAnalytics = hasPermission('analytics:control-tower:view');
+  const canViewProductivity = hasPermission('analytics:productivity:view');
+  const canViewSla = hasPermission('analytics:sla:view');
+  const canViewMultiFacility = !isClientUser && hasPermission('analytics:multi-facility:view');
+  const canOpenDecisions = hasAnyPermission(['analytics:decisions:labor:view', 'analytics:decisions:transportation:view']);
   // Listing queues requires inbound:view per backend controller authorization
   const canListPutawayQueue = hasPermission('inbound:view');
   const canListReceivingQueue = hasPermission('inbound:view');
@@ -90,8 +120,13 @@ export const DashboardPage: React.FC = () => {
       abortControllerRef.current.abort();
     }
     setSummary(null);
+    setOverviewMeta(null);
     setBottlenecks(null);
     setDockYard(null);
+    setSlaData(null);
+    setSlaClientFilter('');
+    setHourlyPacing([]);
+    setMultiFacility(null);
     setPutawayTasks([]);
     setReceivingSessions([]);
     setPutawayTotalCount(0);
@@ -100,9 +135,96 @@ export const DashboardPage: React.FC = () => {
     setMetricsError(null);
     setBottlenecksError(null);
     setDockYardError(null);
+    setSlaError(null);
+    setHourlyError(null);
+    setMultiFacilityError(null);
     setPutawayError(null);
     setReceivingError(null);
   }, [activeFacility?.id]);
+
+  // Load client selector for SLA panel when Staff has clients:view
+  useEffect(() => {
+    if (isClientUser || !canViewSla || !activeFacility?.id) {
+      setClientOptions([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    inventoryIntelligenceApi
+      .getClients(ctrl.signal)
+      .then((list) => {
+        if (!ctrl.signal.aborted) {
+          setClientOptions(list.map((c) => ({ id: c.id, accountCode: c.accountCode, companyName: c.companyName })));
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setClientOptions([]);
+      });
+    return () => ctrl.abort();
+  }, [isClientUser, canViewSla, activeFacility?.id]);
+
+  const fetchSla = useCallback(async (signal?: AbortSignal) => {
+    if (!canViewSla) {
+      setSlaData(null);
+      setLoadingSla(false);
+      return;
+    }
+    const facId = activeFacility?.id;
+    setLoadingSla(true);
+    setSlaError(null);
+    try {
+      const effectiveClient = isClientUser ? user?.tenantId ?? null : (slaClientFilter || null);
+      const res = await controlTowerApi.getSlaDashboard(facId, effectiveClient, undefined, signal);
+      if (currentFacilityRef.current !== facId) return;
+      setSlaData(res);
+    } catch (err: any) {
+      if (err.name === 'AbortError') return;
+      if (currentFacilityRef.current !== facId) return;
+      if (err.status !== 403) setSlaError(err.message || 'Failed to load SLA monitor');
+    } finally {
+      if (currentFacilityRef.current === facId) setLoadingSla(false);
+    }
+  }, [canViewSla, activeFacility?.id, isClientUser, user?.tenantId, slaClientFilter]);
+
+  const fetchHourly = useCallback(async (signal?: AbortSignal) => {
+    const facId = activeFacility?.id;
+    if (!canViewProductivity || !facId) {
+      setHourlyPacing([]);
+      setLoadingHourly(false);
+      return;
+    }
+    setLoadingHourly(true);
+    setHourlyError(null);
+    try {
+      const res = await controlTowerApi.getHourlyPacing(facId, undefined, undefined, signal);
+      if (currentFacilityRef.current !== facId) return;
+      setHourlyPacing(Array.isArray(res) ? res : []);
+    } catch (err: any) {
+      if (err.name === 'AbortError') return;
+      if (currentFacilityRef.current !== facId) return;
+      if (err.status !== 403) setHourlyError(err.message || 'Failed to load hourly pacing');
+    } finally {
+      if (currentFacilityRef.current === facId) setLoadingHourly(false);
+    }
+  }, [canViewProductivity, activeFacility?.id]);
+
+  const fetchMultiFacility = useCallback(async (signal?: AbortSignal) => {
+    if (!canViewMultiFacility) {
+      setMultiFacility(null);
+      setLoadingMultiFacility(false);
+      return;
+    }
+    setLoadingMultiFacility(true);
+    setMultiFacilityError(null);
+    try {
+      const res = await controlTowerApi.getMultiFacilityComparison(undefined, signal);
+      setMultiFacility(res);
+    } catch (err: any) {
+      if (err.name === 'AbortError') return;
+      if (err.status !== 403) setMultiFacilityError(err.message || 'Failed to load multi-facility comparison');
+    } finally {
+      setLoadingMultiFacility(false);
+    }
+  }, [canViewMultiFacility]);
 
   // Independent auxiliary fetchers with facility change race-condition protection
   const fetchBottlenecks = useCallback(async (signal?: AbortSignal) => {
@@ -201,7 +323,22 @@ export const DashboardPage: React.FC = () => {
         if (facilityId) {
           fetchBottlenecks(ctrl.signal);
           fetchDockYard(ctrl.signal);
+          fetchHourly(ctrl.signal);
         }
+        fetchSla(ctrl.signal);
+        fetchMultiFacility(ctrl.signal);
+
+        // Fetch executive overview metadata safely when available
+        controlTowerApi
+          .getExecutiveOverview(facilityId, undefined, ctrl.signal)
+          .then((ov) => {
+            if (!ctrl.signal.aborted && currentFacilityRef.current === facilityId && ov) {
+              setOverviewMeta(ov);
+            }
+          })
+          .catch(() => {
+            // Preserve independent summary/bottlenecks state if executive overview mock or endpoint is unavailable
+          });
       } catch (err: any) {
         if (err.name === 'AbortError') return;
         if (err.status === 403) {
@@ -287,7 +424,15 @@ export const DashboardPage: React.FC = () => {
     await Promise.allSettled([fetchMetricsPromise, fetchPutawayPromise, fetchReceivingPromise]);
     setIsRefreshing(false);
     inFlightRef.current = false;
-  }, [activeFacility?.id, canViewAnalytics, canListPutawayQueue, canListReceivingQueue, fetchBottlenecks, fetchDockYard]);
+  }, [activeFacility?.id, canViewAnalytics, canListPutawayQueue, canListReceivingQueue, fetchBottlenecks, fetchDockYard, fetchSla, fetchHourly, fetchMultiFacility]);
+
+  useEffect(() => {
+    if (canViewSla && !loadingMetrics) {
+      const ctrl = new AbortController();
+      fetchSla(ctrl.signal);
+      return () => ctrl.abort();
+    }
+  }, [slaClientFilter, canViewSla, loadingMetrics, fetchSla]);
 
   // Initial load
   useEffect(() => {
@@ -373,6 +518,32 @@ export const DashboardPage: React.FC = () => {
         isRestricted={metricsRestricted}
         onRetryBottlenecks={() => fetchBottlenecks()}
         onRetryDockYard={() => fetchDockYard()}
+      />
+
+      {/* 3b. Phase 7.5.7 Extended Telemetry: Decision Link, SLA Monitor, Hourly Pacing, Multi-Facility */}
+      <ControlTowerTelemetryPanels
+        facilityId={activeFacility?.id}
+        facilityTimezone={overviewMeta?.freshnessMetadata?.facilityTimezone || summary?.facilityTimezone || activeFacility?.timezone}
+        canViewSla={canViewSla}
+        slaData={slaData}
+        loadingSla={loadingSla}
+        slaError={slaError}
+        onRetrySla={() => fetchSla()}
+        canViewProductivity={canViewProductivity}
+        hourlyPacing={hourlyPacing}
+        loadingHourly={loadingHourly}
+        hourlyError={hourlyError}
+        onRetryHourly={() => fetchHourly()}
+        canViewMultiFacility={canViewMultiFacility}
+        multiFacility={multiFacility}
+        loadingMultiFacility={loadingMultiFacility}
+        multiFacilityError={multiFacilityError}
+        onRetryMultiFacility={() => fetchMultiFacility()}
+        selectedClientId={slaClientFilter}
+        clientOptions={clientOptions}
+        isClientUser={isClientUser}
+        onClientChange={setSlaClientFilter}
+        canOpenDecisions={canOpenDecisions}
       />
 
       {/* 4. Active Floor Execution Queues (P-CT-01 & P-CT-02) */}

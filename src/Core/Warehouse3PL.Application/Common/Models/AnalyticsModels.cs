@@ -173,6 +173,10 @@ public record DockYardOperationalStatusDto
     public decimal AverageYardWaitTimeMinutes { get; init; }
     public decimal AverageDockServiceTimeMinutes { get; init; }
     public decimal AverageTotalTurnTimeMinutes { get; init; }
+
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public bool HasSnapshotEvidence { get; init; } = true;
 }
 
 public record OrderSlaItemDto
@@ -206,6 +210,8 @@ public record OrderFulfillmentSlaDashboardDto
 
     public decimal SlaAdherencePercent { get; init; }
     public IReadOnlyList<OrderSlaItemDto> UrgentOrders { get; init; } = [];
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
 }
 
 public record BottleneckStageHealthDto
@@ -217,12 +223,16 @@ public record BottleneckStageHealthDto
     public string MetricUnit { get; init; } = string.Empty;
     public string SummaryMessage { get; init; } = string.Empty;
     public string RecommendedAction { get; init; } = string.Empty;
+    public bool HasOperationalEvidence { get; init; } = true;
+    public string EvidenceBasis { get; init; } = "LiveQuery";
 }
 
 public record FacilityBottleneckAnalysisDto
 {
     public Guid FacilityId { get; init; }
     public DateTime EvaluatedAtUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
     public BottleneckStageHealthDto ReceivingCongestion { get; init; } = new();
     public BottleneckStageHealthDto PickingBacklog { get; init; } = new();
     public BottleneckStageHealthDto PackingDelays { get; init; } = new();
@@ -235,6 +245,9 @@ public record FacilityComparisonItemDto
     public Guid FacilityId { get; init; }
     public string FacilityCode { get; init; } = string.Empty;
     public string FacilityName { get; init; } = string.Empty;
+    public string CountryCode { get; init; } = string.Empty;
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
 
     public int OrdersReceivedToday { get; init; }
     public int OrdersDispatchedToday { get; init; }
@@ -276,6 +289,11 @@ public record MetricFreshnessMetadataDto
     public DateTime ReportingWindowStartUtc { get; init; }
     public DateTime ReportingWindowEndUtc { get; init; }
     public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public DateTime? FacilityLocalDayStartUtc { get; init; }
+    public DateTime? FacilityLocalDayEndUtc { get; init; }
+    public bool HasProjectionEvidence { get; init; }
+    public string ProjectionEvidenceStatus { get; init; } = "NoProjectionSnapshotYet";
     public int ProjectionVersion { get; init; } = 1;
 }
 
@@ -283,6 +301,10 @@ public record ControlTowerSummaryDto
 {
     public Guid? FacilityId { get; init; }
     public DateTime AsOfUtc { get; init; }
+    public string FacilityTimezone { get; init; } = "UTC";
+    public string FacilityLocalDate { get; init; } = string.Empty;
+    public bool HasProductivityEvidence { get; init; }
+    public string ProductivityEvidenceStatus { get; init; } = "NoProductivitySnapshotYet";
 
     // Real-time Throughput (Today)
     public int OrdersReceivedToday { get; init; }

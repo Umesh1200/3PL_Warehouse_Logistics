@@ -105,6 +105,11 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
         <h3 className="bottlenecks-title">
           <AppIcon name="Activity" size="sm" color="primary" />
           <span>Flow Velocity & Bottleneck Diagnostics</span>
+          {bottlenecks?.facilityLocalDate && (
+            <span className="badge badge-info" style={{ fontSize: '11px', marginLeft: '6px' }}>
+              {bottlenecks.facilityLocalDate} ({bottlenecks.facilityTimezone || 'UTC'})
+            </span>
+          )}
         </h3>
         {bottlenecks && (
           <span
@@ -144,15 +149,25 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
         <div className="bottlenecks-stages-grid">
           {stages.map((st, idx) => {
             const sev = st.data?.severity || 'Normal';
+            const unverified = st.data?.hasOperationalEvidence === false;
             return (
-              <div key={idx} className={`stage-pill ${sev}`}>
+              <div key={idx} className={`stage-pill ${sev}`} title={st.data?.summaryMessage || ''}>
                 <span className="stage-name">{st.label}</span>
                 <div className="stage-status-row">
-                  <span className="stage-status-label">{sev}</span>
+                  <span className="stage-status-label">
+                    {sev}{unverified ? ' (No Snapshot)' : ''}
+                  </span>
                   <span className="stage-queue">
                     Queue: <strong>{st.data?.queueDepth ?? 0}</strong>
                   </span>
                 </div>
+                {st.data && (st.data.metricValue > 0 || unverified) && (
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    {unverified
+                      ? st.data.summaryMessage
+                      : `${st.data.metricValue} ${st.data.metricUnit}`}
+                  </div>
+                )}
               </div>
             );
           })}

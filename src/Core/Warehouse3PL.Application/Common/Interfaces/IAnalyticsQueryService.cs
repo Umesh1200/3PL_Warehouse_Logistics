@@ -47,6 +47,11 @@ public interface IAnalyticsQueryService
         DateTime endUtc,
         CancellationToken cancellationToken = default);
 
+    Task<(string Timezone, string LocalDate, DateTime LocalDayStartUtc, DateTime LocalDayEndUtc)> GetFacilityLocalDayWindowUtcAsync(
+        Guid facilityId,
+        DateTime utcReference,
+        CancellationToken cancellationToken = default);
+
     Task<DockYardOperationalStatusDto> GetDockYardStatusAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,

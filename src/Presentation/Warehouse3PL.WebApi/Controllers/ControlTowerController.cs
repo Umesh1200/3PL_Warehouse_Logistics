@@ -66,9 +66,11 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.ProductivityView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-        var start = startUtc ?? DateTime.UtcNow.Date;
+        var resolvedFacilityId = scope.FacilityId ?? facilityId;
+        var (_, _, localDayStartUtc, _) = await _analyticsQueryService.GetFacilityLocalDayWindowUtcAsync(resolvedFacilityId, DateTime.UtcNow, ct);
+        var start = startUtc ?? localDayStartUtc;
         var end = endUtc ?? DateTime.UtcNow;
-        var result = await _analyticsQueryService.GetHourlyThroughputPacingAsync(scope.FacilityId ?? facilityId, start, end, ct);
+        var result = await _analyticsQueryService.GetHourlyThroughputPacingAsync(resolvedFacilityId, start, end, ct);
         return Ok(result);
     }
 

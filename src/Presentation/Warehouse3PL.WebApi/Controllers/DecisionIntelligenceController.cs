@@ -25,6 +25,27 @@ public sealed class DecisionIntelligenceController(IDecisionIntelligenceService 
         var scope = await authorization.ResolveAsync(query.ClientId, query.FacilityId, ct, Permissions.Analytics.DecisionTransportationView);
         return Ok(await decisions.GetCarrierAdviceAsync(query.CarrierCodes,query.Start,query.End,scope.ClientId,scope.FacilityId,query.ServiceLevel,ct));
     }
+    [HttpGet("overview")]
+    public async Task<IActionResult> Overview([FromQuery] CarrierDecisionQuery query, CancellationToken ct)
+    {
+        var scope = await authorization.ResolveAnyAsync(
+            query.ClientId,
+            query.FacilityId,
+            ct,
+            isMutation: false,
+            allowClient: true,
+            Permissions.Analytics.DecisionLaborView,
+            Permissions.Analytics.DecisionTransportationView);
+        return Ok(await decisions.GetConsolidatedOverviewAsync(
+            scope.FacilityId,
+            scope.ClientId,
+            query.Start,
+            query.End,
+            query.ServiceLevel,
+            query.CarrierCodes,
+            ct));
+    }
+
     public sealed class CarrierDecisionQuery : TransportationAnalyticsQuery
     {
         public string[] CarrierCodes {get;set;}=[];

@@ -41,16 +41,31 @@ public sealed class TransportationAnalyticsAuthorization
         CancellationToken ct = default,
         string? requiredPermission = null,
         bool isMutation = false,
-        bool allowClient = true)
+        bool allowClient = true) =>
+        await ResolveAnyAsync(
+            clientId,
+            facilityId,
+            ct,
+            isMutation: isMutation,
+            allowClient: allowClient,
+            string.IsNullOrWhiteSpace(requiredPermission) ? [] : [requiredPermission]);
+
+    public async Task<TransportationQueryScope> ResolveAnyAsync(
+        Guid? clientId,
+        Guid? facilityId,
+        CancellationToken ct = default,
+        bool isMutation = false,
+        bool allowClient = true,
+        params string[] requiredPermissions)
     {
         if (!_user.IsAuthenticated)
             throw new UnauthorizedException("Authentication is required for analytics.");
 
         var caller = await _analyticsAuth.VerifyCallerAsync(ct);
 
-        if (!string.IsNullOrWhiteSpace(requiredPermission))
+        if (requiredPermissions.Length > 0)
         {
-            AnalyticsAuthorization.EnsureAnyPermission(caller, requiredPermission);
+            AnalyticsAuthorization.EnsureAnyPermission(caller, requiredPermissions);
         }
 
         var (requestedFacility, requestedClient) = _analyticsAuth.ReconcileScopeHeaders(facilityId, clientId);

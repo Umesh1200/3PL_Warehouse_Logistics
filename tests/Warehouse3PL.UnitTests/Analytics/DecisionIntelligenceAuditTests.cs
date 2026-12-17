@@ -1,6 +1,8 @@
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -12,7 +14,7 @@ public class DecisionIntelligenceAuditTests
     [Fact]
     public async Task LaborUsesWeightedHoursAndExactFacilityWithoutFutureOrOtherActivity()
     {
-        var facility=Guid.NewGuid();var user=new TestCurrentUserContext{UserId=Guid.NewGuid(),UserType=UserType.Staff,FacilityId=facility};
+        var facility=Guid.NewGuid();var user=new TestCurrentUserContext{UserId=Guid.NewGuid(),UserType=UserType.Staff,FacilityId=facility,PermissionsList=[Permissions.Analytics.DecisionLaborView]};
         using var db=TestDbContextFactory.Create(new(){BypassTenantFilter=true},user,Guid.NewGuid().ToString());
         var day=DateTime.UtcNow.Date.AddDays(-1);
         WorkerTaskExecutionLog Log(Guid f,int units,int hours,WarehouseLaborActivityType activity=WarehouseLaborActivityType.Picking)=>new(){FacilityId=f,ActivityType=activity,UnitsProcessed=units,ActualDurationSeconds=hours*3600,StartedAtUtc=day,CompletedAtUtc=day.AddHours(hours)};
@@ -24,6 +26,78 @@ public class DecisionIntelligenceAuditTests
         await Assert.ThrowsAsync<ForbiddenException>(()=>service.GetLaborAdviceAsync(Guid.NewGuid(),day,day));
         user.UserType=UserType.Client;await Assert.ThrowsAsync<ForbiddenException>(()=>service.GetLaborAdviceAsync(facility,day,day));
     }
+
+    [Fact]
+    public async Task ConsolidatedOverviewSynthesizesAuthorizedDomainsWithoutMixingCurrenciesOrInsufficientCarriers()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var user = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            RolesList = ["SuperAdmin"]
+        };
+        using var db = TestDbContextFactory.Create(new() { BypassTenantFilter = true }, user, Guid.NewGuid().ToString());
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-01", Name = "Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+        db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = Guid.NewGuid(),
+            Sku = "SKU-NP-EXP", LocationId = Guid.NewGuid(), LocationCode = "A-01",
+            SnapshotDateUtc = day, QtyAvailable = 40m, DaysUntilExpiry = 5,
+            AgingBucket = InventoryAgingBucket.Current_0_30, VelocityCategory = InventoryMovementVelocityCategory.FastMoving
+        });
+        db.DailyInventoryUtilizationSnapshots.Add(new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = null, DateUtc = day, TimeGrain = TimeGrain.Daily,
+            VolumetricCubeFillPercent = 96m, PalletPositionOccupancyPercent = 92m
+        });
+        db.PickTasks.Add(new PickTask { Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, QuantityToPick = 50, QuantityPicked = 10 });
+        db.OutboundOrders.Add(new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "ORD-BREACH-1", FacilityId = facId, ClientId = clientId,
+            CustomerName = "Everest Retail", Status = OutboundOrderStatus.Allocated,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = now.AddMinutes(-15)
+        });
+        db.DailyCarrierPerformanceRecords.Add(new DailyCarrierPerformanceRecord
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, CarrierCode = "MISSING", DateUtc = day, TimeGrain = TimeGrain.Daily, DispatchedShipmentsCount = 5
+        });
+        db.DailyClientProfitabilityPartitions.Add(new DailyClientProfitabilityPartition
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, CurrencyCode = "NPR", DateUtc = day,
+            NetOperatingRevenue = 5000m, DirectTransportationCost = 6200m, TotalAuthoritativeCost = 6700m,
+            AuthoritativeContribution = -1700m, HasRevenueEvidence = true, HasAuthoritativeCostEvidence = true
+        });
+        db.MonitoringAlerts.Add(new MonitoringAlert
+        {
+            Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, RuleId = Guid.NewGuid(),
+            RuleNameSnapshot = "High Freight Drift", CategorySnapshot = "TransportationFinancial",
+            MetricSnapshot = "FreightVariancePercent", ComparisonSnapshot = "GreaterThan", ThresholdSnapshot = 10m,
+            ThresholdUnitSnapshot = "Percent", CurrencyCodeSnapshot = "NPR", ObservedValue = 25m,
+            Explanation = "Observed +25% NPR freight drift.", Severity = MonitoringSeverity.High,
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true,
+            FirstObservedAtUtc = now, LastObservedAtUtc = now
+        });
+        await db.SaveChangesAsync();
+
+        var service = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, user), user, new Scores());
+        var overview = await service.GetConsolidatedOverviewAsync(facId, null, day.AddDays(-1), day);
+
+        Assert.True(overview.IsAdvisoryOnly);
+        Assert.Equal("Asia/Kathmandu", overview.FacilityTimezone);
+        Assert.Contains(overview.Recommendations, r => r.Domain == "Inventory" && r.Priority == "Critical");
+        Assert.Contains(overview.Recommendations, r => r.Domain == "SpaceAndSlotting" && r.Priority == "Critical");
+        Assert.Contains(overview.Recommendations, r => r.Domain == "Workforce" && r.EvidenceStatus == "InsufficientEvidence");
+        Assert.Contains(overview.Recommendations, r => r.Domain == "Transportation" && r.EvidenceStatus == "InsufficientEvidence");
+        Assert.Contains(overview.Recommendations, r => r.Domain == "Profitability" && r.CurrencyCode == "NPR" && r.Priority == "Critical");
+        Assert.Contains(overview.Recommendations, r => r.Domain == "Monitoring" && r.CurrencyCode == "NPR");
+    }
+
     [Fact]
     public async Task CarrierRanksRealRatesThenTransitThenCodeAndLeavesMissingEvidenceUnranked()
     {

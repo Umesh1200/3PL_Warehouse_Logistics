@@ -13,11 +13,15 @@ export interface BottleneckStageHealthDto {
   metricUnit: string;
   summaryMessage: string;
   recommendedAction: string;
+  hasOperationalEvidence?: boolean;
+  evidenceBasis?: string;
 }
 
 export interface FacilityBottleneckAnalysisDto {
   facilityId: string;
   evaluatedAtUtc: string;
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
   receivingCongestion: BottleneckStageHealthDto;
   pickingBacklog: BottleneckStageHealthDto;
   packingDelays: BottleneckStageHealthDto;
@@ -26,6 +30,9 @@ export interface FacilityBottleneckAnalysisDto {
 }
 
 export interface DockYardOperationalStatusDto {
+  totalDockDoorsCount?: number;
+  occupiedDockDoorsCount?: number;
+  dockDoorUtilizationPercent?: number;
   totalYardSpotsCount: number;
   occupiedYardSpotsCount: number;
   yardOccupancyPercent: number;
@@ -36,6 +43,9 @@ export interface DockYardOperationalStatusDto {
   averageYardWaitTimeMinutes: number;
   averageDockServiceTimeMinutes: number;
   averageTotalTurnTimeMinutes: number;
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
+  hasSnapshotEvidence?: boolean;
 }
 
 export interface OrderSlaItemDto {
@@ -65,6 +75,79 @@ export interface OrderFulfillmentSlaDashboardDto {
   completedOutsideSlaCount: number;
   slaAdherencePercent: number;
   urgentOrders: OrderSlaItemDto[];
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
+}
+
+export interface HourlyThroughputPacingDto {
+  facilityId: string;
+  hourTimestampUtc: string;
+  ordersReceivedCount: number;
+  ordersAllocatedCount: number;
+  linesPickedCount: number;
+  unitsPickedCount: number;
+  cartonsPackedCount: number;
+  ordersDispatchedCount: number;
+  packagesDispatchedCount: number;
+  inboundPalletsReceivedCount: number;
+  inboundPutawayCompletedCount: number;
+  returnsInspectedCount: number;
+  activeWorkerHeadcount: number;
+  totalLaborHours: number;
+  pickDurationHours: number;
+  putawayDurationHours: number;
+  unitsPerLaborHour: number;
+  putawayPerLaborHour: number;
+  averageCycleTimeHours: number;
+  sameDayDispatchAdherencePercent: number;
+  projectionVersion: number;
+}
+
+export interface FacilityComparisonItemDto {
+  facilityId: string;
+  facilityCode: string;
+  facilityName: string;
+  countryCode?: string;
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
+  ordersReceivedToday: number;
+  ordersDispatchedToday: number;
+  unitsPickedToday: number;
+  cartonsPackedToday: number;
+  unitsPerLaborHour: number;
+  averageCycleTimeHours: number;
+  sameDayDispatchAdherencePercent: number;
+  dockTurnTimeMinutes: number;
+  dockDoorUtilizationPercent: number;
+  yardOccupancyPercent: number;
+  palletPositionOccupancyPercent: number;
+  volumetricCubeFillPercent: number;
+  activeBottlenecksCount: number;
+  criticalSlaBreachesCount: number;
+}
+
+export interface MultiFacilityComparisonDto {
+  asOfUtc: string;
+  facilities: FacilityComparisonItemDto[];
+  totalOrdersReceivedToday: number;
+  totalOrdersDispatchedToday: number;
+  networkSameDayDispatchAdherencePercent: number;
+  networkBlendedUnitsPerLaborHour: number;
+  networkAverageCubeFillPercent: number;
+}
+
+export interface MetricFreshnessMetadataDto {
+  lastProjectionUpdateUtc: string;
+  freshnessStatus: string | number;
+  reportingWindowStartUtc?: string;
+  reportingWindowEndUtc?: string;
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
+  facilityLocalDayStartUtc?: string | null;
+  facilityLocalDayEndUtc?: string | null;
+  hasProjectionEvidence?: boolean;
+  projectionEvidenceStatus?: string;
+  projectionVersion?: number;
 }
 
 export interface ControlTowerCurrencyFinancialSummaryDto {
@@ -82,6 +165,10 @@ export interface ControlTowerCurrencyFinancialSummaryDto {
 export interface ControlTowerSummaryDto {
   facilityId?: string | null;
   asOfUtc: string;
+  facilityTimezone?: string;
+  facilityLocalDate?: string;
+  hasProductivityEvidence?: boolean;
+  productivityEvidenceStatus?: string;
 
   // Real-time Throughput (Today)
   ordersReceivedToday: number;
@@ -123,8 +210,5 @@ export interface ControlTowerExecutiveOverviewDto {
   slaDashboard: OrderFulfillmentSlaDashboardDto;
   dockYardStatus: DockYardOperationalStatusDto;
   bottlenecks: FacilityBottleneckAnalysisDto;
-  freshnessMetadata?: {
-    lastProjectionUpdateUtc: string;
-    freshnessStatus: string;
-  };
+  freshnessMetadata?: MetricFreshnessMetadataDto;
 }
