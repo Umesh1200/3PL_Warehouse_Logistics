@@ -287,10 +287,10 @@ test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control 
         record_id, carrier_code, carrier_service_level, facility_id, client_id, date_utc, time_grain,
         dispatched_shipments_count, delivered_shipments_count, in_transit_shipments_count, overdue_in_transit_count,
         completed_delivery_outcomes_count, on_time_delivered_count, late_delivered_count, first_attempt_delivered_count, delivery_exceptions_count,
-        total_transit_days_sum, average_transit_days, projection_version, created_at
+        total_transit_days_sum, average_transit_days, created_at
       ) VALUES (
         gen_random_uuid(), 'NPL-AIR', 'StandardGround', '${npFacId}', '${clientAId}', '${dayStr}'::date, 'Daily',
-        6, 4, 2, 0, 4, 4, 0, 4, 0, 6.0, 1.5, 1, NOW() AT TIME ZONE 'utc'
+        6, 4, 2, 0, 4, 4, 0, 4, 0, 6.0, 1.5, NOW() AT TIME ZONE 'utc'
       );
 
       INSERT INTO daily_client_profitability_partitions (

@@ -296,8 +296,13 @@ public static class Phase757DecisionControlTowerPostgresCheck
 
             // Stale productivity snapshot for Freshness test (> 2 hours old)
             var staleProd = DailyFacilityProductivitySummary.Create(npFacId, day, TimeGrain.Daily);
-            staleProd.UpdatedAt = now.AddHours(-3);
             db.DailyFacilityProductivitySummaries.Add(staleProd);
+            await db.SaveChangesAsync();
+            await db.DailyFacilityProductivitySummaries
+                .Where(p => p.Id == staleProd.Id)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(p => p.CreatedAt, now.AddHours(-3))
+                    .SetProperty(p => p.UpdatedAt, now.AddHours(-3)));
 
             var staffRoleId = Random.Shared.Next(960000, 969999);
             clientDecRoleId = staffRoleId + 1;
