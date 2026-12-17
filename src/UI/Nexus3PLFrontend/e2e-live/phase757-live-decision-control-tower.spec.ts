@@ -183,7 +183,7 @@ test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control 
         order_id, client_id, facility_id, order_number, order_type, customer_name, service_level, carrier_code,
         status, delivery_status, priority, order_date_utc, required_ship_date_utc, version, is_deleted, created_at
       ) VALUES (
-        '${orderId}', '${clientAId}', '${npFacId}', 'E757-ORD-${suffix}', 'SalesOrder', 'Pokhara Mart',
+        '${orderId}', '${clientAId}', '${npFacId}', 'E757-ORD-${suffix}', 'B2BSalesOrder', 'Pokhara Mart',
         'StandardGround', 'NPL-AIR', 'Allocated', 'PendingShipment', 1,
         (NOW() AT TIME ZONE 'utc') - INTERVAL '8 hours', (NOW() AT TIME ZONE 'utc') - INTERVAL '30 minutes',
         1, false, NOW() AT TIME ZONE 'utc'

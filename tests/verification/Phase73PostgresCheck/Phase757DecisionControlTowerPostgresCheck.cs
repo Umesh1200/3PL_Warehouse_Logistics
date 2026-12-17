@@ -294,7 +294,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
                 Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, FirstObservedAtUtc = now, LastObservedAtUtc = now
             });
 
-            // Stale productivity snapshot for Freshness test (> 2 hours old)
+            // Stale productivity & utilization snapshots for Freshness test (> 2 hours old)
             var staleProd = DailyFacilityProductivitySummary.Create(npFacId, day, TimeGrain.Daily);
             db.DailyFacilityProductivitySummaries.Add(staleProd);
             await db.SaveChangesAsync();
@@ -303,6 +303,11 @@ public static class Phase757DecisionControlTowerPostgresCheck
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(p => p.CreatedAt, now.AddHours(-3))
                     .SetProperty(p => p.UpdatedAt, now.AddHours(-3)));
+            await db.DailyInventoryUtilizationSnapshots
+                .Where(i => i.FacilityId == npFacId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(i => i.CreatedAt, now.AddHours(-3))
+                    .SetProperty(i => i.UpdatedAt, now.AddHours(-3)));
 
             var staffRoleId = Random.Shared.Next(960000, 969999);
             clientDecRoleId = staffRoleId + 1;
