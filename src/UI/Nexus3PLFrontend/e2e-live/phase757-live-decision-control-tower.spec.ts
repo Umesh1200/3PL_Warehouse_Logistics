@@ -117,9 +117,9 @@ test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control 
       INSERT INTO clients (client_id, account_code, company_name, normalized_account_code, status, sla_tier, currency, config_revision, country_normalization_status, is_deleted, created_at)
       VALUES ('${clientAId}', 'E757-CA-${suffix}', 'E757 Everest Retail', 'E757-CA-${suffix}', 'Active', 'Standard', 'NPR', 1, 'Normalized', false, NOW() AT TIME ZONE 'utc');
 
-      INSERT INTO client_facility_access (access_id, client_id, facility_id, effective_date, status, primary_operating_facility, config_revision, created_at)
-      VALUES (gen_random_uuid(), '${clientAId}', '${npFacId}', (NOW() AT TIME ZONE 'utc') - INTERVAL '10 days', 'Active', true, 1, NOW() AT TIME ZONE 'utc'),
-             (gen_random_uuid(), '${clientAId}', '${usFacId}', (NOW() AT TIME ZONE 'utc') - INTERVAL '10 days', 'Active', false, 1, NOW() AT TIME ZONE 'utc');
+      INSERT INTO client_facility_access (client_id, facility_id, effective_date, status, primary_operating_facility, config_revision, created_at)
+      VALUES ('${clientAId}', '${npFacId}', (NOW() AT TIME ZONE 'utc') - INTERVAL '10 days', 'Active', true, 1, NOW() AT TIME ZONE 'utc'),
+             ('${clientAId}', '${usFacId}', (NOW() AT TIME ZONE 'utc') - INTERVAL '10 days', 'Active', false, 1, NOW() AT TIME ZONE 'utc');
     `);
 
     const workerResp = await request.post(`${API_BASE}/api/v1/users`, {

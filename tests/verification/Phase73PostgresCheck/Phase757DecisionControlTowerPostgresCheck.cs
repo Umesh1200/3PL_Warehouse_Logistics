@@ -336,21 +336,35 @@ public static class Phase757DecisionControlTowerPostgresCheck
             noPermStaffId = noPermUser.Id;
         }
 
-        HttpRequestMessage Req(HttpMethod method, string url, Guid? uid, string userType = "Staff", Guid? facId = null, Guid? tenantId = null)
+        HttpRequestMessage Req(HttpMethod method, string url, Guid? uid, string userType = "Staff", string perms = "", Guid? facId = null, Guid? tenantId = null)
         {
             var r = new HttpRequestMessage(method, url);
             if (uid.HasValue)
             {
                 r.Headers.Add("X-PG142-UserId", uid.Value.ToString());
                 r.Headers.Add("X-PG142-UserType", userType);
+                if (!string.IsNullOrWhiteSpace(perms)) r.Headers.Add("X-PG142-Perms", perms);
                 if (facId.HasValue) r.Headers.Add("X-PG142-FacilityId", facId.Value.ToString());
                 if (tenantId.HasValue) r.Headers.Add("X-PG142-TenantId", tenantId.Value.ToString());
             }
             return r;
         }
 
+        var fullStaffPerms = string.Join(",",
+            Permissions.Analytics.ControlTowerView, Permissions.Analytics.MultiFacilityView,
+            Permissions.Analytics.ProductivityView, Permissions.Analytics.SlaView,
+            Permissions.Analytics.DecisionLaborView, Permissions.Analytics.DecisionTransportationView,
+            Permissions.Analytics.InventoryHealthView, Permissions.Analytics.WarehouseHeatmapView,
+            Permissions.Analytics.SlottingView, Permissions.Analytics.WorkforceView,
+            Permissions.Analytics.ProfitabilityView, Permissions.Analytics.MonitoringView,
+            Permissions.Analytics.TransportationView, Permissions.Analytics.TransportationFinancialView);
+        var cliPerms = string.Join(",",
+            Permissions.Analytics.DecisionTransportationView,
+            Permissions.Analytics.InventoryHealthView,
+            Permissions.Analytics.MonitoringView);
+
         // PG-142.1: Multi-country Control Tower real Bottlenecks, Timezone, Freshness, Multi-Facility
-        var bResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/bottlenecks?facilityId={npFacId}", staffFullId, "Staff", npFacId));
+        var bResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/bottlenecks?facilityId={npFacId}", staffFullId, "Staff", fullStaffPerms, npFacId));
         if (bResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.1 bottlenecks failed: {bResp.StatusCode}");
         var bJson = await bResp.Content.ReadFromJsonAsync<JsonElement>();
         if (bJson.GetProperty("facilityTimezone").GetString() != "Asia/Kathmandu") throw new InvalidOperationException("PG-142.1 Kathmandu timezone mismatch.");
@@ -358,12 +372,12 @@ public static class Phase757DecisionControlTowerPostgresCheck
         if (bJson.GetProperty("dispatchDelays").GetProperty("severity").GetString() != "Warning") throw new InvalidOperationException("PG-142.1 real DispatchDelays expected Warning.");
         if (bJson.GetProperty("overallHealthScore").GetInt32() != 65) throw new InvalidOperationException($"PG-142.1 expected health score 65, got {bJson.GetProperty("overallHealthScore").GetInt32()}.");
 
-        var ovResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={npFacId}", staffFullId, "Staff", npFacId));
+        var ovResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={npFacId}", staffFullId, "Staff", fullStaffPerms, npFacId));
         if (ovResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.1 overview failed: {ovResp.StatusCode}");
         var ovJson = await ovResp.Content.ReadFromJsonAsync<JsonElement>();
         if (ovJson.GetProperty("freshnessMetadata").GetProperty("freshnessStatus").GetString() != "Stale") throw new InvalidOperationException("PG-142.1 expected Stale projection freshness.");
 
-        var mfResp = await client.SendAsync(Req(HttpMethod.Get, "/api/v1/control-tower/multi-facility", staffFullId, "Staff", npFacId));
+        var mfResp = await client.SendAsync(Req(HttpMethod.Get, "/api/v1/control-tower/multi-facility", staffFullId, "Staff", fullStaffPerms, npFacId));
         if (mfResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.1 multi-facility failed: {mfResp.StatusCode}");
         var mfJson = await mfResp.Content.ReadFromJsonAsync<JsonElement>();
         var npNode = mfJson.GetProperty("facilities").EnumerateArray().Single(x => x.GetProperty("facilityId").GetGuid() == npFacId);
@@ -373,7 +387,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
         // PG-142.2: Consolidated Decision Intelligence across all 6 domains
         var startStr = day.AddDays(-7).ToString("yyyy-MM-dd");
         var endStr = day.ToString("yyyy-MM-dd");
-        var decResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", staffFullId, "Staff", npFacId));
+        var decResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", staffFullId, "Staff", fullStaffPerms, npFacId));
         if (decResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.2 staff decision overview failed: {decResp.StatusCode}");
         var decJson = await decResp.Content.ReadFromJsonAsync<JsonElement>();
         if (!decJson.GetProperty("isAdvisoryOnly").GetBoolean()) throw new InvalidOperationException("PG-142.2 expected IsAdvisoryOnly.");
@@ -389,14 +403,14 @@ public static class Phase757DecisionControlTowerPostgresCheck
         // PG-142.3: RBAC, Driver 403, Client confidentiality isolation, revoked ClientFacilityAccess 403, live revocation
         if ((await client.SendAsync(new HttpRequestMessage(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?startDateUtc={startStr}&endDateUtc={endStr}"))).StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("PG-142.3 expected 401 anonymous.");
-        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?startDateUtc={startStr}&endDateUtc={endStr}", driverId, "Driver"))).StatusCode != HttpStatusCode.Forbidden)
+        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?startDateUtc={startStr}&endDateUtc={endStr}", driverId, "Driver", cliPerms))).StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("PG-142.3 expected 403 Driver.");
-        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?startDateUtc={startStr}&endDateUtc={endStr}", noPermStaffId, "Staff", npFacId))).StatusCode != HttpStatusCode.Forbidden)
+        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?startDateUtc={startStr}&endDateUtc={endStr}", noPermStaffId, "Staff", "", npFacId))).StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("PG-142.3 expected 403 staff lacking Decision permissions.");
-        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={revokedFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", revokedFacId, clientAId))).StatusCode != HttpStatusCode.Forbidden)
+        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={revokedFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", cliPerms, revokedFacId, clientAId))).StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("PG-142.3 expected 403 on revoked ClientFacilityAccess.");
 
-        var cliDecResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", npFacId, clientAId));
+        var cliDecResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", cliPerms, npFacId, clientAId));
         if (cliDecResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.3 client overview failed: {cliDecResp.StatusCode}");
         var cliJson = await cliDecResp.Content.ReadFromJsonAsync<JsonElement>();
         var cliRecs = cliJson.GetProperty("recommendations").EnumerateArray().ToList();
@@ -413,7 +427,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
             db.RolePermissions.Remove(revokePerm);
             await db.SaveChangesAsync();
         }
-        var postRevoke = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", npFacId, clientAId));
+        var postRevoke = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={npFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", cliPerms, npFacId, clientAId));
         if (postRevoke.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException($"PG-142.3 expected 403 immediately after DB permission revocation, got {postRevoke.StatusCode}.");
 
