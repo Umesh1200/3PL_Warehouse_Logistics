@@ -18,6 +18,7 @@ using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
+using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Entities.Security;
@@ -213,7 +214,38 @@ public static class Phase757DecisionControlTowerPostgresCheck
                 Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = null, DateUtc = day, TimeGrain = TimeGrain.Daily,
                 VolumetricCubeFillPercent = 96m, PalletPositionOccupancyPercent = 90m
             });
-            db.PickTasks.Add(new PickTask { Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = clientAId, ItemId = item.Id, SourceLocationId = binLoc.Id, QuantityToPick = 100, QuantityPicked = 20 });
+            var orderLine = new OutboundOrderLine
+            {
+                Id = Guid.NewGuid(), OutboundOrderId = breachedOrder.Id, LineNumber = 1, ItemId = item.Id,
+                QuantityOrdered = 100m, QuantityAllocated = 100m, Status = OutboundOrderLineStatus.Allocated
+            };
+            var stock = new StockOnHand
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, LocationId = binLoc.Id,
+                ItemId = item.Id, QtyAvailable = 2m, QtyAllocated = 100m
+            };
+            var alloc = new InventoryAllocation
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, OutboundOrderId = breachedOrder.Id,
+                OutboundOrderLineId = orderLine.Id, StockOnHandId = stock.Id, ItemId = item.Id, LocationId = binLoc.Id,
+                QuantityRequested = 100m, QuantityAllocated = 100m
+            };
+            var wave = new PickWave
+            {
+                Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId,
+                WaveNumber = $"PG142-WV-{suffix}", Status = PickWaveStatus.Released
+            };
+            db.OutboundOrderLines.Add(orderLine);
+            db.StockOnHand.Add(stock);
+            db.InventoryAllocations.Add(alloc);
+            db.PickWaves.Add(wave);
+            db.PickTasks.Add(new PickTask
+            {
+                Id = Guid.NewGuid(), FacilityId = npFacId, ClientId = clientAId, PickWaveId = wave.Id,
+                OutboundOrderId = breachedOrder.Id, OutboundOrderLineId = orderLine.Id,
+                InventoryAllocationId = alloc.Id, StockOnHandId = stock.Id, ItemId = item.Id, SourceLocationId = binLoc.Id,
+                QuantityToPick = 100, QuantityPicked = 20
+            });
             db.WorkerTaskExecutionLogs.Add(new WorkerTaskExecutionLog
             {
                 Id = Guid.NewGuid(), FacilityId = npFacId, WorkerUserId = opUser.Id,
@@ -245,6 +277,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
             db.MonitoringAlerts.Add(new MonitoringAlert
             {
                 Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, RuleId = rule.Id,
+                EvidenceKey = $"pg142:stock:{suffix}",
                 RuleNameSnapshot = rule.Name, MetricSnapshot = "StockAvailable", CategorySnapshot = "Inventory",
                 ComparisonSnapshot = "LessThan", ThresholdSnapshot = 10m, ThresholdUnitSnapshot = "Units",
                 ObservedValue = 2m, Explanation = "PG142 critical low stock.", Severity = MonitoringSeverity.Critical,
@@ -253,6 +286,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
             db.MonitoringAlerts.Add(new MonitoringAlert
             {
                 Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId, RuleId = rule.Id,
+                EvidenceKey = $"pg142:prof:{suffix}",
                 RuleNameSnapshot = $"Confidential Profit {suffix}", MetricSnapshot = "ProfitabilityNetContributionAmount",
                 CategorySnapshot = "ProfitabilityFinancial", ComparisonSnapshot = "LessThan", ThresholdSnapshot = 0m,
                 ThresholdUnitSnapshot = "CurrencyAmount", CurrencyCodeSnapshot = "NPR",
