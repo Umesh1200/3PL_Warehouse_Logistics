@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA (Consolidated Terminal Corrections P757-F01-R02–F04-R02):** `2fb827195c8157e199bb55dfe20784cd40a0fa90`
+- **Submitted Implementation SHA (Targeted Terminal Exception Closure P757-F01-R03–F04-R03):** `41fedad651978d99512165681136dfaf725d23d1`
+- **Previous Consolidated Terminal SHA (P757-F01-R02–F04-R02):** `2fb827195c8157e199bb55dfe20784cd40a0fa90` (Docs HEAD: `ea8b37b6dd2636841b124af67c69a03c61430a5e`)
 - **Previous Targeted Residual SHA (P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41` (Docs HEAD: `dcf6e3769be0163964bd9d991c26d6d359493e2e`)
 - **Previous Remediation Implementation SHA (P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae` (Docs HEAD: `01346ef754efe1819d3e065da74e5f9f468513fa`)
 - **Previous Phase 7.5.7 Implementation Baseline:** `dfabcddec7e6b3b13fc98efef4eff5e7ca9af39e` (Docs HEAD: `d28c854c343d3e45b21bc396782954687ea51789`)
@@ -181,3 +182,37 @@
 - **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
 
 - **Stop Point:** Consolidated terminal corrections (`P757-F01-R02`–`P757-F04-R02`) are submitted for the **Phase 7.5.7 Terminal Acceptance Gate**. Phase 8 has not been initiated.
+
+---
+
+## 7. Targeted Terminal Exception Closure (`P757-F01-R03`–`P757-F04-R03`)
+
+### 7.1 Terminal Exception Closure Summary
+
+| Finding | Resolution Summary |
+| --- | --- |
+| **P757-F01-R03** | **Downstream Network Scope Enforcement & Frontend Workforce Redaction:** Enforced `authorizedScope.FacilityId`, `authorizedScope.AuthorizedFacilities` (including multi-facility Staff selecting a specific client's effective memberships), and `authorizedScope.ClientId` confinement inside `AnalyticsQueryService.GetMultiFacilityComparisonAsync`. Updated `KpiMetricsGrid.tsx` and `ControlTowerTelemetryPanels.tsx` to render `Restricted` (with `Internal 3PL workforce telemetry is Staff-only`) rather than `0 UPH` whenever `isWorkforceTelemetryRedacted` is true. |
+| **P757-F02-R03** | **Independent Freight Evidence Provenance & Freshness:** Added `IsUnverifiedSummary` on `MonitoringService.FreightVarianceUnitEvidence` so `UnverifiedSummaryVariance` provenance remains strictly independent from `StaleProjection` freshness. Stale `CarrierFreightCostSummary` fallback recommendations remain `Unverified` in both `EvidenceStatus` and `CalculationBasis` (explicitly titled `Unverified (Stale) summary freight variance...`) and never claim authoritative shipment-level matching. |
+| **P757-F03-R03** | **Per-Facility Network Projection Freshness:** Grouped `DailyFacilityProductivitySummaries`, `FacilityDockYardSnapshots`, and `DailyInventoryUtilizationSnapshots` by `FacilityId` in `AnalyticsQueryService.GetExecutiveOverviewAsync` to resolve the latest timestamp per authorized facility and projection source, then evaluated worst-case freshness across all observed `(facility, source)` pairs (e.g., Facility A at 1 min + Facility B at 120 min produces `DataFreshnessStatus.Stale`) while preserving independent `PartialProjectionSnapshots` and `Unavailable` indicators. |
+| **P757-F04-R03** | **Missing Contractual SLA Completion Evidence:** Used authoritative completion lifecycle timestamps (`DeliveredAtUtc ?? DeliveryStatusUpdatedAtUtc`) for `Completed` orders in `AnalyticsQueryService.GetOrderFulfillmentSlaDashboardAsync`, excluded completed orders lacking completion timestamps from contractual adherence instead of misclassifying them as late, and exposed `MissingCompletionEvidenceOrdersCount` and `HasCompleteContractualSlaCohort` (`1` on-time + `1` late + `1` missing completion timestamp + `1` heuristic order yields `ContractualEvaluatedOrdersCount = 2`, `ContractualSlaAdherencePercent = 50.00%`, `MissingCompletionEvidenceOrdersCount = 1`, `HasCompleteContractualSlaCohort = false`). |
+
+### 7.2 Verified Terminal Exception CI Evidence (Workflow `#570` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#570`
+- **Run ID:** `50262639265` (`conclusion: success`, `run_attempt: 1`)
+- **Terminal Exception Implementation SHA:** `41fedad651978d99512165681136dfaf725d23d1`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50262639265`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `155024840900` | `success` | `1,736/1,736` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `155024840148` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `155024840713` | `success` | `21/21` scenarios passed |
+
+### 7.3 Local Frontend Verification (Post-Terminal Exception Closure)
+
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `184/184` tests passed
+- **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
+
+- **Stop Point:** Targeted terminal exception closure (`P757-F01-R03`–`P757-F04-R03`) is submitted for the **Phase 7.5.7 Formal Closure Acceptance Gate**. Phase 8 has not been initiated.
