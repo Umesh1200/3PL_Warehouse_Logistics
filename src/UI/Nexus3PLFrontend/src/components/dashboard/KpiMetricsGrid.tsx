@@ -133,21 +133,32 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
         </p>
       </div>
 
-      {/* 5. Productivity Velocity */}
+      {/* 5. Productivity Velocity (P757-F01-R03: render Restricted instead of 0 UPH when workforce telemetry is redacted) */}
       <div className="kpi-card" data-testid="kpi-labor-velocity">
         <div className="kpi-card-header">
           <span className="kpi-label">Labor Velocity</span>
           <div className="kpi-icon-pill success" aria-hidden="true">
-            <AppIcon name="TrendingUp" size="sm" color="success" />
+            <AppIcon name={summary.isWorkforceTelemetryRedacted ? 'Lock' : 'TrendingUp'} size="sm" color={summary.isWorkforceTelemetryRedacted ? 'info' : 'success'} />
           </div>
         </div>
-        <div className="kpi-value-row">
-          <span className="kpi-value">{summary.unitsPerLaborHourToday}</span>
-          <span className="kpi-unit">UPH</span>
-        </div>
-        <p className="kpi-subtitle">
-          Avg cycle time: {summary.averageFulfillmentCycleTimeHours}h ({summary.sameDayDispatchAdherencePercent}% same-day)
-        </p>
+        {summary.isWorkforceTelemetryRedacted ? (
+          <>
+            <div className="kpi-value-row">
+              <span className="badge badge-info" data-testid="kpi-labor-restricted">Restricted</span>
+            </div>
+            <p className="kpi-subtitle">Internal 3PL workforce telemetry is Staff-only</p>
+          </>
+        ) : (
+          <>
+            <div className="kpi-value-row">
+              <span className="kpi-value">{summary.unitsPerLaborHourToday}</span>
+              <span className="kpi-unit">UPH</span>
+            </div>
+            <p className="kpi-subtitle">
+              Avg cycle time: {summary.averageFulfillmentCycleTimeHours}h ({summary.sameDayDispatchAdherencePercent}% same-day)
+            </p>
+          </>
+        )}
       </div>
 
       {/* 6. Capacity & Cube Fill */}

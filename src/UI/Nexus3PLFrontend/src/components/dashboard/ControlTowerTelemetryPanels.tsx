@@ -309,7 +309,7 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                     <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                       <strong>{formatNumber(bucket.unitsPickedCount)}</strong> units &bull;{' '}
                       <strong>{bucket.ordersDispatchedCount}</strong> disp &bull;{' '}
-                      <span>{bucket.unitsPerLaborHour} UPH</span>
+                      <span>{bucket.isWorkforceTelemetryRedacted ? 'Restricted' : `${bucket.unitsPerLaborHour} UPH`}</span>
                     </span>
                   </div>
                 );

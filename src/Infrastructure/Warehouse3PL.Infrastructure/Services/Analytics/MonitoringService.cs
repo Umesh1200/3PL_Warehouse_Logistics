@@ -2419,7 +2419,8 @@ public sealed class MonitoringService(
         DateTime ObservedAtUtc,
         string AvailabilityStatus,
         string EvidenceKey,
-        string DetailSuffix);
+        string DetailSuffix,
+        bool IsUnverifiedSummary = false);
 
     internal static async Task<(List<FreightVarianceUnitEvidence> Observations, int InsufficientCount)> ResolveFreightVarianceEvidenceForDecisionAsync(
         IApplicationDbContext db,
@@ -2613,7 +2614,8 @@ public sealed class MonitoringService(
                     obsTs,
                     avail,
                     $"freight-summary:{grp.Key.FacilityId:N}:{grp.Key.Carrier}:{windowTag}:{grp.Key.Currency}",
-                    $"[{grp.Key.Currency}, unverified window summary across {rows.Count} day(s) / {sumShipments} shipment(s) — equal counts do not prove shipment-level identity]"));
+                    $"[{grp.Key.Currency}, unverified window summary across {rows.Count} day(s) / {sumShipments} shipment(s) — equal counts do not prove shipment-level identity]",
+                    IsUnverifiedSummary: true));
             }
         }
 

@@ -191,6 +191,11 @@ export interface ControlTowerSummaryDto {
   facilityLocalDate?: string;
   hasProductivityEvidence?: boolean;
   productivityEvidenceStatus?: string;
+  hasCarrierEvidence?: boolean;
+  hasCapacityEvidence?: boolean;
+  isWorkforceTelemetryRedacted?: boolean;
+  telemetryScopeBasis?: string;
+  projectionReportingWindowBasis?: string;
 
   // Real-time Throughput (Today)
   ordersReceivedToday: number;

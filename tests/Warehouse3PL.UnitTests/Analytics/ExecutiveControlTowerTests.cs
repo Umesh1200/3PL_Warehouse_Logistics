@@ -969,7 +969,8 @@ public class ExecutiveControlTowerTests
         Assert.Equal(1, slaDash.ContractualEvaluatedOrdersCount);
         Assert.Equal(100m, slaDash.ContractualSlaAdherencePercent);
         Assert.Equal(1, slaDash.HeuristicFallbackOrdersCount);
-        Assert.Equal("MixedContractualAndHeuristic24h", slaDash.SlaDeadlineBasis);
+        Assert.Equal("IncompleteContractualCohort", slaDash.SlaDeadlineBasis);
+        Assert.False(slaDash.HasCompleteContractualSlaCohort);
         Assert.Contains(slaDash.UrgentOrders, u => u.OrderNumber == "SLA-HEUR-LATE" && u.IsHeuristicDeadline);
 
         // 3. Missing executive projections report Unavailable (never Live) and partial coverage is disclosed
@@ -979,6 +980,84 @@ public class ExecutiveControlTowerTests
         Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
         Assert.False(overview.FreshnessMetadata.HasCompleteProjectionCoverage);
         Assert.Equal(0, overview.FreshnessMetadata.ObservedProjectionSourceCount);
+    }
+
+    [Fact]
+    public async Task Test_19_ControlTower_TerminalExceptions_NetworkScope_PerFacilityStaleFreshness_And_ContractualSla50Pct()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+
+        // 1. P757-F03-R03: Two facilities with projection ages 1 min (Chicago) and 120 min (Dallas) => Stale network freshness + Partial coverage!
+        var chiProd = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily);
+        chiProd.UpdatedAt = now.AddMinutes(-1);
+        var dalProd = DailyFacilityProductivitySummary.Create(fix.DallasFacilityId, day, TimeGrain.Daily);
+        dalProd.UpdatedAt = now.AddMinutes(-120);
+        await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, dalProd);
+
+        // 2. P757-F04-R03: 1 contractual on-time + 1 contractual late + 1 Completed missing completion timestamp + 1 heuristic order => EXACTLY 50% contractual adherence!
+        await context.OutboundOrders.AddRangeAsync(
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-ONTIME", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "OnTime Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-1),
+                DeliveredAtUtc = now.AddHours(-2)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-LATE", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Late Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-2),
+                DeliveredAtUtc = now.AddHours(-1)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-MISSING-TS", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Missing Ts Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-1),
+                DeliveredAtUtc = null, DeliveryStatusUpdatedAtUtc = null
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-HEURISTIC", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Heuristic Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-30), RequiredShipDateUtc = null
+            });
+        await context.SaveChangesAsync();
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+
+        // Multi-facility Staff scoped to Client Alpha (only authorized for Chicago, NOT Dallas)
+        var multiStaffClientA = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Staff, IsSuperAdmin: false,
+            FacilityId: null, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { fix.ChicagoFacilityId }, HasMultiFacilityRead: true,
+            Permissions: new HashSet<string> { Permissions.Analytics.MultiFacilityView, Permissions.Analytics.ControlTowerView, Permissions.Analytics.SlaView });
+
+        var multiComp = await svc.GetMultiFacilityComparisonAsync(now, default, multiStaffClientA);
+        var onlyFac = Assert.Single(multiComp.Facilities);
+        Assert.Equal(fix.ChicagoFacilityId, onlyFac.FacilityId);
+
+        // Network executive overview across BOTH Chicago (1m) and Dallas (120m) => Stale + PartialProjectionSnapshots
+        var netOverview = await svc.GetExecutiveOverviewAsync(null, now);
+        Assert.Equal(DataFreshnessStatus.Stale, netOverview.FreshnessMetadata.FreshnessStatus);
+        Assert.Equal("PartialProjectionSnapshots", netOverview.FreshnessMetadata.ProjectionEvidenceStatus);
+        Assert.False(netOverview.FreshnessMetadata.HasCompleteProjectionCoverage);
+
+        // Contractual SLA adherence: 1 on-time + 1 late = 50.00%, excluding missing completion timestamp & heuristic order!
+        var sla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.ChicagoFacilityId, fix.ClientAlphaId, now, default, multiStaffClientA);
+        Assert.Equal(2, sla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(50.00m, sla.ContractualSlaAdherencePercent);
+        Assert.Equal(1, sla.MissingCompletionEvidenceOrdersCount);
+        Assert.Equal(1, sla.HeuristicFallbackOrdersCount);
+        Assert.False(sla.HasCompleteContractualSlaCohort);
     }
 
     #endregion

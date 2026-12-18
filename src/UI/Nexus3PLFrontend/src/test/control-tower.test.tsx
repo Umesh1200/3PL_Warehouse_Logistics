@@ -779,4 +779,30 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
     });
     expect(screen.queryByText(/Live Snapshot/i)).toBeNull();
   });
+
+  it('renders Restricted instead of 0 UPH for Client callers when workforce telemetry is redacted (P757-F01-R03)', async () => {
+    const clientSummary = {
+      ...mockSummary,
+      unitsPerLaborHourToday: 0,
+      isWorkforceTelemetryRedacted: true,
+      telemetryScopeBasis: 'FacilityWideShared_WorkforceAndFinancialRedacted',
+    };
+    setupFetchMock(executiveUser, { summaryOverride: clientSummary });
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kpi-labor-restricted')).toBeDefined();
+      expect(screen.getByText(/Internal 3PL workforce telemetry is Staff-only/i)).toBeDefined();
+    });
+    expect(screen.getByTestId('kpi-labor-velocity').textContent).not.toContain('0 UPH');
+  });
 });

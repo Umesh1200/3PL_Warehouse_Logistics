@@ -396,6 +396,43 @@ public class DecisionIntelligenceAuditTests
         var heurSla = Assert.Single(ov.Recommendations, r => r.RecommendationId.StartsWith("TRANS-SLA-HEUR-"));
         Assert.Equal("Partial", heurSla.EvidenceStatus);
     }
+
+    [Fact]
+    public async Task P757_Terminal_Exception_StaleFreightSummaryRemainsUnverifiedInClassificationAndMethodology()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var staffUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            RolesList = ["SuperAdmin"]
+        };
+        using var db = TestDbContextFactory.Create(new() { BypassTenantFilter = true }, staffUser, Guid.NewGuid().ToString());
+        var staleDay = DateTime.UtcNow.Date.AddDays(-12);
+
+        db.Currencies.Add(CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2));
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-STALE", Name = "Kathmandu Stale", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+
+        var staleSum = CarrierFreightCostSummary.Create("NPL-AIR", facId, staleDay, TimeGrain.Daily, "NPR", clientId);
+        staleSum.TotalShipmentsQuotedCount = 4;
+        staleSum.TotalShipmentsBilledCount = 4;
+        staleSum.TotalQuotedAmountUsd = 1000m;
+        staleSum.TotalBilledAmountUsd = 1350m;
+        db.CarrierFreightCostSummaries.Add(staleSum);
+        await db.SaveChangesAsync();
+
+        var svc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, staffUser), staffUser, new Scores());
+        var ov = await svc.GetConsolidatedOverviewAsync(facId, null, staleDay, DateTime.UtcNow.Date);
+
+        var freightRec = Assert.Single(ov.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+        Assert.Equal("Unverified", freightRec.EvidenceStatus);
+        Assert.Contains("Unverified", freightRec.Title);
+        Assert.Contains("Stale", freightRec.Title);
+        Assert.Contains("Unverified CarrierFreightCostSummary", freightRec.CalculationBasis);
+        Assert.DoesNotContain("Authoritative", freightRec.CalculationBasis);
+    }
     private sealed class Scores:ICarrierScorecardService
     {
         public int Calls;

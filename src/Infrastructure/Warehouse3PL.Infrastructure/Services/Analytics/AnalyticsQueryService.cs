@@ -579,6 +579,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         int completedWithin = 0;
         int completedOutside = 0;
         int heuristicFallbackCount = 0;
+        int missingCompletionEvidenceCount = 0;
         int contractualTotal = 0;
         int contractualWithin = 0;
 
@@ -588,14 +589,23 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             var isHeuristic = !order.RequiredShipDateUtc.HasValue;
             if (isHeuristic) heuristicFallbackCount++;
-            else contractualTotal++;
             var reqDate = order.RequiredShipDateUtc ?? order.OrderDateUtc.AddHours(24);
             var remainingMinutes = (reqDate - now).TotalMinutes;
             FulfillmentSlaStatus slaStatus;
 
             if (order.Status == OutboundOrderStatus.Completed)
             {
-                if (order.DeliveryStatusUpdatedAtUtc.HasValue && order.DeliveryStatusUpdatedAtUtc.Value <= reqDate)
+                // P757-F04-R03: Use authoritative completion lifecycle timestamp (DeliveredAtUtc ?? DeliveryStatusUpdatedAtUtc).
+                // Exclude Completed orders lacking completion evidence from contractual adherence (do not misclassify as late!).
+                var completionTs = order.DeliveredAtUtc ?? order.DeliveryStatusUpdatedAtUtc;
+                if (!completionTs.HasValue)
+                {
+                    missingCompletionEvidenceCount++;
+                    continue;
+                }
+
+                if (!isHeuristic) contractualTotal++;
+                if (completionTs.Value <= reqDate)
                 {
                     slaStatus = FulfillmentSlaStatus.CompletedWithinSla;
                     completedWithin++;
@@ -609,6 +619,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             }
             else
             {
+                if (!isHeuristic) contractualTotal++;
                 if (remainingMinutes < 0)
                 {
                     slaStatus = FulfillmentSlaStatus.Breached;
@@ -661,6 +672,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         decimal? contractualAdherence = contractualTotal > 0
             ? Math.Round(((decimal)contractualWithin / contractualTotal) * 100m, 2)
             : null;
+        var hasCompleteContractualCohort = contractualTotal > 0 && missingCompletionEvidenceCount == 0 && heuristicFallbackCount == 0;
 
         var slaTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
         var (slaLocalDate, _, _) = ComputeLocalDayWindowUtc(slaTimezone, now);
@@ -683,12 +695,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             HasSlaOrders = totalOrders > 0,
             TotalEvaluatedOrdersCount = totalOrders,
             HeuristicFallbackOrdersCount = heuristicFallbackCount,
-            SlaDeadlineBasis = totalOrders == 0
+            MissingCompletionEvidenceOrdersCount = missingCompletionEvidenceCount,
+            HasCompleteContractualSlaCohort = hasCompleteContractualCohort,
+            SlaDeadlineBasis = totalOrders == 0 && missingCompletionEvidenceCount == 0
                 ? "NoOrdersEvaluated"
                 : contractualTotal == 0
-                    ? "Heuristic24hFallbackOnly"
-                    : heuristicFallbackCount > 0
-                        ? "MixedContractualAndHeuristic24h"
+                    ? (missingCompletionEvidenceCount > 0 && heuristicFallbackCount == 0 ? "InsufficientCompletionEvidence" : "Heuristic24hFallbackOnly")
+                    : missingCompletionEvidenceCount > 0 || heuristicFallbackCount > 0
+                        ? "IncompleteContractualCohort"
                         : "AuthoritativeContractualOnly",
             UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList(),
             FacilityTimezone = slaTimezone,
@@ -971,22 +985,28 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var facilityQuery = _dbContext.Facilities.AsNoTracking().Where(f => f.IsActive && !f.IsDeleted);
 
-        if (authorizedScope != null && !authorizedScope.IsSuperAdmin && !authorizedScope.HasMultiFacilityRead)
+        // P757-F01-R03: Always respect explicitly selected FacilityId and AuthorizedFacilities (e.g., network-scope Client memberships)
+        if (authorizedScope != null)
         {
             if (authorizedScope.FacilityId.HasValue)
             {
                 facilityQuery = facilityQuery.Where(f => f.Id == authorizedScope.FacilityId.Value);
             }
-            else
+            else if (authorizedScope.AuthorizedFacilities != null)
+            {
+                facilityQuery = facilityQuery.Where(f => authorizedScope.AuthorizedFacilities.Contains(f.Id));
+            }
+            else if (!authorizedScope.IsSuperAdmin && !authorizedScope.HasMultiFacilityRead)
             {
                 throw new ForbiddenException("Multi-facility comparison requires MultiFacilityView permission.");
             }
         }
-        else if (authorizedScope == null && !_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.FacilityId.HasValue)
+        else if (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.FacilityId.HasValue)
         {
             facilityQuery = facilityQuery.Where(f => f.Id == _currentUser.FacilityId.Value);
         }
 
+        var scopedClientId = authorizedScope?.ClientId;
         var facilities = await facilityQuery.OrderBy(f => f.FacilityCode).ToListAsync(cancellationToken);
         var facilityItems = new List<FacilityComparisonItemDto>();
 
@@ -1028,23 +1048,34 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 netTotalCbm += inv.TotalCapacityCubicMeters;
             }
 
-            var allocatedOrders = await _dbContext.OutboundOrders
+            var allocQ = _dbContext.OutboundOrders
                 .AsNoTracking()
-                .CountAsync(o => o.FacilityId == fac.Id && !o.IsDeleted &&
-                                 (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress), cancellationToken);
-
-            var openPacking = await _dbContext.PackingSessions
+                .Where(o => o.FacilityId == fac.Id && !o.IsDeleted &&
+                            (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress));
+            var packQ = _dbContext.PackingSessions
                 .AsNoTracking()
                 .Where(p => p.FacilityId == fac.Id && !p.IsDeleted &&
-                            (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended))
-                .Select(p => new { p.Status, p.StartedAtUtc })
-                .ToListAsync(cancellationToken);
-
-            var stagedShipments = await _dbContext.Shipments
+                            (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended));
+            var shipQ = _dbContext.Shipments
                 .AsNoTracking()
-                .Where(s => s.FacilityId == fac.Id && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch)
-                .Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc })
-                .ToListAsync(cancellationToken);
+                .Where(s => s.FacilityId == fac.Id && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch);
+            var slaBreachQ = _dbContext.OutboundOrders
+                .AsNoTracking()
+                .Where(o => o.FacilityId == fac.Id && !o.IsDeleted &&
+                            o.Status != OutboundOrderStatus.Cancelled && o.Status != OutboundOrderStatus.Completed &&
+                            o.RequiredShipDateUtc.HasValue && o.RequiredShipDateUtc.Value < now);
+
+            if (scopedClientId.HasValue)
+            {
+                allocQ = allocQ.Where(o => o.ClientId == scopedClientId.Value);
+                packQ = packQ.Where(p => p.ClientId == scopedClientId.Value);
+                shipQ = shipQ.Where(s => s.ClientId == scopedClientId.Value);
+                slaBreachQ = slaBreachQ.Where(o => o.ClientId == scopedClientId.Value);
+            }
+
+            var allocatedOrders = await allocQ.CountAsync(cancellationToken);
+            var openPacking = await packQ.Select(p => new { p.Status, p.StartedAtUtc }).ToListAsync(cancellationToken);
+            var stagedShipments = await shipQ.Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc }).ToListAsync(cancellationToken);
 
             var bottleneckCount = 0;
             if (dock != null && (dock.AverageYardWaitTimeMinutes > 30m || dock.YardOccupancyPercent > 70m || dock.TrucksWaitingInYardCount > 2))
@@ -1059,15 +1090,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 (stagedShipments.Count > 0 && stagedShipments.Max(s => (decimal)(now - (s.SnapshotCapturedAtUtc ?? s.CreatedAt)).TotalMinutes) > 90m))
                 bottleneckCount++;
 
-            var criticalSlaBreaches = await _dbContext.OutboundOrders
-                .AsNoTracking()
-                .CountAsync(o => o.FacilityId == fac.Id &&
-                                 !o.IsDeleted &&
-                                 o.Status != OutboundOrderStatus.Cancelled &&
-                                 o.Status != OutboundOrderStatus.Completed &&
-                                 (o.RequiredShipDateUtc.HasValue
-                                     ? o.RequiredShipDateUtc.Value < now
-                                     : o.OrderDateUtc.AddHours(24) < now), cancellationToken);
+            var criticalSlaBreaches = await slaBreachQ.CountAsync(cancellationToken);
 
             facilityItems.Add(new FacilityComparisonItemDto
             {
@@ -1169,39 +1192,44 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             invTsQ = invTsQ.Where(i => scopedFacIds.Contains(i.FacilityId));
         }
 
-        DateTime? latestProdTs = await prodTsQ.Select(p => (DateTime?)(p.UpdatedAt ?? p.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
-        DateTime? latestDockTs = await dockTsQ.Select(d => (DateTime?)(d.UpdatedAt ?? d.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
-        DateTime? latestInvTs = await invTsQ.Select(i => (DateTime?)(i.UpdatedAt ?? i.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
+        // P757-F03-R03: Compute latest timestamp PER authorized facility and projection source,
+        // then determine worst-case freshness across all observed (facility, source) pairs so a fresh facility never masks a stale facility!
+        var prodByFac = await prodTsQ
+            .GroupBy(p => p.FacilityId)
+            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(p => p.UpdatedAt ?? p.CreatedAt) })
+            .ToListAsync(cancellationToken);
+        var dockByFac = await dockTsQ
+            .GroupBy(d => d.FacilityId)
+            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(d => d.UpdatedAt ?? d.CreatedAt) })
+            .ToListAsync(cancellationToken);
+        var invByFac = await invTsQ
+            .GroupBy(i => i.FacilityId)
+            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(i => i.UpdatedAt ?? i.CreatedAt) })
+            .ToListAsync(cancellationToken);
 
-        DateTime? prodTsUtc = latestProdTs.HasValue ? DateTime.SpecifyKind(latestProdTs.Value, DateTimeKind.Utc) : null;
-        DateTime? dockTsUtc = latestDockTs.HasValue ? DateTime.SpecifyKind(latestDockTs.Value, DateTimeKind.Utc) : null;
-        DateTime? invTsUtc = latestInvTs.HasValue ? DateTime.SpecifyKind(latestInvTs.Value, DateTimeKind.Utc) : null;
+        DateTime? prodTsUtc = prodByFac.Count > 0 ? DateTime.SpecifyKind(prodByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
+        DateTime? dockTsUtc = dockByFac.Count > 0 ? DateTime.SpecifyKind(dockByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
+        DateTime? invTsUtc = invByFac.Count > 0 ? DateTime.SpecifyKind(invByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
 
-        var observedSources = new[] { prodTsUtc, dockTsUtc, invTsUtc }
-            .Where(x => x.HasValue)
-            .Select(x => x!.Value)
+        var observedSourceCount = (prodByFac.Count > 0 ? 1 : 0) + (dockByFac.Count > 0 ? 1 : 0) + (invByFac.Count > 0 ? 1 : 0);
+        var allFacilitySourceTimestamps = prodByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc))
+            .Concat(dockByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc)))
+            .Concat(invByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc)))
             .ToList();
 
-        var hasProjectionEvidence = observedSources.Count > 0;
-        var hasCompleteNetworkCoverage = true;
-        if (!facilityId.HasValue && hasProjectionEvidence)
-        {
-            var expectedNetworkFacs = scopedFacIds != null
+        var hasProjectionEvidence = allFacilitySourceTimestamps.Count > 0;
+        int expectedFacilityCount = facilityId.HasValue
+            ? 1
+            : scopedFacIds != null
                 ? scopedFacIds.Count
                 : await _dbContext.Facilities.AsNoTracking().CountAsync(f => !f.IsDeleted && f.IsActive, cancellationToken);
-            var prodFacCount = await prodTsQ.Select(p => p.FacilityId).Distinct().CountAsync(cancellationToken);
-            var dockFacCount = await dockTsQ.Select(d => d.FacilityId).Distinct().CountAsync(cancellationToken);
-            var invFacCount = await invTsQ.Select(i => i.FacilityId).Distinct().CountAsync(cancellationToken);
-            hasCompleteNetworkCoverage = expectedNetworkFacs > 0 &&
-                                         prodFacCount >= expectedNetworkFacs &&
-                                         dockFacCount >= expectedNetworkFacs &&
-                                         invFacCount >= expectedNetworkFacs;
-        }
-        var hasCompleteProjectionCoverage = observedSources.Count == 3 && hasCompleteNetworkCoverage;
+        var hasCompleteProjectionCoverage = hasProjectionEvidence &&
+                                            expectedFacilityCount > 0 &&
+                                            prodByFac.Count >= expectedFacilityCount &&
+                                            dockByFac.Count >= expectedFacilityCount &&
+                                            invByFac.Count >= expectedFacilityCount;
 
         var utcNow = DateTime.UtcNow;
-        // P757-F03-R01 & R02: Never represent missing projections as Live, never let a fresh source mask a stale source (use oldest observed),
-        // and explicitly expose PartialProjectionSnapshots when any expected source or network facility lacks projections.
         DataFreshnessStatus freshness;
         DateTime? lastUpdate;
         if (!hasProjectionEvidence)
@@ -1211,9 +1239,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
         else
         {
-            var oldestObserved = observedSources.Min();
-            lastUpdate = observedSources.Max();
-            var worstAge = utcNow - oldestObserved;
+            var worstFacilitySourceTs = allFacilitySourceTimestamps.Min();
+            lastUpdate = allFacilitySourceTimestamps.Max();
+            var worstAge = utcNow - worstFacilitySourceTs;
             if (worstAge > TimeSpan.FromMinutes(60)) freshness = DataFreshnessStatus.Stale;
             else if (worstAge > TimeSpan.FromMinutes(15)) freshness = DataFreshnessStatus.Delayed;
             else if (worstAge > TimeSpan.FromMinutes(2)) freshness = DataFreshnessStatus.NearRealTime;
@@ -1242,7 +1270,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ProductivityLastUpdateUtc = prodTsUtc,
             DockYardLastUpdateUtc = dockTsUtc,
             InventoryUtilizationLastUpdateUtc = invTsUtc,
-            ObservedProjectionSourceCount = observedSources.Count,
+            ObservedProjectionSourceCount = observedSourceCount,
             ExpectedProjectionSourceCount = 3,
             HasCompleteProjectionCoverage = hasCompleteProjectionCoverage,
             ProjectionVersion = 1

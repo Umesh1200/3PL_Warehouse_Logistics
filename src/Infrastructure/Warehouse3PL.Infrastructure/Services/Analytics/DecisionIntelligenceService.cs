@@ -715,13 +715,18 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                             .ThenBy(o => o.EvidenceKey, StringComparer.Ordinal)
                             .Take(10))
                         {
-                            var evStatus = obs.AvailabilityStatus switch
-                            {
-                                "AuthoritativeMatchedFreight" => "Authoritative",
-                                "StaleProjection" => "Stale",
-                                "UnverifiedSummaryVariance" => "Unverified",
-                                _ => "Unverified"
-                            };
+                            // P757-F02-R03: Keep UnverifiedSummaryVariance provenance strictly independent from StaleProjection freshness!
+                            // A stale freight summary must NEVER claim authoritative shipment-level matching.
+                            var isUnverified = obs.IsUnverifiedSummary || obs.AvailabilityStatus == "UnverifiedSummaryVariance";
+                            var isStale = obs.AvailabilityStatus == "StaleProjection";
+                            var evStatus = isUnverified
+                                ? "Unverified"
+                                : obs.AvailabilityStatus switch
+                                {
+                                    "AuthoritativeMatchedFreight" => "Authoritative",
+                                    "StaleProjection" => "Stale",
+                                    _ => "Unverified"
+                                };
                             var roundedPct = Math.Round(obs.VariancePercent, 2);
                             var (fCode, fTz, fDate) = GetFacDisplay(obs.FacilityId);
                             var idSuffix = obs.PackageId.HasValue
@@ -729,21 +734,24 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                                 : obs.ShipmentId.HasValue
                                     ? $"{obs.ShipmentId:N}"
                                     : $"{obs.FacilityId:N}-{obs.CarrierCode}-{obs.ObservedAtUtc:yyyyMMdd}";
-                            var isUnverified = evStatus == "Unverified";
                             transRecs.Add(new(
                                 $"FREIGHT-VAR-{idSuffix}-{obs.CurrencyCode}",
                                 "Transportation",
                                 roundedPct >= 30m ? "Critical" : "High",
                                 evStatus,
                                 isUnverified
-                                    ? $"Unverified summary freight variance for {obs.CarrierCode} ({obs.CurrencyCode}: +{roundedPct:N1}%)"
+                                    ? (isStale
+                                        ? $"Unverified (Stale) summary freight variance for {obs.CarrierCode} ({obs.CurrencyCode}: +{roundedPct:N1}%)"
+                                        : $"Unverified summary freight variance for {obs.CarrierCode} ({obs.CurrencyCode}: +{roundedPct:N1}%)")
                                     : $"Elevated carrier freight variance for {obs.CarrierCode} ({obs.CurrencyCode}: +{roundedPct:N1}%)",
                                 $"Observed +{roundedPct:N2}% variance in native {obs.CurrencyCode} {obs.DetailSuffix}.",
                                 isUnverified
                                     ? "Advisory: Reconcile underlying CarrierCostRecord entries before acting on summary freight variance."
                                     : "Advisory: Audit carrier invoices and accessorial charges before approving settlement.",
                                 isUnverified
-                                    ? "Unverified CarrierFreightCostSummary fallback (equal positive quoted/billed counts; no shipment-level CarrierCostRecords present)."
+                                    ? (isStale
+                                        ? "Unverified CarrierFreightCostSummary fallback (stale window > 7d; equal positive quoted/billed counts do not prove shipment-level identity)."
+                                        : "Unverified CarrierFreightCostSummary fallback (equal positive quoted/billed counts; no shipment-level CarrierCostRecords present).")
                                     : "Authoritative Phase 7.5.6 freight evidence resolver (lifecycle replacement Reconciled > ActualConfirmed > Invoiced, cross-date quote matching, package cohort completeness).",
                                 obs.EvidenceKey,
                                 obs.FacilityId, fCode, fTz, fDate, obs.ClientId ?? scope.ClientId, obs.CurrencyCode,

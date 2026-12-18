@@ -221,6 +221,8 @@ public record OrderFulfillmentSlaDashboardDto
     public bool HasSlaOrders { get; init; }
     public int TotalEvaluatedOrdersCount { get; init; }
     public int HeuristicFallbackOrdersCount { get; init; }
+    public int MissingCompletionEvidenceOrdersCount { get; init; }
+    public bool HasCompleteContractualSlaCohort { get; init; }
     public string SlaDeadlineBasis { get; init; } = "NoOrdersEvaluated";
     public IReadOnlyList<OrderSlaItemDto> UrgentOrders { get; init; } = [];
     public string FacilityTimezone { get; init; } = "UTC";
