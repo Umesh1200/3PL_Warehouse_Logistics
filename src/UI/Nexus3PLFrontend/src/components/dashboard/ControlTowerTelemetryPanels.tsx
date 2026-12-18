@@ -136,7 +136,12 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
               )}
               {slaData && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  {slaData.hasSlaOrders === false || slaData.totalEvaluatedOrdersCount === 0 ? (
+                  {(slaData.totalEvaluatedOrdersCount === 0 || slaData.hasSlaOrders === false) &&
+                  (slaData.missingCompletionEvidenceOrdersCount ?? 0) > 0 ? (
+                    <span className="badge badge-warning" data-testid="sla-insufficient-evidence-badge">
+                      SLA: Insufficient Evidence
+                    </span>
+                  ) : slaData.hasSlaOrders === false || slaData.totalEvaluatedOrdersCount === 0 ? (
                     <span className="badge badge-info">SLA: No Orders</span>
                   ) : slaData.contractualEvaluatedOrdersCount !== undefined && slaData.contractualEvaluatedOrdersCount === 0 ? (
                     <span className="badge badge-warning">Heuristic 24h Est: {slaData.slaAdherencePercent}%</span>
@@ -149,9 +154,19 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                       SLA Adherence: {slaData.contractualSlaAdherencePercent ?? slaData.slaAdherencePercent}%
                     </span>
                   )}
+                  {(slaData.missingCompletionEvidenceOrdersCount ?? 0) > 0 && (
+                    <span className="badge badge-warning" style={{ fontSize: '11px' }} data-testid="sla-missing-completion-badge">
+                      {slaData.missingCompletionEvidenceOrdersCount} missing completion evidence
+                    </span>
+                  )}
                   {(slaData.heuristicFallbackOrdersCount ?? 0) > 0 && (
                     <span className="badge badge-warning" style={{ fontSize: '11px' }}>
                       {slaData.heuristicFallbackOrdersCount} heuristic (24h)
+                    </span>
+                  )}
+                  {slaData.hasCompleteContractualSlaCohort === false && (slaData.contractualEvaluatedOrdersCount ?? 0) > 0 && (
+                    <span className="badge badge-info" style={{ fontSize: '11px' }} data-testid="sla-incomplete-cohort-badge">
+                      Incomplete Contractual Cohort
                     </span>
                   )}
                 </div>

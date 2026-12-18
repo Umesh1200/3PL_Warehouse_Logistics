@@ -567,10 +567,50 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var cutoffWindow = now.Date.AddDays(-2);
         query = query.Where(o => o.Status != OutboundOrderStatus.Cancelled && (o.Status != OutboundOrderStatus.Completed || o.OrderDateUtc >= cutoffWindow));
 
+        // P757-F04-R04: Evaluate the COMPLETE applicable authorized cohort (remove silent Take(500) truncation);
+        // keep display limits strictly on UrgentOrders.Take(20).
         var orders = await query
-            .OrderBy(o => o.RequiredShipDateUtc)
-            .Take(500)
+            .Select(o => new
+            {
+                o.Id,
+                o.OrderNumber,
+                o.ClientId,
+                o.FacilityId,
+                o.CustomerName,
+                o.ServiceLevel,
+                o.CarrierCode,
+                o.OrderDateUtc,
+                o.RequiredShipDateUtc,
+                o.Status,
+                o.DeliveredAtUtc
+            })
             .ToListAsync(cancellationToken);
+
+        // Resolve authoritative shipment dispatch timestamps for Completed orders via Package -> Shipment.DispatchedAtUtc
+        // so orders dispatched on time but delivered later are never misclassified as shipping SLA breaches!
+        var completedOrderIds = orders
+            .Where(o => o.Status == OutboundOrderStatus.Completed)
+            .Select(o => o.Id)
+            .ToList();
+        var dispatchedAtByOrderId = new Dictionary<Guid, DateTime>();
+        if (completedOrderIds.Count > 0)
+        {
+            var dispatchRows = await _dbContext.Packages
+                .AsNoTracking()
+                .Where(p => !p.IsDeleted &&
+                            completedOrderIds.Contains(p.OutboundOrderId) &&
+                            p.Shipment != null &&
+                            !p.Shipment.IsDeleted &&
+                            p.Shipment.Status != ShipmentStatus.Cancelled &&
+                            p.Shipment.DispatchedAtUtc.HasValue)
+                .GroupBy(p => p.OutboundOrderId)
+                .Select(g => new { OrderId = g.Key, DispatchedAtUtc = g.Max(p => p.Shipment!.DispatchedAtUtc!.Value) })
+                .ToListAsync(cancellationToken);
+            foreach (var row in dispatchRows)
+            {
+                dispatchedAtByOrderId[row.OrderId] = DateTime.SpecifyKind(row.DispatchedAtUtc, DateTimeKind.Utc);
+            }
+        }
 
         int onTrack = 0;
         int approaching = 0;
@@ -595,9 +635,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
             if (order.Status == OutboundOrderStatus.Completed)
             {
-                // P757-F04-R03: Use authoritative completion lifecycle timestamp (DeliveredAtUtc ?? DeliveryStatusUpdatedAtUtc).
-                // Exclude Completed orders lacking completion evidence from contractual adherence (do not misclassify as late!).
-                var completionTs = order.DeliveredAtUtc ?? order.DeliveryStatusUpdatedAtUtc;
+                // P757-F04-R04: Prefer verified Shipment.DispatchedAtUtc for RequiredShipDateUtc; fall back only to verified DeliveredAtUtc.
+                // Never substitute unrelated DeliveryStatusUpdatedAtUtc! Exclude missing completion evidence from contractual adherence.
+                DateTime? completionTs = dispatchedAtByOrderId.TryGetValue(order.Id, out var shipDispatchedUtc)
+                    ? shipDispatchedUtc
+                    : order.DeliveredAtUtc;
                 if (!completionTs.HasValue)
                 {
                     missingCompletionEvidenceCount++;
@@ -1168,66 +1210,65 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             : "UTC";
         var (facilityLocalDate, localDayStartUtc, localDayEndUtc) = ComputeLocalDayWindowUtc(facilityTimezone, now);
 
-        // Freshness determination from real snapshot timestamps constrained to authorized facility scope
+        // P757-F03-R04: Resolve exact authorized ACTIVE facility identities first, restrict all three projection queries
+        // strictly to this active set, align inventory freshness to the facility-wide KPI grain (ClientId == null),
+        // and evaluate coverage by exact facility set membership (never by aggregate counts)!
         var date = now.Date;
         var scopedFacIds = authorizedScope?.AuthorizedFacilities;
 
-        var prodTsQ = _dbContext.DailyFacilityProductivitySummaries.AsNoTracking()
-            .Where(p => p.DateUtc == date && p.TimeGrain == TimeGrain.Daily);
-        var dockTsQ = _dbContext.FacilityDockYardSnapshots.AsNoTracking()
-            .Where(d => d.DateUtc == date && d.TimeGrain == TimeGrain.Daily);
-        var invTsQ = _dbContext.DailyInventoryUtilizationSnapshots.AsNoTracking()
-            .Where(i => i.DateUtc == date && i.TimeGrain == TimeGrain.Daily);
-
+        var activeFacQ = _dbContext.Facilities.AsNoTracking().Where(f => !f.IsDeleted && f.IsActive);
         if (facilityId.HasValue)
         {
-            prodTsQ = prodTsQ.Where(p => p.FacilityId == facilityId.Value);
-            dockTsQ = dockTsQ.Where(d => d.FacilityId == facilityId.Value);
-            invTsQ = invTsQ.Where(i => i.FacilityId == facilityId.Value);
+            activeFacQ = activeFacQ.Where(f => f.Id == facilityId.Value);
         }
         else if (scopedFacIds != null)
         {
-            prodTsQ = prodTsQ.Where(p => scopedFacIds.Contains(p.FacilityId));
-            dockTsQ = dockTsQ.Where(d => scopedFacIds.Contains(d.FacilityId));
-            invTsQ = invTsQ.Where(i => scopedFacIds.Contains(i.FacilityId));
+            activeFacQ = activeFacQ.Where(f => scopedFacIds.Contains(f.Id));
         }
+        var expectedFacilityIds = (await activeFacQ.Select(f => f.Id).ToListAsync(cancellationToken)).ToHashSet();
 
-        // P757-F03-R03: Compute latest timestamp PER authorized facility and projection source,
-        // then determine worst-case freshness across all observed (facility, source) pairs so a fresh facility never masks a stale facility!
-        var prodByFac = await prodTsQ
-            .GroupBy(p => p.FacilityId)
-            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(p => p.UpdatedAt ?? p.CreatedAt) })
-            .ToListAsync(cancellationToken);
-        var dockByFac = await dockTsQ
-            .GroupBy(d => d.FacilityId)
-            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(d => d.UpdatedAt ?? d.CreatedAt) })
-            .ToListAsync(cancellationToken);
-        var invByFac = await invTsQ
-            .GroupBy(i => i.FacilityId)
-            .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(i => i.UpdatedAt ?? i.CreatedAt) })
-            .ToListAsync(cancellationToken);
+        var prodByFac = expectedFacilityIds.Count == 0
+            ? []
+            : await _dbContext.DailyFacilityProductivitySummaries.AsNoTracking()
+                .Where(p => p.DateUtc == date && p.TimeGrain == TimeGrain.Daily && expectedFacilityIds.Contains(p.FacilityId))
+                .GroupBy(p => p.FacilityId)
+                .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(p => p.UpdatedAt ?? p.CreatedAt) })
+                .ToListAsync(cancellationToken);
+        var dockByFac = expectedFacilityIds.Count == 0
+            ? []
+            : await _dbContext.FacilityDockYardSnapshots.AsNoTracking()
+                .Where(d => d.DateUtc == date && d.TimeGrain == TimeGrain.Daily && expectedFacilityIds.Contains(d.FacilityId))
+                .GroupBy(d => d.FacilityId)
+                .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(d => d.UpdatedAt ?? d.CreatedAt) })
+                .ToListAsync(cancellationToken);
+        var invByFac = expectedFacilityIds.Count == 0
+            ? []
+            : await _dbContext.DailyInventoryUtilizationSnapshots.AsNoTracking()
+                .Where(i => i.DateUtc == date && i.TimeGrain == TimeGrain.Daily && i.ClientId == null && expectedFacilityIds.Contains(i.FacilityId))
+                .GroupBy(i => i.FacilityId)
+                .Select(g => new { FacilityId = g.Key, LatestTs = g.Max(i => i.UpdatedAt ?? i.CreatedAt) })
+                .ToListAsync(cancellationToken);
 
         DateTime? prodTsUtc = prodByFac.Count > 0 ? DateTime.SpecifyKind(prodByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
         DateTime? dockTsUtc = dockByFac.Count > 0 ? DateTime.SpecifyKind(dockByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
         DateTime? invTsUtc = invByFac.Count > 0 ? DateTime.SpecifyKind(invByFac.Max(x => x.LatestTs), DateTimeKind.Utc) : null;
 
-        var observedSourceCount = (prodByFac.Count > 0 ? 1 : 0) + (dockByFac.Count > 0 ? 1 : 0) + (invByFac.Count > 0 ? 1 : 0);
+        var prodFacSet = prodByFac.Select(x => x.FacilityId).ToHashSet();
+        var dockFacSet = dockByFac.Select(x => x.FacilityId).ToHashSet();
+        var invFacSet = invByFac.Select(x => x.FacilityId).ToHashSet();
+
+        var observedSourceCount = (prodFacSet.Count > 0 ? 1 : 0) + (dockFacSet.Count > 0 ? 1 : 0) + (invFacSet.Count > 0 ? 1 : 0);
         var allFacilitySourceTimestamps = prodByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc))
             .Concat(dockByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc)))
             .Concat(invByFac.Select(x => DateTime.SpecifyKind(x.LatestTs, DateTimeKind.Utc)))
             .ToList();
 
         var hasProjectionEvidence = allFacilitySourceTimestamps.Count > 0;
-        int expectedFacilityCount = facilityId.HasValue
-            ? 1
-            : scopedFacIds != null
-                ? scopedFacIds.Count
-                : await _dbContext.Facilities.AsNoTracking().CountAsync(f => !f.IsDeleted && f.IsActive, cancellationToken);
         var hasCompleteProjectionCoverage = hasProjectionEvidence &&
-                                            expectedFacilityCount > 0 &&
-                                            prodByFac.Count >= expectedFacilityCount &&
-                                            dockByFac.Count >= expectedFacilityCount &&
-                                            invByFac.Count >= expectedFacilityCount;
+                                            expectedFacilityIds.Count > 0 &&
+                                            expectedFacilityIds.All(prodFacSet.Contains) &&
+                                            expectedFacilityIds.All(dockFacSet.Contains) &&
+                                            expectedFacilityIds.All(invFacSet.Contains);
 
         var utcNow = DateTime.UtcNow;
         DataFreshnessStatus freshness;

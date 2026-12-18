@@ -805,4 +805,61 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
     });
     expect(screen.getByTestId('kpi-labor-velocity').textContent).not.toContain('0 UPH');
   });
+
+  it('distinguishes SLA: Insufficient Evidence from SLA: No Orders when completed orders lack completion timestamps (P757-F04-R04)', async () => {
+    const slaExec = {
+      ...executiveUser,
+      permissions: [...executiveUser.permissions, 'analytics:sla:view'],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => slaExec };
+      if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [mockFacility] };
+      if (url.includes('/api/v1/control-tower/summary')) return { ok: true, status: 200, json: async () => mockSummary };
+      if (url.includes('/api/v1/control-tower/bottlenecks')) return { ok: true, status: 200, json: async () => mockBottlenecks };
+      if (url.includes('/api/v1/control-tower/dock-yard')) return { ok: true, status: 200, json: async () => mockDockYard };
+      if (url.includes('/api/v1/control-tower/sla')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            onTrackCount: 0,
+            approachingDeadlineCount: 0,
+            atRiskCount: 0,
+            breachedCount: 0,
+            completedWithinSlaCount: 0,
+            completedOutsideSlaCount: 0,
+            slaAdherencePercent: 100,
+            contractualEvaluatedOrdersCount: 0,
+            contractualSlaAdherencePercent: null,
+            hasSlaOrders: false,
+            totalEvaluatedOrdersCount: 0,
+            missingCompletionEvidenceOrdersCount: 2,
+            hasCompleteContractualSlaCohort: false,
+            urgentOrders: [],
+          }),
+        };
+      }
+      if (url.includes('/api/v1/putaway/tasks')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      if (url.includes('/api/v1/receiving/sessions')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sla-insufficient-evidence-badge')).toBeDefined();
+      expect(screen.getByTestId('sla-missing-completion-badge').textContent).toContain('2 missing completion evidence');
+    });
+    expect(screen.queryByText(/SLA: No Orders/i)).toBeNull();
+  });
 });

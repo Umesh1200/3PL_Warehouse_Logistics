@@ -84,6 +84,8 @@ export interface OrderFulfillmentSlaDashboardDto {
   hasSlaOrders?: boolean;
   totalEvaluatedOrdersCount?: number;
   heuristicFallbackOrdersCount?: number;
+  missingCompletionEvidenceOrdersCount?: number;
+  hasCompleteContractualSlaCohort?: boolean;
   slaDeadlineBasis?: string;
   urgentOrders: OrderSlaItemDto[];
   facilityTimezone?: string;
