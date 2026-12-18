@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA (Remediation P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae`
+- **Submitted Implementation SHA (Targeted Residual Closure P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41`
+- **Previous Remediation Implementation SHA (P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae` (Docs HEAD: `01346ef754efe1819d3e065da74e5f9f468513fa`)
 - **Previous Phase 7.5.7 Implementation Baseline:** `dfabcddec7e6b3b13fc98efef4eff5e7ca9af39e` (Docs HEAD: `d28c854c343d3e45b21bc396782954687ea51789`)
 - **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **Database Migrations Added:** `0`
@@ -110,3 +111,38 @@
 - **`npx tsc --noEmit`:** `0` errors
 - **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `181/181` tests passed
 - **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
+
+---
+
+## 5. Targeted Residual Acceptance Closure (`P757-F01-R01`–`P757-F05-R01`)
+
+### 5.1 Residual Finding Closure Summary
+
+| Finding | Severity | Resolution Summary |
+| --- | --- | --- |
+| **P757-F01-R01** | P0 | **SQL-Side Confidentiality & Complete Authorization Scope:** Moved monitoring domain confidentiality filtering (`!restrictedCategories.Contains(a.CategorySnapshot)`) into the database query in `DecisionIntelligenceService` BEFORE `OrderByDescending` and `Take(5)` so restricted financial alerts can never crowd out authorized alerts. Enforced `a.EffectiveDate <= nowUtc` in `AnalyticsAuthorization` (`GetActiveClientFacilitiesAsync` & `EnsureActiveClientFacilityLinkAsync`) and validated active client–facility links for multi-facility Staff in both `AnalyticsAuthorization.AuthorizeReadAsync` and `TransportationAnalyticsAuthorization.ResolveAnyAsync`. Propagated `AuthorizedAnalyticsScope` into `GetHourlyThroughputPacingAsync` and `GetDockYardStatusAsync` and applied `authorizedScope.ClientId` consistently (including Staff selecting a client) in `GetFacilityBottlenecksAsync` and `GetControlTowerSummaryAsync`. |
+| **P757-F02-R01** | P1 | **Reused Accepted Phase 7.5.6 Freight Resolver & Complete Aggregations:** Extracted `MonitoringService.ResolveFreightVarianceEvidenceForDecisionAsync` wrapping the exact accepted Phase 7.5.6 `TryResolveFreightUnitObservation` and `TryResolveCrossGranularityShipmentObservation` helpers (preserving lifecycle replacement precedence `Reconciled > ActualConfirmed > Invoiced` -> `+30.0%` instead of `+260%`, cross-date quote matching before the evaluation window, package-level identities, cross-granularity cohort completeness, active native currency validation, and composite freshness protection). Removed `.Take(200)` before profitability aggregation and `.Take(30)` before freight summary aggregation. |
+| **P757-F03-R01** | P1 | **Per-Identity Freshness, Explicit Monitoring Classification & Truthful Executive Projections:** Reduced `DailyInventoryAgingSnapshots` to the latest snapshot per `(FacilityId, ClientId, ItemId, LocationId)` before recommendation limits and computed staleness independently per observation (fresh SKU A never masks stale SKU B). Replaced permissive monitoring evidence mapping with explicit classification (`UnverifiedSummaryVariance` remains `Unverified`). Added `DataFreshnessStatus.Unavailable = 5`, nullable `LastProjectionUpdateUtc`, per-source update timestamps (`ProductivityLastUpdateUtc`, `DockYardLastUpdateUtc`, `InventoryUtilizationLastUpdateUtc`), and worst-case (oldest) source freshness in `GetExecutiveOverviewAsync`. |
+| **P757-F04-R01** | P1 | **Facility-Local Half-Open Boundaries & Operational Metric Semantics:** Changed `ComputeLocalDayWindowUtc` to half-open `[localDayStartUtc, localDayEndUtc)` next local midnight and applied `< localDayEndUtc` to packing and dispatch queries. Floored `GetHourlyThroughputPacingAsync` start to the overlapping UTC hour bucket for fractional-offset timezones (e.g., `Asia/Kathmandu +05:45` starting at `18:15 UTC` includes the `18:00 UTC` bucket) and disclosed `ProjectionReportingWindowBasis`. Counted daily dispatch events by `DispatchedAtUtc` regardless of subsequent delivery lifecycle status (`TrackingMilestoneStatus.Delivered`). Disclosed estimated staging dwell (`EstimatedStagingWaitFromShipmentTimestamp` / `Estimated`) and 24-hour SLA heuristic fallbacks (`IsHeuristicDeadline`, `HeuristicFallbackOrdersCount`, `SlaDeadlineBasis`). |
+| **P757-F05-R01** | P1 | **Queue Request Fencing & Single SLA Filter Request:** Added monotonic sequence guards (`putawaySeqRef`, `receivingSeqRef`) and facility/abort checks to all putaway and receiving queue callbacks in `DashboardPage.tsx`. Decoupled `slaClientFilter` from `fetchSla` / `loadData` via `slaClientFilterRef` so changing the SLA client filter fires exactly **one** scoped SLA request with zero unrelated dashboard reloads. |
+
+### 5.2 Verified Residual CI Evidence (Workflow `#566` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#566`
+- **Run ID:** `50244834317` (`conclusion: success`, `run_attempt: 1`)
+- **Residual Implementation SHA:** `12598974e7e016de2cb58056b3c7881b2fae0f41`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50244834317`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `154965861874` | `success` | `1,733/1,733` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `154965861873` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `154965861603` | `success` | `21/21` scenarios passed |
+
+### 5.3 Local Frontend Verification (Post-Residual Closure)
+
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `182/182` tests passed
+- **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
+
+- **Stop Point:** Targeted residual closure (`P757-F01-R01`–`P757-F05-R01`) is submitted for the **Phase 7.5.7 Final Residual Acceptance Gate**. Phase 8 has not been initiated.
