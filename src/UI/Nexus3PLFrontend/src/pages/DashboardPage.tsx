@@ -78,6 +78,19 @@ export const DashboardPage: React.FC = () => {
 
   const inFlightRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const slaAbortRef = useRef<AbortController | null>(null);
+  const hourlyAbortRef = useRef<AbortController | null>(null);
+  const multiFacilityAbortRef = useRef<AbortController | null>(null);
+  const bottlenecksAbortRef = useRef<AbortController | null>(null);
+  const dockYardAbortRef = useRef<AbortController | null>(null);
+
+  const metricsSeqRef = useRef<number>(0);
+  const slaSeqRef = useRef<number>(0);
+  const hourlySeqRef = useRef<number>(0);
+  const multiFacilitySeqRef = useRef<number>(0);
+  const bottlenecksSeqRef = useRef<number>(0);
+  const dockYardSeqRef = useRef<number>(0);
+  const slaFilterInitializedRef = useRef<boolean>(false);
   const currentFacilityRef = useRef<string | undefined>(activeFacility?.id);
 
   // Periodic clock ensures live-to-stale transition triggers even when auto-refresh polling is disabled
@@ -101,6 +114,7 @@ export const DashboardPage: React.FC = () => {
   const canViewAnalytics = hasPermission('analytics:control-tower:view');
   const canViewProductivity = hasPermission('analytics:productivity:view');
   const canViewSla = hasPermission('analytics:sla:view');
+  const canViewClients = isSuperAdmin || hasPermission('clients:view');
   const canViewMultiFacility = !isClientUser && hasPermission('analytics:multi-facility:view');
   const canOpenDecisions = hasAnyPermission(['analytics:decisions:labor:view', 'analytics:decisions:transportation:view']);
   // Listing queues requires inbound:view per backend controller authorization
@@ -114,11 +128,21 @@ export const DashboardPage: React.FC = () => {
   const canExecuteReceiving =
     hasPermission('inbound:receive');
 
-  // Immediate facility wipe upon facility change (P-CT-03) and cancel in-flight requests
+  // Immediate facility wipe upon facility change (P-CT-03 & P757-F05) and cancel all in-flight requests
   useEffect(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
+    abortControllerRef.current?.abort();
+    slaAbortRef.current?.abort();
+    hourlyAbortRef.current?.abort();
+    multiFacilityAbortRef.current?.abort();
+    bottlenecksAbortRef.current?.abort();
+    dockYardAbortRef.current?.abort();
+    metricsSeqRef.current += 1;
+    slaSeqRef.current += 1;
+    hourlySeqRef.current += 1;
+    multiFacilitySeqRef.current += 1;
+    bottlenecksSeqRef.current += 1;
+    dockYardSeqRef.current += 1;
+
     setSummary(null);
     setOverviewMeta(null);
     setBottlenecks(null);
@@ -142,9 +166,9 @@ export const DashboardPage: React.FC = () => {
     setReceivingError(null);
   }, [activeFacility?.id]);
 
-  // Load client selector for SLA panel when Staff has clients:view
+  // Load client selector for SLA panel ONLY when Staff holds clients:view (P757-F05)
   useEffect(() => {
-    if (isClientUser || !canViewSla || !activeFacility?.id) {
+    if (isClientUser || !canViewClients || !canViewSla || !activeFacility?.id) {
       setClientOptions([]);
       return;
     }
@@ -160,116 +184,157 @@ export const DashboardPage: React.FC = () => {
         if (!ctrl.signal.aborted) setClientOptions([]);
       });
     return () => ctrl.abort();
-  }, [isClientUser, canViewSla, activeFacility?.id]);
+  }, [isClientUser, canViewClients, canViewSla, activeFacility?.id]);
 
-  const fetchSla = useCallback(async (signal?: AbortSignal) => {
+  const fetchSla = useCallback(async (externalSignal?: AbortSignal) => {
+    slaAbortRef.current?.abort();
+    const seq = ++slaSeqRef.current;
     if (!canViewSla) {
       setSlaData(null);
       setLoadingSla(false);
       return;
     }
     const facId = activeFacility?.id;
+    const ctrl = new AbortController();
+    slaAbortRef.current = ctrl;
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     setLoadingSla(true);
     setSlaError(null);
     try {
       const effectiveClient = isClientUser ? user?.tenantId ?? null : (slaClientFilter || null);
-      const res = await controlTowerApi.getSlaDashboard(facId, effectiveClient, undefined, signal);
-      if (currentFacilityRef.current !== facId) return;
+      const res = await controlTowerApi.getSlaDashboard(facId, effectiveClient, undefined, ctrl.signal);
+      if (seq !== slaSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facId) return;
       setSlaData(res);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || seq !== slaSeqRef.current || ctrl.signal.aborted) return;
       if (currentFacilityRef.current !== facId) return;
       if (err.status !== 403) setSlaError(err.message || 'Failed to load SLA monitor');
     } finally {
-      if (currentFacilityRef.current === facId) setLoadingSla(false);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (seq === slaSeqRef.current && currentFacilityRef.current === facId) setLoadingSla(false);
     }
   }, [canViewSla, activeFacility?.id, isClientUser, user?.tenantId, slaClientFilter]);
 
-  const fetchHourly = useCallback(async (signal?: AbortSignal) => {
+  const fetchHourly = useCallback(async (externalSignal?: AbortSignal) => {
+    hourlyAbortRef.current?.abort();
+    const seq = ++hourlySeqRef.current;
     const facId = activeFacility?.id;
     if (!canViewProductivity || !facId) {
       setHourlyPacing([]);
       setLoadingHourly(false);
       return;
     }
+    const ctrl = new AbortController();
+    hourlyAbortRef.current = ctrl;
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     setLoadingHourly(true);
     setHourlyError(null);
     try {
-      const res = await controlTowerApi.getHourlyPacing(facId, undefined, undefined, signal);
-      if (currentFacilityRef.current !== facId) return;
+      const res = await controlTowerApi.getHourlyPacing(facId, undefined, undefined, ctrl.signal);
+      if (seq !== hourlySeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facId) return;
       setHourlyPacing(Array.isArray(res) ? res : []);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || seq !== hourlySeqRef.current || ctrl.signal.aborted) return;
       if (currentFacilityRef.current !== facId) return;
       if (err.status !== 403) setHourlyError(err.message || 'Failed to load hourly pacing');
     } finally {
-      if (currentFacilityRef.current === facId) setLoadingHourly(false);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (seq === hourlySeqRef.current && currentFacilityRef.current === facId) setLoadingHourly(false);
     }
   }, [canViewProductivity, activeFacility?.id]);
 
-  const fetchMultiFacility = useCallback(async (signal?: AbortSignal) => {
+  const fetchMultiFacility = useCallback(async (externalSignal?: AbortSignal) => {
+    multiFacilityAbortRef.current?.abort();
+    const seq = ++multiFacilitySeqRef.current;
     if (!canViewMultiFacility) {
       setMultiFacility(null);
       setLoadingMultiFacility(false);
       return;
     }
+    const ctrl = new AbortController();
+    multiFacilityAbortRef.current = ctrl;
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     setLoadingMultiFacility(true);
     setMultiFacilityError(null);
     try {
-      const res = await controlTowerApi.getMultiFacilityComparison(undefined, signal);
+      const res = await controlTowerApi.getMultiFacilityComparison(undefined, ctrl.signal);
+      if (seq !== multiFacilitySeqRef.current || ctrl.signal.aborted) return;
       setMultiFacility(res);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || seq !== multiFacilitySeqRef.current || ctrl.signal.aborted) return;
       if (err.status !== 403) setMultiFacilityError(err.message || 'Failed to load multi-facility comparison');
     } finally {
-      setLoadingMultiFacility(false);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (seq === multiFacilitySeqRef.current) setLoadingMultiFacility(false);
     }
   }, [canViewMultiFacility]);
 
-  // Independent auxiliary fetchers with facility change race-condition protection
-  const fetchBottlenecks = useCallback(async (signal?: AbortSignal) => {
+  // Independent auxiliary fetchers with facility change & monotonic request fencing (P757-F05)
+  const fetchBottlenecks = useCallback(async (externalSignal?: AbortSignal) => {
+    bottlenecksAbortRef.current?.abort();
+    const seq = ++bottlenecksSeqRef.current;
     const facId = activeFacility?.id;
     if (!canViewAnalytics || !facId) {
       setBottlenecks(null);
       setLoadingBottlenecks(false);
       return;
     }
+    const ctrl = new AbortController();
+    bottlenecksAbortRef.current = ctrl;
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     setLoadingBottlenecks(true);
     setBottlenecksError(null);
     try {
-      const bResult = await controlTowerApi.getBottlenecks(facId, undefined, signal);
-      if (currentFacilityRef.current !== facId) return;
+      const bResult = await controlTowerApi.getBottlenecks(facId, undefined, ctrl.signal);
+      if (seq !== bottlenecksSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facId) return;
       setBottlenecks(bResult);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || seq !== bottlenecksSeqRef.current || ctrl.signal.aborted) return;
       if (currentFacilityRef.current !== facId) return;
       setBottlenecksError(err.message || 'Failed to load bottleneck analysis');
     } finally {
-      if (currentFacilityRef.current === facId) {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (seq === bottlenecksSeqRef.current && currentFacilityRef.current === facId) {
         setLoadingBottlenecks(false);
       }
     }
   }, [canViewAnalytics, activeFacility?.id]);
 
-  const fetchDockYard = useCallback(async (signal?: AbortSignal) => {
+  const fetchDockYard = useCallback(async (externalSignal?: AbortSignal) => {
+    dockYardAbortRef.current?.abort();
+    const seq = ++dockYardSeqRef.current;
     const facId = activeFacility?.id;
     if (!canViewAnalytics || !facId) {
       setDockYard(null);
       setLoadingDockYard(false);
       return;
     }
+    const ctrl = new AbortController();
+    dockYardAbortRef.current = ctrl;
+    const onExternalAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     setLoadingDockYard(true);
     setDockYardError(null);
     try {
-      const dResult = await controlTowerApi.getDockYardStatus(facId, undefined, signal);
-      if (currentFacilityRef.current !== facId) return;
+      const dResult = await controlTowerApi.getDockYardStatus(facId, undefined, ctrl.signal);
+      if (seq !== dockYardSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facId) return;
       setDockYard(dResult);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError' || seq !== dockYardSeqRef.current || ctrl.signal.aborted) return;
       if (currentFacilityRef.current !== facId) return;
       setDockYardError(err.message || 'Failed to load dock and yard telemetry');
     } finally {
-      if (currentFacilityRef.current === facId) {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+      if (seq === dockYardSeqRef.current && currentFacilityRef.current === facId) {
         setLoadingDockYard(false);
       }
     }
@@ -277,13 +342,12 @@ export const DashboardPage: React.FC = () => {
 
   const loadData = useCallback(async (isManualRefresh = false) => {
     if (inFlightRef.current && isManualRefresh) {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      abortControllerRef.current?.abort();
     }
     inFlightRef.current = true;
     const ctrl = new AbortController();
     abortControllerRef.current = ctrl;
+    const metricsSeq = ++metricsSeqRef.current;
 
     if (isManualRefresh) {
       setIsRefreshing(true);
@@ -299,40 +363,29 @@ export const DashboardPage: React.FC = () => {
 
     const facilityId = activeFacility?.id;
 
-    // 1. Executive Metrics & Auxiliary Telemetry
+    // 1. Executive Summary & Overview Metadata (Control Tower view)
     const fetchMetricsPromise = (async () => {
       if (!canViewAnalytics) {
         setMetricsRestricted(true);
         setSummary(null);
-        setBottlenecks(null);
-        setDockYard(null);
+        setOverviewMeta(null);
         setLoadingMetrics(false);
-        setLoadingBottlenecks(false);
-        setLoadingDockYard(false);
         return;
       }
 
       setMetricsRestricted(false);
       try {
         const sumResult = await controlTowerApi.getSummary(facilityId, undefined, ctrl.signal);
+        if (metricsSeq !== metricsSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facilityId) return;
         setSummary(sumResult);
         // Only mark lastSuccessfulSync when backend successfully responds with HTTP 200
         setLastSuccessfulSync(new Date());
-
-        // Launch auxiliary telemetry independently (P-CT-04)
-        if (facilityId) {
-          fetchBottlenecks(ctrl.signal);
-          fetchDockYard(ctrl.signal);
-          fetchHourly(ctrl.signal);
-        }
-        fetchSla(ctrl.signal);
-        fetchMultiFacility(ctrl.signal);
 
         // Fetch executive overview metadata safely when available
         controlTowerApi
           .getExecutiveOverview(facilityId, undefined, ctrl.signal)
           .then((ov) => {
-            if (!ctrl.signal.aborted && currentFacilityRef.current === facilityId && ov) {
+            if (metricsSeq === metricsSeqRef.current && !ctrl.signal.aborted && currentFacilityRef.current === facilityId && ov) {
               setOverviewMeta(ov);
             }
           })
@@ -340,16 +393,23 @@ export const DashboardPage: React.FC = () => {
             // Preserve independent summary/bottlenecks state if executive overview mock or endpoint is unavailable
           });
       } catch (err: any) {
-        if (err.name === 'AbortError') return;
+        if (err.name === 'AbortError' || metricsSeq !== metricsSeqRef.current || ctrl.signal.aborted) return;
         if (err.status === 403) {
           setMetricsRestricted(true);
         } else {
           setMetricsError(err.message || 'Failed to load control tower metrics');
         }
       } finally {
-        setLoadingMetrics(false);
+        if (metricsSeq === metricsSeqRef.current) setLoadingMetrics(false);
       }
     })();
+
+    // 1b. Independent Auxiliary & Extended Telemetry (P-CT-04 & P757-F05: never blocked by summary failure or canViewAnalytics!)
+    const fetchBottlenecksPromise = facilityId ? fetchBottlenecks(ctrl.signal) : Promise.resolve();
+    const fetchDockYardPromise = facilityId ? fetchDockYard(ctrl.signal) : Promise.resolve();
+    const fetchHourlyPromise = facilityId ? fetchHourly(ctrl.signal) : Promise.resolve();
+    const fetchSlaPromise = fetchSla(ctrl.signal);
+    const fetchMultiFacilityPromise = fetchMultiFacility(ctrl.signal);
 
     // 2. Putaway Staging Queue (Filtered to Active Tasks)
     const fetchPutawayPromise = (async () => {
@@ -421,26 +481,43 @@ export const DashboardPage: React.FC = () => {
       }
     })();
 
-    await Promise.allSettled([fetchMetricsPromise, fetchPutawayPromise, fetchReceivingPromise]);
-    setIsRefreshing(false);
-    inFlightRef.current = false;
+    await Promise.allSettled([
+      fetchMetricsPromise,
+      fetchBottlenecksPromise,
+      fetchDockYardPromise,
+      fetchHourlyPromise,
+      fetchSlaPromise,
+      fetchMultiFacilityPromise,
+      fetchPutawayPromise,
+      fetchReceivingPromise,
+    ]);
+    if (metricsSeq === metricsSeqRef.current) {
+      setIsRefreshing(false);
+      inFlightRef.current = false;
+    }
   }, [activeFacility?.id, canViewAnalytics, canListPutawayQueue, canListReceivingQueue, fetchBottlenecks, fetchDockYard, fetchSla, fetchHourly, fetchMultiFacility]);
 
+  // Refetch SLA only when client filter changes after initial mount (prevents duplicate mount fetch)
   useEffect(() => {
-    if (canViewSla && !loadingMetrics) {
-      const ctrl = new AbortController();
-      fetchSla(ctrl.signal);
-      return () => ctrl.abort();
+    if (!slaFilterInitializedRef.current) {
+      slaFilterInitializedRef.current = true;
+      return;
     }
-  }, [slaClientFilter, canViewSla, loadingMetrics, fetchSla]);
+    if (canViewSla) {
+      fetchSla();
+    }
+  }, [slaClientFilter]);
 
-  // Initial load
+  // Initial load & unmount cleanup
   useEffect(() => {
     loadData();
     return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      abortControllerRef.current?.abort();
+      slaAbortRef.current?.abort();
+      hourlyAbortRef.current?.abort();
+      multiFacilityAbortRef.current?.abort();
+      bottlenecksAbortRef.current?.abort();
+      dockYardAbortRef.current?.abort();
     };
   }, [loadData]);
 
@@ -466,9 +543,14 @@ export const DashboardPage: React.FC = () => {
   const BACKEND_SNAPSHOT_STALE_MS = 300000; // 5 minutes backend snapshot age
 
   const isSyncExpired = !lastSuccessfulSync || (clockNow - lastSuccessfulSync.getTime() > FRESHNESS_THRESHOLD_MS);
-  const isBackendSnapshotStale = summary?.asOfUtc
-    ? (clockNow - new Date(summary.asOfUtc).getTime() > BACKEND_SNAPSHOT_STALE_MS)
-    : false;
+  const isOverviewFreshnessStale =
+    typeof overviewMeta?.freshnessMetadata?.freshnessStatus === 'string' &&
+    overviewMeta.freshnessMetadata.freshnessStatus.toLowerCase() === 'stale';
+  const isBackendSnapshotStale =
+    isOverviewFreshnessStale ||
+    (summary?.asOfUtc
+      ? (clockNow - new Date(summary.asOfUtc).getTime() > BACKEND_SNAPSHOT_STALE_MS)
+      : false);
 
   let telemetryStatus: TelemetryFreshnessStatus = 'live';
   if (metricsRestricted) {

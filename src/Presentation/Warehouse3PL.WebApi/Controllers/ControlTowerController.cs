@@ -35,7 +35,7 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.ControlTowerView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
-        var result = await _analyticsQueryService.GetExecutiveOverviewAsync(scope.FacilityId, asOfUtc, ct);
+        var result = await _analyticsQueryService.GetExecutiveOverviewAsync(scope.FacilityId, asOfUtc, ct, scope);
         return Ok(result);
     }
 
@@ -50,7 +50,7 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.ControlTowerView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
-        var result = await _analyticsQueryService.GetControlTowerSummaryAsync(scope.FacilityId, asOfUtc, ct);
+        var result = await _analyticsQueryService.GetControlTowerSummaryAsync(scope.FacilityId, asOfUtc, ct, scope);
         return Ok(result);
     }
 
@@ -67,9 +67,9 @@ public class ControlTowerController : BaseApiController
             [Permissions.Analytics.ProductivityView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
         var resolvedFacilityId = scope.FacilityId ?? facilityId;
-        var (_, _, localDayStartUtc, _) = await _analyticsQueryService.GetFacilityLocalDayWindowUtcAsync(resolvedFacilityId, DateTime.UtcNow, ct);
+        var (_, _, localDayStartUtc, localDayEndUtc) = await _analyticsQueryService.GetFacilityLocalDayWindowUtcAsync(resolvedFacilityId, DateTime.UtcNow, ct);
         var start = startUtc ?? localDayStartUtc;
-        var end = endUtc ?? DateTime.UtcNow;
+        var end = endUtc ?? (DateTime.UtcNow <= localDayEndUtc ? DateTime.UtcNow : localDayEndUtc);
         var result = await _analyticsQueryService.GetHourlyThroughputPacingAsync(resolvedFacilityId, start, end, ct);
         return Ok(result);
     }
@@ -101,7 +101,7 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.SlaView], facilityId, clientId,
             allowClient: true, allowNullFacilityForMultiFacility: true, ct: ct);
-        var result = await _analyticsQueryService.GetOrderFulfillmentSlaDashboardAsync(scope.FacilityId, scope.ClientId, asOfUtc, ct);
+        var result = await _analyticsQueryService.GetOrderFulfillmentSlaDashboardAsync(scope.FacilityId, scope.ClientId, asOfUtc, ct, scope);
         return Ok(result);
     }
 
@@ -116,7 +116,7 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.ControlTowerView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-        var result = await _analyticsQueryService.GetFacilityBottlenecksAsync(scope.FacilityId ?? facilityId, asOfUtc, ct);
+        var result = await _analyticsQueryService.GetFacilityBottlenecksAsync(scope.FacilityId ?? facilityId, asOfUtc, ct, scope);
         return Ok(result);
     }
 
@@ -127,10 +127,10 @@ public class ControlTowerController : BaseApiController
         [FromQuery] DateTime? asOfUtc,
         CancellationToken ct)
     {
-        await _auth.AuthorizeReadAsync(
+        var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.MultiFacilityView], null, null,
             allowClient: false, allowNullFacilityForMultiFacility: true, ct: ct);
-        var result = await _analyticsQueryService.GetMultiFacilityComparisonAsync(asOfUtc, ct);
+        var result = await _analyticsQueryService.GetMultiFacilityComparisonAsync(asOfUtc, ct, scope);
         return Ok(result);
     }
 }

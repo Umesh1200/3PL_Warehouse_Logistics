@@ -16,6 +16,7 @@ using Warehouse3PL.Application;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -127,7 +128,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
         var now = DateTime.UtcNow;
         var day = now.Date;
 
-        Guid npFacId, usFacId, revokedFacId, clientAId;
+        Guid npFacId, usFacId, revokedFacId, futureFacId, clientAId, clientBId;
         Guid staffFullId, clientDecId, driverId, noPermStaffId;
         int clientDecRoleId;
 
@@ -145,19 +146,25 @@ public static class Phase757DecisionControlTowerPostgresCheck
             var npFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG142-NP-{suffix}", Name = "PG142 Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", DefaultCurrencyCode = "NPR", IsActive = true };
             var usFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG142-US-{suffix}", Name = "PG142 New York", CountryCode = "US", Timezone = "America/New_York", DefaultCurrencyCode = "USD", IsActive = true };
             var revFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG142-REV-{suffix}", Name = "PG142 Revoked Hub", CountryCode = "US", Timezone = "America/Chicago", DefaultCurrencyCode = "USD", IsActive = true };
-            db.Facilities.AddRange(npFac, usFac, revFac);
+            var futFac = new Facility { Id = Guid.NewGuid(), FacilityCode = $"PG142-FUT-{suffix}", Name = "PG142 Future Hub", CountryCode = "US", Timezone = "America/Denver", DefaultCurrencyCode = "USD", IsActive = true };
+            db.Facilities.AddRange(npFac, usFac, revFac, futFac);
             npFacId = npFac.Id;
             usFacId = usFac.Id;
             revokedFacId = revFac.Id;
+            futureFacId = futFac.Id;
 
             var cliA = new Client { Id = Guid.NewGuid(), AccountCode = $"PG142-A-{suffix}", CompanyName = "PG142 Everest", Status = ClientStatus.Active, Currency = "NPR" };
-            db.Clients.Add(cliA);
+            var cliB = new Client { Id = Guid.NewGuid(), AccountCode = $"PG142-B-{suffix}", CompanyName = "PG142 Annapurna", Status = ClientStatus.Active, Currency = "NPR" };
+            db.Clients.AddRange(cliA, cliB);
             clientAId = cliA.Id;
+            clientBId = cliB.Id;
 
             db.ClientFacilityAccesses.AddRange(
                 new ClientFacilityAccess { ClientId = clientAId, FacilityId = npFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active },
                 new ClientFacilityAccess { ClientId = clientAId, FacilityId = usFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active },
-                new ClientFacilityAccess { ClientId = clientAId, FacilityId = revokedFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Revoked, RevokedAtUtc = day.AddDays(-1) });
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = revokedFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Revoked, RevokedAtUtc = day.AddDays(-1) },
+                new ClientFacilityAccess { ClientId = clientAId, FacilityId = futureFacId, EffectiveDate = day.AddDays(5), Status = FacilityAccessStatus.Active },
+                new ClientFacilityAccess { ClientId = clientBId, FacilityId = npFacId, EffectiveDate = day.AddDays(-30), Status = FacilityAccessStatus.Active });
 
             var packLoc = new Location { Id = Guid.NewGuid(), FacilityId = npFacId, LocationCode = $"PACK-{suffix}", Barcode = $"PACK-{suffix}", LocationType = LocationType.PackingStation, IsStorable = false, Status = LocationStatus.Active };
             var binLoc = new Location { Id = Guid.NewGuid(), FacilityId = npFacId, LocationCode = $"BIN-{suffix}", Barcode = $"BIN-{suffix}", LocationType = LocationType.Bin, IsStorable = true, Status = LocationStatus.Active };
@@ -192,15 +199,23 @@ public static class Phase757DecisionControlTowerPostgresCheck
             }
 
             // 6 ReadyForDispatch shipments waiting 100m -> Warning DispatchDelays (-10)
+            Guid firstShipmentId = Guid.Empty;
             for (int i = 0; i < 6; i++)
             {
-                db.Shipments.Add(new Shipment
+                var shp = new Shipment
                 {
                     Id = Guid.NewGuid(), ClientId = clientAId, FacilityId = npFacId,
                     ShipmentNumber = $"PG142-SHP-{i}-{suffix}", CarrierCode = "NPL-AIR",
                     Status = ShipmentStatus.ReadyForDispatch, CreatedAt = now.AddMinutes(-100), SnapshotCapturedAtUtc = now.AddMinutes(-100)
-                });
+                };
+                if (i == 0) firstShipmentId = shp.Id;
+                db.Shipments.Add(shp);
             }
+
+            // P757-F02: Shipment-matched authoritative CarrierCostRecords in NPR (+35% variance -> Authoritative Critical)
+            db.CarrierCostRecords.AddRange(
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", $"pg142-est-{suffix}", now.AddMinutes(-60), status: CarrierCostStatus.Estimated),
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1350m, 0m, 0m, "NPR", $"pg142-inv-{suffix}", now.AddMinutes(-30), status: CarrierCostStatus.Invoiced));
 
             // Inventory aging expiry risk, space occupancy, pick tasks + execution log, profitability NPR negative, carrier insufficient sample, monitoring rule + active alert
             db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
@@ -333,6 +348,7 @@ public static class Phase757DecisionControlTowerPostgresCheck
             db.RolePermissions.Add(new RolePermission { Id = permBase + 50, RoleId = cliRole.Id, PermissionKey = Permissions.Analytics.DecisionTransportationView, AccessLevel = AccessLevel.Read });
             db.RolePermissions.Add(new RolePermission { Id = permBase + 51, RoleId = cliRole.Id, PermissionKey = Permissions.Analytics.InventoryHealthView, AccessLevel = AccessLevel.Read });
             db.RolePermissions.Add(new RolePermission { Id = permBase + 52, RoleId = cliRole.Id, PermissionKey = Permissions.Analytics.MonitoringView, AccessLevel = AccessLevel.Read });
+            db.RolePermissions.Add(new RolePermission { Id = permBase + 53, RoleId = cliRole.Id, PermissionKey = Permissions.Analytics.ControlTowerView, AccessLevel = AccessLevel.Read });
 
             await db.SaveChangesAsync();
             db.UserRoles.AddRange(
@@ -371,7 +387,8 @@ public static class Phase757DecisionControlTowerPostgresCheck
         var cliPerms = string.Join(",",
             Permissions.Analytics.DecisionTransportationView,
             Permissions.Analytics.InventoryHealthView,
-            Permissions.Analytics.MonitoringView);
+            Permissions.Analytics.MonitoringView,
+            Permissions.Analytics.ControlTowerView);
 
         // PG-142.1: Multi-country Control Tower real Bottlenecks, Timezone, Freshness, Multi-Facility
         var bResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/bottlenecks?facilityId={npFacId}", staffFullId, "Staff", fullStaffPerms, npFacId));
@@ -428,6 +445,28 @@ public static class Phase757DecisionControlTowerPostgresCheck
             throw new InvalidOperationException("PG-142.3 LEAK: Client saw Staff-only domain recommendation.");
         if (cliRecs.Any(r => r.GetProperty("title").GetString()!.Contains($"Confidential Profit {suffix}", StringComparison.Ordinal)))
             throw new InvalidOperationException("PG-142.3 LEAK: Client saw confidential ProfitabilityFinancial alert.");
+
+        // PG-142.4: P757-F01/F04 Control Tower Client financial redaction, SlaView gating, and AsOfUtc full timestamp
+        var cliCtResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/summary?facilityId={npFacId}", clientDecId, "Client", cliPerms, npFacId, clientAId));
+        if (cliCtResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.4 client CT summary failed: {cliCtResp.StatusCode}");
+        var cliCtJson = await cliCtResp.Content.ReadFromJsonAsync<JsonElement>();
+        if (cliCtJson.GetProperty("financialValuationStatus").GetString() != "Restricted")
+            throw new InvalidOperationException("PG-142.4 LEAK: Client Control Tower summary did not redact buy-side profitability.");
+        if (cliCtJson.GetProperty("financialCurrencyPartitions").GetArrayLength() != 0)
+            throw new InvalidOperationException("PG-142.4 LEAK: Client Control Tower summary exposed financialCurrencyPartitions.");
+
+        var cliOvResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={npFacId}", clientDecId, "Client", cliPerms, npFacId, clientAId));
+        if (cliOvResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.4 client CT overview failed: {cliOvResp.StatusCode}");
+        var cliOvJson = await cliOvResp.Content.ReadFromJsonAsync<JsonElement>();
+        if (cliOvJson.GetProperty("isSlaAuthorized").GetBoolean())
+            throw new InvalidOperationException("PG-142.4 LEAK: Client without SlaView saw SlaDashboard in Control Tower overview.");
+
+        // PG-142.5: Future-effective ClientFacilityAccess 403 & Authoritative shipment-matched NPR freight variance
+        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={futureFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", cliPerms, futureFacId, clientAId))).StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("PG-142.5 expected 403 on future-effective ClientFacilityAccess.");
+        var freightRec = recs.FirstOrDefault(r => r.GetProperty("recommendationId").GetString()!.StartsWith("FREIGHT-VAR-", StringComparison.Ordinal));
+        if (freightRec.ValueKind != JsonValueKind.Object || freightRec.GetProperty("evidenceStatus").GetString() != "Authoritative" || freightRec.GetProperty("currencyCode").GetString() != "NPR")
+            throw new InvalidOperationException("PG-142.5 expected Authoritative shipment-matched NPR freight variance recommendation.");
 
         // Live permission revocation on DB takes effect immediately without token change
         using (var scope = app.Services.CreateScope())

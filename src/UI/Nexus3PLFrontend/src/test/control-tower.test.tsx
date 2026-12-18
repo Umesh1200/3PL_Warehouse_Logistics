@@ -254,6 +254,35 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
         };
       }
 
+      if (url.includes('/api/v1/control-tower/sla')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            onTrackCount: 12,
+            approachingDeadlineCount: 2,
+            atRiskCount: 1,
+            breachedCount: 0,
+            completedWithinSlaCount: 10,
+            completedOutsideSlaCount: 0,
+            slaAdherencePercent: 100,
+            hasSlaOrders: true,
+            totalEvaluatedOrdersCount: 15,
+            urgentOrders: [],
+          }),
+        };
+      }
+
+      if (url.includes('/api/v1/control-tower/hourly-pacing')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [],
+        };
+      }
+
       if (url.includes('/api/v1/putaway/tasks')) {
         // Backend PutawayTasksController.GetTasks strictly requires inbound:view
         if (!userProfile.permissions.includes('inbound:view')) {
@@ -565,6 +594,50 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
     await waitFor(() => {
       expect(screen.getByText(/Auxiliary Telemetry Unavailable/i)).toBeDefined();
       expect(screen.getByRole('button', { name: /Retry All Auxiliary Diagnostics/i })).toBeDefined();
+    });
+  });
+
+  it('decouples SLA/Hourly panels from analytics:control-tower:view and skips /api/v1/clients without clients:view (P757-F05)', async () => {
+    const slaOnlyStaff = {
+      ...floorOperatorUser,
+      permissions: ['analytics:sla:view', 'analytics:productivity:view'],
+    };
+    const { recordedCalls } = setupFetchMock(slaOnlyStaff);
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(recordedCalls.some((u) => u.includes('/api/v1/control-tower/sla'))).toBe(true);
+      expect(recordedCalls.some((u) => u.includes('/api/v1/control-tower/hourly-pacing'))).toBe(true);
+    });
+    expect(recordedCalls.some((u) => u.includes('/api/v1/clients'))).toBe(false);
+  });
+
+  it('keeps auxiliary bottlenecks and dock-yard telemetry rendering when summary returns HTTP 500 (P757-F05)', async () => {
+    setupFetchMock(executiveUser, { summaryError: true });
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load warehouse metrics/i)).toBeDefined();
+      expect(screen.getByText(/Facility Health: 96\/100/i)).toBeDefined();
+      expect(screen.getByText('4 / 20 (20%)')).toBeDefined();
     });
   });
 });

@@ -191,7 +191,7 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                 </div>
               </div>
 
-              {slaData.urgentOrders.length > 0 && (
+              {(slaData.urgentOrders ?? []).length > 0 && (
                 <div style={{ marginTop: '12px', overflowX: 'auto' }}>
                   <table className="analytics-table" style={{ width: '100%' }}>
                     <thead>
@@ -204,7 +204,7 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                       </tr>
                     </thead>
                     <tbody>
-                      {slaData.urgentOrders.slice(0, 6).map((ord) => (
+                      {(slaData.urgentOrders ?? []).slice(0, 6).map((ord) => (
                         <tr key={ord.orderId}>
                           <td><strong>{ord.orderNumber}</strong></td>
                           <td>{ord.customerName}</td>

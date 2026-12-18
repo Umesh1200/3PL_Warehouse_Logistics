@@ -2,8 +2,10 @@ using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
+using Warehouse3PL.Domain.Entities.Billing;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
+using Warehouse3PL.Domain.Entities.Reference;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Services.Analytics;
@@ -43,6 +45,7 @@ public class DecisionIntelligenceAuditTests
         var now = DateTime.UtcNow;
         var day = now.Date;
 
+        db.Currencies.Add(CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2));
         db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-01", Name = "Kathmandu", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
         db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
         {
@@ -106,6 +109,97 @@ public class DecisionIntelligenceAuditTests
         var result=await service.GetCarrierAdviceAsync(["C","B","A","MISSING","A"],day,day,null,null,null);
         Assert.Equal(new[]{"A","B","C","MISSING"},result.Candidates.Select(x=>x.CarrierCode));Assert.Equal(new int?[]{1,2,3,null},result.Candidates.Select(x=>x.Rank));Assert.Equal(4,scores.Calls);
         Assert.Contains("not a quotation",result.Basis);
+    }
+
+    [Fact]
+    public async Task P757_Remediation_Enforces_CurrencyMaster_FreightMatching_StaleRanking_And_ClientLaborGate()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var staffUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            RolesList = ["SuperAdmin"]
+        };
+        using var db = TestDbContextFactory.Create(new() { BypassTenantFilter = true }, staffUser, Guid.NewGuid().ToString());
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+        var staleDay = day.AddDays(-12);
+
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-02", Name = "Kathmandu West", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+
+        // Stale Critical inventory alert (12 days old) vs Authoritative Critical SLA breach (today)
+        db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = Guid.NewGuid(),
+            Sku = "SKU-STALE", LocationId = Guid.NewGuid(), LocationCode = "A-01",
+            SnapshotDateUtc = staleDay, QtyAvailable = 10m, DaysUntilExpiry = 2,
+            AgingBucket = InventoryAgingBucket.Current_0_30, VelocityCategory = InventoryMovementVelocityCategory.FastMoving
+        });
+        db.OutboundOrders.Add(new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "ORD-LIVE-BREACH", FacilityId = facId, ClientId = clientId,
+            CustomerName = "Live Buyer", Status = OutboundOrderStatus.Allocated,
+            OrderDateUtc = now.AddHours(-6), RequiredShipDateUtc = now.AddMinutes(-30)
+        });
+        // Soft-deleted breached order must be ignored
+        db.OutboundOrders.Add(new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "ORD-DELETED", FacilityId = facId, ClientId = clientId,
+            CustomerName = "Deleted Buyer", Status = OutboundOrderStatus.Allocated, IsDeleted = true,
+            OrderDateUtc = now.AddHours(-6), RequiredShipDateUtc = now.AddMinutes(-30)
+        });
+
+        // Summary freight variance (+40%) with equal shipment counts (used only when no CarrierCostRecords exist)
+        var summary = CarrierFreightCostSummary.Create("NPL-AIR", facId, day, TimeGrain.Daily, "NPR", clientId);
+        summary.TotalShipmentsQuotedCount = 5;
+        summary.TotalShipmentsBilledCount = 5;
+        summary.TotalQuotedAmountUsd = 1000m;
+        summary.TotalBilledAmountUsd = 1400m;
+        db.CarrierFreightCostSummaries.Add(summary);
+        await db.SaveChangesAsync();
+
+        var service = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, staffUser), staffUser, new Scores());
+
+        // 1. Empty CurrencyMaster -> fail closed (suppresses monetary freight variance)
+        var noCurrOv = await service.GetConsolidatedOverviewAsync(facId, null, staleDay, day);
+        Assert.DoesNotContain(noCurrOv.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+
+        // Authoritative Critical SLA must outrank Stale Critical Inventory
+        var slaIdx = noCurrOv.Recommendations.ToList().FindIndex(r => r.RecommendationId.StartsWith("TRANS-SLA-"));
+        var invIdx = noCurrOv.Recommendations.ToList().FindIndex(r => r.RecommendationId.StartsWith("INV-EXP-"));
+        Assert.True(slaIdx >= 0 && invIdx > slaIdx, "Authoritative Critical SLA must rank ahead of Stale Critical Inventory.");
+
+        // 2. Seed active NPR -> summary fallback emits explicit Unverified (never Partial/Authoritative)
+        db.Currencies.Add(CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2));
+        await db.SaveChangesAsync();
+        var fallbackOv = await service.GetConsolidatedOverviewAsync(facId, null, staleDay, day);
+        var fallbackFreight = Assert.Single(fallbackOv.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+        Assert.Equal("Unverified", fallbackFreight.EvidenceStatus);
+
+        // 3. Seed shipment-matched CarrierCostRecords -> emits Authoritative (+35% NPR)
+        var shipId = Guid.NewGuid();
+        db.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientId, facId, shipId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", "k-est-1", now.AddMinutes(-30), status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientId, facId, shipId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1350m, 0m, 0m, "NPR", "k-inv-1", now.AddMinutes(-10), status: CarrierCostStatus.Invoiced));
+        await db.SaveChangesAsync();
+        var authOv = await service.GetConsolidatedOverviewAsync(facId, null, staleDay, day);
+        var authFreight = Assert.Single(authOv.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+        Assert.Equal("Authoritative", authFreight.EvidenceStatus);
+
+        // 4. Client holding only DecisionLaborView (no DecisionTransportationView) is rejected 403
+        var clientLaborOnly = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Client,
+            TenantId = clientId,
+            FacilityId = facId,
+            PermissionsList = [Permissions.Analytics.DecisionLaborView]
+        };
+        var cliSvc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, clientLaborOnly), clientLaborOnly, new Scores());
+        await Assert.ThrowsAsync<ForbiddenException>(() => cliSvc.GetConsolidatedOverviewAsync(facId, clientId, day, day));
     }
     private sealed class Scores:ICarrierScorecardService
     {

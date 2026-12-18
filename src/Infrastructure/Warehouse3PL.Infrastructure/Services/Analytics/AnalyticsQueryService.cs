@@ -84,6 +84,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
     {
         ValidateFacilityAccess(facilityId);
 
+        if (endUtc < startUtc || (endUtc - startUtc).TotalDays > 31)
+        {
+            throw new ValidationException("dates", "Hourly throughput pacing requires an ordered UTC window of at most 31 days.");
+        }
+
         var records = await _dbContext.HourlyFacilityThroughputSnapshots
             .AsNoTracking()
             .Where(s => s.FacilityId == facilityId && s.HourTimestampUtc >= startUtc && s.HourTimestampUtc <= endUtc)
@@ -476,14 +481,19 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid? facilityId,
         Guid? clientId = null,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
         if (facilityId.HasValue)
         {
             ValidateFacilityAccess(facilityId.Value);
         }
 
-        if (clientId.HasValue)
+        if (authorizedScope?.ClientId.HasValue == true)
+        {
+            clientId = authorizedScope.ClientId.Value;
+        }
+        else if (clientId.HasValue)
         {
             ValidateTenantAccess(clientId.Value);
         }
@@ -493,11 +503,15 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
 
         var now = asOfUtc ?? DateTime.UtcNow;
-        var query = _dbContext.OutboundOrders.AsNoTracking();
+        var query = _dbContext.OutboundOrders.AsNoTracking().Where(o => !o.IsDeleted);
 
         if (facilityId.HasValue)
         {
             query = query.Where(o => o.FacilityId == facilityId.Value);
+        }
+        else if (authorizedScope?.AuthorizedFacilities != null)
+        {
+            query = query.Where(o => authorizedScope.AuthorizedFacilities.Contains(o.FacilityId));
         }
 
         if (clientId.HasValue)
@@ -606,6 +620,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CompletedWithinSlaCount = completedWithin,
             CompletedOutsideSlaCount = completedOutside,
             SlaAdherencePercent = adherence,
+            HasSlaOrders = totalOrders > 0,
+            TotalEvaluatedOrdersCount = totalOrders,
             UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList(),
             FacilityTimezone = slaTimezone,
             FacilityLocalDate = slaLocalDate
@@ -615,13 +631,18 @@ public class AnalyticsQueryService : IAnalyticsQueryService
     public async Task<FacilityBottleneckAnalysisDto> GetFacilityBottlenecksAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
         ValidateFacilityAccess(facilityId);
 
         var now = asOfUtc ?? DateTime.UtcNow;
         var date = now.Date;
         var (timezone, localDate, localDayStartUtc, localDayEndUtc) = await GetFacilityLocalDayWindowUtcAsync(facilityId, now, cancellationToken);
+
+        Guid? clientConfinementId = authorizedScope?.UserType == UserType.Client
+            ? authorizedScope.ClientId
+            : (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin ? _currentUser.TenantId : null);
 
         // 1. Receiving Congestion
         var dockSnapshot = await _dbContext.FacilityDockYardSnapshots
@@ -654,11 +675,16 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             recAction = "Prioritize dock door assignment for arriving carriers.";
         }
 
-        // 2. Picking Backlog
-        var allocatedOrders = await _dbContext.OutboundOrders
+        // 2. Picking Backlog (tenant-confined for Client callers; excludes soft-deleted orders)
+        var pickOrderQ = _dbContext.OutboundOrders
             .AsNoTracking()
-            .Where(o => o.FacilityId == facilityId && (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress))
-            .CountAsync(cancellationToken);
+            .Where(o => o.FacilityId == facilityId && !o.IsDeleted &&
+                        (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress));
+        if (clientConfinementId.HasValue)
+        {
+            pickOrderQ = pickOrderQ.Where(o => o.ClientId == clientConfinementId.Value);
+        }
+        var allocatedOrders = await pickOrderQ.CountAsync(cancellationToken);
 
         var pickSeverity = BottleneckSeverity.Normal;
         var pickMsg = allocatedOrders > 0
@@ -679,19 +705,22 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             pickAction = "Release expedited pick waves for urgent order profiles.";
         }
 
-        // 3. Packing Delays (authoritative live query over PackingSessions)
-        var openPackingSessions = await _dbContext.PackingSessions
+        // 3. Packing Delays (authoritative live query over PackingSessions; tenant-confined for Client callers)
+        var openPackQ = _dbContext.PackingSessions
             .AsNoTracking()
             .Where(p => p.FacilityId == facilityId && !p.IsDeleted &&
-                        (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended))
-            .Select(p => new { p.Status, p.StartedAtUtc })
-            .ToListAsync(cancellationToken);
-
-        var completedPackingToday = await _dbContext.PackingSessions
+                        (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended));
+        var completedPackQ = _dbContext.PackingSessions
             .AsNoTracking()
             .Where(p => p.FacilityId == facilityId && !p.IsDeleted && p.Status == PackingSessionStatus.Completed &&
-                        p.CompletedAtUtc.HasValue && p.CompletedAtUtc.Value >= localDayStartUtc && p.CompletedAtUtc.Value <= localDayEndUtc)
-            .CountAsync(cancellationToken);
+                        p.CompletedAtUtc.HasValue && p.CompletedAtUtc.Value >= localDayStartUtc && p.CompletedAtUtc.Value <= localDayEndUtc);
+        if (clientConfinementId.HasValue)
+        {
+            openPackQ = openPackQ.Where(p => p.ClientId == clientConfinementId.Value);
+            completedPackQ = completedPackQ.Where(p => p.ClientId == clientConfinementId.Value);
+        }
+        var openPackingSessions = await openPackQ.Select(p => new { p.Status, p.StartedAtUtc }).ToListAsync(cancellationToken);
+        var completedPackingToday = await completedPackQ.CountAsync(cancellationToken);
 
         var openPackCount = openPackingSessions.Count;
         var suspendedPackCount = openPackingSessions.Count(p => p.Status == PackingSessionStatus.Suspended);
@@ -723,18 +752,21 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             packAction = "Rebalance pack benches and prioritize aging active sessions.";
         }
 
-        // 4. Dispatch Delays (authoritative live query over ReadyForDispatch Shipments)
-        var stagedShipments = await _dbContext.Shipments
+        // 4. Dispatch Delays (authoritative live query over ReadyForDispatch Shipments; tenant-confined for Client callers)
+        var stagedShipQ = _dbContext.Shipments
             .AsNoTracking()
-            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch)
-            .Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc })
-            .ToListAsync(cancellationToken);
-
-        var dispatchedTodayCount = await _dbContext.Shipments
+            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch);
+        var dispTodayQ = _dbContext.Shipments
             .AsNoTracking()
             .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.Dispatched &&
-                        s.DispatchedAtUtc.HasValue && s.DispatchedAtUtc.Value >= localDayStartUtc && s.DispatchedAtUtc.Value <= localDayEndUtc)
-            .CountAsync(cancellationToken);
+                        s.DispatchedAtUtc.HasValue && s.DispatchedAtUtc.Value >= localDayStartUtc && s.DispatchedAtUtc.Value <= localDayEndUtc);
+        if (clientConfinementId.HasValue)
+        {
+            stagedShipQ = stagedShipQ.Where(s => s.ClientId == clientConfinementId.Value);
+            dispTodayQ = dispTodayQ.Where(s => s.ClientId == clientConfinementId.Value);
+        }
+        var stagedShipments = await stagedShipQ.Select(s => new { s.CreatedAt, s.SnapshotCapturedAtUtc }).ToListAsync(cancellationToken);
+        var dispatchedTodayCount = await dispTodayQ.CountAsync(cancellationToken);
 
         var stagedShipmentCount = stagedShipments.Count;
         var maxDispatchWaitMinutes = stagedShipmentCount > 0
@@ -774,6 +806,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         }
 
         int healthScore = Math.Max(0, 100 - penalties);
+        int verifiedStageCount = (hasDockEvidence ? 1 : 0) + 1 + (hasPackEvidence ? 1 : 0) + (hasDispatchEvidence ? 1 : 0);
 
         return new FacilityBottleneckAnalysisDto
         {
@@ -781,6 +814,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             EvaluatedAtUtc = now,
             FacilityTimezone = timezone,
             FacilityLocalDate = localDate,
+            HasCompleteStageEvidence = verifiedStageCount == 4,
+            VerifiedStageCount = verifiedStageCount,
             ReceivingCongestion = new BottleneckStageHealthDto
             {
                 Stage = OperationalBottleneckStage.ReceivingCongestion,
@@ -791,7 +826,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = recMsg,
                 RecommendedAction = recAction,
                 HasOperationalEvidence = hasDockEvidence,
-                EvidenceBasis = hasDockEvidence ? "FacilityDockYardSnapshot" : "NoDockYardSnapshot"
+                EvidenceBasis = hasDockEvidence ? "FacilityDockYardSnapshot" : "NoDockYardSnapshot",
+                AvailabilityStatus = hasDockEvidence ? "Authoritative" : "NoSnapshot"
             },
             PickingBacklog = new BottleneckStageHealthDto
             {
@@ -803,7 +839,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = pickMsg,
                 RecommendedAction = pickAction,
                 HasOperationalEvidence = true,
-                EvidenceBasis = "LiveOutboundOrders"
+                EvidenceBasis = "LiveOutboundOrders",
+                AvailabilityStatus = "Authoritative"
             },
             PackingDelays = new BottleneckStageHealthDto
             {
@@ -815,7 +852,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = packMsg,
                 RecommendedAction = packAction,
                 HasOperationalEvidence = hasPackEvidence,
-                EvidenceBasis = hasPackEvidence ? "LivePackingSessions" : "NoPackingActivityRecorded"
+                EvidenceBasis = hasPackEvidence ? "LivePackingSessions" : "NoPackingActivityRecorded",
+                AvailabilityStatus = hasPackEvidence ? "Authoritative" : "NoActivity"
             },
             DispatchDelays = new BottleneckStageHealthDto
             {
@@ -827,7 +865,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = dispMsg,
                 RecommendedAction = dispAction,
                 HasOperationalEvidence = hasDispatchEvidence,
-                EvidenceBasis = hasDispatchEvidence ? "LiveStagedShipments" : "NoDispatchActivityRecorded"
+                EvidenceBasis = hasDispatchEvidence ? "LiveStagedShipments" : "NoDispatchActivityRecorded",
+                AvailabilityStatus = hasDispatchEvidence ? "Authoritative" : "NoActivity"
             },
             OverallHealthScore = healthScore
         };
@@ -835,11 +874,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
     public async Task<MultiFacilityComparisonDto> GetMultiFacilityComparisonAsync(
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        if (_currentUser.UserType == UserType.Driver)
+        if (_currentUser.UserType == UserType.Driver || authorizedScope?.UserType == UserType.Driver)
         {
             throw new ForbiddenException("Driver accounts are forbidden from accessing multi-facility analytics.");
+        }
+
+        if (authorizedScope?.UserType == UserType.Client)
+        {
+            throw new ForbiddenException("Client accounts are forbidden from accessing multi-facility network comparisons.");
         }
 
         var now = asOfUtc ?? DateTime.UtcNow;
@@ -847,13 +892,32 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var facilityQuery = _dbContext.Facilities.AsNoTracking().Where(f => f.IsActive && !f.IsDeleted);
 
-        if (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.FacilityId.HasValue)
+        if (authorizedScope != null && !authorizedScope.IsSuperAdmin && !authorizedScope.HasMultiFacilityRead)
+        {
+            if (authorizedScope.FacilityId.HasValue)
+            {
+                facilityQuery = facilityQuery.Where(f => f.Id == authorizedScope.FacilityId.Value);
+            }
+            else
+            {
+                throw new ForbiddenException("Multi-facility comparison requires MultiFacilityView permission.");
+            }
+        }
+        else if (authorizedScope == null && !_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.FacilityId.HasValue)
         {
             facilityQuery = facilityQuery.Where(f => f.Id == _currentUser.FacilityId.Value);
         }
 
         var facilities = await facilityQuery.OrderBy(f => f.FacilityCode).ToListAsync(cancellationToken);
         var facilityItems = new List<FacilityComparisonItemDto>();
+
+        // Track weighted network numerators/denominators for mathematically consistent rollups (P757-F04)
+        long netUnitsPicked = 0;
+        decimal netPickHours = 0m;
+        long netSameDayDispatched = 0;
+        long netEligibleCutoff = 0;
+        decimal netOccCbm = 0m;
+        decimal netTotalCbm = 0m;
 
         foreach (var fac in facilities)
         {
@@ -872,9 +936,23 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 .AsNoTracking()
                 .FirstOrDefaultAsync(i => i.FacilityId == fac.Id && i.DateUtc == date && i.TimeGrain == TimeGrain.Daily && i.ClientId == null, cancellationToken);
 
+            if (prod != null)
+            {
+                netUnitsPicked += prod.UnitsPickedCount;
+                netPickHours += prod.TotalPickHours;
+                netSameDayDispatched += prod.SameDayDispatchedCutoffCount;
+                netEligibleCutoff += prod.EligibleOrdersCutoffCount;
+            }
+            if (inv != null)
+            {
+                netOccCbm += inv.OccupiedCubicMeters;
+                netTotalCbm += inv.TotalCapacityCubicMeters;
+            }
+
             var allocatedOrders = await _dbContext.OutboundOrders
                 .AsNoTracking()
-                .CountAsync(o => o.FacilityId == fac.Id && (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress), cancellationToken);
+                .CountAsync(o => o.FacilityId == fac.Id && !o.IsDeleted &&
+                                 (o.Status == OutboundOrderStatus.Allocated || o.Status == OutboundOrderStatus.InProgress), cancellationToken);
 
             var openPacking = await _dbContext.PackingSessions
                 .AsNoTracking()
@@ -905,6 +983,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             var criticalSlaBreaches = await _dbContext.OutboundOrders
                 .AsNoTracking()
                 .CountAsync(o => o.FacilityId == fac.Id &&
+                                 !o.IsDeleted &&
                                  o.Status != OutboundOrderStatus.Cancelled &&
                                  o.Status != OutboundOrderStatus.Completed &&
                                  (o.RequiredShipDateUtc.HasValue
@@ -938,9 +1017,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var totalRec = facilityItems.Sum(f => f.OrdersReceivedToday);
         var totalDisp = facilityItems.Sum(f => f.OrdersDispatchedToday);
-        var avgSda = facilityItems.Count > 0 ? Math.Round(facilityItems.Average(f => f.SameDayDispatchAdherencePercent), 2) : 0m;
-        var avgUph = facilityItems.Count > 0 ? Math.Round(facilityItems.Average(f => f.UnitsPerLaborHour), 2) : 0m;
-        var avgCube = facilityItems.Count > 0 ? Math.Round(facilityItems.Average(f => f.VolumetricCubeFillPercent), 2) : 0m;
+        var weightedSda = netEligibleCutoff > 0 ? Math.Round((decimal)netSameDayDispatched / netEligibleCutoff * 100m, 2) : 0m;
+        var weightedUph = netPickHours > 0m ? Math.Round(netUnitsPicked / netPickHours, 2) : 0m;
+        var weightedCube = netTotalCbm > 0m ? Math.Round(netOccCbm / netTotalCbm * 100m, 2) : 0m;
 
         return new MultiFacilityComparisonDto
         {
@@ -948,16 +1027,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             Facilities = facilityItems,
             TotalOrdersReceivedToday = totalRec,
             TotalOrdersDispatchedToday = totalDisp,
-            NetworkSameDayDispatchAdherencePercent = avgSda,
-            NetworkBlendedUnitsPerLaborHour = avgUph,
-            NetworkAverageCubeFillPercent = avgCube
+            NetworkSameDayDispatchAdherencePercent = weightedSda,
+            NetworkBlendedUnitsPerLaborHour = weightedUph,
+            NetworkAverageCubeFillPercent = weightedCube
         };
     }
 
     public async Task<ControlTowerExecutiveOverviewDto> GetExecutiveOverviewAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
         if (facilityId.HasValue)
         {
@@ -966,14 +1046,19 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var now = asOfUtc ?? DateTime.UtcNow;
 
-        var summary = await GetControlTowerSummaryAsync(facilityId, now, cancellationToken);
-        var slaDashboard = await GetOrderFulfillmentSlaDashboardAsync(facilityId, null, now, cancellationToken);
+        var summary = await GetControlTowerSummaryAsync(facilityId, now, cancellationToken, authorizedScope);
+        var canReadSla = authorizedScope == null ||
+                         authorizedScope.IsSuperAdmin ||
+                         authorizedScope.Permissions.Contains(Permissions.Analytics.SlaView);
+        var slaDashboard = canReadSla
+            ? await GetOrderFulfillmentSlaDashboardAsync(facilityId, authorizedScope?.ClientId, now, cancellationToken, authorizedScope)
+            : null;
         var dockYard = facilityId.HasValue
             ? await GetDockYardStatusAsync(facilityId.Value, now, cancellationToken)
             : new DockYardOperationalStatusDto { DateUtc = now.Date, HasSnapshotEvidence = false };
         var bottlenecks = facilityId.HasValue
-            ? await GetFacilityBottlenecksAsync(facilityId.Value, now, cancellationToken)
-            : new FacilityBottleneckAnalysisDto { EvaluatedAtUtc = now };
+            ? await GetFacilityBottlenecksAsync(facilityId.Value, now, cancellationToken, authorizedScope)
+            : new FacilityBottleneckAnalysisDto { EvaluatedAtUtc = now, HasCompleteStageEvidence = false, VerifiedStageCount = 0 };
 
         // Authoritative facility timezone resolution (never hardcode America/Chicago)
         string facilityTimezone = facilityId.HasValue
@@ -981,25 +1066,33 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             : "UTC";
         var (facilityLocalDate, localDayStartUtc, localDayEndUtc) = ComputeLocalDayWindowUtc(facilityTimezone, now);
 
-        // Freshness determination from real snapshot timestamps when present
+        // Freshness determination from real snapshot timestamps constrained to authorized facility scope
         var date = now.Date;
-        DateTime? latestProdTs = await _dbContext.DailyFacilityProductivitySummaries.AsNoTracking()
-            .Where(p => p.DateUtc == date && p.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || p.FacilityId == facilityId.Value))
-            .Select(p => (DateTime?)(p.UpdatedAt ?? p.CreatedAt))
-            .OrderByDescending(x => x)
-            .FirstOrDefaultAsync(cancellationToken);
+        var scopedFacIds = authorizedScope?.AuthorizedFacilities;
 
-        DateTime? latestDockTs = await _dbContext.FacilityDockYardSnapshots.AsNoTracking()
-            .Where(d => d.DateUtc == date && d.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || d.FacilityId == facilityId.Value))
-            .Select(d => (DateTime?)(d.UpdatedAt ?? d.CreatedAt))
-            .OrderByDescending(x => x)
-            .FirstOrDefaultAsync(cancellationToken);
+        var prodTsQ = _dbContext.DailyFacilityProductivitySummaries.AsNoTracking()
+            .Where(p => p.DateUtc == date && p.TimeGrain == TimeGrain.Daily);
+        var dockTsQ = _dbContext.FacilityDockYardSnapshots.AsNoTracking()
+            .Where(d => d.DateUtc == date && d.TimeGrain == TimeGrain.Daily);
+        var invTsQ = _dbContext.DailyInventoryUtilizationSnapshots.AsNoTracking()
+            .Where(i => i.DateUtc == date && i.TimeGrain == TimeGrain.Daily);
 
-        DateTime? latestInvTs = await _dbContext.DailyInventoryUtilizationSnapshots.AsNoTracking()
-            .Where(i => i.DateUtc == date && i.TimeGrain == TimeGrain.Daily && (!facilityId.HasValue || i.FacilityId == facilityId.Value))
-            .Select(i => (DateTime?)(i.UpdatedAt ?? i.CreatedAt))
-            .OrderByDescending(x => x)
-            .FirstOrDefaultAsync(cancellationToken);
+        if (facilityId.HasValue)
+        {
+            prodTsQ = prodTsQ.Where(p => p.FacilityId == facilityId.Value);
+            dockTsQ = dockTsQ.Where(d => d.FacilityId == facilityId.Value);
+            invTsQ = invTsQ.Where(i => i.FacilityId == facilityId.Value);
+        }
+        else if (scopedFacIds != null)
+        {
+            prodTsQ = prodTsQ.Where(p => scopedFacIds.Contains(p.FacilityId));
+            dockTsQ = dockTsQ.Where(d => scopedFacIds.Contains(d.FacilityId));
+            invTsQ = invTsQ.Where(i => scopedFacIds.Contains(i.FacilityId));
+        }
+
+        DateTime? latestProdTs = await prodTsQ.Select(p => (DateTime?)(p.UpdatedAt ?? p.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
+        DateTime? latestDockTs = await dockTsQ.Select(d => (DateTime?)(d.UpdatedAt ?? d.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
+        DateTime? latestInvTs = await invTsQ.Select(i => (DateTime?)(i.UpdatedAt ?? i.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
 
         var latestObserved = new[] { latestProdTs, latestDockTs, latestInvTs }
             .Where(x => x.HasValue)
@@ -1041,6 +1134,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             AsOfUtc = now,
             Summary = summary,
             SlaDashboard = slaDashboard,
+            IsSlaAuthorized = canReadSla,
             DockYardStatus = dockYard,
             Bottlenecks = bottlenecks,
             FreshnessMetadata = freshnessMeta
@@ -1050,7 +1144,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
     public async Task<ControlTowerSummaryDto> GetControlTowerSummaryAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
         if (facilityId.HasValue)
         {
@@ -1059,14 +1154,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
         var refNow = asOfUtc ?? DateTime.UtcNow;
         var date = refNow.Date;
-        IReadOnlyList<Guid>? clientAuthorizedFacilities = null;
-        if (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.TenantId.HasValue && !facilityId.HasValue)
+        IReadOnlyList<Guid>? clientAuthorizedFacilities = authorizedScope?.AuthorizedFacilities;
+        if (clientAuthorizedFacilities == null && !_currentUser.IsStaff && !_currentUser.IsSuperAdmin && _currentUser.TenantId.HasValue && !facilityId.HasValue)
         {
             clientAuthorizedFacilities = await _dbContext.ClientFacilityAccesses
                 .AsNoTracking()
                 .Where(a => a.ClientId == _currentUser.TenantId.Value &&
                             a.Status == FacilityAccessStatus.Active &&
-                            !a.RevokedAtUtc.HasValue)
+                            !a.RevokedAtUtc.HasValue &&
+                            a.EffectiveDate <= refNow &&
+                            !a.Client.IsDeleted &&
+                            a.Client.Status == ClientStatus.Active)
                 .Select(a => a.FacilityId)
                 .Distinct()
                 .ToListAsync(cancellationToken);
@@ -1108,139 +1206,86 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var sameDayDispatched = prodRecords.Sum(p => p.SameDayDispatchedCutoffCount);
         var sda = eligibleCutoff > 0 ? Math.Round((decimal)sameDayDispatched / eligibleCutoff * 100m, 2) : 0m;
 
-        // 2. Commercial profitability today (P755-F05-R01: prefer canonical currency-partitioned rows;
-        //    NEVER sum raw incomparable currencies into TotalBilledRevenue / NetFreightMargin!)
-        var canonicalPartQuery = _dbContext.DailyClientProfitabilityPartitions
-            .AsNoTracking()
-            .Where(p => p.DateUtc == date);
-        if (facilityId.HasValue)
-        {
-            canonicalPartQuery = canonicalPartQuery.Where(p => p.FacilityId == facilityId.Value);
-        }
-        if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
-        {
-            canonicalPartQuery = canonicalPartQuery.Where(p => p.ClientId == _currentUser.TenantId.Value);
-        }
+        // 2. Commercial profitability today (P755-F05-R01 & P757-F01: strictly Staff + ProfitabilityView;
+        //    prefer canonical currency-partitioned rows; NEVER expose buy-side cost/margin to unauthorized callers
+        //    or sum raw incomparable currencies into TotalBilledRevenue / NetFreightMargin!)
+        var canViewProfitability = authorizedScope != null
+            ? (authorizedScope.IsSuperAdmin || (authorizedScope.UserType == UserType.Staff && authorizedScope.Permissions.Contains(Permissions.Analytics.ProfitabilityView)))
+            : (_currentUser.IsSuperAdmin || _currentUser.IsStaff);
 
-        var canonicalPartsToday = await canonicalPartQuery.ToListAsync(cancellationToken);
-        decimal totalBilledRevenue;
-        decimal netFreightMargin;
-        string financialValuationStatus;
+        decimal totalBilledRevenue = 0m;
+        decimal netFreightMargin = 0m;
+        string financialValuationStatus = "Restricted";
         string? financialCurrencyCode = null;
         decimal? authoritativeBilledRevenueToday = null;
         decimal? authoritativeNetFreightMarginToday = null;
         var financialCurrencyPartitions = new List<ControlTowerCurrencyFinancialSummaryDto>();
 
-        if (canonicalPartsToday.Count > 0)
+        if (canViewProfitability)
         {
-            foreach (var g in canonicalPartsToday
-                .GroupBy(p => p.CurrencyCode, StringComparer.OrdinalIgnoreCase)
-                .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-            {
-                var items = g.ToList();
-                var curr = items[0].CurrencyCode;
-                var netRev = items.Sum(p => p.NetOperatingRevenue);
-                var freightRev = items.Sum(p => p.FreightRevenue);
-                var carrierCost = items.Sum(p => p.DirectTransportationCost);
-                var hasFreightEvidence = freightRev != 0m || carrierCost != 0m;
-                decimal? authFreightMargin = hasFreightEvidence ? freightRev - carrierCost : null;
-                var hasCompleteCost = items.All(p => p.HasAuthoritativeCostEvidence && p.AuthoritativeContribution.HasValue);
-                var hasAnyRev = items.Any(p => p.HasRevenueEvidence);
-                var isContribAvail = hasAnyRev && hasCompleteCost;
-                decimal? authContrib = isContribAvail ? items.Sum(p => p.AuthoritativeContribution!.Value) : null;
-                var status = !hasAnyRev
-                    ? "UnavailableNoRevenue"
-                    : !items.Any(p => p.HasAuthoritativeCostEvidence)
-                        ? "IncompleteNoCostEvidence"
-                        : !hasCompleteCost
-                            ? "IncompletePartialCostCoverage"
-                            : netRev < 0m
-                                ? "NegativeNetRevenue"
-                                : "PartialContribution";
-
-                financialCurrencyPartitions.Add(new ControlTowerCurrencyFinancialSummaryDto
-                {
-                    CurrencyCode = curr,
-                    NetOperatingRevenue = netRev,
-                    FreightRevenue = freightRev,
-                    DirectTransportationCost = carrierCost,
-                    AuthoritativeFreightMargin = authFreightMargin,
-                    AuthoritativeContribution = authContrib,
-                    IsContributionAvailable = isContribAvail,
-                    ValuationCompletenessStatus = status,
-                    DataSourceBasis = "CanonicalPartition"
-                });
-            }
-
-            if (financialCurrencyPartitions.Count == 1)
-            {
-                var single = financialCurrencyPartitions[0];
-                financialValuationStatus = "AvailableSingleCurrency";
-                financialCurrencyCode = single.CurrencyCode;
-                totalBilledRevenue = single.NetOperatingRevenue;
-                authoritativeBilledRevenueToday = single.NetOperatingRevenue;
-                netFreightMargin = single.AuthoritativeFreightMargin ?? 0m;
-                authoritativeNetFreightMarginToday = single.AuthoritativeFreightMargin;
-            }
-            else
-            {
-                // P755-F05-R01-T01: Mixed currencies cannot be summed raw into a single scalar Control Tower total.
-                // Expose UnavailableMixedCurrency with null authoritative totals + native currency partitions!
-                financialValuationStatus = "UnavailableMixedCurrency";
-                financialCurrencyCode = null;
-                totalBilledRevenue = 0m;
-                netFreightMargin = 0m;
-                authoritativeBilledRevenueToday = null;
-                authoritativeNetFreightMarginToday = null;
-            }
-        }
-        else
-        {
-            var clientQuery = _dbContext.DailyClientProfitabilitySummaries
+            var canonicalPartQuery = _dbContext.DailyClientProfitabilityPartitions
                 .AsNoTracking()
-                .Where(c => c.DateUtc == date && c.TimeGrain == TimeGrain.Daily && c.FacilityId == null);
-
+                .Where(p => p.DateUtc == date);
+            if (facilityId.HasValue)
+            {
+                canonicalPartQuery = canonicalPartQuery.Where(p => p.FacilityId == facilityId.Value);
+            }
+            else if (clientAuthorizedFacilities != null)
+            {
+                canonicalPartQuery = canonicalPartQuery.Where(p => clientAuthorizedFacilities.Contains(p.FacilityId));
+            }
             if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
             {
-                clientQuery = clientQuery.Where(c => c.ClientId == _currentUser.TenantId.Value);
+                canonicalPartQuery = canonicalPartQuery.Where(p => p.ClientId == _currentUser.TenantId.Value);
             }
 
-            var clientRecords = await clientQuery.ToListAsync(cancellationToken);
-            if (clientRecords.Count == 0)
+            var canonicalPartsToday = await canonicalPartQuery.ToListAsync(cancellationToken);
+
+            if (canonicalPartsToday.Count > 0)
             {
-                financialValuationStatus = "NoData";
-                totalBilledRevenue = 0m;
-                netFreightMargin = 0m;
-            }
-            else
-            {
-                foreach (var g in clientRecords
-                    .GroupBy(c => string.IsNullOrWhiteSpace(c.Currency) ? "UNKNOWN" : c.Currency.Trim().ToUpperInvariant(), StringComparer.OrdinalIgnoreCase)
+                foreach (var g in canonicalPartsToday
+                    .GroupBy(p => p.CurrencyCode, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     var items = g.ToList();
-                    var netRev = items.Sum(c => c.TotalBilledRevenue);
-                    var freightRev = items.Sum(c => c.BilledFreightRevenue);
-                    var carrierCost = items.Sum(c => c.CarrierFreightCost);
-                    var hasFreightEv = freightRev != 0m || carrierCost != 0m;
+                    var curr = items[0].CurrencyCode;
+                    var netRev = items.Sum(p => p.NetOperatingRevenue);
+                    var freightRev = items.Sum(p => p.FreightRevenue);
+                    var carrierCost = items.Sum(p => p.DirectTransportationCost);
+                    var hasFreightEvidence = freightRev != 0m || carrierCost != 0m;
+                    decimal? authFreightMargin = hasFreightEvidence ? freightRev - carrierCost : null;
+                    var hasCompleteCost = items.All(p => p.HasAuthoritativeCostEvidence && p.AuthoritativeContribution.HasValue);
+                    var hasAnyRev = items.Any(p => p.HasRevenueEvidence);
+                    var isContribAvail = hasAnyRev && hasCompleteCost;
+                    decimal? authContrib = isContribAvail ? items.Sum(p => p.AuthoritativeContribution!.Value) : null;
+                    var status = !hasAnyRev
+                        ? "UnavailableNoRevenue"
+                        : !items.Any(p => p.HasAuthoritativeCostEvidence)
+                            ? "IncompleteNoCostEvidence"
+                            : !hasCompleteCost
+                                ? "IncompletePartialCostCoverage"
+                                : netRev < 0m
+                                    ? "NegativeNetRevenue"
+                                    : "PartialContribution";
+
                     financialCurrencyPartitions.Add(new ControlTowerCurrencyFinancialSummaryDto
                     {
-                        CurrencyCode = g.Key,
+                        CurrencyCode = curr,
                         NetOperatingRevenue = netRev,
                         FreightRevenue = freightRev,
                         DirectTransportationCost = carrierCost,
-                        AuthoritativeFreightMargin = hasFreightEv ? items.Sum(c => c.NetFreightMargin) : null,
-                        AuthoritativeContribution = items.Sum(c => c.NetCommercialMargin),
-                        IsContributionAvailable = true,
-                        ValuationCompletenessStatus = "LegacySummaryEstimate",
-                        DataSourceBasis = "LegacySummary"
+                        AuthoritativeFreightMargin = authFreightMargin,
+                        AuthoritativeContribution = authContrib,
+                        IsContributionAvailable = isContribAvail,
+                        ValuationCompletenessStatus = status,
+                        DataSourceBasis = "CanonicalPartition"
                     });
                 }
 
                 if (financialCurrencyPartitions.Count == 1)
                 {
                     var single = financialCurrencyPartitions[0];
-                    financialValuationStatus = "LegacySingleCurrency";
+                    financialValuationStatus = "AvailableSingleCurrency";
                     financialCurrencyCode = single.CurrencyCode;
                     totalBilledRevenue = single.NetOperatingRevenue;
                     authoritativeBilledRevenueToday = single.NetOperatingRevenue;
@@ -1249,12 +1294,78 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 }
                 else
                 {
+                    // P755-F05-R01-T01: Mixed currencies cannot be summed raw into a single scalar Control Tower total.
+                    // Expose UnavailableMixedCurrency with null authoritative totals + native currency partitions!
                     financialValuationStatus = "UnavailableMixedCurrency";
                     financialCurrencyCode = null;
                     totalBilledRevenue = 0m;
                     netFreightMargin = 0m;
                     authoritativeBilledRevenueToday = null;
                     authoritativeNetFreightMarginToday = null;
+                }
+            }
+            else
+            {
+                var clientQuery = _dbContext.DailyClientProfitabilitySummaries
+                    .AsNoTracking()
+                    .Where(c => c.DateUtc == date && c.TimeGrain == TimeGrain.Daily && c.FacilityId == null);
+
+                if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
+                {
+                    clientQuery = clientQuery.Where(c => c.ClientId == _currentUser.TenantId.Value);
+                }
+
+                var clientRecords = await clientQuery.ToListAsync(cancellationToken);
+                if (clientRecords.Count == 0)
+                {
+                    financialValuationStatus = "NoData";
+                    totalBilledRevenue = 0m;
+                    netFreightMargin = 0m;
+                }
+                else
+                {
+                    foreach (var g in clientRecords
+                        .GroupBy(c => string.IsNullOrWhiteSpace(c.Currency) ? "UNKNOWN" : c.Currency.Trim().ToUpperInvariant(), StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+                    {
+                        var items = g.ToList();
+                        var netRev = items.Sum(c => c.TotalBilledRevenue);
+                        var freightRev = items.Sum(c => c.BilledFreightRevenue);
+                        var carrierCost = items.Sum(c => c.CarrierFreightCost);
+                        var hasFreightEv = freightRev != 0m || carrierCost != 0m;
+                        financialCurrencyPartitions.Add(new ControlTowerCurrencyFinancialSummaryDto
+                        {
+                            CurrencyCode = g.Key,
+                            NetOperatingRevenue = netRev,
+                            FreightRevenue = freightRev,
+                            DirectTransportationCost = carrierCost,
+                            AuthoritativeFreightMargin = hasFreightEv ? items.Sum(c => c.NetFreightMargin) : null,
+                            AuthoritativeContribution = items.Sum(c => c.NetCommercialMargin),
+                            IsContributionAvailable = true,
+                            ValuationCompletenessStatus = "LegacySummaryEstimate",
+                            DataSourceBasis = "LegacySummary"
+                        });
+                    }
+
+                    if (financialCurrencyPartitions.Count == 1)
+                    {
+                        var single = financialCurrencyPartitions[0];
+                        financialValuationStatus = "LegacySingleCurrency";
+                        financialCurrencyCode = single.CurrencyCode;
+                        totalBilledRevenue = single.NetOperatingRevenue;
+                        authoritativeBilledRevenueToday = single.NetOperatingRevenue;
+                        netFreightMargin = single.AuthoritativeFreightMargin ?? 0m;
+                        authoritativeNetFreightMarginToday = single.AuthoritativeFreightMargin;
+                    }
+                    else
+                    {
+                        financialValuationStatus = "UnavailableMixedCurrency";
+                        financialCurrencyCode = null;
+                        totalBilledRevenue = 0m;
+                        netFreightMargin = 0m;
+                        authoritativeBilledRevenueToday = null;
+                        authoritativeNetFreightMarginToday = null;
+                    }
                 }
             }
         }
@@ -1308,7 +1419,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         return new ControlTowerSummaryDto
         {
             FacilityId = facilityId,
-            AsOfUtc = date,
+            AsOfUtc = refNow,
             FacilityTimezone = summaryTimezone,
             FacilityLocalDate = summaryLocalDate,
             HasProductivityEvidence = prodRecords.Count > 0,

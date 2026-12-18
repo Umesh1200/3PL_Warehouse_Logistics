@@ -39,7 +39,8 @@ public interface IAnalyticsQueryService
     Task<ControlTowerSummaryDto> GetControlTowerSummaryAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<HourlyThroughputPacingDto>> GetHourlyThroughputPacingAsync(
         Guid facilityId,
@@ -61,21 +62,25 @@ public interface IAnalyticsQueryService
         Guid? facilityId,
         Guid? clientId = null,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<FacilityBottleneckAnalysisDto> GetFacilityBottlenecksAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<MultiFacilityComparisonDto> GetMultiFacilityComparisonAsync(
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<ControlTowerExecutiveOverviewDto> GetExecutiveOverviewAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     // Phase 6.2 Workforce, Labor & Productivity Queries
     Task<IReadOnlyList<WorkerProductivityDto>> GetWorkerProductivityAsync(

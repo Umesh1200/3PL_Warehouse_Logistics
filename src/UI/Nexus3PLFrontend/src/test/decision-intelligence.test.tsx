@@ -322,4 +322,27 @@ describe('Phase 7.5.7 Decision Intelligence Hub Tests', () => {
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
     expect(await screen.findByTestId('decision-rec-TRANS-SLA-1')).toBeTruthy();
   });
+
+  it('does not fetch /api/v1/clients when Staff lacks clients:view permission (P757-F05)', async () => {
+    const staffWithoutClients = {
+      ...staffUser,
+      permissions: staffUser.permissions.filter((p) => p !== 'clients:view'),
+    };
+    const recordedUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: any) => {
+        const url = String(input);
+        recordedUrls.push(url);
+        if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => staffWithoutClients };
+        if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [npFacility] };
+        if (url.includes('/api/v1/analytics/decisions/overview')) return { ok: true, status: 200, json: async () => staffOverview };
+        return { ok: false, status: 403, json: async () => ({ message: 'Forbidden' }) };
+      }),
+    );
+
+    renderPage();
+    expect(await screen.findByTestId('decision-rec-TRANS-SLA-1')).toBeTruthy();
+    expect(recordedUrls.some((u) => u.includes('/api/v1/clients'))).toBe(false);
+  });
 });

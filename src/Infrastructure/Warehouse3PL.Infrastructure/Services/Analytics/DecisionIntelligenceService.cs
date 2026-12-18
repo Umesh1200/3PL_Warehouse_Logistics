@@ -47,6 +47,16 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
         _ => 3
     };
 
+    private static int EvidenceRank(string evidenceStatus) => evidenceStatus switch
+    {
+        "Authoritative" => 0,
+        "Partial" => 1,
+        "Unverified" => 2,
+        "Stale" => 3,
+        "InsufficientEvidence" => 4,
+        _ => 5
+    };
+
     private static bool HasPerm(PartnerMasterAuthorization.VerifiedCaller caller, string permission) =>
         caller.IsSuperAdmin || caller.Permissions.Contains(permission);
 
@@ -130,9 +140,22 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             Permissions.Analytics.DecisionLaborView,
             Permissions.Analytics.DecisionTransportationView);
         var caller = await authorization.VerifyCallerAsync(ct);
+        if (caller.UserType == UserType.Client && !HasPerm(caller, Permissions.Analytics.DecisionTransportationView))
+        {
+            throw new ForbiddenException(
+                $"Client access to consolidated decision intelligence requires '{Permissions.Analytics.DecisionTransportationView}'.");
+        }
 
         var now = DateTime.UtcNow;
         var staleThresholdDate = now.Date.AddDays(-7);
+
+        // P757-F02: Load active CurrencyMaster codes once; fail closed on monetary insights when empty or inactive.
+        var activeCurrencyCodes = new HashSet<string>(
+            await db.Currencies.AsNoTracking()
+                .Where(c => c.IsActive)
+                .Select(c => c.CurrencyCode)
+                .ToListAsync(ct),
+            StringComparer.OrdinalIgnoreCase);
 
         // Resolve authoritative facility list within verified caller scope
         var facQuery = db.Facilities.AsNoTracking().Where(f => !f.IsDeleted && f.IsActive);
@@ -206,7 +229,13 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             DateTime? latestInvTs = agingRows.Count > 0 ? DateTime.SpecifyKind(agingRows.Max(a => a.SnapshotDateUtc), DateTimeKind.Utc) : null;
             var isInvStale = latestInvTs.HasValue && latestInvTs.Value.Date < staleThresholdDate;
 
-            var expiringRows = agingRows.Where(a => a.DaysUntilExpiry.HasValue && a.DaysUntilExpiry.Value <= 30 && a.QtyAvailable > 0m).Take(3).ToList();
+            var expiringRows = agingRows
+                .Where(a => a.DaysUntilExpiry.HasValue && a.DaysUntilExpiry.Value <= 30 && a.QtyAvailable > 0m)
+                .OrderBy(a => a.DaysUntilExpiry!.Value)
+                .ThenByDescending(a => a.QtyAvailable)
+                .ThenBy(a => a.Sku, StringComparer.Ordinal)
+                .Take(3)
+                .ToList();
             foreach (var row in expiringRows)
             {
                 var (fCode, fTz, fDate) = GetFacDisplay(row.FacilityId);
@@ -300,12 +329,16 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             var latestSpaceRows = await spaceQ.OrderByDescending(s => s.DateUtc).Take(50).ToListAsync(ct);
             var batchQ = db.SlottingRecommendationBatches.AsNoTracking()
                 .Where(b => facilityIds.Contains(b.FacilityId) && (b.Status == SlottingBatchStatus.Simulated || b.Status == SlottingBatchStatus.PendingApproval));
-            if (scope.ClientId.HasValue) batchQ = batchQ.Where(b => b.ClientId == scope.ClientId.Value || b.ClientId == null);
+            if (scope.ClientId.HasValue) batchQ = batchQ.Where(b => b.ClientId == scope.ClientId.Value);
             var pendingBatches = await batchQ.OrderByDescending(b => b.SnapshotDateUtc).Take(10).ToListAsync(ct);
 
             var slotRecs = new List<DecisionRecommendationDto>();
-            DateTime? latestSpaceTs = latestSpaceRows.Count > 0 ? DateTime.SpecifyKind(latestSpaceRows.Max(s => s.DateUtc), DateTimeKind.Utc) : null;
-            var isSpaceStale = latestSpaceTs.HasValue && latestSpaceTs.Value.Date < staleThresholdDate;
+            DateTime? latestUtilTs = latestSpaceRows.Count > 0 ? DateTime.SpecifyKind(latestSpaceRows.Max(s => s.DateUtc), DateTimeKind.Utc) : null;
+            DateTime? latestBatchTs = pendingBatches.Count > 0 ? DateTime.SpecifyKind(pendingBatches.Max(b => b.SnapshotDateUtc), DateTimeKind.Utc) : null;
+            DateTime? latestSpaceTs = latestUtilTs.HasValue && latestBatchTs.HasValue
+                ? (latestUtilTs.Value >= latestBatchTs.Value ? latestUtilTs : latestBatchTs)
+                : (latestUtilTs ?? latestBatchTs);
+            var isSpaceStale = latestUtilTs.HasValue && latestUtilTs.Value.Date < staleThresholdDate;
 
             foreach (var cap in latestSpaceRows.GroupBy(s => s.FacilityId).Select(g => g.First()))
             {
@@ -332,11 +365,12 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             foreach (var batch in pendingBatches.Take(3))
             {
                 var (fCode, fTz, fDate) = GetFacDisplay(batch.FacilityId);
+                var batchIsStale = batch.SnapshotDateUtc.Date < staleThresholdDate;
                 slotRecs.Add(new(
                     $"SLOT-BATCH-{batch.Id:N}",
                     "SpaceAndSlotting",
                     "Medium",
-                    "Authoritative",
+                    batchIsStale ? "Stale" : "Authoritative",
                     $"Pending advisory slotting batch {batch.BatchNumber} ({batch.TotalProposedMoves} moves)",
                     $"Batch status is {batch.Status} with {batch.TotalProposedMoves} proposed relocation(s); average suitability score {batch.AverageSuitabilityScore:N1}.",
                     "Advisory: Review, approve, or discard candidate moves inside Slotting Optimization (no automatic stock move).",
@@ -348,9 +382,10 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             }
 
             recommendations.AddRange(slotRecs);
+            var anySpaceStale = isSpaceStale || (latestSpaceTs.HasValue && latestSpaceTs.Value.Date < staleThresholdDate) || slotRecs.Any(r => r.EvidenceStatus == "Stale");
             var spaceStatus = latestSpaceRows.Count == 0 && pendingBatches.Count == 0
                 ? "InsufficientEvidence"
-                : isSpaceStale ? "Stale" : slotRecs.Count > 0 ? "Authoritative" : "NoExceptions";
+                : anySpaceStale ? "Stale" : slotRecs.Count > 0 ? "Authoritative" : "NoExceptions";
             domainStatuses.Add(new(
                 "SpaceAndSlotting",
                 "Authorized",
@@ -489,7 +524,7 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
 
             // 4a. SLA breaches & at-risk outbound orders
             var orderQ = db.OutboundOrders.AsNoTracking()
-                .Where(o => facilityIds.Contains(o.FacilityId) && o.Status != OutboundOrderStatus.Cancelled && o.Status != OutboundOrderStatus.Completed);
+                .Where(o => !o.IsDeleted && facilityIds.Contains(o.FacilityId) && o.Status != OutboundOrderStatus.Cancelled && o.Status != OutboundOrderStatus.Completed);
             if (scope.ClientId.HasValue) orderQ = orderQ.Where(o => o.ClientId == scope.ClientId.Value);
             var openOrders = await orderQ
                 .Select(o => new { o.FacilityId, o.OrderDateUtc, o.RequiredShipDateUtc })
@@ -549,7 +584,14 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                 if (targetCarriers.Count > 0 && HasPerm(caller, Permissions.Analytics.DecisionTransportationView))
                 {
                     carrierBenchmarks = await GetCarrierAdviceAsync(targetCarriers, start, end, scope.ClientId, effectiveFacilityId, serviceLevel, ct);
-                    latestTransTs = end;
+                    var perfTsQ = db.DailyCarrierPerformanceRecords.AsNoTracking()
+                        .Where(c => facilityIds.Contains(c.FacilityId) && c.DateUtc >= start && c.DateUtc <= end && c.TimeGrain == TimeGrain.Daily);
+                    if (scope.ClientId.HasValue) perfTsQ = perfTsQ.Where(c => c.ClientId == scope.ClientId.Value);
+                    var maxPerfDate = await perfTsQ.Select(c => (DateTime?)c.DateUtc).MaxAsync(ct);
+                    if (maxPerfDate.HasValue)
+                    {
+                        latestTransTs = DateTime.SpecifyKind(maxPerfDate.Value, DateTimeKind.Utc);
+                    }
                     var reliable = carrierBenchmarks.Candidates.Where(c => c.IsStatisticallyReliable && c.Rank.HasValue).ToList();
                     var unreliable = carrierBenchmarks.Candidates.Where(c => !c.IsStatisticallyReliable).ToList();
 
@@ -593,39 +635,126 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                 }
             }
 
-            // 4c. Buy-side Freight Variance (Strictly Staff + TransportationFinancialView)
+            // 4c. Buy-side Freight Variance (Strictly Staff + TransportationFinancialView; P757-F02 authoritative matching + active CurrencyMaster)
             string? freightLimitationNote = null;
             if (isStaffCaller && HasPerm(caller, Permissions.Analytics.TransportationFinancialView))
             {
-                var freightQ = db.CarrierFreightCostSummaries.AsNoTracking()
-                    .Where(f => facilityIds.Contains(f.FacilityId) && f.DateUtc >= start && f.DateUtc <= end && f.TimeGrain == TimeGrain.Daily &&
-                                f.TotalQuotedAmountUsd > 0m && f.TotalBilledAmountUsd > 0m);
-                if (scope.ClientId.HasValue) freightQ = freightQ.Where(f => f.ClientId == scope.ClientId.Value || f.ClientId == null);
-                var freightRows = await freightQ.OrderByDescending(f => f.DateUtc).Take(30).ToListAsync(ct);
-
-                foreach (var fg in freightRows
-                    .GroupBy(f => new { f.FacilityId, f.CarrierCode, Curr = (f.Currency ?? "USD").Trim().ToUpperInvariant() }))
+                if (activeCurrencyCodes.Count == 0)
                 {
-                    var quoted = fg.Sum(x => x.TotalQuotedAmountUsd);
-                    var billed = fg.Sum(x => x.TotalBilledAmountUsd);
-                    if (quoted <= 0m) continue;
-                    var varPct = Math.Round((billed - quoted) / quoted * 100m, 2);
-                    if (varPct >= 15m)
+                    freightLimitationNote = "Active CurrencyMaster reference table is empty; buy-side monetary freight variance suppressed (fail-closed).";
+                }
+                else
+                {
+                    var costEndExclusive = end.AddDays(1);
+                    var costQ = db.CarrierCostRecords.AsNoTracking()
+                        .Where(c => facilityIds.Contains(c.FacilityId) &&
+                                    c.CostAssessedAtUtc >= start &&
+                                    c.CostAssessedAtUtc < costEndExclusive &&
+                                    c.TotalCarrierCost > 0m);
+                    if (scope.ClientId.HasValue) costQ = costQ.Where(c => c.ClientId == scope.ClientId.Value);
+                    var costRecords = await costQ
+                        .Select(c => new
+                        {
+                            c.FacilityId,
+                            c.ShipmentId,
+                            c.CarrierCode,
+                            c.Currency,
+                            c.Status,
+                            c.TotalCarrierCost,
+                            c.CostAssessedAtUtc
+                        })
+                        .ToListAsync(ct);
+
+                    if (costRecords.Count > 0)
                     {
-                        var (fCode, fTz, fDate) = GetFacDisplay(fg.Key.FacilityId);
-                        transRecs.Add(new(
-                            $"FREIGHT-VAR-{fg.Key.FacilityId:N}-{fg.Key.CarrierCode}-{fg.Key.Curr}",
-                            "Transportation",
-                            varPct >= 30m ? "Critical" : "High",
-                            "Partial",
-                            $"Elevated carrier freight variance for {fg.Key.CarrierCode} ({fg.Key.Curr}: +{varPct:N1}%)",
-                            $"Projected summary quoted {quoted:N2} {fg.Key.Curr} vs billed {billed:N2} {fg.Key.Curr} in native {fg.Key.Curr} partition (not reconciled invoice-by-shipment).",
-                            "Advisory: Audit carrier invoices and accessorial charges before approving settlement.",
-                            "CarrierFreightCostSummary native currency partition (excludes cross-currency summation).",
-                            $"FreightCostSummary {fg.Key.CarrierCode} ({fg.Key.Curr})",
-                            fg.Key.FacilityId, fCode, fTz, fDate, scope.ClientId, fg.Key.Curr,
-                            now,
-                            "/app/analytics/transportation"));
+                        var maxCostTs = DateTime.SpecifyKind(costRecords.Max(c => c.CostAssessedAtUtc), DateTimeKind.Utc);
+                        if (!latestTransTs.HasValue || maxCostTs > latestTransTs.Value) latestTransTs = maxCostTs;
+
+                        foreach (var grp in costRecords
+                            .Where(c => !string.IsNullOrWhiteSpace(c.Currency) && activeCurrencyCodes.Contains(c.Currency.Trim()))
+                            .GroupBy(c => new
+                            {
+                                c.FacilityId,
+                                CarrierCode = c.CarrierCode.Trim().ToUpperInvariant(),
+                                Curr = c.Currency.Trim().ToUpperInvariant()
+                            }))
+                        {
+                            decimal matchedQuoted = 0m;
+                            decimal matchedActual = 0m;
+                            int matchedShipments = 0;
+
+                            foreach (var shipGrp in grp.GroupBy(x => x.ShipmentId))
+                            {
+                                var qSum = shipGrp.Where(x => x.Status == CarrierCostStatus.Estimated).Sum(x => x.TotalCarrierCost);
+                                var aSum = shipGrp.Where(x => x.Status is CarrierCostStatus.ActualConfirmed or CarrierCostStatus.Invoiced or CarrierCostStatus.Reconciled).Sum(x => x.TotalCarrierCost);
+                                if (qSum > 0m && aSum > 0m)
+                                {
+                                    matchedQuoted += qSum;
+                                    matchedActual += aSum;
+                                    matchedShipments++;
+                                }
+                            }
+
+                            if (matchedShipments == 0 || matchedQuoted <= 0m) continue;
+                            var varPct = Math.Round((matchedActual - matchedQuoted) / matchedQuoted * 100m, 2);
+                            if (varPct >= 15m)
+                            {
+                                var (fCode, fTz, fDate) = GetFacDisplay(grp.Key.FacilityId);
+                                var grpTs = DateTime.SpecifyKind(grp.Max(x => x.CostAssessedAtUtc), DateTimeKind.Utc);
+                                var evStatus = grpTs.Date < staleThresholdDate ? "Stale" : "Authoritative";
+                                transRecs.Add(new(
+                                    $"FREIGHT-VAR-{grp.Key.FacilityId:N}-{grp.Key.CarrierCode}-{grp.Key.Curr}",
+                                    "Transportation",
+                                    varPct >= 30m ? "Critical" : "High",
+                                    evStatus,
+                                    $"Elevated carrier freight variance for {grp.Key.CarrierCode} ({grp.Key.Curr}: +{varPct:N1}%)",
+                                    $"Shipment-matched quoted {matchedQuoted:N2} {grp.Key.Curr} vs actual/invoiced {matchedActual:N2} {grp.Key.Curr} across {matchedShipments} shipment(s) in active native {grp.Key.Curr} partition.",
+                                    "Advisory: Audit carrier invoices and accessorial charges before approving settlement.",
+                                    "Authoritative shipment-matched CarrierCostRecord (Estimated vs ActualConfirmed/Invoiced/Reconciled) in active native currency partition.",
+                                    $"CarrierCostRecord {grp.Key.CarrierCode} ({grp.Key.Curr}, n={matchedShipments})",
+                                    grp.Key.FacilityId, fCode, fTz, fDate, scope.ClientId, grp.Key.Curr,
+                                    grpTs,
+                                    "/app/analytics/transportation"));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var freightQ = db.CarrierFreightCostSummaries.AsNoTracking()
+                            .Where(f => facilityIds.Contains(f.FacilityId) && f.DateUtc >= start && f.DateUtc <= end && f.TimeGrain == TimeGrain.Daily &&
+                                        f.TotalQuotedAmountUsd > 0m && f.TotalBilledAmountUsd > 0m &&
+                                        f.TotalShipmentsQuotedCount > 0 && f.TotalShipmentsBilledCount > 0 &&
+                                        f.TotalShipmentsQuotedCount == f.TotalShipmentsBilledCount);
+                        if (scope.ClientId.HasValue) freightQ = freightQ.Where(f => f.ClientId == scope.ClientId.Value);
+                        var freightRows = await freightQ.OrderByDescending(f => f.DateUtc).Take(30).ToListAsync(ct);
+
+                        foreach (var fg in freightRows
+                            .Where(f => !string.IsNullOrWhiteSpace(f.Currency) && activeCurrencyCodes.Contains(f.Currency.Trim()))
+                            .GroupBy(f => new { f.FacilityId, f.CarrierCode, Curr = f.Currency.Trim().ToUpperInvariant() }))
+                        {
+                            var quoted = fg.Sum(x => x.TotalQuotedAmountUsd);
+                            var billed = fg.Sum(x => x.TotalBilledAmountUsd);
+                            if (quoted <= 0m) continue;
+                            var varPct = Math.Round((billed - quoted) / quoted * 100m, 2);
+                            if (varPct >= 15m)
+                            {
+                                var (fCode, fTz, fDate) = GetFacDisplay(fg.Key.FacilityId);
+                                var fgTs = DateTime.SpecifyKind(fg.Max(x => x.DateUtc), DateTimeKind.Utc);
+                                transRecs.Add(new(
+                                    $"FREIGHT-VAR-{fg.Key.FacilityId:N}-{fg.Key.CarrierCode}-{fg.Key.Curr}",
+                                    "Transportation",
+                                    varPct >= 30m ? "Critical" : "High",
+                                    "Unverified",
+                                    $"Unverified summary freight variance for {fg.Key.CarrierCode} ({fg.Key.Curr}: +{varPct:N1}%)",
+                                    $"Unverified aggregate summary quoted {quoted:N2} {fg.Key.Curr} vs billed {billed:N2} {fg.Key.Curr} in native {fg.Key.Curr} partition (not reconciled shipment-by-shipment).",
+                                    "Advisory: Reconcile underlying CarrierCostRecord entries before acting on summary freight variance.",
+                                    "Unverified CarrierFreightCostSummary fallback (equal positive quoted/billed shipment counts in active native currency; no shipment-level CarrierCostRecords present).",
+                                    $"FreightCostSummary {fg.Key.CarrierCode} ({fg.Key.Curr}, Unverified)",
+                                    fg.Key.FacilityId, fCode, fTz, fDate, scope.ClientId, fg.Key.Curr,
+                                    fgTs,
+                                    "/app/analytics/transportation"));
+                            }
+                        }
                     }
                 }
             }
@@ -637,7 +766,15 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             recommendations.AddRange(transRecs);
             var transStatus = hasInsufficientCarrierSample && transRecs.All(r => r.EvidenceStatus == "InsufficientEvidence")
                 ? "InsufficientEvidence"
-                : transRecs.Count > 0 ? (hasInsufficientCarrierSample ? "Partial" : "Authoritative") : "NoExceptions";
+                : transRecs.Count == 0
+                    ? "NoExceptions"
+                    : transRecs.All(r => r.EvidenceStatus == "Stale")
+                        ? "Stale"
+                        : transRecs.All(r => r.EvidenceStatus == "Unverified")
+                            ? "Unverified"
+                            : (hasInsufficientCarrierSample || transRecs.Any(r => r.EvidenceStatus is "Unverified" or "Partial" or "Stale"))
+                                ? "Partial"
+                                : "Authoritative";
             domainStatuses.Add(new(
                 "Transportation",
                 "Authorized",
@@ -677,16 +814,33 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
             var partRows = await profQ.OrderByDescending(p => p.DateUtc).Take(200).ToListAsync(ct);
             var profRecs = new List<DecisionRecommendationDto>();
             DateTime? latestProfTs = partRows.Count > 0 ? DateTime.SpecifyKind(partRows.Max(p => p.DateUtc), DateTimeKind.Utc) : null;
+            var isProfStale = latestProfTs.HasValue && latestProfTs.Value.Date < staleThresholdDate;
             var hasPartialOnly = false;
+            var skippedInactiveCurrency = false;
 
             foreach (var grp in partRows
                 .GroupBy(p => new { p.FacilityId, p.ClientId, Currency = (p.CurrencyCode ?? "UNKNOWN").Trim().ToUpperInvariant() }))
             {
+                if (activeCurrencyCodes.Count == 0 || !activeCurrencyCodes.Contains(grp.Key.Currency))
+                {
+                    skippedInactiveCurrency = true;
+                    continue;
+                }
+
                 var rows = grp.ToList();
+                var hasAnyRevenue = rows.Any(r => r.HasRevenueEvidence);
+                var hasAnyCost = rows.Any(r => r.HasAuthoritativeCostEvidence);
+                if (!hasAnyRevenue && !hasAnyCost)
+                {
+                    continue;
+                }
+
                 var netRev = rows.Sum(r => r.NetOperatingRevenue);
                 var hasCompleteCost = rows.All(r => r.HasAuthoritativeCostEvidence && r.AuthoritativeContribution.HasValue);
                 var unresolvedTax = rows.Sum(r => r.UnresolvedTaxCreditNotesCount);
                 decimal? contrib = hasCompleteCost ? rows.Sum(r => r.AuthoritativeContribution!.Value) : null;
+                var grpTs = DateTime.SpecifyKind(rows.Max(r => r.DateUtc), DateTimeKind.Utc);
+                var rowEvStatus = grpTs.Date < staleThresholdDate ? "Stale" : "Partial";
                 var (fCode, fTz, fDate) = GetFacDisplay(grp.Key.FacilityId);
 
                 if (unresolvedTax > 0 || !hasCompleteCost)
@@ -696,14 +850,14 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                         $"PROF-INC-{grp.Key.FacilityId:N}-{grp.Key.ClientId:N}-{grp.Key.Currency}",
                         "Profitability",
                         unresolvedTax > 0 ? "High" : "Medium",
-                        "Partial",
+                        rowEvStatus,
                         $"Incomplete profitability cost/tax evidence ({grp.Key.Currency}) at {fCode}",
                         $"Net operating revenue is {netRev:N2} {grp.Key.Currency}; authoritative contribution unavailable ({unresolvedTax} unresolved tax credit note(s)).",
                         "Advisory: Reconcile carrier bills and tax credit notes before commercial margin review. PartialContribution — excludes overhead.",
                         "Canonical DailyClientProfitabilityPartition native currency partition (no cross-currency summing).",
                         $"ProfitabilityPartition {grp.Key.Currency}",
                         grp.Key.FacilityId, fCode, fTz, fDate, grp.Key.ClientId, grp.Key.Currency,
-                        latestProfTs ?? now,
+                        grpTs,
                         "/app/analytics/profitability"));
                 }
                 else if (contrib.HasValue && (netRev < 0m || contrib.Value < 0m))
@@ -712,22 +866,24 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                         $"PROF-NEG-{grp.Key.FacilityId:N}-{grp.Key.ClientId:N}-{grp.Key.Currency}",
                         "Profitability",
                         "Critical",
-                        "Partial",
+                        rowEvStatus,
                         $"Negative PartialContribution ({contrib.Value:N2} {grp.Key.Currency}) at {fCode}",
                         $"Net operating revenue {netRev:N2} {grp.Key.Currency} with PartialContribution {contrib.Value:N2} {grp.Key.Currency} (excludes overhead and unallocated costs).",
                         "Advisory: Review rate card billing, credit notes, and direct cost allocation with commercial finance.",
                         "Canonical DailyClientProfitabilityPartition native currency ledger.",
                         $"ProfitabilityPartition {grp.Key.Currency}",
                         grp.Key.FacilityId, fCode, fTz, fDate, grp.Key.ClientId, grp.Key.Currency,
-                        latestProfTs ?? now,
+                        grpTs,
                         "/app/analytics/profitability"));
                 }
             }
 
             recommendations.AddRange(profRecs);
-            var profStatus = partRows.Count == 0
+            var profStatus = partRows.Count == 0 || (profRecs.Count == 0 && (skippedInactiveCurrency || partRows.All(r => !r.HasRevenueEvidence && !r.HasAuthoritativeCostEvidence)))
                 ? "InsufficientEvidence"
-                : profRecs.Count > 0 || hasPartialOnly ? "Partial" : "NoExceptions";
+                : isProfStale
+                    ? "Stale"
+                    : profRecs.Count > 0 || hasPartialOnly ? "Partial" : "NoExceptions";
             domainStatuses.Add(new(
                 "Profitability",
                 "Authorized",
@@ -736,7 +892,11 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                 profRecs.Count,
                 partRows.Count == 0
                     ? "No canonical profitability partitions in scope."
-                    : "All profitability figures represent PartialContribution in native currency partitions only."));
+                    : skippedInactiveCurrency
+                        ? "One or more profitability partitions used inactive/unknown currency codes and were suppressed (fail-closed)."
+                        : isProfStale
+                            ? "Latest profitability partition is older than 7 days (Stale)."
+                            : "All profitability figures represent PartialContribution in native currency partitions only."));
         }
 
         // 6. MONITORING & CONTROL TOWER ESCALATIONS (MonitoringView or ControlTowerView; domain-confidential!)
@@ -760,7 +920,10 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                 var alertQ = db.MonitoringAlerts.IgnoreQueryFilters().AsNoTracking()
                     .Where(a => facilityIds.Contains(a.FacilityId) && a.IsActiveOccurrence &&
                                 (a.Status == MonitoringAlertStatus.Active || a.Status == MonitoringAlertStatus.Acknowledged));
-                if (scope.ClientId.HasValue) alertQ = alertQ.Where(a => a.ClientId == scope.ClientId.Value);
+                if (scope.ClientId.HasValue)
+                {
+                    alertQ = alertQ.Where(a => a.ClientId == scope.ClientId.Value && a.ObservationScope != "FacilityWide");
+                }
 
                 var rawAlerts = await alertQ
                     .OrderByDescending(a => a.Severity)
@@ -775,7 +938,7 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                         "ProfitabilityFinancial" => isStaffCaller && HasPerm(caller, Permissions.Analytics.ProfitabilityView),
                         "TransportationFinancial" => isStaffCaller && HasPerm(caller, Permissions.Analytics.TransportationFinancialView),
                         "Workforce" => isStaffCaller && HasPerm(caller, Permissions.Analytics.WorkforceView),
-                        "SpaceAndSlotting" => isStaffCaller,
+                        "SpaceAndSlotting" => isStaffCaller && HasAnyPerm(caller, Permissions.Analytics.WarehouseHeatmapView, Permissions.Analytics.SlottingView),
                         _ => true
                     }).Take(5).ToList();
 
@@ -817,17 +980,26 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
 
             if (HasPerm(caller, Permissions.Analytics.ControlTowerView))
             {
-                var stalledPackingCount = await db.PackingSessions.AsNoTracking()
-                    .CountAsync(p => facilityIds.Contains(p.FacilityId) && !p.IsDeleted &&
-                                     (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended) &&
-                                     p.StartedAtUtc <= now.AddMinutes(-60), ct);
-                var stalledDispatchCount = await db.Shipments.AsNoTracking()
-                    .CountAsync(s => facilityIds.Contains(s.FacilityId) && !s.IsDeleted &&
-                                     s.Status == ShipmentStatus.ReadyForDispatch &&
-                                     (s.SnapshotCapturedAtUtc ?? s.CreatedAt) <= now.AddMinutes(-90), ct);
+                var packQ = db.PackingSessions.AsNoTracking()
+                    .Where(p => facilityIds.Contains(p.FacilityId) && !p.IsDeleted &&
+                                (p.Status == PackingSessionStatus.Active || p.Status == PackingSessionStatus.Suspended) &&
+                                p.StartedAtUtc <= now.AddMinutes(-60));
+                var shipQ = db.Shipments.AsNoTracking()
+                    .Where(s => facilityIds.Contains(s.FacilityId) && !s.IsDeleted &&
+                                s.Status == ShipmentStatus.ReadyForDispatch &&
+                                (s.SnapshotCapturedAtUtc ?? s.CreatedAt) <= now.AddMinutes(-90));
+                if (scope.ClientId.HasValue)
+                {
+                    packQ = packQ.Where(p => p.ClientId == scope.ClientId.Value);
+                    shipQ = shipQ.Where(s => s.ClientId == scope.ClientId.Value);
+                }
+
+                var stalledPackingCount = await packQ.CountAsync(ct);
+                var stalledDispatchCount = await shipQ.CountAsync(ct);
 
                 if (stalledPackingCount > 0 || stalledDispatchCount > 0)
                 {
+                    if (!latestMonTs.HasValue || now > latestMonTs.Value) latestMonTs = now;
                     var (fCode, fTz, fDate) = GetFacDisplay(effectiveFacilityId);
                     monRecs.Add(new(
                         $"CT-FLOW-BOTTLENECK",
@@ -839,18 +1011,25 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                         "Advisory: Inspect Control Tower Bottleneck Diagnostics and dispatch dock staging queues.",
                         "Live operational query on PackingSessions and ReadyForDispatch Shipments.",
                         "ControlTower Floor Bottlenecks",
-                        effectiveFacilityId, fCode, fTz, fDate, null, null,
+                        effectiveFacilityId, fCode, fTz, fDate, scope.ClientId, null,
                         now,
                         "/app/dashboard"));
                 }
             }
 
             recommendations.AddRange(monRecs);
+            var monStatus = monRecs.Count == 0
+                ? "NoExceptions"
+                : monRecs.All(r => r.EvidenceStatus == "Stale")
+                    ? "Stale"
+                    : monRecs.Any(r => r.EvidenceStatus is "Stale" or "Partial")
+                        ? "Partial"
+                        : "Authoritative";
             domainStatuses.Add(new(
                 "Monitoring",
                 "Authorized",
-                monRecs.Count > 0 ? "Authoritative" : "NoExceptions",
-                latestMonTs ?? now,
+                monStatus,
+                latestMonTs,
                 monRecs.Count,
                 HasPerm(caller, Permissions.Analytics.MonitoringView)
                     ? null
@@ -859,13 +1038,15 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
 
         var sortedRecs = recommendations
             .OrderBy(r => PriorityWeight(r.Priority))
+            .ThenBy(r => EvidenceRank(r.EvidenceStatus))
+            .ThenByDescending(r => r.ObservedAtUtc)
             .ThenBy(r => r.Domain, StringComparer.Ordinal)
             .ThenBy(r => r.RecommendationId, StringComparer.Ordinal)
             .ToList();
 
         var authorizedCount = domainStatuses.Count(d => d.AccessStatus == "Authorized");
         var restrictedCount = domainStatuses.Count - authorizedCount;
-        var insufficientCount = domainStatuses.Count(d => d.AccessStatus == "Authorized" && d.EvidenceStatus is "InsufficientEvidence" or "Stale" or "Partial");
+        var insufficientCount = domainStatuses.Count(d => d.AccessStatus == "Authorized" && d.EvidenceStatus is "InsufficientEvidence" or "Stale" or "Partial" or "Unverified");
 
         var freshness = domainStatuses.Any(d => d.EvidenceStatus == "Stale")
             ? DataFreshnessStatus.Stale

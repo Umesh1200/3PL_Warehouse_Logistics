@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { useFacility } from '../../../context/FacilityContext';
 import { Link } from '../../../context/RouterContext';
@@ -81,6 +81,7 @@ function evidenceBadgeClass(status: string): string {
     case 'Partial':
       return 'badge badge-info';
     case 'Stale':
+    case 'Unverified':
     case 'InsufficientEvidence':
       return 'badge badge-warning';
     default:
@@ -98,6 +99,12 @@ export const DecisionIntelligencePage: React.FC = () => {
 
   const canViewLabor = !isClient && !isDriver && (isSuperAdmin || hasPermission('analytics:decisions:labor:view'));
   const canViewTransportation = !isDriver && (isSuperAdmin || hasPermission('analytics:decisions:transportation:view'));
+  const canViewClients = isSuperAdmin || hasPermission('clients:view');
+
+  const overviewSeqRef = useRef<number>(0);
+  const laborSeqRef = useRef<number>(0);
+  const carrierSeqRef = useRef<number>(0);
+  const carrierAbortRef = useRef<AbortController | null>(null);
 
   const [activeTab, setActiveTab] = useState<DecisionTabKey>('priorities');
   const [observationWindow, setObservationWindow] = useState<ObservationWindowValue>('Days30');
@@ -149,8 +156,12 @@ export const DecisionIntelligencePage: React.FC = () => {
     }
   }, [activeTab, canViewLabor, canViewTransportation]);
 
-  // Immediate state wipe on facility scope change
+  // Immediate state wipe on facility scope change + monotonic request fencing (P757-F05)
   useEffect(() => {
+    carrierAbortRef.current?.abort();
+    overviewSeqRef.current += 1;
+    laborSeqRef.current += 1;
+    carrierSeqRef.current += 1;
     setSelectedClientId('');
     setOverview(null);
     setLaborAdvice(null);
@@ -160,9 +171,9 @@ export const DecisionIntelligencePage: React.FC = () => {
     setCarrierError(null);
   }, [facilityId]);
 
-  // Load client selector for Staff
+  // Load client selector ONLY for Staff holding clients:view (P757-F05)
   useEffect(() => {
-    if (isDriver || isClient || !facilityId) {
+    if (isDriver || isClient || !canViewClients || !facilityId) {
       setClients([]);
       return;
     }
@@ -176,11 +187,12 @@ export const DecisionIntelligencePage: React.FC = () => {
         if (!ctrl.signal.aborted) setClients([]);
       });
     return () => ctrl.abort();
-  }, [isDriver, isClient, facilityId]);
+  }, [isDriver, isClient, canViewClients, facilityId]);
 
   const loadOverview = useCallback(
     async (signal?: AbortSignal) => {
       if (isDriver || (!canViewLabor && !canViewTransportation)) return;
+      const seq = ++overviewSeqRef.current;
       setLoadingOverview(true);
       setOverviewError(null);
       try {
@@ -194,17 +206,17 @@ export const DecisionIntelligencePage: React.FC = () => {
           },
           signal,
         );
-        if (!signal?.aborted) {
+        if (seq === overviewSeqRef.current && !signal?.aborted) {
           setOverview(res);
         }
       } catch (err: any) {
         if (err.name === 'AbortError') return;
-        if (!signal?.aborted) {
+        if (seq === overviewSeqRef.current && !signal?.aborted) {
           setOverview(null);
           setOverviewError(err.message || 'Failed to load consolidated decision overview.');
         }
       } finally {
-        if (!signal?.aborted) setLoadingOverview(false);
+        if (seq === overviewSeqRef.current && !signal?.aborted) setLoadingOverview(false);
       }
     },
     [
@@ -232,31 +244,40 @@ export const DecisionIntelligencePage: React.FC = () => {
       setLaborAdvice(null);
       return;
     }
+    const seq = ++laborSeqRef.current;
     const ctrl = new AbortController();
     setLoadingLabor(true);
     setLaborError(null);
     decisionIntelligenceApi
       .getLaborAdvice(facilityId, startDateUtc, endDateUtc, ctrl.signal)
       .then((res) => {
-        if (!ctrl.signal.aborted) setLaborAdvice(res);
+        if (seq === laborSeqRef.current && !ctrl.signal.aborted) setLaborAdvice(res);
       })
       .catch((err: any) => {
         if (err.name === 'AbortError') return;
-        if (!ctrl.signal.aborted) setLaborError(err.message || 'Failed to load labor advice.');
+        if (seq === laborSeqRef.current && !ctrl.signal.aborted) setLaborError(err.message || 'Failed to load labor advice.');
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setLoadingLabor(false);
+        if (seq === laborSeqRef.current && !ctrl.signal.aborted) setLoadingLabor(false);
       });
     return () => ctrl.abort();
   }, [activeTab, canViewLabor, facilityId, startDateUtc, endDateUtc, refreshTick]);
 
-  // Fetch explicit Carriers tab
+  // Fetch explicit Carriers tab with dedicated AbortController & monotonic sequence fencing
   const loadCarriers = useCallback(
-    async (signal?: AbortSignal) => {
+    async (externalSignal?: AbortSignal) => {
+      carrierAbortRef.current?.abort();
+      const seq = ++carrierSeqRef.current;
       if (!canViewTransportation || parsedCarrierCodes.length === 0) {
         setCarrierAdvice(null);
+        setLoadingCarriers(false);
         return;
       }
+      const ctrl = new AbortController();
+      carrierAbortRef.current = ctrl;
+      const onExternalAbort = () => ctrl.abort();
+      externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
       setLoadingCarriers(true);
       setCarrierError(null);
       try {
@@ -269,17 +290,18 @@ export const DecisionIntelligencePage: React.FC = () => {
             serviceLevel: serviceLevelFilter || null,
             carrierCodes: parsedCarrierCodes,
           },
-          signal,
+          ctrl.signal,
         );
-        if (!signal?.aborted) setCarrierAdvice(res);
+        if (seq === carrierSeqRef.current && !ctrl.signal.aborted) setCarrierAdvice(res);
       } catch (err: any) {
         if (err.name === 'AbortError') return;
-        if (!signal?.aborted) {
+        if (seq === carrierSeqRef.current && !ctrl.signal.aborted) {
           setCarrierAdvice(null);
           setCarrierError(err.message || 'Failed to evaluate carrier decision benchmarks.');
         }
       } finally {
-        if (!signal?.aborted) setLoadingCarriers(false);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        if (seq === carrierSeqRef.current && !ctrl.signal.aborted) setLoadingCarriers(false);
       }
     },
     [

@@ -209,6 +209,8 @@ public record OrderFulfillmentSlaDashboardDto
     public int CompletedOutsideSlaCount { get; init; }
 
     public decimal SlaAdherencePercent { get; init; }
+    public bool HasSlaOrders { get; init; }
+    public int TotalEvaluatedOrdersCount { get; init; }
     public IReadOnlyList<OrderSlaItemDto> UrgentOrders { get; init; } = [];
     public string FacilityTimezone { get; init; } = "UTC";
     public string FacilityLocalDate { get; init; } = string.Empty;
@@ -225,6 +227,7 @@ public record BottleneckStageHealthDto
     public string RecommendedAction { get; init; } = string.Empty;
     public bool HasOperationalEvidence { get; init; } = true;
     public string EvidenceBasis { get; init; } = "LiveQuery";
+    public string AvailabilityStatus { get; init; } = "Authoritative";
 }
 
 public record FacilityBottleneckAnalysisDto
@@ -233,6 +236,8 @@ public record FacilityBottleneckAnalysisDto
     public DateTime EvaluatedAtUtc { get; init; }
     public string FacilityTimezone { get; init; } = "UTC";
     public string FacilityLocalDate { get; init; } = string.Empty;
+    public bool HasCompleteStageEvidence { get; init; } = true;
+    public int VerifiedStageCount { get; init; } = 4;
     public BottleneckStageHealthDto ReceivingCongestion { get; init; } = new();
     public BottleneckStageHealthDto PickingBacklog { get; init; } = new();
     public BottleneckStageHealthDto PackingDelays { get; init; } = new();
@@ -358,7 +363,8 @@ public record ControlTowerExecutiveOverviewDto
     public DateTime AsOfUtc { get; init; }
 
     public ControlTowerSummaryDto Summary { get; init; } = new();
-    public OrderFulfillmentSlaDashboardDto SlaDashboard { get; init; } = new();
+    public OrderFulfillmentSlaDashboardDto? SlaDashboard { get; init; } = new();
+    public bool IsSlaAuthorized { get; init; } = true;
     public DockYardOperationalStatusDto DockYardStatus { get; init; } = new();
     public FacilityBottleneckAnalysisDto Bottlenecks { get; init; } = new();
     public MetricFreshnessMetadataDto FreshnessMetadata { get; init; } = new();

@@ -15,6 +15,7 @@ export interface BottleneckStageHealthDto {
   recommendedAction: string;
   hasOperationalEvidence?: boolean;
   evidenceBasis?: string;
+  availabilityStatus?: string;
 }
 
 export interface FacilityBottleneckAnalysisDto {
@@ -22,6 +23,8 @@ export interface FacilityBottleneckAnalysisDto {
   evaluatedAtUtc: string;
   facilityTimezone?: string;
   facilityLocalDate?: string;
+  hasCompleteStageEvidence?: boolean;
+  verifiedStageCount?: number;
   receivingCongestion: BottleneckStageHealthDto;
   pickingBacklog: BottleneckStageHealthDto;
   packingDelays: BottleneckStageHealthDto;
@@ -74,6 +77,8 @@ export interface OrderFulfillmentSlaDashboardDto {
   completedWithinSlaCount: number;
   completedOutsideSlaCount: number;
   slaAdherencePercent: number;
+  hasSlaOrders?: boolean;
+  totalEvaluatedOrdersCount?: number;
   urgentOrders: OrderSlaItemDto[];
   facilityTimezone?: string;
   facilityLocalDate?: string;
@@ -207,7 +212,8 @@ export interface ControlTowerExecutiveOverviewDto {
   facilityId?: string | null;
   asOfUtc: string;
   summary: ControlTowerSummaryDto;
-  slaDashboard: OrderFulfillmentSlaDashboardDto;
+  slaDashboard?: OrderFulfillmentSlaDashboardDto | null;
+  isSlaAuthorized?: boolean;
   dockYardStatus: DockYardOperationalStatusDto;
   bottlenecks: FacilityBottleneckAnalysisDto;
   freshnessMetadata?: MetricFreshnessMetadataDto;

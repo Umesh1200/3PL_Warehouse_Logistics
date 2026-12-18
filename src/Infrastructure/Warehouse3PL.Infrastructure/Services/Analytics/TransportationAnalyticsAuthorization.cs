@@ -85,12 +85,14 @@ public sealed class TransportationAnalyticsAuthorization
             if (requestedClient.HasValue && requestedClient.Value != tenantId)
                 throw new ForbiddenException("Cross-client analytics access is forbidden.");
 
+            var nowUtc = DateTime.UtcNow;
             var facilities = await _db.ClientFacilityAccesses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(a => a.ClientId == tenantId &&
                             a.Status == FacilityAccessStatus.Active &&
                             !a.RevokedAtUtc.HasValue &&
+                            a.EffectiveDate <= nowUtc &&
                             !a.Client.IsDeleted &&
                             a.Client.Status == ClientStatus.Active)
                 .Select(a => a.FacilityId)
@@ -133,6 +135,7 @@ public sealed class TransportationAnalyticsAuthorization
 
         if (requestedClient.HasValue)
         {
+            var nowUtc = DateTime.UtcNow;
             var linked = await _db.ClientFacilityAccesses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
@@ -140,6 +143,7 @@ public sealed class TransportationAnalyticsAuthorization
                                a.FacilityId == staffFacility &&
                                a.Status == FacilityAccessStatus.Active &&
                                !a.RevokedAtUtc.HasValue &&
+                               a.EffectiveDate <= nowUtc &&
                                !a.Client.IsDeleted &&
                                a.Client.Status == ClientStatus.Active, ct);
             if (!linked)

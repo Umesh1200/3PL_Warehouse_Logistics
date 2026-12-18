@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
@@ -751,6 +753,110 @@ public class ExecutiveControlTowerTests
         var dal = multi.Facilities.Single(f => f.FacilityId == fix.DallasFacilityId);
         Assert.Equal(1, dal.ActiveBottlenecksCount);
         Assert.Equal(2, dal.CriticalSlaBreachesCount);
+    }
+
+    [Fact]
+    public async Task Test_17_ControlTower_P757_Remediation_Enforces_Confidentiality_Isolation_SlaGating_And_Weighted_Rollups()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = new DateTime(2026, 12, 18, 14, 30, 0, DateTimeKind.Utc);
+        var day = now.Date;
+
+        // Seed canonical profitability partition at Chicago
+        var part = DailyClientProfitabilityPartition.Create(
+            fix.ClientAlphaId, fix.ChicagoFacilityId, day, "USD",
+            ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, now);
+        part.HasRevenueEvidence = true;
+        part.HasAuthoritativeCostEvidence = true;
+        part.NetOperatingRevenue = 5000m;
+        part.FreightRevenue = 1000m;
+        part.DirectTransportationCost = 700m;
+        part.AuthoritativeContribution = 1500m;
+        await context.DailyClientProfitabilityPartitions.AddAsync(part);
+
+        // Seed Beta's overdue packing sessions at shared Chicago facility (must NOT leak to Client Alpha)
+        var packLocId = Guid.NewGuid();
+        var betaOrderId = Guid.NewGuid();
+        for (int i = 0; i < 6; i++)
+        {
+            await context.PackingSessions.AddAsync(new PackingSession
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = fix.ChicagoFacilityId,
+                ClientId = fix.ClientBetaId,
+                PackingStationLocationId = packLocId,
+                OutboundOrderId = betaOrderId,
+                OperatorUserId = Guid.NewGuid(),
+                StartedAtUtc = now.AddMinutes(-150),
+                Status = PackingSessionStatus.Active
+            });
+        }
+
+        // Seed weighted multi-facility productivity (Chicago: 100 units / 2 hrs = 50 UPH; Dallas: 10 units / 1 hr = 10 UPH -> weighted = 110/3 = 36.67, NOT unweighted avg 30.00)
+        var chiProd = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily);
+        chiProd.UnitsPickedCount = 100;
+        chiProd.TotalPickHours = 2m;
+        chiProd.EligibleOrdersCutoffCount = 9;
+        chiProd.SameDayDispatchedCutoffCount = 9;
+        var dalProd = DailyFacilityProductivitySummary.Create(fix.DallasFacilityId, day, TimeGrain.Daily);
+        dalProd.UnitsPickedCount = 10;
+        dalProd.TotalPickHours = 1m;
+        dalProd.EligibleOrdersCutoffCount = 1;
+        dalProd.SameDayDispatchedCutoffCount = 0;
+        await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, dalProd);
+        await context.SaveChangesAsync();
+
+        // 1. Client scope on Control Tower Summary: redacts buy-side financial partitions & preserves full timestamp AsOfUtc
+        var clientScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(),
+            UserType: UserType.Client,
+            IsSuperAdmin: false,
+            FacilityId: fix.ChicagoFacilityId,
+            ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { fix.ChicagoFacilityId },
+            HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView });
+
+        var clientSvc = new AnalyticsQueryService(
+            context,
+            new TestCurrentUserContext { UserType = UserType.Client, TenantId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId },
+            NullLogger<AnalyticsQueryService>.Instance);
+
+        var cliSummary = await clientSvc.GetControlTowerSummaryAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.Equal("Restricted", cliSummary.FinancialValuationStatus);
+        Assert.Null(cliSummary.AuthoritativeBilledRevenueToday);
+        Assert.Null(cliSummary.AuthoritativeNetFreightMarginToday);
+        Assert.Empty(cliSummary.FinancialCurrencyPartitions);
+        Assert.Equal(now, cliSummary.AsOfUtc);
+
+        // 2. Client scope on Bottlenecks: isolated from Client Beta's 6 overdue packing sessions
+        var cliBottlenecks = await clientSvc.GetFacilityBottlenecksAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.Equal(0, cliBottlenecks.PackingDelays.QueueDepth);
+        Assert.Equal(BottleneckSeverity.Normal, cliBottlenecks.PackingDelays.Severity);
+        Assert.Equal("NoSnapshot", cliBottlenecks.ReceivingCongestion.AvailabilityStatus);
+        Assert.False(cliBottlenecks.HasCompleteStageEvidence);
+
+        // 3. Executive overview without SlaView omits SlaDashboard
+        var cliOverview = await clientSvc.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.False(cliOverview.IsSlaAuthorized);
+        Assert.Null(cliOverview.SlaDashboard);
+
+        // 4. Hourly pacing rejects inverted and >31-day windows
+        var staffSvc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            staffSvc.GetHourlyThroughputPacingAsync(fix.ChicagoFacilityId, now, now.AddHours(-2)));
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            staffSvc.GetHourlyThroughputPacingAsync(fix.ChicagoFacilityId, now.AddDays(-40), now));
+
+        // 5. Weighted multi-facility network rollups
+        var multi = await staffSvc.GetMultiFacilityComparisonAsync(now);
+        Assert.Equal(36.67m, multi.NetworkBlendedUnitsPerLaborHour);
+        Assert.Equal(90.00m, multi.NetworkSameDayDispatchAdherencePercent);
     }
 
     #endregion
