@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA (Targeted Residual Closure P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41`
+- **Submitted Implementation SHA (Consolidated Terminal Corrections P757-F01-R02–F04-R02):** `2fb827195c8157e199bb55dfe20784cd40a0fa90`
+- **Previous Targeted Residual SHA (P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41` (Docs HEAD: `dcf6e3769be0163964bd9d991c26d6d359493e2e`)
 - **Previous Remediation Implementation SHA (P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae` (Docs HEAD: `01346ef754efe1819d3e065da74e5f9f468513fa`)
 - **Previous Phase 7.5.7 Implementation Baseline:** `dfabcddec7e6b3b13fc98efef4eff5e7ca9af39e` (Docs HEAD: `d28c854c343d3e45b21bc396782954687ea51789`)
 - **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
@@ -146,3 +147,37 @@
 - **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
 
 - **Stop Point:** Targeted residual closure (`P757-F01-R01`–`P757-F05-R01`) is submitted for the **Phase 7.5.7 Final Residual Acceptance Gate**. Phase 8 has not been initiated.
+
+---
+
+## 6. Consolidated Terminal Acceptance Corrections (`P757-F01-R02`–`P757-F04-R02`)
+
+### 6.1 Terminal Finding Closure Summary
+
+| Finding | Resolution Summary |
+| --- | --- |
+| **P757-F01-R02** | **Network-Scope Authorization & Facility-Wide Telemetry Confidentiality:** Resolved active, non-revoked, non-future (`EffectiveDate <= nowUtc`) `ClientFacilityAccesses` memberships when multi-facility Staff query network-scope (`FacilityId == null`) analytics for a specific `ClientId` in both `AnalyticsAuthorization.AuthorizeReadAsync` and `TransportationAnalyticsAuthorization.ResolveAnyAsync` (failing closed with `403` when the client has no active facility memberships). Redacted internal 3PL workforce telemetry (`ActiveWorkerHeadcount`, `TotalLaborHours`, `PickDurationHours`, `PutawayDurationHours`, `UnitsPerLaborHour`, `PutawayPerLaborHour`, `UnitsPerLaborHourToday`) for Client callers in `GetHourlyThroughputPacingAsync` and `GetControlTowerSummaryAsync`, adding explicit `IsWorkforceTelemetryRedacted` and `TelemetryScopeBasis` (`FacilityWideShared_WorkforceRedacted`, `FacilityWideSharedDockYard`, `FacilityWideSharedOperational_ClientScopedFinancial`) disclosures. |
+| **P757-F02-R02** | **Freight Summary Window Aggregation & Unique Recommendation Identity:** Aggregated complete native-currency `CarrierFreightCostSummary` fallback rows over the reporting window per `(FacilityId, CarrierCode, Currency)` in `MonitoringService.ResolveFreightVarianceEvidenceForDecisionAsync` (summing quoted/billed totals across valid equal-count days, applying composite staleness from `minDate`, preserving `Unverified` classification, and assigning unique window evidence keys `freight-summary:{fac}:{carrier}:{minDate}-{maxDate}:{curr}` and unique `RecommendationId`s). |
+| **P757-F03-R02** | **Partial/Network Projection Freshness & Frontend Evidence Truthfulness:** Added `ObservedProjectionSourceCount`, `ExpectedProjectionSourceCount` (`3`), and `HasCompleteProjectionCoverage` (checking all 3 sources and network facility coverage) on `MetricFreshnessMetadataDto`. Updated `ControlTowerHeader.tsx` and `DashboardPage.tsx` with explicit `Projections Unavailable` and `Partial Projections` states so missing or partial projections never render `Live Snapshot`. Updated `ControlTowerTelemetryPanels.tsx` to render `SLA: No Orders` instead of `100%` when zero orders exist and `BottlenecksCard.tsx` to render `(Estimated)` on estimated dispatch staging dwell. |
+| **P757-F04-R02** | **Authoritative Contractual SLA Separation & Overlapping UTC Bucket Disclosure:** Separated `ContractualEvaluatedOrdersCount` and `ContractualSlaAdherencePercent` (`RequiredShipDateUtc != null`) from `HeuristicFallbackOrdersCount` (`OrderDateUtc + 24h`) in `GetOrderFulfillmentSlaDashboardAsync` and `DecisionIntelligenceService` (heuristic-only SLA signals classified as `Partial`, never `Authoritative`, with frontend `Heuristic 24h` badges). Added `OverlapsFractionalTimezoneBoundary` and `ReportingBucketNote` on `HourlyThroughputPacingDto` for fractional-offset timezones (e.g., `Asia/Kathmandu +05:45`) with explicit UI disclosure in `ControlTowerTelemetryPanels.tsx`. |
+
+### 6.2 Verified Terminal CI Evidence (Workflow `#568` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#568`
+- **Run ID:** `50250515095` (`conclusion: success`, `run_attempt: 1`)
+- **Terminal Implementation SHA:** `2fb827195c8157e199bb55dfe20784cd40a0fa90`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50250515095`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `154984488044` | `success` | `1,734/1,734` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `154984487897` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `154984487970` | `success` | `21/21` scenarios passed |
+
+### 6.3 Local Frontend Verification (Post-Terminal Closure)
+
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `183/183` tests passed
+- **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
+
+- **Stop Point:** Consolidated terminal corrections (`P757-F01-R02`–`P757-F04-R02`) are submitted for the **Phase 7.5.7 Terminal Acceptance Gate**. Phase 8 has not been initiated.
