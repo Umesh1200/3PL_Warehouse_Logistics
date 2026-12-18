@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA:** `dfabcddec7e6b3b13fc98efef4eff5e7ca9af39e`
+- **Submitted Implementation SHA (Remediation P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae`
+- **Previous Phase 7.5.7 Implementation Baseline:** `dfabcddec7e6b3b13fc98efef4eff5e7ca9af39e` (Docs HEAD: `d28c854c343d3e45b21bc396782954687ea51789`)
 - **Preserved `main` / `origin/main`:** `a198f02090194ce4d59dec2941c89d519757f4b4`
 - **Database Migrations Added:** `0`
 
@@ -74,4 +75,38 @@
 - All recommendations in `/app/analytics/decisions` and `/app/dashboard` are strictly **advisory-only** and perform zero mutations on stock balances, waves, dispatch assignments, monitoring alerts, or billing ledgers.
 - Profitable/loss insights report `PartialContribution` strictly inside native currency partitions (`NPR`, `USD`, `EUR`, etc.) without cross-currency aggregation.
 - Carrier performance comparisons with `SampleSize < 30` remain explicitly unranked (`InsufficientEvidence`) and carry non-quotation disclosures.
-- **Stop Point:** Implementation and verification are submitted for the **Phase 7.5.7 Independent Acceptance Gate**. Phase 8 has not been initiated.
+- **Stop Point:** Implementation and consolidated remediation (`P757-F01`–`P757-F06`) are submitted for the **Phase 7.5.7 Independent Acceptance Gate**. Phase 8 has not been initiated.
+
+---
+
+## 4. Consolidated Acceptance Remediation (`P757-F01`–`P757-F06`)
+
+### 4.1 Finding Closure Summary
+
+| Finding | Severity | Resolution Summary |
+| --- | --- | --- |
+| **P757-F01** | P0 | **Authorization, Tenant Isolation & Domain Confidentiality:** Propagated DB-authoritative `AuthorizedAnalyticsScope` from `ControlTowerController` into `AnalyticsQueryService` (`summary`, `overview`, `sla`, `bottlenecks`, `multi-facility`). Redacted buy-side commercial profitability (`FinancialValuationStatus = "Restricted"`, empty `FinancialCurrencyPartitions`, null authoritative totals) on Control Tower `summary` for Clients and Staff lacking `analytics:profitability:view`. Gated `SlaDashboard` in `overview` behind `analytics:sla:view` (`IsSlaAuthorized = false`, `SlaDashboard = null`). Confined `PackingSessions`, `Shipments`, and `OutboundOrders` in `GetFacilityBottlenecksAsync` and `DecisionIntelligenceService` (`ControlTowerView`) to `ClientId` for Client callers. Blocked future-effective `ClientFacilityAccess` (`EffectiveDate <= nowUtc`) in `TransportationAnalyticsAuthorization`. Enforced Client callers on `/api/v1/analytics/decisions/overview` hold `analytics:decisions:transportation:view` (rejecting `DecisionLaborView`-only Clients `403`). Removed `|| ClientId == null` leaks on `SlottingRecommendationBatches` and `CarrierFreightCostSummaries`, gated `SpaceAndSlotting` monitoring alerts behind `WarehouseHeatmapView`/`SlottingView`, and excluded `FacilityWide` monitoring alerts for Client callers. |
+| **P757-F02** | P1 | **Authoritative Financial & Operational Evidence:** Loaded active `CurrencyMaster` codes in `DecisionIntelligenceService` and failed closed on buy-side freight variance and profitability when `CurrencyMaster` is empty or a currency is inactive/unknown. Preferred shipment-matched `CarrierCostRecords` (`Estimated` vs `ActualConfirmed`/`Invoiced`/`Reconciled` in active native currency -> `EvidenceStatus = "Authoritative"`) before falling back to `CarrierFreightCostSummaries` (requiring equal positive quoted/billed shipment counts and explicitly labeled `EvidenceStatus = "Unverified"`). Filtered soft-deleted `OutboundOrders` (`!o.IsDeleted`) across `AnalyticsQueryService` and `DecisionIntelligenceService`, and suppressed zero-revenue/no-cost profitability partitions as `InsufficientEvidence`. |
+| **P757-F03** | P1 | **Evidence Freshness, Completeness & Prioritization:** Ordered expiring inventory recommendations deterministically by `DaysUntilExpiry` ascending then `QtyAvailable` descending. Added staleness evaluation on pending slotting batches and canonical profitability partitions. Eliminated fabricated `latestTransTs = end` and `latestMonTs = now` timestamps when upstream records do not exist. Added `EvidenceRank` (`Authoritative > Partial > Unverified > Stale > InsufficientEvidence`) + `ObservedAtUtc` descending tie-breaking so live authoritative critical alerts always outrank stale/unverified signals of equal priority. Added `AvailabilityStatus`, `HasCompleteStageEvidence`, `VerifiedStageCount`, `HasSlaOrders`, and `TotalEvaluatedOrdersCount` transparency fields. |
+| **P757-F04** | P1 | **Facility-Local Reporting & Metric Consistency:** Updated `ControlTowerSummaryDto.AsOfUtc` to the full UTC evaluation timestamp (`refNow`) rather than midnight `date` (preventing false `Snapshot Stale` alerts after 00:05 UTC). Capped `ControlTowerController.GetHourlyPacing` default `endUtc` at `localDayEndUtc`. Enforced ordered/bounded (`<= 31` days) date windows on `GetHourlyThroughputPacingAsync` (`ValidationException`). Updated `GetMultiFacilityComparisonAsync` network rollups (`NetworkSameDayDispatchAdherencePercent`, `NetworkBlendedUnitsPerLaborHour`, `NetworkAverageCubeFillPercent`) to use weighted totals matching `GetControlTowerSummaryAsync`. |
+| **P757-F05** | P1 | **Frontend Permission Independence & Request Fencing:** Decoupled `fetchSla`, `fetchHourly`, `fetchMultiFacility`, `fetchBottlenecks`, and `fetchDockYard` on `DashboardPage.tsx` from `canViewAnalytics` and `getSummary` success so each panel loads independently per its own permission and survives `summary` HTTP `500` errors. Added per-panel `AbortController` refs and monotonic request sequence counters across `DashboardPage.tsx` and `DecisionIntelligencePage.tsx` (including dedicated `carrierAbortRef`), removed duplicate SLA mount fetches, gated `/api/v1/clients` calls behind `clients:view`, and aligned Control Tower freshness detection with `overviewMeta.freshnessMetadata.freshnessStatus`. |
+| **P757-F06** | P1 | **Consolidated Regression Verification:** Added targeted `.NET` unit tests (`ExecutiveControlTowerTests.Test_17`, `DecisionIntelligenceAuditTests.P757_Remediation_*`), PostgreSQL 16 integration assertions (`PG-142.4` and `PG-142.5` in `Phase757DecisionControlTowerPostgresCheck.cs`), and Vitest frontend tests (`control-tower.test.tsx`, `decision-intelligence.test.tsx`). |
+
+### 4.2 Verified Remediation CI Evidence (Workflow `#564` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#564`
+- **Run ID:** `50218454530` (`conclusion: success`, `run_attempt: 1`)
+- **Remediation Implementation SHA:** `27ba8f71961ff90f47347b18625b48f60675b5ae`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50218454530`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `154879884897` | `success` | `1,731/1,731` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `154879885206` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `154879885233` | `success` | `21/21` scenarios passed |
+
+### 4.3 Local Frontend Verification (Post-Remediation)
+
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `181/181` tests passed
+- **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
