@@ -193,6 +193,7 @@ public record OrderSlaItemDto
     public double RemainingMinutes { get; init; }
     public FulfillmentSlaStatus SlaStatus { get; init; }
     public OutboundOrderStatus CurrentOrderStatus { get; init; }
+    public bool IsHeuristicDeadline { get; init; }
 }
 
 public record OrderFulfillmentSlaDashboardDto
@@ -209,8 +210,11 @@ public record OrderFulfillmentSlaDashboardDto
     public int CompletedOutsideSlaCount { get; init; }
 
     public decimal SlaAdherencePercent { get; init; }
+    public decimal? AuthoritativeSlaAdherencePercent { get; init; }
     public bool HasSlaOrders { get; init; }
     public int TotalEvaluatedOrdersCount { get; init; }
+    public int HeuristicFallbackOrdersCount { get; init; }
+    public string SlaDeadlineBasis { get; init; } = "NoOrdersEvaluated";
     public IReadOnlyList<OrderSlaItemDto> UrgentOrders { get; init; } = [];
     public string FacilityTimezone { get; init; } = "UTC";
     public string FacilityLocalDate { get; init; } = string.Empty;
@@ -289,8 +293,8 @@ public record MultiFacilityComparisonDto
 
 public record MetricFreshnessMetadataDto
 {
-    public DateTime LastProjectionUpdateUtc { get; init; }
-    public DataFreshnessStatus FreshnessStatus { get; init; } = DataFreshnessStatus.Live;
+    public DateTime? LastProjectionUpdateUtc { get; init; }
+    public DataFreshnessStatus FreshnessStatus { get; init; } = DataFreshnessStatus.Unavailable;
     public DateTime ReportingWindowStartUtc { get; init; }
     public DateTime ReportingWindowEndUtc { get; init; }
     public string FacilityTimezone { get; init; } = "UTC";
@@ -299,6 +303,10 @@ public record MetricFreshnessMetadataDto
     public DateTime? FacilityLocalDayEndUtc { get; init; }
     public bool HasProjectionEvidence { get; init; }
     public string ProjectionEvidenceStatus { get; init; } = "NoProjectionSnapshotYet";
+    public string ProjectionReportingWindowBasis { get; init; } = "UtcDailyProjectionBucket";
+    public DateTime? ProductivityLastUpdateUtc { get; init; }
+    public DateTime? DockYardLastUpdateUtc { get; init; }
+    public DateTime? InventoryUtilizationLastUpdateUtc { get; init; }
     public int ProjectionVersion { get; init; } = 1;
 }
 
@@ -310,6 +318,9 @@ public record ControlTowerSummaryDto
     public string FacilityLocalDate { get; init; } = string.Empty;
     public bool HasProductivityEvidence { get; init; }
     public string ProductivityEvidenceStatus { get; init; } = "NoProductivitySnapshotYet";
+    public bool HasCarrierEvidence { get; init; }
+    public bool HasCapacityEvidence { get; init; }
+    public string ProjectionReportingWindowBasis { get; init; } = "UtcDailyProjectionBucket";
 
     // Real-time Throughput (Today)
     public int OrdersReceivedToday { get; init; }

@@ -70,7 +70,7 @@ public class ControlTowerController : BaseApiController
         var (_, _, localDayStartUtc, localDayEndUtc) = await _analyticsQueryService.GetFacilityLocalDayWindowUtcAsync(resolvedFacilityId, DateTime.UtcNow, ct);
         var start = startUtc ?? localDayStartUtc;
         var end = endUtc ?? (DateTime.UtcNow <= localDayEndUtc ? DateTime.UtcNow : localDayEndUtc);
-        var result = await _analyticsQueryService.GetHourlyThroughputPacingAsync(resolvedFacilityId, start, end, ct);
+        var result = await _analyticsQueryService.GetHourlyThroughputPacingAsync(resolvedFacilityId, start, end, ct, scope);
         return Ok(result);
     }
 
@@ -85,7 +85,7 @@ public class ControlTowerController : BaseApiController
         var scope = await _auth.AuthorizeReadAsync(
             [Permissions.Analytics.ControlTowerView], facilityId, null,
             allowClient: true, allowNullFacilityForMultiFacility: false, ct: ct);
-        var result = await _analyticsQueryService.GetDockYardStatusAsync(scope.FacilityId ?? facilityId, asOfUtc, ct);
+        var result = await _analyticsQueryService.GetDockYardStatusAsync(scope.FacilityId ?? facilityId, asOfUtc, ct, scope);
         return Ok(result);
     }
 

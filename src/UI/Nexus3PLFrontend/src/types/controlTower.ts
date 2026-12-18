@@ -142,7 +142,7 @@ export interface MultiFacilityComparisonDto {
 }
 
 export interface MetricFreshnessMetadataDto {
-  lastProjectionUpdateUtc: string;
+  lastProjectionUpdateUtc?: string | null;
   freshnessStatus: string | number;
   reportingWindowStartUtc?: string;
   reportingWindowEndUtc?: string;
@@ -152,6 +152,10 @@ export interface MetricFreshnessMetadataDto {
   facilityLocalDayEndUtc?: string | null;
   hasProjectionEvidence?: boolean;
   projectionEvidenceStatus?: string;
+  projectionReportingWindowBasis?: string;
+  productivityLastUpdateUtc?: string | null;
+  dockYardLastUpdateUtc?: string | null;
+  inventoryUtilizationLastUpdateUtc?: string | null;
   projectionVersion?: number;
 }
 

@@ -2408,6 +2408,197 @@ public sealed class MonitoringService(
         return (obs, false);
     }
 
+    internal sealed record FreightVarianceUnitEvidence(
+        Guid FacilityId,
+        Guid? ClientId,
+        Guid? ShipmentId,
+        Guid? PackageId,
+        string CarrierCode,
+        string CurrencyCode,
+        decimal VariancePercent,
+        DateTime ObservedAtUtc,
+        string AvailabilityStatus,
+        string EvidenceKey,
+        string DetailSuffix);
+
+    internal static async Task<(List<FreightVarianceUnitEvidence> Observations, int InsufficientCount)> ResolveFreightVarianceEvidenceForDecisionAsync(
+        IApplicationDbContext db,
+        IReadOnlyCollection<Guid> facilityIds,
+        Guid? clientId,
+        DateTime windowStartUtc,
+        DateTime windowEndUtc,
+        DateTime staleProjectionCutoff,
+        IReadOnlyDictionary<string, int> activeCurrencies,
+        CancellationToken ct)
+    {
+        var results = new List<FreightVarianceUnitEvidence>();
+        int insufficient = 0;
+
+        if (facilityIds.Count == 0 || activeCurrencies.Count == 0)
+            return (results, insufficient);
+
+        var candidateQ = db.CarrierCostRecords.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => facilityIds.Contains(c.FacilityId) &&
+                        c.CostAssessedAtUtc >= windowStartUtc &&
+                        c.CostAssessedAtUtc <= windowEndUtc);
+        if (clientId.HasValue) candidateQ = candidateQ.Where(c => c.ClientId == clientId.Value);
+
+        var candidateShipmentIds = await candidateQ
+            .Select(c => c.ShipmentId)
+            .Distinct()
+            .ToListAsync(ct);
+
+        if (candidateShipmentIds.Count > 0)
+        {
+            // Cross-date quote matching: load ALL CarrierCostRecords for candidate shipments up to windowEndUtc
+            var allCostQ = db.CarrierCostRecords.IgnoreQueryFilters().AsNoTracking()
+                .Where(c => facilityIds.Contains(c.FacilityId) &&
+                            candidateShipmentIds.Contains(c.ShipmentId) &&
+                            c.CostAssessedAtUtc <= windowEndUtc);
+            if (clientId.HasValue) allCostQ = allCostQ.Where(c => c.ClientId == clientId.Value);
+            var allShipmentCosts = await allCostQ.ToListAsync(ct);
+
+            var activeShpQ = db.Shipments.IgnoreQueryFilters().AsNoTracking()
+                .Where(s => facilityIds.Contains(s.FacilityId) && candidateShipmentIds.Contains(s.Id) && !s.IsDeleted);
+            if (clientId.HasValue) activeShpQ = activeShpQ.Where(s => s.ClientId == clientId.Value);
+            var activeShipmentIds = (await activeShpQ.Select(s => s.Id).ToListAsync(ct)).ToHashSet();
+
+            var expectedPackagesByShipment = (await db.Packages.IgnoreQueryFilters().AsNoTracking()
+                .Where(p => p.ShipmentId.HasValue && candidateShipmentIds.Contains(p.ShipmentId.Value) && !p.IsDeleted)
+                .Select(p => new { ShipmentId = p.ShipmentId!.Value, p.Id })
+                .ToListAsync(ct))
+                .GroupBy(p => p.ShipmentId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToHashSet());
+
+            void EmitObs(Observation obs, IReadOnlyList<CarrierCostRecord> sourceRecords, Guid shpId, Guid? pkgId)
+            {
+                var rep = SelectWinningActual(sourceRecords) ?? sourceRecords[0];
+                var carrier = string.IsNullOrWhiteSpace(rep.CarrierCode) ? "CARRIER" : rep.CarrierCode.Trim().ToUpperInvariant();
+                results.Add(new FreightVarianceUnitEvidence(
+                    rep.FacilityId,
+                    rep.ClientId,
+                    shpId,
+                    pkgId,
+                    carrier,
+                    obs.CurrencyCode ?? rep.Currency.Trim().ToUpperInvariant(),
+                    obs.Value,
+                    obs.EvidenceTimestampUtc ?? rep.CostAssessedAtUtc,
+                    obs.EvidenceAvailabilityStatus,
+                    obs.Key,
+                    obs.DetailSuffix ?? string.Empty));
+            }
+
+            foreach (var shipGrp in allShipmentCosts.GroupBy(c => c.ShipmentId))
+            {
+                var shipRecords = shipGrp.ToList();
+                var shpOnly = shipRecords.Where(c => !c.PackageId.HasValue || c.PackageId == Guid.Empty).ToList();
+                var pkgOnly = shipRecords.Where(c => c.PackageId.HasValue && c.PackageId != Guid.Empty).ToList();
+                expectedPackagesByShipment.TryGetValue(shipGrp.Key, out var expectedPackageIds);
+
+                if (shpOnly.Count > 0 && pkgOnly.Count == 0)
+                {
+                    var (obs, isInsuff) = TryResolveFreightUnitObservation(
+                        shipGrp.Key, null, shpOnly, windowStartUtc, windowEndUtc, staleProjectionCutoff, activeCurrencies, null);
+                    if (obs != null) EmitObs(obs, shpOnly, shipGrp.Key, null);
+                    else if (isInsuff) insufficient++;
+                }
+                else if (pkgOnly.Count > 0 && shpOnly.Count == 0)
+                {
+                    foreach (var pkgGrp in pkgOnly.GroupBy(c => c.PackageId!.Value))
+                    {
+                        var pkgList = pkgGrp.ToList();
+                        var (obs, isInsuff) = TryResolveFreightUnitObservation(
+                            shipGrp.Key, pkgGrp.Key, pkgList, windowStartUtc, windowEndUtc, staleProjectionCutoff, activeCurrencies, null, allowLegacyKeyCompat: false);
+                        if (obs != null) EmitObs(obs, pkgList, shipGrp.Key, pkgGrp.Key);
+                        else if (isInsuff) insufficient++;
+                    }
+                }
+                else
+                {
+                    var pkgEvals = pkgOnly
+                        .GroupBy(c => c.PackageId!.Value)
+                        .Select(pkgGrp => (PkgId: pkgGrp.Key, List: pkgGrp.ToList(), Eval: TryResolveFreightUnitObservation(
+                            shipGrp.Key, pkgGrp.Key, [.. pkgGrp], windowStartUtc, windowEndUtc, staleProjectionCutoff, activeCurrencies, null, allowLegacyKeyCompat: false)))
+                        .ToList();
+
+                    if (pkgEvals.Any(e => e.Eval.Obs != null))
+                    {
+                        foreach (var e in pkgEvals)
+                        {
+                            if (e.Eval.Obs != null) EmitObs(e.Eval.Obs, e.List, shipGrp.Key, e.PkgId);
+                            else if (e.Eval.Insufficient) insufficient++;
+                        }
+                    }
+                    else
+                    {
+                        var (shpObs, shpInsuff) = TryResolveFreightUnitObservation(
+                            shipGrp.Key, null, shpOnly, windowStartUtc, windowEndUtc, staleProjectionCutoff, activeCurrencies, null);
+                        if (shpObs != null)
+                        {
+                            EmitObs(shpObs, shpOnly, shipGrp.Key, null);
+                        }
+                        else
+                        {
+                            var (compObs, compInsuff) = TryResolveCrossGranularityShipmentObservation(
+                                shipGrp.Key,
+                                activeShipmentIds.Contains(shipGrp.Key),
+                                expectedPackageIds,
+                                shpOnly,
+                                pkgOnly,
+                                windowStartUtc,
+                                windowEndUtc,
+                                staleProjectionCutoff,
+                                activeCurrencies,
+                                null);
+                            if (compObs != null) EmitObs(compObs, shipRecords, shipGrp.Key, null);
+                            else if (compInsuff || shpInsuff || pkgEvals.Any(e => e.Eval.Insufficient)) insufficient++;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Complete fallback to CarrierFreightCostSummaries (NO Take(30) truncation); explicitly UnverifiedSummaryVariance!
+            var summaryQ = db.CarrierFreightCostSummaries.IgnoreQueryFilters().AsNoTracking()
+                .Where(x => facilityIds.Contains(x.FacilityId) &&
+                            x.DateUtc >= windowStartUtc.Date &&
+                            x.DateUtc <= windowEndUtc.Date &&
+                            x.TimeGrain == TimeGrain.Daily);
+            if (clientId.HasValue) summaryQ = summaryQ.Where(x => x.ClientId == clientId.Value);
+
+            var costs = await summaryQ.ToListAsync(ct);
+            foreach (var s in costs)
+            {
+                var nativeCurr = s.Currency?.Trim().ToUpperInvariant() ?? "";
+                if (string.IsNullOrWhiteSpace(nativeCurr) || !activeCurrencies.ContainsKey(nativeCurr) ||
+                    s.TotalQuotedAmountUsd <= 0m || s.TotalShipmentsQuotedCount <= 0 || s.TotalShipmentsBilledCount <= 0 ||
+                    s.TotalShipmentsQuotedCount != s.TotalShipmentsBilledCount)
+                {
+                    insufficient++;
+                    continue;
+                }
+                var variancePct = Math.Round((s.TotalBilledAmountUsd - s.TotalQuotedAmountUsd) / s.TotalQuotedAmountUsd * 100m, 4);
+                var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "UnverifiedSummaryVariance";
+                var carrierKey = string.IsNullOrWhiteSpace(s.CarrierCode) ? "ALL" : s.CarrierCode.Trim().ToUpperInvariant();
+                results.Add(new FreightVarianceUnitEvidence(
+                    s.FacilityId,
+                    s.ClientId,
+                    null,
+                    null,
+                    carrierKey,
+                    nativeCurr,
+                    variancePct,
+                    DateTime.SpecifyKind(s.DateUtc, DateTimeKind.Utc),
+                    avail,
+                    $"freight:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",
+                    $"[{nativeCurr}, unverified projected summary — equal counts ({s.TotalShipmentsBilledCount}) do not prove shipment-level identity]"));
+            }
+        }
+
+        return (results, insufficient);
+    }
+
     private static bool AreEquivalentFreightPackageKeys(string keyA, string keyB)
     {
         if (!keyA.StartsWith("freight:", StringComparison.Ordinal) || !keyB.StartsWith("freight:", StringComparison.Ordinal))

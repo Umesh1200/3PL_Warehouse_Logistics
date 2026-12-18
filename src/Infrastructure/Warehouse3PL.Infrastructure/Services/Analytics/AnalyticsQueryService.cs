@@ -80,18 +80,34 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         Guid facilityId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        ValidateFacilityAccess(facilityId);
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType == UserType.Driver)
+                throw new ForbiddenException("Driver accounts are forbidden from accessing hourly throughput telemetry.");
+            if (authorizedScope.AuthorizedFacilities != null && !authorizedScope.AuthorizedFacilities.Contains(facilityId))
+                throw new ForbiddenException("Caller is not authorized for the requested facility.");
+        }
+        else
+        {
+            ValidateFacilityAccess(facilityId);
+        }
 
         if (endUtc < startUtc || (endUtc - startUtc).TotalDays > 31)
         {
             throw new ValidationException("dates", "Hourly throughput pacing requires an ordered UTC window of at most 31 days.");
         }
 
+        // P757-F04-R01: Floor startUtc to the overlapping UTC hour bucket (important for fractional offsets such as Asia/Kathmandu +05:45)
+        // and use half-open upper boundary (< endUtc when endUtc > startUtc).
+        var startBucketFloorUtc = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Utc);
         var records = await _dbContext.HourlyFacilityThroughputSnapshots
             .AsNoTracking()
-            .Where(s => s.FacilityId == facilityId && s.HourTimestampUtc >= startUtc && s.HourTimestampUtc <= endUtc)
+            .Where(s => s.FacilityId == facilityId &&
+                        s.HourTimestampUtc >= startBucketFloorUtc &&
+                        (endUtc > startUtc ? s.HourTimestampUtc < endUtc : s.HourTimestampUtc <= endUtc))
             .OrderBy(s => s.HourTimestampUtc)
             .Select(s => new HourlyThroughputPacingDto
             {
@@ -422,16 +438,27 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             localNextMidnight = localNextMidnight.AddHours(1);
         }
         var startUtc = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(localMidnight, tz), DateTimeKind.Utc);
-        var endUtc = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(localNextMidnight, tz).AddTicks(-1), DateTimeKind.Utc);
+        var endUtc = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(localNextMidnight, tz), DateTimeKind.Utc);
         return (localNow.ToString("yyyy-MM-dd"), startUtc, endUtc);
     }
 
     public async Task<DockYardOperationalStatusDto> GetDockYardStatusAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null)
     {
-        ValidateFacilityAccess(facilityId);
+        if (authorizedScope != null)
+        {
+            if (authorizedScope.UserType == UserType.Driver)
+                throw new ForbiddenException("Driver accounts are forbidden from accessing dock/yard telemetry.");
+            if (authorizedScope.AuthorizedFacilities != null && !authorizedScope.AuthorizedFacilities.Contains(facilityId))
+                throw new ForbiddenException("Caller is not authorized for the requested facility.");
+        }
+        else
+        {
+            ValidateFacilityAccess(facilityId);
+        }
 
         var now = asOfUtc ?? DateTime.UtcNow;
         var date = now.Date;
@@ -534,11 +561,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         int breached = 0;
         int completedWithin = 0;
         int completedOutside = 0;
+        int heuristicFallbackCount = 0;
 
         var urgentList = new List<OrderSlaItemDto>();
 
         foreach (var order in orders)
         {
+            var isHeuristic = !order.RequiredShipDateUtc.HasValue;
+            if (isHeuristic) heuristicFallbackCount++;
             var reqDate = order.RequiredShipDateUtc ?? order.OrderDateUtc.AddHours(24);
             var remainingMinutes = (reqDate - now).TotalMinutes;
             FulfillmentSlaStatus slaStatus;
@@ -594,7 +624,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                         RequiredShipDateUtc = order.RequiredShipDateUtc,
                         RemainingMinutes = Math.Round(remainingMinutes, 1),
                         SlaStatus = slaStatus,
-                        CurrentOrderStatus = order.Status
+                        CurrentOrderStatus = order.Status,
+                        IsHeuristicDeadline = isHeuristic
                     });
                 }
             }
@@ -620,8 +651,15 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CompletedWithinSlaCount = completedWithin,
             CompletedOutsideSlaCount = completedOutside,
             SlaAdherencePercent = adherence,
+            AuthoritativeSlaAdherencePercent = totalOrders > 0 ? adherence : null,
             HasSlaOrders = totalOrders > 0,
             TotalEvaluatedOrdersCount = totalOrders,
+            HeuristicFallbackOrdersCount = heuristicFallbackCount,
+            SlaDeadlineBasis = totalOrders == 0
+                ? "NoOrdersEvaluated"
+                : heuristicFallbackCount > 0
+                    ? "MixedContractualAndHeuristic24h"
+                    : "AuthoritativeRequiredShipDate",
             UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList(),
             FacilityTimezone = slaTimezone,
             FacilityLocalDate = slaLocalDate
@@ -640,9 +678,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var date = now.Date;
         var (timezone, localDate, localDayStartUtc, localDayEndUtc) = await GetFacilityLocalDayWindowUtcAsync(facilityId, now, cancellationToken);
 
-        Guid? clientConfinementId = authorizedScope?.UserType == UserType.Client
-            ? authorizedScope.ClientId
-            : (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin ? _currentUser.TenantId : null);
+        Guid? clientConfinementId = authorizedScope?.ClientId
+            ?? (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin ? _currentUser.TenantId : null);
 
         // 1. Receiving Congestion
         var dockSnapshot = await _dbContext.FacilityDockYardSnapshots
@@ -713,7 +750,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var completedPackQ = _dbContext.PackingSessions
             .AsNoTracking()
             .Where(p => p.FacilityId == facilityId && !p.IsDeleted && p.Status == PackingSessionStatus.Completed &&
-                        p.CompletedAtUtc.HasValue && p.CompletedAtUtc.Value >= localDayStartUtc && p.CompletedAtUtc.Value <= localDayEndUtc);
+                        p.CompletedAtUtc.HasValue && p.CompletedAtUtc.Value >= localDayStartUtc && p.CompletedAtUtc.Value < localDayEndUtc);
         if (clientConfinementId.HasValue)
         {
             openPackQ = openPackQ.Where(p => p.ClientId == clientConfinementId.Value);
@@ -756,10 +793,12 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var stagedShipQ = _dbContext.Shipments
             .AsNoTracking()
             .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.ReadyForDispatch);
+        // P757-F04-R01: Count dispatch events regardless of subsequent lifecycle status (Dispatched, InTransit, Delivered),
+        // using half-open [localDayStartUtc, localDayEndUtc) bounds!
         var dispTodayQ = _dbContext.Shipments
             .AsNoTracking()
-            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status == ShipmentStatus.Dispatched &&
-                        s.DispatchedAtUtc.HasValue && s.DispatchedAtUtc.Value >= localDayStartUtc && s.DispatchedAtUtc.Value <= localDayEndUtc);
+            .Where(s => s.FacilityId == facilityId && !s.IsDeleted && s.Status != ShipmentStatus.Cancelled &&
+                        s.DispatchedAtUtc.HasValue && s.DispatchedAtUtc.Value >= localDayStartUtc && s.DispatchedAtUtc.Value < localDayEndUtc);
         if (clientConfinementId.HasValue)
         {
             stagedShipQ = stagedShipQ.Where(s => s.ClientId == clientConfinementId.Value);
@@ -826,7 +865,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = recMsg,
                 RecommendedAction = recAction,
                 HasOperationalEvidence = hasDockEvidence,
-                EvidenceBasis = hasDockEvidence ? "FacilityDockYardSnapshot" : "NoDockYardSnapshot",
+                EvidenceBasis = hasDockEvidence
+                    ? (clientConfinementId.HasValue ? "FacilityWideDockYardSnapshot" : "FacilityDockYardSnapshot")
+                    : "NoDockYardSnapshot",
                 AvailabilityStatus = hasDockEvidence ? "Authoritative" : "NoSnapshot"
             },
             PickingBacklog = new BottleneckStageHealthDto
@@ -865,8 +906,16 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 SummaryMessage = dispMsg,
                 RecommendedAction = dispAction,
                 HasOperationalEvidence = hasDispatchEvidence,
-                EvidenceBasis = hasDispatchEvidence ? "LiveStagedShipments" : "NoDispatchActivityRecorded",
-                AvailabilityStatus = hasDispatchEvidence ? "Authoritative" : "NoActivity"
+                EvidenceBasis = stagedShipmentCount > 0
+                    ? "EstimatedStagingWaitFromShipmentTimestamp"
+                    : dispatchedTodayCount > 0
+                        ? "LiveDispatchEvents"
+                        : "NoDispatchActivityRecorded",
+                AvailabilityStatus = stagedShipmentCount > 0
+                    ? "Estimated"
+                    : dispatchedTodayCount > 0
+                        ? "Authoritative"
+                        : "NoActivity"
             },
             OverallHealthScore = healthScore
         };
@@ -1054,7 +1103,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ? await GetOrderFulfillmentSlaDashboardAsync(facilityId, authorizedScope?.ClientId, now, cancellationToken, authorizedScope)
             : null;
         var dockYard = facilityId.HasValue
-            ? await GetDockYardStatusAsync(facilityId.Value, now, cancellationToken)
+            ? await GetDockYardStatusAsync(facilityId.Value, now, cancellationToken, authorizedScope)
             : new DockYardOperationalStatusDto { DateUtc = now.Date, HasSnapshotEvidence = false };
         var bottlenecks = facilityId.HasValue
             ? await GetFacilityBottlenecksAsync(facilityId.Value, now, cancellationToken, authorizedScope)
@@ -1094,22 +1143,33 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         DateTime? latestDockTs = await dockTsQ.Select(d => (DateTime?)(d.UpdatedAt ?? d.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
         DateTime? latestInvTs = await invTsQ.Select(i => (DateTime?)(i.UpdatedAt ?? i.CreatedAt)).OrderByDescending(x => x).FirstOrDefaultAsync(cancellationToken);
 
-        var latestObserved = new[] { latestProdTs, latestDockTs, latestInvTs }
-            .Where(x => x.HasValue)
-            .Select(x => DateTime.SpecifyKind(x!.Value, DateTimeKind.Utc))
-            .OrderByDescending(x => x)
-            .FirstOrDefault();
+        DateTime? prodTsUtc = latestProdTs.HasValue ? DateTime.SpecifyKind(latestProdTs.Value, DateTimeKind.Utc) : null;
+        DateTime? dockTsUtc = latestDockTs.HasValue ? DateTime.SpecifyKind(latestDockTs.Value, DateTimeKind.Utc) : null;
+        DateTime? invTsUtc = latestInvTs.HasValue ? DateTime.SpecifyKind(latestInvTs.Value, DateTimeKind.Utc) : null;
 
-        var hasProjectionEvidence = latestObserved != default;
+        var observedSources = new[] { prodTsUtc, dockTsUtc, invTsUtc }
+            .Where(x => x.HasValue)
+            .Select(x => x!.Value)
+            .ToList();
+
+        var hasProjectionEvidence = observedSources.Count > 0;
         var utcNow = DateTime.UtcNow;
-        var freshness = DataFreshnessStatus.Live;
-        DateTime lastUpdate = hasProjectionEvidence ? latestObserved : utcNow;
-        if (hasProjectionEvidence)
+        // P757-F03-R01: Never represent missing projections as Live, and never let a fresh source mask a stale source (use oldest observed).
+        DataFreshnessStatus freshness;
+        DateTime? lastUpdate;
+        if (!hasProjectionEvidence)
         {
-            var age = utcNow - latestObserved;
-            if (age > TimeSpan.FromMinutes(60)) freshness = DataFreshnessStatus.Stale;
-            else if (age > TimeSpan.FromMinutes(15)) freshness = DataFreshnessStatus.Delayed;
-            else if (age > TimeSpan.FromMinutes(2)) freshness = DataFreshnessStatus.NearRealTime;
+            freshness = DataFreshnessStatus.Unavailable;
+            lastUpdate = null;
+        }
+        else
+        {
+            var oldestObserved = observedSources.Min();
+            lastUpdate = observedSources.Max();
+            var worstAge = utcNow - oldestObserved;
+            if (worstAge > TimeSpan.FromMinutes(60)) freshness = DataFreshnessStatus.Stale;
+            else if (worstAge > TimeSpan.FromMinutes(15)) freshness = DataFreshnessStatus.Delayed;
+            else if (worstAge > TimeSpan.FromMinutes(2)) freshness = DataFreshnessStatus.NearRealTime;
             else freshness = DataFreshnessStatus.Live;
         }
 
@@ -1124,7 +1184,17 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             FacilityLocalDayStartUtc = localDayStartUtc,
             FacilityLocalDayEndUtc = localDayEndUtc,
             HasProjectionEvidence = hasProjectionEvidence,
-            ProjectionEvidenceStatus = hasProjectionEvidence ? "AuthoritativeSnapshots" : "NoProjectionSnapshotYet",
+            ProjectionEvidenceStatus = !hasProjectionEvidence
+                ? "NoProjectionSnapshotYet"
+                : observedSources.Count == 3
+                    ? "AuthoritativeSnapshots"
+                    : "PartialProjectionSnapshots",
+            ProjectionReportingWindowBasis = localDayStartUtc.Minute != 0
+                ? "UtcDailyProjectionBucket_FractionalTimezoneOffset"
+                : "UtcDailyProjectionBucket",
+            ProductivityLastUpdateUtc = prodTsUtc,
+            DockYardLastUpdateUtc = dockTsUtc,
+            InventoryUtilizationLastUpdateUtc = invTsUtc,
             ProjectionVersion = 1
         };
 
@@ -1234,9 +1304,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             {
                 canonicalPartQuery = canonicalPartQuery.Where(p => clientAuthorizedFacilities.Contains(p.FacilityId));
             }
-            if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
+            var scopedProfitClientId = authorizedScope?.ClientId
+                ?? (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin ? _currentUser.TenantId : null);
+            if (scopedProfitClientId.HasValue)
             {
-                canonicalPartQuery = canonicalPartQuery.Where(p => p.ClientId == _currentUser.TenantId.Value);
+                canonicalPartQuery = canonicalPartQuery.Where(p => p.ClientId == scopedProfitClientId.Value);
             }
 
             var canonicalPartsToday = await canonicalPartQuery.ToListAsync(cancellationToken);
@@ -1310,9 +1382,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                     .AsNoTracking()
                     .Where(c => c.DateUtc == date && c.TimeGrain == TimeGrain.Daily && c.FacilityId == null);
 
-                if (!_currentUser.IsStaff && _currentUser.TenantId.HasValue)
+                if (scopedProfitClientId.HasValue)
                 {
-                    clientQuery = clientQuery.Where(c => c.ClientId == _currentUser.TenantId.Value);
+                    clientQuery = clientQuery.Where(c => c.ClientId == scopedProfitClientId.Value);
                 }
 
                 var clientRecords = await clientQuery.ToListAsync(cancellationToken);
@@ -1414,7 +1486,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var cubeFill = totalCbm > 0 ? Math.Round(occCbm / totalCbm * 100m, 2) : 0m;
 
         var summaryTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
-        var (summaryLocalDate, _, _) = ComputeLocalDayWindowUtc(summaryTimezone, refNow);
+        var (summaryLocalDate, summaryLocalStartUtc, _) = ComputeLocalDayWindowUtc(summaryTimezone, refNow);
 
         return new ControlTowerSummaryDto
         {
@@ -1424,6 +1496,11 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             FacilityLocalDate = summaryLocalDate,
             HasProductivityEvidence = prodRecords.Count > 0,
             ProductivityEvidenceStatus = prodRecords.Count > 0 ? "AuthoritativeProjection" : "NoProductivitySnapshotYet",
+            HasCarrierEvidence = carrierRecords.Count > 0,
+            HasCapacityEvidence = invRecords.Count > 0,
+            ProjectionReportingWindowBasis = summaryLocalStartUtc.Minute != 0
+                ? "UtcDailyProjectionBucket_FractionalTimezoneOffset"
+                : "UtcDailyProjectionBucket",
             OrdersReceivedToday = ordersReceived,
             OrdersDispatchedToday = ordersDispatched,
             PackagesDispatchedToday = packagesDispatched,

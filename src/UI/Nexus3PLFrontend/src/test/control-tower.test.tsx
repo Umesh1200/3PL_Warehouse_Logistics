@@ -640,4 +640,70 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
       expect(screen.getByText('4 / 20 (20%)')).toBeDefined();
     });
   });
+
+  it('fires exactly ONE SLA request without reloading summary or queues when SLA client filter changes (P757-F05-R01)', async () => {
+    const slaFilterStaff = {
+      ...executiveUser,
+      permissions: [...executiveUser.permissions, 'analytics:sla:view', 'clients:view'],
+    };
+    const recordedCalls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      recordedCalls.push(url);
+      if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => slaFilterStaff };
+      if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [mockFacility] };
+      if (url.includes('/api/v1/clients')) return { ok: true, status: 200, json: async () => [{ id: 'cli-a', accountCode: 'CLI-A', companyName: 'Client A' }] };
+      if (url.includes('/api/v1/control-tower/summary')) return { ok: true, status: 200, json: async () => mockSummary };
+      if (url.includes('/api/v1/control-tower/bottlenecks')) return { ok: true, status: 200, json: async () => mockBottlenecks };
+      if (url.includes('/api/v1/control-tower/dock-yard')) return { ok: true, status: 200, json: async () => mockDockYard };
+      if (url.includes('/api/v1/control-tower/sla')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            onTrackCount: 10,
+            approachingDeadlineCount: 1,
+            atRiskCount: 0,
+            breachedCount: 0,
+            completedWithinSlaCount: 5,
+            completedOutsideSlaCount: 0,
+            slaAdherencePercent: 100,
+            urgentOrders: [],
+          }),
+        };
+      }
+      if (url.includes('/api/v1/putaway/tasks')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      if (url.includes('/api/v1/receiving/sessions')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    const clientSelect = await screen.findByLabelText(/Filter SLA by client/i);
+    await waitFor(() => expect(screen.getByText(/CLI-A/i)).toBeDefined());
+
+    const summaryCallsBefore = recordedCalls.filter((u) => u.includes('/api/v1/control-tower/summary')).length;
+    const putawayCallsBefore = recordedCalls.filter((u) => u.includes('/api/v1/putaway/tasks')).length;
+    const slaCallsBefore = recordedCalls.filter((u) => u.includes('/api/v1/control-tower/sla')).length;
+
+    fireEvent.change(clientSelect, { target: { value: 'cli-a' } });
+
+    await waitFor(() => {
+      expect(recordedCalls.filter((u) => u.includes('/api/v1/control-tower/sla') && u.includes('clientId=cli-a')).length).toBe(1);
+    });
+
+    // Exactly 1 new SLA call, 0 new summary or putaway calls!
+    expect(recordedCalls.filter((u) => u.includes('/api/v1/control-tower/sla')).length).toBe(slaCallsBefore + 1);
+    expect(recordedCalls.filter((u) => u.includes('/api/v1/control-tower/summary')).length).toBe(summaryCallsBefore);
+    expect(recordedCalls.filter((u) => u.includes('/api/v1/putaway/tasks')).length).toBe(putawayCallsBefore);
+  });
 });

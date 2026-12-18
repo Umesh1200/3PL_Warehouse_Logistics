@@ -90,8 +90,13 @@ export const DashboardPage: React.FC = () => {
   const multiFacilitySeqRef = useRef<number>(0);
   const bottlenecksSeqRef = useRef<number>(0);
   const dockYardSeqRef = useRef<number>(0);
+  const putawaySeqRef = useRef<number>(0);
+  const receivingSeqRef = useRef<number>(0);
+  const slaClientFilterRef = useRef<string>(slaClientFilter);
   const slaFilterInitializedRef = useRef<boolean>(false);
   const currentFacilityRef = useRef<string | undefined>(activeFacility?.id);
+
+  slaClientFilterRef.current = slaClientFilter;
 
   // Periodic clock ensures live-to-stale transition triggers even when auto-refresh polling is disabled
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
@@ -142,6 +147,9 @@ export const DashboardPage: React.FC = () => {
     multiFacilitySeqRef.current += 1;
     bottlenecksSeqRef.current += 1;
     dockYardSeqRef.current += 1;
+    putawaySeqRef.current += 1;
+    receivingSeqRef.current += 1;
+    slaClientFilterRef.current = '';
 
     setSummary(null);
     setOverviewMeta(null);
@@ -186,7 +194,7 @@ export const DashboardPage: React.FC = () => {
     return () => ctrl.abort();
   }, [isClientUser, canViewClients, canViewSla, activeFacility?.id]);
 
-  const fetchSla = useCallback(async (externalSignal?: AbortSignal) => {
+  const fetchSla = useCallback(async (externalSignal?: AbortSignal, clientFilterOverride?: string) => {
     slaAbortRef.current?.abort();
     const seq = ++slaSeqRef.current;
     if (!canViewSla) {
@@ -203,7 +211,8 @@ export const DashboardPage: React.FC = () => {
     setLoadingSla(true);
     setSlaError(null);
     try {
-      const effectiveClient = isClientUser ? user?.tenantId ?? null : (slaClientFilter || null);
+      const selectedFilter = clientFilterOverride !== undefined ? clientFilterOverride : slaClientFilterRef.current;
+      const effectiveClient = isClientUser ? user?.tenantId ?? null : (selectedFilter || null);
       const res = await controlTowerApi.getSlaDashboard(facId, effectiveClient, undefined, ctrl.signal);
       if (seq !== slaSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facId) return;
       setSlaData(res);
@@ -215,7 +224,7 @@ export const DashboardPage: React.FC = () => {
       externalSignal?.removeEventListener('abort', onExternalAbort);
       if (seq === slaSeqRef.current && currentFacilityRef.current === facId) setLoadingSla(false);
     }
-  }, [canViewSla, activeFacility?.id, isClientUser, user?.tenantId, slaClientFilter]);
+  }, [canViewSla, activeFacility?.id, isClientUser, user?.tenantId]);
 
   const fetchHourly = useCallback(async (externalSignal?: AbortSignal) => {
     hourlyAbortRef.current?.abort();
@@ -411,8 +420,9 @@ export const DashboardPage: React.FC = () => {
     const fetchSlaPromise = fetchSla(ctrl.signal);
     const fetchMultiFacilityPromise = fetchMultiFacility(ctrl.signal);
 
-    // 2. Putaway Staging Queue (Filtered to Active Tasks)
+    // 2. Putaway Staging Queue (Filtered to Active Tasks; P757-F05-R01 request-generation fencing)
     const fetchPutawayPromise = (async () => {
+      const seq = ++putawaySeqRef.current;
       if (!canListPutawayQueue) {
         setPutawayRestricted(true);
         setPutawayTasks([]);
@@ -432,22 +442,26 @@ export const DashboardPage: React.FC = () => {
           },
           ctrl.signal
         );
+        if (seq !== putawaySeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facilityId) return;
         setPutawayTasks(pResult.items || []);
         setPutawayTotalCount(pResult.totalCount ?? (pResult.items?.length || 0));
       } catch (err: any) {
-        if (err.name === 'AbortError') return;
+        if (err.name === 'AbortError' || seq !== putawaySeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facilityId) return;
         if (err.status === 403) {
           setPutawayRestricted(true);
         } else {
           setPutawayError(err.message || 'Failed to load putaway queue');
         }
       } finally {
-        setLoadingPutaway(false);
+        if (seq === putawaySeqRef.current && !ctrl.signal.aborted && currentFacilityRef.current === facilityId) {
+          setLoadingPutaway(false);
+        }
       }
     })();
 
-    // 3. Receiving Sessions Queue (Filtered to Active Sessions)
+    // 3. Receiving Sessions Queue (Filtered to Active Sessions; P757-F05-R01 request-generation fencing)
     const fetchReceivingPromise = (async () => {
+      const seq = ++receivingSeqRef.current;
       if (!canListReceivingQueue) {
         setReceivingRestricted(true);
         setReceivingSessions([]);
@@ -467,17 +481,20 @@ export const DashboardPage: React.FC = () => {
           },
           ctrl.signal
         );
+        if (seq !== receivingSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facilityId) return;
         setReceivingSessions(rResult.items || []);
         setReceivingTotalCount(rResult.totalCount ?? (rResult.items?.length || 0));
       } catch (err: any) {
-        if (err.name === 'AbortError') return;
+        if (err.name === 'AbortError' || seq !== receivingSeqRef.current || ctrl.signal.aborted || currentFacilityRef.current !== facilityId) return;
         if (err.status === 403) {
           setReceivingRestricted(true);
         } else {
           setReceivingError(err.message || 'Failed to load receiving sessions');
         }
       } finally {
-        setLoadingReceiving(false);
+        if (seq === receivingSeqRef.current && !ctrl.signal.aborted && currentFacilityRef.current === facilityId) {
+          setLoadingReceiving(false);
+        }
       }
     })();
 
@@ -497,16 +514,16 @@ export const DashboardPage: React.FC = () => {
     }
   }, [activeFacility?.id, canViewAnalytics, canListPutawayQueue, canListReceivingQueue, fetchBottlenecks, fetchDockYard, fetchSla, fetchHourly, fetchMultiFacility]);
 
-  // Refetch SLA only when client filter changes after initial mount (prevents duplicate mount fetch)
+  // Refetch SLA ONLY when client filter changes after initial mount (1 SLA request, zero dashboard reload)
   useEffect(() => {
     if (!slaFilterInitializedRef.current) {
       slaFilterInitializedRef.current = true;
       return;
     }
     if (canViewSla) {
-      fetchSla();
+      fetchSla(undefined, slaClientFilter);
     }
-  }, [slaClientFilter]);
+  }, [slaClientFilter, canViewSla, fetchSla]);
 
   // Initial load & unmount cleanup
   useEffect(() => {

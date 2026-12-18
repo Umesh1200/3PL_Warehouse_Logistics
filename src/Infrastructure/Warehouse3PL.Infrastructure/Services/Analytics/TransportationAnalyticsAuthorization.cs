@@ -123,7 +123,25 @@ public sealed class TransportationAnalyticsAuthorization
             caller.Permissions.Contains("Financials:CrossFacility"));
 
         if (hasMultiFacility)
+        {
+            if (requestedClient.HasValue && requestedFacility.HasValue)
+            {
+                var nowUtc = DateTime.UtcNow;
+                var linked = await _db.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(a => a.ClientId == requestedClient.Value &&
+                                   a.FacilityId == requestedFacility.Value &&
+                                   a.Status == FacilityAccessStatus.Active &&
+                                   !a.RevokedAtUtc.HasValue &&
+                                   a.EffectiveDate <= nowUtc &&
+                                   !a.Client.IsDeleted &&
+                                   a.Client.Status == ClientStatus.Active, ct);
+                if (!linked)
+                    throw new ForbiddenException("Requested client does not have active access to the requested facility.");
+            }
             return new(requestedClient, requestedFacility, null);
+        }
 
         if (caller.AssignedFacilityId is not Guid staffFacility || staffFacility == Guid.Empty)
             throw new ForbiddenException("Staff must have an assigned facility or multi-facility permission.");

@@ -46,7 +46,8 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         DateTime startUtc,
         DateTime endUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<(string Timezone, string LocalDate, DateTime LocalDayStartUtc, DateTime LocalDayEndUtc)> GetFacilityLocalDayWindowUtcAsync(
         Guid facilityId,
@@ -56,7 +57,8 @@ public interface IAnalyticsQueryService
     Task<DockYardOperationalStatusDto> GetDockYardStatusAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<OrderFulfillmentSlaDashboardDto> GetOrderFulfillmentSlaDashboardAsync(
         Guid? facilityId,

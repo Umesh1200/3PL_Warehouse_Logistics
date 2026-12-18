@@ -16,6 +16,9 @@ public enum DataFreshnessStatus
     Delayed = 3,
 
     /// <summary>Projection has not received updates for over 60 minutes (stale data warning).</summary>
-    Stale = 4
+    Stale = 4,
+
+    /// <summary>No projection snapshot evidence exists for the requested scope and window.</summary>
+    Unavailable = 5
 }
 

@@ -212,10 +212,12 @@ public static class Phase757DecisionControlTowerPostgresCheck
                 db.Shipments.Add(shp);
             }
 
-            // P757-F02: Shipment-matched authoritative CarrierCostRecords in NPR (+35% variance -> Authoritative Critical)
+            // P757-F02-R01: Cross-date quote (before window) + 3 lifecycle actuals (1100, 1200, 1300) => Reconciled 1300 vs 1000 = EXACTLY +30.0%!
             db.CarrierCostRecords.AddRange(
-                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", $"pg142-est-{suffix}", now.AddMinutes(-60), status: CarrierCostStatus.Estimated),
-                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1350m, 0m, 0m, "NPR", $"pg142-inv-{suffix}", now.AddMinutes(-30), status: CarrierCostStatus.Invoiced));
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", $"pg142-est-{suffix}", day.AddDays(-14), status: CarrierCostStatus.Estimated),
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1100m, 0m, 0m, "NPR", $"pg142-act-{suffix}", now.AddMinutes(-50), status: CarrierCostStatus.ActualConfirmed),
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1200m, 0m, 0m, "NPR", $"pg142-inv-{suffix}", now.AddMinutes(-40), status: CarrierCostStatus.Invoiced),
+                CarrierCostRecord.Create(clientAId, npFacId, firstShipmentId, "NPL-AIR", CarrierServiceLevel.StandardGround, 1300m, 0m, 0m, "NPR", $"pg142-rec-{suffix}", now.AddMinutes(-30), status: CarrierCostStatus.Reconciled));
 
             // Inventory aging expiry risk, space occupancy, pick tasks + execution log, profitability NPR negative, carrier insufficient sample, monitoring rule + active alert
             db.DailyInventoryAgingSnapshots.Add(new DailyInventoryAgingSnapshot
@@ -461,12 +463,17 @@ public static class Phase757DecisionControlTowerPostgresCheck
         if (cliOvJson.GetProperty("isSlaAuthorized").GetBoolean())
             throw new InvalidOperationException("PG-142.4 LEAK: Client without SlaView saw SlaDashboard in Control Tower overview.");
 
-        // PG-142.5: Future-effective ClientFacilityAccess 403 & Authoritative shipment-matched NPR freight variance
+        // PG-142.5: Future-effective ClientFacilityAccess 403 (BOTH Decision Intelligence AND Control Tower!) & Authoritative +30% lifecycle freight variance
         if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/analytics/decisions/overview?facilityId={futureFacId}&startDateUtc={startStr}&endDateUtc={endStr}", clientDecId, "Client", cliPerms, futureFacId, clientAId))).StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException("PG-142.5 expected 403 on future-effective ClientFacilityAccess.");
+            throw new InvalidOperationException("PG-142.5 expected 403 on future-effective ClientFacilityAccess (Decision Intelligence).");
+        if ((await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/summary?facilityId={futureFacId}", clientDecId, "Client", cliPerms, futureFacId, clientAId))).StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("PG-142.5 expected 403 on future-effective ClientFacilityAccess (Control Tower).");
         var freightRec = recs.FirstOrDefault(r => r.GetProperty("recommendationId").GetString()!.StartsWith("FREIGHT-VAR-", StringComparison.Ordinal));
-        if (freightRec.ValueKind != JsonValueKind.Object || freightRec.GetProperty("evidenceStatus").GetString() != "Authoritative" || freightRec.GetProperty("currencyCode").GetString() != "NPR")
-            throw new InvalidOperationException("PG-142.5 expected Authoritative shipment-matched NPR freight variance recommendation.");
+        if (freightRec.ValueKind != JsonValueKind.Object ||
+            freightRec.GetProperty("evidenceStatus").GetString() != "Authoritative" ||
+            freightRec.GetProperty("currencyCode").GetString() != "NPR" ||
+            !freightRec.GetProperty("title").GetString()!.Contains("+30.0%", StringComparison.Ordinal))
+            throw new InvalidOperationException($"PG-142.5 expected Authoritative +30.0% NPR freight variance (cross-date quote + Reconciled precedence), got: {freightRec}.");
 
         // Live permission revocation on DB takes effect immediately without token change
         using (var scope = app.Services.CreateScope())

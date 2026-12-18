@@ -540,7 +540,9 @@ public class ExecutiveControlTowerTests
         var overview = await queryService.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, DateTime.UtcNow);
 
         Assert.NotNull(overview.FreshnessMetadata);
-        Assert.Equal(DataFreshnessStatus.Live, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.Equal(DataFreshnessStatus.Unavailable, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.Null(overview.FreshnessMetadata.LastProjectionUpdateUtc);
         Assert.Equal("America/Chicago", overview.FreshnessMetadata.FacilityTimezone);
         Assert.Equal(1, overview.FreshnessMetadata.ProjectionVersion);
     }
@@ -706,7 +708,8 @@ public class ExecutiveControlTowerTests
         Assert.Equal(BottleneckSeverity.Warning, bottlenecks.DispatchDelays.Severity);
         Assert.Equal(7, bottlenecks.DispatchDelays.QueueDepth);
         Assert.Equal(100m, bottlenecks.DispatchDelays.MetricValue);
-        Assert.Equal("LiveStagedShipments", bottlenecks.DispatchDelays.EvidenceBasis);
+        Assert.Equal("EstimatedStagingWaitFromShipmentTimestamp", bottlenecks.DispatchDelays.EvidenceBasis);
+        Assert.Equal("Estimated", bottlenecks.DispatchDelays.AvailabilityStatus);
 
         // 100 - 25 (Packing Critical) - 10 (Dispatch Warning) = 65
         Assert.Equal(65, bottlenecks.OverallHealthScore);
@@ -857,6 +860,85 @@ public class ExecutiveControlTowerTests
         var multi = await staffSvc.GetMultiFacilityComparisonAsync(now);
         Assert.Equal(36.67m, multi.NetworkBlendedUnitsPerLaborHour);
         Assert.Equal(90.00m, multi.NetworkSameDayDispatchAdherencePercent);
+    }
+
+    [Fact]
+    public async Task Test_18_ControlTower_Residual_StaffClientConfinement_DeliveredDispatch_KathmanduWindow_And_MissingProjections()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var ktmFacId = Guid.NewGuid();
+        await context.Facilities.AddAsync(new Facility
+        {
+            Id = ktmFacId, FacilityCode = "KTM-RES", Name = "Kathmandu Residual Hub",
+            CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true
+        });
+
+        // 2026-12-18 00:30 NPT == 2026-12-17 18:45 UTC (local day starts at 2026-12-17 18:15 UTC)
+        var nowUtc = new DateTime(2026, 12, 17, 18, 45, 0, DateTimeKind.Utc);
+
+        // Seed Client A shipment dispatched & subsequently delivered inside Kathmandu local day!
+        await context.Shipments.AddAsync(new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-DELIV-A", CarrierCode = "NPL-AIR",
+            Status = ShipmentStatus.Dispatched,
+            DeliveryStatus = TrackingMilestoneStatus.Delivered,
+            DispatchedAtUtc = new DateTime(2026, 12, 17, 18, 30, 0, DateTimeKind.Utc)
+        });
+        // Seed Client B overdue packing session at same facility (must be excluded when Staff selects Client A!)
+        await context.PackingSessions.AddAsync(new PackingSession
+        {
+            Id = Guid.NewGuid(), FacilityId = ktmFacId, ClientId = fix.ClientBetaId,
+            PackingStationLocationId = Guid.NewGuid(), OutboundOrderId = Guid.NewGuid(),
+            OperatorUserId = Guid.NewGuid(), StartedAtUtc = nowUtc.AddMinutes(-150), Status = PackingSessionStatus.Active
+        });
+        // Seed overlapping 18:00 UTC hourly bucket for Kathmandu (+05:45 starts at 18:15 UTC)
+        var overlappingBucket = HourlyFacilityThroughputSnapshot.Create(ktmFacId, new DateTime(2026, 12, 17, 18, 0, 0, DateTimeKind.Utc));
+        overlappingBucket.RecordOrderReceived(12);
+        await context.HourlyFacilityThroughputSnapshots.AddAsync(overlappingBucket);
+
+        // Seed profitability for Client A (NPR 1000) and Client B (NPR 9000) to verify Staff client confinement
+        var partA = DailyClientProfitabilityPartition.Create(fix.ClientAlphaId, ktmFacId, nowUtc.Date, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, nowUtc);
+        partA.HasRevenueEvidence = true; partA.HasAuthoritativeCostEvidence = true; partA.NetOperatingRevenue = 1000m; partA.AuthoritativeContribution = 300m;
+        var partB = DailyClientProfitabilityPartition.Create(fix.ClientBetaId, ktmFacId, nowUtc.Date, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, nowUtc);
+        partB.HasRevenueEvidence = true; partB.HasAuthoritativeCostEvidence = true; partB.NetOperatingRevenue = 9000m; partB.AuthoritativeContribution = 4000m;
+        await context.DailyClientProfitabilityPartitions.AddRangeAsync(partA, partB);
+        await context.SaveChangesAsync();
+
+        var staffClientAScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Staff, IsSuperAdmin: false,
+            FacilityId: ktmFacId, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { ktmFacId }, HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView, Permissions.Analytics.ProfitabilityView, Permissions.Analytics.ProductivityView });
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff, FacilityId = ktmFacId }, NullLogger<AnalyticsQueryService>.Instance);
+
+        // 1. Staff selecting Client A excludes Client B's packing bottleneck & Client B's profitability, and counts Delivered shipment!
+        var bottlenecks = await svc.GetFacilityBottlenecksAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(0, bottlenecks.PackingDelays.QueueDepth);
+        Assert.True(bottlenecks.DispatchDelays.HasOperationalEvidence);
+        Assert.Equal("LiveDispatchEvents", bottlenecks.DispatchDelays.EvidenceBasis);
+
+        var summary = await svc.GetControlTowerSummaryAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(1000m, summary.AuthoritativeBilledRevenueToday);
+        Assert.Equal("UtcDailyProjectionBucket_FractionalTimezoneOffset", summary.ProjectionReportingWindowBasis);
+
+        // 2. Kathmandu hourly pacing includes overlapping 18:00 UTC bucket
+        var (_, _, localStartUtc, localEndUtc) = await svc.GetFacilityLocalDayWindowUtcAsync(ktmFacId, nowUtc);
+        var pacing = await svc.GetHourlyThroughputPacingAsync(ktmFacId, localStartUtc, nowUtc, default, staffClientAScope);
+        Assert.Single(pacing);
+        Assert.Equal(12, pacing[0].OrdersReceivedCount);
+
+        // 3. Missing executive projections report Unavailable (never Live)
+        var overview = await svc.GetExecutiveOverviewAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(DataFreshnessStatus.Unavailable, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.Null(overview.FreshnessMetadata.LastProjectionUpdateUtc);
+        Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
     }
 
     #endregion

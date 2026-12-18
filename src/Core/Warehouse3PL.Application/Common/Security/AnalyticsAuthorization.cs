@@ -141,12 +141,14 @@ public sealed class AnalyticsAuthorization
         Guid? assignedFacilityId,
         CancellationToken ct)
     {
+        var nowUtc = DateTime.UtcNow;
         var facilities = await _db.ClientFacilityAccesses
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(a => a.ClientId == clientId &&
                         a.Status == FacilityAccessStatus.Active &&
                         !a.RevokedAtUtc.HasValue &&
+                        a.EffectiveDate <= nowUtc &&
                         !a.Client.IsDeleted &&
                         a.Client.Status == ClientStatus.Active)
             .Select(a => a.FacilityId)
@@ -163,6 +165,7 @@ public sealed class AnalyticsAuthorization
 
     private async Task EnsureActiveClientFacilityLinkAsync(Guid clientId, Guid facilityId, CancellationToken ct)
     {
+        var nowUtc = DateTime.UtcNow;
         var hasActive = await _db.ClientFacilityAccesses
             .IgnoreQueryFilters()
             .AsNoTracking()
@@ -170,6 +173,7 @@ public sealed class AnalyticsAuthorization
                            a.FacilityId == facilityId &&
                            a.Status == FacilityAccessStatus.Active &&
                            !a.RevokedAtUtc.HasValue &&
+                           a.EffectiveDate <= nowUtc &&
                            !a.Client.IsDeleted &&
                            a.Client.Status == ClientStatus.Active, ct);
         if (!hasActive)
@@ -254,6 +258,10 @@ public sealed class AnalyticsAuthorization
             if (!allowNullFacilityForMultiFacility && !requestedFacility.HasValue)
             {
                 throw new ForbiddenException("A specific FacilityId is required for this analytics endpoint.");
+            }
+            if (requestedClient.HasValue && requestedFacility.HasValue)
+            {
+                await EnsureActiveClientFacilityLinkAsync(requestedClient.Value, requestedFacility.Value, ct);
             }
             return new AuthorizedAnalyticsScope(
                 caller.UserId, caller.UserType, false, requestedFacility, requestedClient, null, true, caller.Permissions);

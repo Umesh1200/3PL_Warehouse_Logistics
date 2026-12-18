@@ -201,6 +201,153 @@ public class DecisionIntelligenceAuditTests
         var cliSvc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, clientLaborOnly), clientLaborOnly, new Scores());
         await Assert.ThrowsAsync<ForbiddenException>(() => cliSvc.GetConsolidatedOverviewAsync(facId, clientId, day, day));
     }
+
+    [Fact]
+    public async Task P757_Residual_FreightLifecycle30Pct_CrossDateQuote_IncompleteCohort_Over200Prof_MixedFreshness_And_SqlMonitoringFilter()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var staffFull = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            RolesList = ["SuperAdmin"]
+        };
+        using var db = TestDbContextFactory.Create(new() { BypassTenantFilter = true }, staffFull, Guid.NewGuid().ToString());
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+        var staleDay = day.AddDays(-12);
+
+        db.Currencies.Add(CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2));
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-RES2", Name = "Kathmandu Residual 2", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+
+        // 1. Freight lifecycle replacement: Estimated 1000 (BEFORE window!) + ActualConfirmed 1100 + Invoiced 1200 + Reconciled 1300 => EXACTLY +30.0%, NOT +260%!
+        var ship1Id = Guid.NewGuid();
+        db.Shipments.Add(new Shipment { Id = ship1Id, FacilityId = facId, ClientId = clientId, ShipmentNumber = "SHP-LC-1", CarrierCode = "NPL-AIR", Status = ShipmentStatus.Dispatched });
+        db.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientId, facId, ship1Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 1000m, 0m, 0m, "NPR", "lc-est", day.AddDays(-20), status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientId, facId, ship1Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 1100m, 0m, 0m, "NPR", "lc-act", now.AddHours(-3), status: CarrierCostStatus.ActualConfirmed),
+            CarrierCostRecord.Create(clientId, facId, ship1Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 1200m, 0m, 0m, "NPR", "lc-inv", now.AddHours(-2), status: CarrierCostStatus.Invoiced),
+            CarrierCostRecord.Create(clientId, facId, ship1Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 1300m, 0m, 0m, "NPR", "lc-rec", now.AddHours(-1), status: CarrierCostStatus.Reconciled));
+
+        // 2. Incomplete package cohort (2 packages exist on shipment, only 1 has actual cost) => excluded as insufficient!
+        var ship2Id = Guid.NewGuid();
+        var pkgA = new Package { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, ShipmentId = ship2Id, PackageNumber = "PKG-A" };
+        var pkgB = new Package { Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, ShipmentId = ship2Id, PackageNumber = "PKG-B" };
+        db.Shipments.Add(new Shipment { Id = ship2Id, FacilityId = facId, ClientId = clientId, ShipmentNumber = "SHP-INC-2", CarrierCode = "NPL-AIR", Status = ShipmentStatus.Dispatched });
+        db.Packages.AddRange(pkgA, pkgB);
+        db.CarrierCostRecords.AddRange(
+            CarrierCostRecord.Create(clientId, facId, ship2Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 500m, 0m, 0m, "NPR", "inc-est", now.AddHours(-2), status: CarrierCostStatus.Estimated),
+            CarrierCostRecord.Create(clientId, facId, ship2Id, "NPL-AIR", CarrierServiceLevel.StandardGround, 800m, 0m, 0m, "NPR", "inc-pkgA", now.AddHours(-1), packageId: pkgA.Id, status: CarrierCostStatus.Invoiced));
+
+        // 3. Mixed fresh (today) + stale (12 days ago) inventory observations => independent freshness classifications!
+        db.DailyInventoryAgingSnapshots.AddRange(
+            new DailyInventoryAgingSnapshot
+            {
+                Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = Guid.NewGuid(),
+                Sku = "SKU-FRESH", LocationId = Guid.NewGuid(), LocationCode = "A-01",
+                SnapshotDateUtc = day, QtyAvailable = 20m, DaysUntilExpiry = 3,
+                AgingBucket = InventoryAgingBucket.Current_0_30, VelocityCategory = InventoryMovementVelocityCategory.FastMoving
+            },
+            new DailyInventoryAgingSnapshot
+            {
+                Id = Guid.NewGuid(), FacilityId = facId, ClientId = clientId, ItemId = Guid.NewGuid(),
+                Sku = "SKU-STALE-IND", LocationId = Guid.NewGuid(), LocationCode = "A-02",
+                SnapshotDateUtc = staleDay, QtyAvailable = 15m, DaysUntilExpiry = 4,
+                AgingBucket = InventoryAgingBucket.Current_0_30, VelocityCategory = InventoryMovementVelocityCategory.FastMoving
+            });
+
+        // 4. Profitability across > 200 partitions (210 daily partitions summing to net negative contribution!)
+        for (int i = 0; i < 210; i++)
+        {
+            var d = day.AddDays(-i);
+            var p = DailyClientProfitabilityPartition.Create(clientId, facId, d, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, now);
+            p.HasRevenueEvidence = true;
+            p.HasAuthoritativeCostEvidence = true;
+            // First 200 days are +1 (sum +200), last 10 days are -50 (sum -500) -> total -300 ONLY if all 210 are aggregated!
+            p.NetOperatingRevenue = 100m;
+            p.AuthoritativeContribution = i < 200 ? 1m : -50m;
+            db.DailyClientProfitabilityPartitions.Add(p);
+        }
+
+        // 5. Unverified monitoring freight alert must remain Unverified (NOT Authoritative)
+        var ruleId = Guid.NewGuid();
+        db.MonitoringAlerts.Add(new MonitoringAlert
+        {
+            Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, RuleId = ruleId,
+            RuleNameSnapshot = "Unverified Freight Summary", CategorySnapshot = "TransportationFinancial",
+            MetricSnapshot = "FreightVariancePercent", ComparisonSnapshot = "GreaterThan", ThresholdSnapshot = 15m,
+            ThresholdUnitSnapshot = "Percent", CurrencyCodeSnapshot = "NPR", ObservedValue = 25m,
+            EvidenceAvailabilityStatus = "UnverifiedSummaryVariance",
+            Explanation = "Unverified summary variance.", Severity = MonitoringSeverity.High,
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true, FirstObservedAtUtc = now, LastObservedAtUtc = now
+        });
+
+        // 6. 55 restricted Critical financial alerts + 1 authorized Medium Inventory alert => SQL confidentiality filter keeps Inventory alert visible!
+        for (int i = 0; i < 55; i++)
+        {
+            db.MonitoringAlerts.Add(new MonitoringAlert
+            {
+                Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, RuleId = ruleId,
+                RuleNameSnapshot = $"Restricted Profit Alert {i}", CategorySnapshot = "ProfitabilityFinancial",
+                MetricSnapshot = "ProfitabilityNetContributionAmount", ComparisonSnapshot = "LessThan", ThresholdSnapshot = 0m,
+                ThresholdUnitSnapshot = "CurrencyAmount", CurrencyCodeSnapshot = "NPR", ObservedValue = -500m,
+                EvidenceAvailabilityStatus = "Authoritative",
+                Explanation = "Confidential.", Severity = MonitoringSeverity.Critical,
+                Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true,
+                FirstObservedAtUtc = now, LastObservedAtUtc = now.AddSeconds(i)
+            });
+        }
+        db.MonitoringAlerts.Add(new MonitoringAlert
+        {
+            Id = Guid.NewGuid(), ClientId = clientId, FacilityId = facId, RuleId = ruleId,
+            RuleNameSnapshot = "Authorized Inventory Alert Behind 55 Restricted", CategorySnapshot = "Inventory",
+            MetricSnapshot = "StockAvailable", ComparisonSnapshot = "LessThan", ThresholdSnapshot = 10m,
+            ThresholdUnitSnapshot = "Units", ObservedValue = 2m,
+            EvidenceAvailabilityStatus = "Authoritative",
+            Explanation = "Must remain visible to non-profitability caller.", Severity = MonitoringSeverity.Medium,
+            Status = MonitoringAlertStatus.Active, IsActiveOccurrence = true,
+            FirstObservedAtUtc = now.AddMinutes(-10), LastObservedAtUtc = now.AddMinutes(-10)
+        });
+        await db.SaveChangesAsync();
+
+        var fullSvc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, staffFull), staffFull, new Scores());
+        var fullOv = await fullSvc.GetConsolidatedOverviewAsync(facId, null, day.AddDays(-220), day);
+
+        // Assert exact +30.0% (NOT +260%) from cross-date quote + lifecycle precedence, and incomplete ship2 excluded
+        var freightRec = Assert.Single(fullOv.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+        Assert.Equal("Authoritative", freightRec.EvidenceStatus);
+        Assert.Contains("+30.0%", freightRec.Title);
+        Assert.DoesNotContain("260", freightRec.Title);
+        Assert.DoesNotContain(fullOv.Recommendations, r => r.RecommendationId.Contains(ship2Id.ToString("N")));
+
+        // Assert mixed fresh + stale inventory observations keep independent statuses
+        var freshInv = Assert.Single(fullOv.Recommendations, r => r.Title.Contains("SKU-FRESH"));
+        var staleInv = Assert.Single(fullOv.Recommendations, r => r.Title.Contains("SKU-STALE-IND"));
+        Assert.Equal("Authoritative", freshInv.EvidenceStatus);
+        Assert.Equal("Stale", staleInv.EvidenceStatus);
+
+        // Assert >200 profitability partitions were completely aggregated (-300.00 NPR)
+        var profRec = Assert.Single(fullOv.Recommendations, r => r.RecommendationId.StartsWith("PROF-NEG-"));
+        Assert.Contains("-300.00 NPR", profRec.Title);
+
+        // Assert UnverifiedSummaryVariance monitoring alert stays Unverified
+        var unverifiedMon = fullOv.Recommendations.FirstOrDefault(r => r.Title.Contains("Unverified Freight Summary"));
+        // Even if top-5 alerts are Critical financial for SuperAdmin, test with a Staff caller holding MonitoringView + TransportationFinancialView (no ProfitabilityView)
+        var finStaff = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            PermissionsList = [Permissions.Analytics.DecisionTransportationView, Permissions.Analytics.MonitoringView, Permissions.Analytics.TransportationFinancialView]
+        };
+        var finSvc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, finStaff), finStaff, new Scores());
+        var finOv = await finSvc.GetConsolidatedOverviewAsync(facId, null, day.AddDays(-7), day);
+        var unvAlert = Assert.Single(finOv.Recommendations, r => r.Title.Contains("Unverified Freight Summary"));
+        Assert.Equal("Unverified", unvAlert.EvidenceStatus);
+        Assert.Contains(finOv.Recommendations, r => r.Title.Contains("Authorized Inventory Alert Behind 55 Restricted"));
+    }
     private sealed class Scores:ICarrierScorecardService
     {
         public int Calls;
