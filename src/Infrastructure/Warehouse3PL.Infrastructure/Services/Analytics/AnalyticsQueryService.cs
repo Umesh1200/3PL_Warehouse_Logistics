@@ -100,16 +100,27 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             throw new ValidationException("dates", "Hourly throughput pacing requires an ordered UTC window of at most 31 days.");
         }
 
-        // P757-F04-R01: Floor startUtc to the overlapping UTC hour bucket (important for fractional offsets such as Asia/Kathmandu +05:45)
-        // and use half-open upper boundary (< endUtc when endUtc > startUtc).
+        // P757-F01-R02: Redact internal 3PL workforce telemetry (headcount, labor hours, UPH) for Client callers.
+        var isClientCaller = authorizedScope != null
+            ? authorizedScope.UserType == UserType.Client
+            : (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin);
+        var hasFractionalStartOffset = startUtc.Minute != 0 || startUtc.Second != 0;
+
+        // P757-F04-R01 & R02: Floor startUtc to the overlapping UTC hour bucket (important for fractional offsets such as Asia/Kathmandu +05:45)
+        // and use half-open upper boundary (< endUtc when endUtc > startUtc), explicitly flagging any overlapping UTC bucket!
         var startBucketFloorUtc = new DateTime(startUtc.Year, startUtc.Month, startUtc.Day, startUtc.Hour, 0, 0, DateTimeKind.Utc);
-        var records = await _dbContext.HourlyFacilityThroughputSnapshots
+        var rawRecords = await _dbContext.HourlyFacilityThroughputSnapshots
             .AsNoTracking()
             .Where(s => s.FacilityId == facilityId &&
                         s.HourTimestampUtc >= startBucketFloorUtc &&
                         (endUtc > startUtc ? s.HourTimestampUtc < endUtc : s.HourTimestampUtc <= endUtc))
             .OrderBy(s => s.HourTimestampUtc)
-            .Select(s => new HourlyThroughputPacingDto
+            .ToListAsync(cancellationToken);
+
+        var records = rawRecords.Select(s =>
+        {
+            var overlapsBoundary = hasFractionalStartOffset && s.HourTimestampUtc == startBucketFloorUtc;
+            return new HourlyThroughputPacingDto
             {
                 FacilityId = s.FacilityId,
                 HourTimestampUtc = s.HourTimestampUtc,
@@ -123,17 +134,23 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 InboundPalletsReceivedCount = s.InboundPalletsReceivedCount,
                 InboundPutawayCompletedCount = s.InboundPutawayCompletedCount,
                 ReturnsInspectedCount = s.ReturnsInspectedCount,
-                ActiveWorkerHeadcount = s.ActiveWorkerHeadcount,
-                TotalLaborHours = s.TotalLaborHours,
-                PickDurationHours = s.PickDurationHours,
-                PutawayDurationHours = s.PutawayDurationHours,
-                UnitsPerLaborHour = s.UnitsPerLaborHour,
-                PutawayPerLaborHour = s.PutawayPerLaborHour,
+                ActiveWorkerHeadcount = isClientCaller ? 0 : s.ActiveWorkerHeadcount,
+                TotalLaborHours = isClientCaller ? 0m : s.TotalLaborHours,
+                PickDurationHours = isClientCaller ? 0m : s.PickDurationHours,
+                PutawayDurationHours = isClientCaller ? 0m : s.PutawayDurationHours,
+                UnitsPerLaborHour = isClientCaller ? 0m : s.UnitsPerLaborHour,
+                PutawayPerLaborHour = isClientCaller ? 0m : s.PutawayPerLaborHour,
                 AverageCycleTimeHours = s.AverageCycleTimeHours,
                 SameDayDispatchAdherencePercent = s.SameDayDispatchAdherencePercent,
-                ProjectionVersion = s.ProjectionVersion
-            })
-            .ToListAsync(cancellationToken);
+                ProjectionVersion = s.ProjectionVersion,
+                OverlapsFractionalTimezoneBoundary = overlapsBoundary,
+                ReportingBucketNote = overlapsBoundary
+                    ? "UTC hour bucket partially overlaps fractional-offset facility local-day start boundary."
+                    : null,
+                IsWorkforceTelemetryRedacted = isClientCaller,
+                TelemetryScopeBasis = isClientCaller ? "FacilityWideShared_WorkforceRedacted" : "FacilityOperational"
+            };
+        }).ToList();
 
         return records;
     }
@@ -562,6 +579,8 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         int completedWithin = 0;
         int completedOutside = 0;
         int heuristicFallbackCount = 0;
+        int contractualTotal = 0;
+        int contractualWithin = 0;
 
         var urgentList = new List<OrderSlaItemDto>();
 
@@ -569,6 +588,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         {
             var isHeuristic = !order.RequiredShipDateUtc.HasValue;
             if (isHeuristic) heuristicFallbackCount++;
+            else contractualTotal++;
             var reqDate = order.RequiredShipDateUtc ?? order.OrderDateUtc.AddHours(24);
             var remainingMinutes = (reqDate - now).TotalMinutes;
             FulfillmentSlaStatus slaStatus;
@@ -579,6 +599,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 {
                     slaStatus = FulfillmentSlaStatus.CompletedWithinSla;
                     completedWithin++;
+                    if (!isHeuristic) contractualWithin++;
                 }
                 else
                 {
@@ -602,11 +623,13 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 {
                     slaStatus = FulfillmentSlaStatus.ApproachingDeadline;
                     approaching++;
+                    if (!isHeuristic) contractualWithin++;
                 }
                 else
                 {
                     slaStatus = FulfillmentSlaStatus.OnTrack;
                     onTrack++;
+                    if (!isHeuristic) contractualWithin++;
                 }
 
                 if (slaStatus is FulfillmentSlaStatus.AtRisk or FulfillmentSlaStatus.ApproachingDeadline or FulfillmentSlaStatus.Breached)
@@ -635,6 +658,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         decimal adherence = totalOrders > 0
             ? Math.Round(((decimal)(completedWithin + onTrack + approaching) / totalOrders) * 100m, 2)
             : 100m;
+        decimal? contractualAdherence = contractualTotal > 0
+            ? Math.Round(((decimal)contractualWithin / contractualTotal) * 100m, 2)
+            : null;
 
         var slaTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
         var (slaLocalDate, _, _) = ComputeLocalDayWindowUtc(slaTimezone, now);
@@ -651,15 +677,19 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             CompletedWithinSlaCount = completedWithin,
             CompletedOutsideSlaCount = completedOutside,
             SlaAdherencePercent = adherence,
-            AuthoritativeSlaAdherencePercent = totalOrders > 0 ? adherence : null,
+            AuthoritativeSlaAdherencePercent = contractualAdherence,
+            ContractualEvaluatedOrdersCount = contractualTotal,
+            ContractualSlaAdherencePercent = contractualAdherence,
             HasSlaOrders = totalOrders > 0,
             TotalEvaluatedOrdersCount = totalOrders,
             HeuristicFallbackOrdersCount = heuristicFallbackCount,
             SlaDeadlineBasis = totalOrders == 0
                 ? "NoOrdersEvaluated"
-                : heuristicFallbackCount > 0
-                    ? "MixedContractualAndHeuristic24h"
-                    : "AuthoritativeRequiredShipDate",
+                : contractualTotal == 0
+                    ? "Heuristic24hFallbackOnly"
+                    : heuristicFallbackCount > 0
+                        ? "MixedContractualAndHeuristic24h"
+                        : "AuthoritativeContractualOnly",
             UrgentOrders = urgentList.OrderBy(u => u.RemainingMinutes).Take(20).ToList(),
             FacilityTimezone = slaTimezone,
             FacilityLocalDate = slaLocalDate
@@ -1153,8 +1183,25 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             .ToList();
 
         var hasProjectionEvidence = observedSources.Count > 0;
+        var hasCompleteNetworkCoverage = true;
+        if (!facilityId.HasValue && hasProjectionEvidence)
+        {
+            var expectedNetworkFacs = scopedFacIds != null
+                ? scopedFacIds.Count
+                : await _dbContext.Facilities.AsNoTracking().CountAsync(f => !f.IsDeleted && f.IsActive, cancellationToken);
+            var prodFacCount = await prodTsQ.Select(p => p.FacilityId).Distinct().CountAsync(cancellationToken);
+            var dockFacCount = await dockTsQ.Select(d => d.FacilityId).Distinct().CountAsync(cancellationToken);
+            var invFacCount = await invTsQ.Select(i => i.FacilityId).Distinct().CountAsync(cancellationToken);
+            hasCompleteNetworkCoverage = expectedNetworkFacs > 0 &&
+                                         prodFacCount >= expectedNetworkFacs &&
+                                         dockFacCount >= expectedNetworkFacs &&
+                                         invFacCount >= expectedNetworkFacs;
+        }
+        var hasCompleteProjectionCoverage = observedSources.Count == 3 && hasCompleteNetworkCoverage;
+
         var utcNow = DateTime.UtcNow;
-        // P757-F03-R01: Never represent missing projections as Live, and never let a fresh source mask a stale source (use oldest observed).
+        // P757-F03-R01 & R02: Never represent missing projections as Live, never let a fresh source mask a stale source (use oldest observed),
+        // and explicitly expose PartialProjectionSnapshots when any expected source or network facility lacks projections.
         DataFreshnessStatus freshness;
         DateTime? lastUpdate;
         if (!hasProjectionEvidence)
@@ -1186,7 +1233,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             HasProjectionEvidence = hasProjectionEvidence,
             ProjectionEvidenceStatus = !hasProjectionEvidence
                 ? "NoProjectionSnapshotYet"
-                : observedSources.Count == 3
+                : hasCompleteProjectionCoverage
                     ? "AuthoritativeSnapshots"
                     : "PartialProjectionSnapshots",
             ProjectionReportingWindowBasis = localDayStartUtc.Minute != 0
@@ -1195,6 +1242,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ProductivityLastUpdateUtc = prodTsUtc,
             DockYardLastUpdateUtc = dockTsUtc,
             InventoryUtilizationLastUpdateUtc = invTsUtc,
+            ObservedProjectionSourceCount = observedSources.Count,
+            ExpectedProjectionSourceCount = 3,
+            HasCompleteProjectionCoverage = hasCompleteProjectionCoverage,
             ProjectionVersion = 1
         };
 
@@ -1485,6 +1535,9 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var occCbm = invRecords.Sum(i => i.OccupiedCubicMeters);
         var cubeFill = totalCbm > 0 ? Math.Round(occCbm / totalCbm * 100m, 2) : 0m;
 
+        var isClientSummaryCaller = authorizedScope != null
+            ? authorizedScope.UserType == UserType.Client
+            : (!_currentUser.IsStaff && !_currentUser.IsSuperAdmin);
         var summaryTimezone = facilityId.HasValue ? await GetFacilityTimezoneAsync(facilityId.Value, cancellationToken) : "UTC";
         var (summaryLocalDate, summaryLocalStartUtc, _) = ComputeLocalDayWindowUtc(summaryTimezone, refNow);
 
@@ -1498,6 +1551,12 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             ProductivityEvidenceStatus = prodRecords.Count > 0 ? "AuthoritativeProjection" : "NoProductivitySnapshotYet",
             HasCarrierEvidence = carrierRecords.Count > 0,
             HasCapacityEvidence = invRecords.Count > 0,
+            IsWorkforceTelemetryRedacted = isClientSummaryCaller,
+            TelemetryScopeBasis = isClientSummaryCaller
+                ? "FacilityWideShared_WorkforceAndFinancialRedacted"
+                : authorizedScope?.ClientId.HasValue == true
+                    ? "FacilityWideSharedOperational_ClientScopedFinancial"
+                    : "FacilityOperational",
             ProjectionReportingWindowBasis = summaryLocalStartUtc.Minute != 0
                 ? "UtcDailyProjectionBucket_FractionalTimezoneOffset"
                 : "UtcDailyProjectionBucket",
@@ -1509,7 +1568,7 @@ public class AnalyticsQueryService : IAnalyticsQueryService
             InboundPalletsReceivedToday = inboundPallets,
             PutawayCompletedToday = putawayCompleted,
             ReturnsInspectedToday = returnsInspected,
-            UnitsPerLaborHourToday = uph,
+            UnitsPerLaborHourToday = isClientSummaryCaller ? 0m : uph,
             AverageFulfillmentCycleTimeHours = avgCycle,
             SameDayDispatchAdherencePercent = sda,
             TotalBilledRevenueToday = totalBilledRevenue,

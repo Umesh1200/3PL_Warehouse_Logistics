@@ -706,4 +706,77 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
     expect(recordedCalls.filter((u) => u.includes('/api/v1/control-tower/summary')).length).toBe(summaryCallsBefore);
     expect(recordedCalls.filter((u) => u.includes('/api/v1/putaway/tasks')).length).toBe(putawayCallsBefore);
   });
+
+  it('renders Projections Unavailable and SLA: No Orders truthfully instead of Live / 100% when backend reports missing evidence (P757-F03-R02)', async () => {
+    const slaExec = {
+      ...executiveUser,
+      permissions: [...executiveUser.permissions, 'analytics:sla:view'],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => slaExec };
+      if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [mockFacility] };
+      if (url.includes('/api/v1/control-tower/summary')) return { ok: true, status: 200, json: async () => mockSummary };
+      if (url.includes('/api/v1/control-tower/overview')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            summary: mockSummary,
+            dockYardStatus: mockDockYard,
+            bottlenecks: mockBottlenecks,
+            freshnessMetadata: {
+              lastProjectionUpdateUtc: null,
+              freshnessStatus: 'Unavailable',
+              hasProjectionEvidence: false,
+              projectionEvidenceStatus: 'NoProjectionSnapshotYet',
+              hasCompleteProjectionCoverage: false,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/v1/control-tower/bottlenecks')) return { ok: true, status: 200, json: async () => mockBottlenecks };
+      if (url.includes('/api/v1/control-tower/dock-yard')) return { ok: true, status: 200, json: async () => mockDockYard };
+      if (url.includes('/api/v1/control-tower/sla')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            onTrackCount: 0,
+            approachingDeadlineCount: 0,
+            atRiskCount: 0,
+            breachedCount: 0,
+            completedWithinSlaCount: 0,
+            completedOutsideSlaCount: 0,
+            slaAdherencePercent: 100,
+            hasSlaOrders: false,
+            totalEvaluatedOrdersCount: 0,
+            urgentOrders: [],
+          }),
+        };
+      }
+      if (url.includes('/api/v1/putaway/tasks')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      if (url.includes('/api/v1/receiving/sessions')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    render(
+      <RouterProvider initialPath="/app">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Projections Unavailable/i)).toBeDefined();
+      expect(screen.getByText(/SLA: No Orders/i)).toBeDefined();
+    });
+    expect(screen.queryByText(/Live Snapshot/i)).toBeNull();
+  });
 });

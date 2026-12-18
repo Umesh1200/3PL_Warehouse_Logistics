@@ -3,7 +3,7 @@ import { FacilityDto, CurrentUserDto } from '../../types/auth';
 import { AppIcon } from '../common/AppIcon';
 import { formatTime } from '../../utils/formatters';
 
-export type TelemetryFreshnessStatus = 'live' | 'refreshing' | 'stale' | 'error' | 'restricted';
+export type TelemetryFreshnessStatus = 'live' | 'partial' | 'unavailable' | 'refreshing' | 'stale' | 'error' | 'restricted';
 
 export interface ControlTowerHeaderProps {
   user: CurrentUserDto | null;
@@ -59,6 +59,20 @@ export const ControlTowerHeader: React.FC<ControlTowerHeaderProps> = ({
           <span className="badge badge-success" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
             <span className="live-pulse-dot" aria-hidden="true" />
             <span>Live Snapshot</span>
+          </span>
+        );
+      case 'partial':
+        return (
+          <span className="badge badge-info" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <AppIcon name="Info" size="xs" color="info" />
+            <span>Partial Projections</span>
+          </span>
+        );
+      case 'unavailable':
+        return (
+          <span className="badge badge-warning" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <AppIcon name="AlertTriangle" size="xs" color="warning" />
+            <span>Projections Unavailable</span>
           </span>
         );
       case 'stale':

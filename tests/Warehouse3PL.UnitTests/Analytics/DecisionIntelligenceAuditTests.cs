@@ -348,6 +348,54 @@ public class DecisionIntelligenceAuditTests
         Assert.Equal("Unverified", unvAlert.EvidenceStatus);
         Assert.Contains(finOv.Recommendations, r => r.Title.Contains("Authorized Inventory Alert Behind 55 Restricted"));
     }
+
+    [Fact]
+    public async Task P757_Terminal_MultiDayFreightSummaryAggregationUniqueId_And_HeuristicOnlySlaPartialClassification()
+    {
+        var facId = Guid.NewGuid();
+        var clientId = Guid.NewGuid();
+        var staffUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            UserType = UserType.Staff,
+            FacilityId = facId,
+            RolesList = ["SuperAdmin"]
+        };
+        using var db = TestDbContextFactory.Create(new() { BypassTenantFilter = true }, staffUser, Guid.NewGuid().ToString());
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+
+        db.Currencies.Add(CurrencyMaster.Create("NPR", "524", "Nepalese Rupee", "Rs", 2));
+        db.Facilities.Add(new Facility { Id = facId, FacilityCode = "KTM-T1", Name = "Kathmandu Terminal", CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true });
+
+        // Two daily CarrierFreightCostSummary rows for same (Facility, Carrier, NPR):
+        // Day-1: quoted 1000, billed 1400; Day 0: quoted 1000, billed 1200 => Window aggregate: 2600 vs 2000 = +30.0% (ONE unique Unverified rec!)
+        var s1 = CarrierFreightCostSummary.Create("NPL-AIR", facId, day.AddDays(-1), TimeGrain.Daily, "NPR", clientId);
+        s1.TotalShipmentsQuotedCount = 2; s1.TotalShipmentsBilledCount = 2; s1.TotalQuotedAmountUsd = 1000m; s1.TotalBilledAmountUsd = 1400m;
+        var s2 = CarrierFreightCostSummary.Create("NPL-AIR", facId, day, TimeGrain.Daily, "NPR", clientId);
+        s2.TotalShipmentsQuotedCount = 3; s2.TotalShipmentsBilledCount = 3; s2.TotalQuotedAmountUsd = 1000m; s2.TotalBilledAmountUsd = 1200m;
+        db.CarrierFreightCostSummaries.AddRange(s1, s2);
+
+        // Heuristic-only SLA order (RequiredShipDateUtc == null, >24h old) => must emit Partial (NOT Authoritative!)
+        db.OutboundOrders.Add(new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "ORD-HEUR-ONLY", FacilityId = facId, ClientId = clientId,
+            CustomerName = "Heuristic Only Buyer", Status = OutboundOrderStatus.Allocated,
+            OrderDateUtc = now.AddHours(-30), RequiredShipDateUtc = null
+        });
+        await db.SaveChangesAsync();
+
+        var svc = new DecisionIntelligenceService(db, AnalyticsTestAuthHelper.CreateTransportAuth(db, staffUser), staffUser, new Scores());
+        var ov = await svc.GetConsolidatedOverviewAsync(facId, null, day.AddDays(-3), day);
+
+        var freightRec = Assert.Single(ov.Recommendations, r => r.RecommendationId.StartsWith("FREIGHT-VAR-"));
+        Assert.Equal("Unverified", freightRec.EvidenceStatus);
+        Assert.Contains("+30.0%", freightRec.Title);
+        Assert.Equal(ov.Recommendations.Count, ov.Recommendations.Select(r => r.RecommendationId).Distinct().Count());
+
+        var heurSla = Assert.Single(ov.Recommendations, r => r.RecommendationId.StartsWith("TRANS-SLA-HEUR-"));
+        Assert.Equal("Partial", heurSla.EvidenceStatus);
+    }
     private sealed class Scores:ICarrierScorecardService
     {
         public int Calls;

@@ -928,17 +928,57 @@ public class ExecutiveControlTowerTests
         Assert.Equal(1000m, summary.AuthoritativeBilledRevenueToday);
         Assert.Equal("UtcDailyProjectionBucket_FractionalTimezoneOffset", summary.ProjectionReportingWindowBasis);
 
-        // 2. Kathmandu hourly pacing includes overlapping 18:00 UTC bucket
+        // 2. Kathmandu hourly pacing includes overlapping 18:00 UTC bucket with explicit fractional-offset disclosure
         var (_, _, localStartUtc, localEndUtc) = await svc.GetFacilityLocalDayWindowUtcAsync(ktmFacId, nowUtc);
         var pacing = await svc.GetHourlyThroughputPacingAsync(ktmFacId, localStartUtc, nowUtc, default, staffClientAScope);
         Assert.Single(pacing);
         Assert.Equal(12, pacing[0].OrdersReceivedCount);
+        Assert.True(pacing[0].OverlapsFractionalTimezoneBoundary);
+        Assert.NotNull(pacing[0].ReportingBucketNote);
 
-        // 3. Missing executive projections report Unavailable (never Live)
+        // 2b. Client caller on hourly pacing & summary has workforce telemetry redacted (P757-F01-R02)
+        var clientScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Client, IsSuperAdmin: false,
+            FacilityId: ktmFacId, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { ktmFacId }, HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView, Permissions.Analytics.ProductivityView });
+        var clientPacing = await svc.GetHourlyThroughputPacingAsync(ktmFacId, localStartUtc, nowUtc, default, clientScope);
+        Assert.True(clientPacing[0].IsWorkforceTelemetryRedacted);
+        Assert.Equal(0, clientPacing[0].ActiveWorkerHeadcount);
+        Assert.Equal(0m, clientPacing[0].UnitsPerLaborHour);
+        var clientSummary = await svc.GetControlTowerSummaryAsync(ktmFacId, nowUtc, default, clientScope);
+        Assert.True(clientSummary.IsWorkforceTelemetryRedacted);
+        Assert.Equal(0m, clientSummary.UnitsPerLaborHourToday);
+
+        // 2c. Contractual SLA adherence strictly separated from 24h heuristic fallback (P757-F04-R02)
+        await context.OutboundOrders.AddRangeAsync(
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-CONTRACT-OK", FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Contract Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = nowUtc.AddHours(-2), RequiredShipDateUtc = nowUtc.AddHours(6)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-HEUR-LATE", FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Heuristic Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = nowUtc.AddHours(-30), RequiredShipDateUtc = null
+            });
+        await context.SaveChangesAsync();
+        var slaDash = await svc.GetOrderFulfillmentSlaDashboardAsync(ktmFacId, fix.ClientAlphaId, nowUtc, default, staffClientAScope);
+        Assert.Equal(1, slaDash.ContractualEvaluatedOrdersCount);
+        Assert.Equal(100m, slaDash.ContractualSlaAdherencePercent);
+        Assert.Equal(1, slaDash.HeuristicFallbackOrdersCount);
+        Assert.Equal("MixedContractualAndHeuristic24h", slaDash.SlaDeadlineBasis);
+        Assert.Contains(slaDash.UrgentOrders, u => u.OrderNumber == "SLA-HEUR-LATE" && u.IsHeuristicDeadline);
+
+        // 3. Missing executive projections report Unavailable (never Live) and partial coverage is disclosed
         var overview = await svc.GetExecutiveOverviewAsync(ktmFacId, nowUtc, default, staffClientAScope);
         Assert.Equal(DataFreshnessStatus.Unavailable, overview.FreshnessMetadata.FreshnessStatus);
         Assert.Null(overview.FreshnessMetadata.LastProjectionUpdateUtc);
         Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.False(overview.FreshnessMetadata.HasCompleteProjectionCoverage);
+        Assert.Equal(0, overview.FreshnessMetadata.ObservedProjectionSourceCount);
     }
 
     #endregion

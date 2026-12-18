@@ -259,12 +259,24 @@ public sealed class AnalyticsAuthorization
             {
                 throw new ForbiddenException("A specific FacilityId is required for this analytics endpoint.");
             }
+            IReadOnlyList<Guid>? networkClientFacilities = null;
             if (requestedClient.HasValue && requestedFacility.HasValue)
             {
                 await EnsureActiveClientFacilityLinkAsync(requestedClient.Value, requestedFacility.Value, ct);
             }
+            else if (requestedClient.HasValue && !requestedFacility.HasValue)
+            {
+                // P757-F01-R02: Confine network-scope client analytics strictly to the client's active non-future facilities.
+                var activeClientFacs = await GetActiveClientFacilitiesAsync(requestedClient.Value, null, ct);
+                if (activeClientFacs.Count == 0)
+                {
+                    throw new ForbiddenException(
+                        $"Client '{requestedClient.Value}' has no active authorized facility access.");
+                }
+                networkClientFacilities = activeClientFacs;
+            }
             return new AuthorizedAnalyticsScope(
-                caller.UserId, caller.UserType, false, requestedFacility, requestedClient, null, true, caller.Permissions);
+                caller.UserId, caller.UserType, false, requestedFacility, requestedClient, networkClientFacilities, true, caller.Permissions);
         }
 
         if (!caller.AssignedFacilityId.HasValue || caller.AssignedFacilityId.Value == Guid.Empty)

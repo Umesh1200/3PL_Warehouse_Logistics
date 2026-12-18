@@ -150,12 +150,13 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
           {stages.map((st, idx) => {
             const sev = st.data?.severity || 'Normal';
             const unverified = st.data?.hasOperationalEvidence === false;
+            const isEstimated = !unverified && st.data?.availabilityStatus === 'Estimated';
             return (
               <div key={idx} className={`stage-pill ${sev}`} title={st.data?.summaryMessage || ''}>
                 <span className="stage-name">{st.label}</span>
                 <div className="stage-status-row">
                   <span className="stage-status-label">
-                    {sev}{unverified ? ' (No Snapshot)' : ''}
+                    {sev}{unverified ? ' (No Snapshot)' : isEstimated ? ' (Estimated)' : ''}
                   </span>
                   <span className="stage-queue">
                     Queue: <strong>{st.data?.queueDepth ?? 0}</strong>

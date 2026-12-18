@@ -135,13 +135,26 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                 </label>
               )}
               {slaData && (
-                <span
-                  className={`badge ${
-                    slaData.breachedCount > 0 ? 'badge-danger' : slaData.atRiskCount > 0 ? 'badge-warning' : 'badge-success'
-                  }`}
-                >
-                  SLA Adherence: {slaData.slaAdherencePercent}%
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {slaData.hasSlaOrders === false || slaData.totalEvaluatedOrdersCount === 0 ? (
+                    <span className="badge badge-info">SLA: No Orders</span>
+                  ) : slaData.contractualEvaluatedOrdersCount !== undefined && slaData.contractualEvaluatedOrdersCount === 0 ? (
+                    <span className="badge badge-warning">Heuristic 24h Est: {slaData.slaAdherencePercent}%</span>
+                  ) : (
+                    <span
+                      className={`badge ${
+                        slaData.breachedCount > 0 ? 'badge-danger' : slaData.atRiskCount > 0 ? 'badge-warning' : 'badge-success'
+                      }`}
+                    >
+                      SLA Adherence: {slaData.contractualSlaAdherencePercent ?? slaData.slaAdherencePercent}%
+                    </span>
+                  )}
+                  {(slaData.heuristicFallbackOrdersCount ?? 0) > 0 && (
+                    <span className="badge badge-warning" style={{ fontSize: '11px' }}>
+                      {slaData.heuristicFallbackOrdersCount} heuristic (24h)
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -213,6 +226,11 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                             <span className={`badge ${String(ord.slaStatus) === 'Breached' ? 'badge-danger' : 'badge-warning'}`}>
                               {String(ord.slaStatus)}
                             </span>
+                            {ord.isHeuristicDeadline && (
+                              <span className="badge badge-info" style={{ fontSize: '10px', marginLeft: '4px' }}>
+                                Heuristic 24h
+                              </span>
+                            )}
                           </td>
                           <td>{ord.remainingMinutes} min</td>
                         </tr>
@@ -257,6 +275,11 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
 
           {!loadingHourly && !hourlyError && hourlyPacing.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {hourlyPacing.some((b) => b.overlapsFractionalTimezoneBoundary) && (
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }} data-testid="ct-hourly-fractional-overlap-note">
+                  Note: Initial UTC hour bucket overlaps the fractional-offset facility local-day boundary.
+                </div>
+              )}
               {hourlyPacing.slice(-8).map((bucket) => {
                 const widthPct = maxUnitsInHour > 0 ? Math.max(6, Math.round((bucket.unitsPickedCount / maxUnitsInHour) * 100)) : 6;
                 return (

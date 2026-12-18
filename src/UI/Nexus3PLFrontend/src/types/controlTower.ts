@@ -64,6 +64,7 @@ export interface OrderSlaItemDto {
   remainingMinutes: number;
   slaStatus: string | number;
   currentOrderStatus: string | number;
+  isHeuristicDeadline?: boolean;
 }
 
 export interface OrderFulfillmentSlaDashboardDto {
@@ -77,8 +78,13 @@ export interface OrderFulfillmentSlaDashboardDto {
   completedWithinSlaCount: number;
   completedOutsideSlaCount: number;
   slaAdherencePercent: number;
+  authoritativeSlaAdherencePercent?: number | null;
+  contractualEvaluatedOrdersCount?: number;
+  contractualSlaAdherencePercent?: number | null;
   hasSlaOrders?: boolean;
   totalEvaluatedOrdersCount?: number;
+  heuristicFallbackOrdersCount?: number;
+  slaDeadlineBasis?: string;
   urgentOrders: OrderSlaItemDto[];
   facilityTimezone?: string;
   facilityLocalDate?: string;
@@ -106,6 +112,10 @@ export interface HourlyThroughputPacingDto {
   averageCycleTimeHours: number;
   sameDayDispatchAdherencePercent: number;
   projectionVersion: number;
+  overlapsFractionalTimezoneBoundary?: boolean;
+  reportingBucketNote?: string | null;
+  isWorkforceTelemetryRedacted?: boolean;
+  telemetryScopeBasis?: string;
 }
 
 export interface FacilityComparisonItemDto {
@@ -156,6 +166,9 @@ export interface MetricFreshnessMetadataDto {
   productivityLastUpdateUtc?: string | null;
   dockYardLastUpdateUtc?: string | null;
   inventoryUtilizationLastUpdateUtc?: string | null;
+  observedProjectionSourceCount?: number;
+  expectedProjectionSourceCount?: number;
+  hasCompleteProjectionCoverage?: boolean;
   projectionVersion?: number;
 }
 

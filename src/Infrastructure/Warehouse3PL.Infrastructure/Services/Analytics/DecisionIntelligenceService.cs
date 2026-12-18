@@ -546,27 +546,54 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
 
             foreach (var grp in openOrders.GroupBy(o => o.FacilityId))
             {
-                var breached = grp.Count(o => (o.RequiredShipDateUtc ?? o.OrderDateUtc.AddHours(24)) < now);
-                var atRisk = grp.Count(o =>
+                // P757-F04-R02: Separate authoritative contractual RequiredShipDateUtc deadlines from 24h heuristic estimates!
+                var contractualBreached = grp.Count(o => o.RequiredShipDateUtc.HasValue && o.RequiredShipDateUtc.Value < now);
+                var contractualAtRisk = grp.Count(o => o.RequiredShipDateUtc.HasValue && o.RequiredShipDateUtc.Value >= now && o.RequiredShipDateUtc.Value <= now.AddHours(1));
+                var heuristicBreached = grp.Count(o => !o.RequiredShipDateUtc.HasValue && o.OrderDateUtc.AddHours(24) < now);
+                var heuristicAtRisk = grp.Count(o =>
                 {
-                    var req = o.RequiredShipDateUtc ?? o.OrderDateUtc.AddHours(24);
+                    if (o.RequiredShipDateUtc.HasValue) return false;
+                    var req = o.OrderDateUtc.AddHours(24);
                     return req >= now && req <= now.AddHours(1);
                 });
-                if (breached > 0 || atRisk > 0)
+
+                if (contractualBreached > 0 || contractualAtRisk > 0)
                 {
                     var (fCode, fTz, fDate) = GetFacDisplay(grp.Key);
+                    var heuristicNote = (heuristicBreached + heuristicAtRisk) > 0
+                        ? $" Plus {heuristicBreached} breached / {heuristicAtRisk} at-risk order(s) under 24h heuristic fallback (missing RequiredShipDateUtc)."
+                        : string.Empty;
                     transRecs.Add(new(
                         $"TRANS-SLA-{grp.Key:N}",
                         "Transportation",
-                        breached > 0 ? "Critical" : "High",
+                        contractualBreached > 0 ? "Critical" : "High",
                         "Authoritative",
-                        breached > 0
-                            ? $"Urgent SLA intervention at {fCode}: {breached} breached order(s)"
-                            : $"Approaching SLA cutoff at {fCode}: {atRisk} at-risk order(s)",
-                        $"{breached} active outbound orders have passed cutoff and {atRisk} are within 60 minutes of cutoff.",
+                        contractualBreached > 0
+                            ? $"Urgent SLA intervention at {fCode}: {contractualBreached} breached order(s)"
+                            : $"Approaching SLA cutoff at {fCode}: {contractualAtRisk} at-risk order(s)",
+                        $"{contractualBreached} active outbound order(s) have passed contractual RequiredShipDateUtc cutoff and {contractualAtRisk} are within 60 minutes.{heuristicNote}",
                         "Advisory: Expedite wave picking, packing prioritization, and carrier handover staging for urgent orders.",
-                        "Live OutboundOrders RequiredShipDateUtc vs current UTC timestamp.",
-                        $"OutboundOrders ({breached + atRisk} urgent)",
+                        "Authoritative OutboundOrders.RequiredShipDateUtc vs current UTC timestamp (strictly separated from 24h heuristic fallback).",
+                        $"OutboundOrders Contractual ({contractualBreached + contractualAtRisk} urgent)",
+                        grp.Key, fCode, fTz, fDate, scope.ClientId, null,
+                        now,
+                        "/app/analytics/transportation"));
+                }
+                else if (heuristicBreached > 0 || heuristicAtRisk > 0)
+                {
+                    var (fCode, fTz, fDate) = GetFacDisplay(grp.Key);
+                    transRecs.Add(new(
+                        $"TRANS-SLA-HEUR-{grp.Key:N}",
+                        "Transportation",
+                        heuristicBreached > 0 ? "High" : "Medium",
+                        "Partial",
+                        heuristicBreached > 0
+                            ? $"Heuristic 24h SLA warning at {fCode}: {heuristicBreached} order(s) missing RequiredShipDateUtc"
+                            : $"Heuristic 24h SLA approaching at {fCode}: {heuristicAtRisk} order(s) missing RequiredShipDateUtc",
+                        $"{heuristicBreached} open order(s) exceed 24h from OrderDateUtc and {heuristicAtRisk} are within 60m (no contractual RequiredShipDateUtc persisted).",
+                        "Advisory: Verify contractual ship-by dates on open orders and expedite aging fulfillment waves.",
+                        "Heuristic 24h fallback (OrderDateUtc + 24h) because RequiredShipDateUtc is null; not an authoritative contractual SLA breach.",
+                        $"OutboundOrders Heuristic24h ({heuristicBreached + heuristicAtRisk} estimated)",
                         grp.Key, fCode, fTz, fDate, scope.ClientId, null,
                         now,
                         "/app/analytics/transportation"));
@@ -701,7 +728,7 @@ public sealed class DecisionIntelligenceService(IApplicationDbContext db, Transp
                                 ? $"{obs.ShipmentId:N}-{obs.PackageId:N}"
                                 : obs.ShipmentId.HasValue
                                     ? $"{obs.ShipmentId:N}"
-                                    : $"{obs.FacilityId:N}-{obs.CarrierCode}-{obs.CurrencyCode}";
+                                    : $"{obs.FacilityId:N}-{obs.CarrierCode}-{obs.ObservedAtUtc:yyyyMMdd}";
                             var isUnverified = evStatus == "Unverified";
                             transRecs.Add(new(
                                 $"FREIGHT-VAR-{idSuffix}-{obs.CurrencyCode}",

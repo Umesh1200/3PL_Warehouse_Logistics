@@ -456,6 +456,8 @@ public static class Phase757DecisionControlTowerPostgresCheck
             throw new InvalidOperationException("PG-142.4 LEAK: Client Control Tower summary did not redact buy-side profitability.");
         if (cliCtJson.GetProperty("financialCurrencyPartitions").GetArrayLength() != 0)
             throw new InvalidOperationException("PG-142.4 LEAK: Client Control Tower summary exposed financialCurrencyPartitions.");
+        if (!cliCtJson.GetProperty("isWorkforceTelemetryRedacted").GetBoolean() || cliCtJson.GetProperty("unitsPerLaborHourToday").GetDecimal() != 0m)
+            throw new InvalidOperationException("PG-142.4 LEAK: Client Control Tower summary did not redact workforce telemetry.");
 
         var cliOvResp = await client.SendAsync(Req(HttpMethod.Get, $"/api/v1/control-tower/overview?facilityId={npFacId}", clientDecId, "Client", cliPerms, npFacId, clientAId));
         if (cliOvResp.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException($"PG-142.4 client CT overview failed: {cliOvResp.StatusCode}");

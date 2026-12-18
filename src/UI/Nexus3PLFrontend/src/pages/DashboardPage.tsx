@@ -560,9 +560,18 @@ export const DashboardPage: React.FC = () => {
   const BACKEND_SNAPSHOT_STALE_MS = 300000; // 5 minutes backend snapshot age
 
   const isSyncExpired = !lastSuccessfulSync || (clockNow - lastSuccessfulSync.getTime() > FRESHNESS_THRESHOLD_MS);
+  const overviewFreshnessRaw = overviewMeta?.freshnessMetadata?.freshnessStatus;
+  const overviewFreshnessStr = typeof overviewFreshnessRaw === 'string' ? overviewFreshnessRaw.toLowerCase() : '';
+  const isOverviewUnavailable =
+    overviewFreshnessStr === 'unavailable' ||
+    overviewFreshnessRaw === 5 ||
+    overviewMeta?.freshnessMetadata?.hasProjectionEvidence === false;
+  const isOverviewPartial =
+    !isOverviewUnavailable &&
+    (overviewMeta?.freshnessMetadata?.projectionEvidenceStatus === 'PartialProjectionSnapshots' ||
+      overviewMeta?.freshnessMetadata?.hasCompleteProjectionCoverage === false);
   const isOverviewFreshnessStale =
-    typeof overviewMeta?.freshnessMetadata?.freshnessStatus === 'string' &&
-    overviewMeta.freshnessMetadata.freshnessStatus.toLowerCase() === 'stale';
+    overviewFreshnessStr === 'stale' || overviewFreshnessRaw === 4;
   const isBackendSnapshotStale =
     isOverviewFreshnessStale ||
     (summary?.asOfUtc
@@ -576,8 +585,12 @@ export const DashboardPage: React.FC = () => {
     telemetryStatus = 'refreshing';
   } else if (metricsError) {
     telemetryStatus = 'error';
+  } else if (isOverviewUnavailable) {
+    telemetryStatus = 'unavailable';
   } else if (isSyncExpired || isBackendSnapshotStale) {
     telemetryStatus = 'stale';
+  } else if (isOverviewPartial) {
+    telemetryStatus = 'partial';
   } else {
     telemetryStatus = 'live';
   }

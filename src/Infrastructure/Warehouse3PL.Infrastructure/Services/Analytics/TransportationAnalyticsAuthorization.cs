@@ -124,6 +124,7 @@ public sealed class TransportationAnalyticsAuthorization
 
         if (hasMultiFacility)
         {
+            List<Guid>? networkClientFacilities = null;
             if (requestedClient.HasValue && requestedFacility.HasValue)
             {
                 var nowUtc = DateTime.UtcNow;
@@ -140,7 +141,27 @@ public sealed class TransportationAnalyticsAuthorization
                 if (!linked)
                     throw new ForbiddenException("Requested client does not have active access to the requested facility.");
             }
-            return new(requestedClient, requestedFacility, null);
+            else if (requestedClient.HasValue && !requestedFacility.HasValue)
+            {
+                // P757-F01-R02: Resolve active non-future client-facility memberships for network-scope client analytics.
+                var nowUtc = DateTime.UtcNow;
+                var activeClientFacs = await _db.ClientFacilityAccesses
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(a => a.ClientId == requestedClient.Value &&
+                                a.Status == FacilityAccessStatus.Active &&
+                                !a.RevokedAtUtc.HasValue &&
+                                a.EffectiveDate <= nowUtc &&
+                                !a.Client.IsDeleted &&
+                                a.Client.Status == ClientStatus.Active)
+                    .Select(a => a.FacilityId)
+                    .Distinct()
+                    .ToListAsync(ct);
+                if (activeClientFacs.Count == 0)
+                    throw new ForbiddenException("Requested client has no active authorized facility access.");
+                networkClientFacilities = activeClientFacs;
+            }
+            return new(requestedClient, requestedFacility, networkClientFacilities);
         }
 
         if (caller.AssignedFacilityId is not Guid staffFacility || staffFacility == Guid.Empty)

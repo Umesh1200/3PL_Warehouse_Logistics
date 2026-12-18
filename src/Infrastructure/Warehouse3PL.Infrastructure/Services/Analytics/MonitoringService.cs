@@ -2559,7 +2559,8 @@ public sealed class MonitoringService(
         }
         else
         {
-            // Complete fallback to CarrierFreightCostSummaries (NO Take(30) truncation); explicitly UnverifiedSummaryVariance!
+            // P757-F02-R02: Aggregate complete native-currency CarrierFreightCostSummaries over the reporting window
+            // per (FacilityId, CarrierCode, Currency) with composite freshness and unique window evidence keys!
             var summaryQ = db.CarrierFreightCostSummaries.IgnoreQueryFilters().AsNoTracking()
                 .Where(x => facilityIds.Contains(x.FacilityId) &&
                             x.DateUtc >= windowStartUtc.Date &&
@@ -2568,6 +2569,7 @@ public sealed class MonitoringService(
             if (clientId.HasValue) summaryQ = summaryQ.Where(x => x.ClientId == clientId.Value);
 
             var costs = await summaryQ.ToListAsync(ct);
+            var validRows = new List<(CarrierFreightCostSummary Row, string Currency, string Carrier)>();
             foreach (var s in costs)
             {
                 var nativeCurr = s.Currency?.Trim().ToUpperInvariant() ?? "";
@@ -2578,21 +2580,40 @@ public sealed class MonitoringService(
                     insufficient++;
                     continue;
                 }
-                var variancePct = Math.Round((s.TotalBilledAmountUsd - s.TotalQuotedAmountUsd) / s.TotalQuotedAmountUsd * 100m, 4);
-                var avail = s.DateUtc.Date < staleProjectionCutoff ? "StaleProjection" : "UnverifiedSummaryVariance";
                 var carrierKey = string.IsNullOrWhiteSpace(s.CarrierCode) ? "ALL" : s.CarrierCode.Trim().ToUpperInvariant();
+                validRows.Add((s, nativeCurr, carrierKey));
+            }
+
+            foreach (var grp in validRows.GroupBy(x => new { x.Row.FacilityId, x.Carrier, x.Currency }))
+            {
+                var rows = grp.Select(x => x.Row).ToList();
+                var sumQuoted = rows.Sum(r => r.TotalQuotedAmountUsd);
+                var sumBilled = rows.Sum(r => r.TotalBilledAmountUsd);
+                if (sumQuoted <= 0m)
+                {
+                    insufficient++;
+                    continue;
+                }
+                var sumShipments = rows.Sum(r => r.TotalShipmentsBilledCount);
+                var minDate = rows.Min(r => r.DateUtc);
+                var maxDate = rows.Max(r => r.DateUtc);
+                var variancePct = Math.Round((sumBilled - sumQuoted) / sumQuoted * 100m, 4);
+                var isStale = minDate.Date < staleProjectionCutoff;
+                var avail = isStale ? "StaleProjection" : "UnverifiedSummaryVariance";
+                var obsTs = DateTime.SpecifyKind(isStale ? minDate : maxDate, DateTimeKind.Utc);
+                var windowTag = $"{minDate:yyyyMMdd}-{maxDate:yyyyMMdd}";
                 results.Add(new FreightVarianceUnitEvidence(
-                    s.FacilityId,
-                    s.ClientId,
+                    grp.Key.FacilityId,
+                    clientId,
                     null,
                     null,
-                    carrierKey,
-                    nativeCurr,
+                    grp.Key.Carrier,
+                    grp.Key.Currency,
                     variancePct,
-                    DateTime.SpecifyKind(s.DateUtc, DateTimeKind.Utc),
+                    obsTs,
                     avail,
-                    $"freight:{carrierKey}:{s.DateUtc:yyyyMMdd}:{nativeCurr}",
-                    $"[{nativeCurr}, unverified projected summary — equal counts ({s.TotalShipmentsBilledCount}) do not prove shipment-level identity]"));
+                    $"freight-summary:{grp.Key.FacilityId:N}:{grp.Key.Carrier}:{windowTag}:{grp.Key.Currency}",
+                    $"[{grp.Key.Currency}, unverified window summary across {rows.Count} day(s) / {sumShipments} shipment(s) — equal counts do not prove shipment-level identity]"));
             }
         }
 

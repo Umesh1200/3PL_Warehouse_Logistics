@@ -56,6 +56,10 @@ public record HourlyThroughputPacingDto
     public decimal AverageCycleTimeHours { get; init; }
     public decimal SameDayDispatchAdherencePercent { get; init; }
     public int ProjectionVersion { get; init; } = 1;
+    public bool OverlapsFractionalTimezoneBoundary { get; init; }
+    public string? ReportingBucketNote { get; init; }
+    public bool IsWorkforceTelemetryRedacted { get; init; }
+    public string TelemetryScopeBasis { get; init; } = "FacilityOperational";
 }
 
 public record ClientProfitabilityDto
@@ -177,6 +181,7 @@ public record DockYardOperationalStatusDto
     public string FacilityTimezone { get; init; } = "UTC";
     public string FacilityLocalDate { get; init; } = string.Empty;
     public bool HasSnapshotEvidence { get; init; } = true;
+    public string TelemetryScopeBasis { get; init; } = "FacilityWideSharedDockYard";
 }
 
 public record OrderSlaItemDto
@@ -211,6 +216,8 @@ public record OrderFulfillmentSlaDashboardDto
 
     public decimal SlaAdherencePercent { get; init; }
     public decimal? AuthoritativeSlaAdherencePercent { get; init; }
+    public int ContractualEvaluatedOrdersCount { get; init; }
+    public decimal? ContractualSlaAdherencePercent { get; init; }
     public bool HasSlaOrders { get; init; }
     public int TotalEvaluatedOrdersCount { get; init; }
     public int HeuristicFallbackOrdersCount { get; init; }
@@ -307,6 +314,9 @@ public record MetricFreshnessMetadataDto
     public DateTime? ProductivityLastUpdateUtc { get; init; }
     public DateTime? DockYardLastUpdateUtc { get; init; }
     public DateTime? InventoryUtilizationLastUpdateUtc { get; init; }
+    public int ObservedProjectionSourceCount { get; init; }
+    public int ExpectedProjectionSourceCount { get; init; } = 3;
+    public bool HasCompleteProjectionCoverage { get; init; }
     public int ProjectionVersion { get; init; } = 1;
 }
 
@@ -320,6 +330,8 @@ public record ControlTowerSummaryDto
     public string ProductivityEvidenceStatus { get; init; } = "NoProductivitySnapshotYet";
     public bool HasCarrierEvidence { get; init; }
     public bool HasCapacityEvidence { get; init; }
+    public bool IsWorkforceTelemetryRedacted { get; init; }
+    public string TelemetryScopeBasis { get; init; } = "FacilityOperational";
     public string ProjectionReportingWindowBasis { get; init; } = "UtcDailyProjectionBucket";
 
     // Real-time Throughput (Today)
