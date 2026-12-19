@@ -9,6 +9,8 @@ import { waitForDeterministicReady } from '../helpers/readiness';
 import { sanitizeText, sanitizeUrl, sanitizeHeaders } from '../helpers/sanitize';
 import { compareScreenshots, approveBaseline } from '../helpers/imageCompare';
 import { VisualRunStore, HARNESS_VERSION } from '../helpers/runStore';
+import { computeGlobalCoverage } from '../helpers/coverage';
+import { RouteCaptureResult } from '../helpers/types';
 import { VIEWPORT_PROFILES } from '../manifests/viewports';
 
 const desktop = VIEWPORT_PROFILES.find((v) => v.id === 'desktop-standard')!;
@@ -387,6 +389,115 @@ test.describe('Phase 7.7.2 Expanded Visual QA Self-Tests (P772-F01–F07)', () =
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test('coverage: enforces exact global denominators across 1/8, 2/8, 4/8, 8/8 batches, duplicates, missing, and INT-* rows', async () => {
+    const selectedRouteIds = Array.from({ length: 64 }, (_, i) => `R-${String(i + 1).padStart(2, '0')}`);
+    const vps = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'];
+    const plannedGlobalKeys: string[] = [];
+    for (const vp of vps) {
+      for (const r of selectedRouteIds) {
+        plannedGlobalKeys.push(`superadmin|${r}|${vp}|default`);
+      }
+    }
+    expect(plannedGlobalKeys.length).toBe(512);
+
+    const makeCapture = (key: string, overrides: Partial<RouteCaptureResult> = {}): RouteCaptureResult => {
+      const [persona, routeId, viewport, state] = key.split('|');
+      return {
+        captureKey: key,
+        routeId,
+        route: `/app/${routeId.toLowerCase()}`,
+        name: routeId,
+        module: 'Test',
+        persona,
+        viewport,
+        state,
+        classification: 'valid-populated',
+        outcome: 'passed',
+        captureCompleted: true,
+        pageIdentityVerified: true,
+        functionalReadinessPassed: true,
+        accessibilityScanned: false,
+        accessibilityIncompleteCount: 0,
+        visualFindingsPresent: false,
+        securityExpectationPassed: true,
+        visualAcceptanceStatus: 'not-approved-discovery',
+        durationMs: 1,
+        findingsCount: 0,
+        axeViolationsCount: 0,
+        runtimeErrorsCount: 0,
+        ...overrides,
+      };
+    };
+
+    const batchFor = (batchIdx: number) => plannedGlobalKeys.filter((_, idx) => idx % 8 === batchIdx);
+    const runFor = (batches: number[], extra: RouteCaptureResult[] = []) => {
+      const captures = batches.flatMap((b) => batchFor(b).map((k) => makeCapture(k)));
+      return computeGlobalCoverage({
+        totalManifestRoutes: 64,
+        selectedRouteIds,
+        currentBatchRouteIds: Array.from(new Set(batchFor(batches[batches.length - 1] ?? 0).map((k) => k.split('|')[1]))),
+        plannedGlobalKeys,
+        plannedBatchKeys: batchFor(batches[batches.length - 1] ?? 0),
+        captures: [...captures, ...extra],
+      });
+    };
+
+    // 1/8 = 12.5%, 2/8 = 25%, 4/8 = 50%, 8/8 = 100%
+    const c1 = runFor([0]);
+    expect(c1.completedPrimaryCombinations).toBe(64);
+    expect(c1.selectedCombinationCoveragePercent).toBe(12.5);
+    expect(c1.missingCombinations).toBe(448);
+    expect(c1.isComplete).toBe(false);
+
+    const c2 = runFor([0, 1]);
+    expect(c2.completedPrimaryCombinations).toBe(128);
+    expect(c2.selectedCombinationCoveragePercent).toBe(25);
+    expect(c2.missingCombinations).toBe(384);
+    expect(c2.isComplete).toBe(false);
+
+    const c4 = runFor([0, 1, 2, 3]);
+    expect(c4.completedPrimaryCombinations).toBe(256);
+    expect(c4.selectedCombinationCoveragePercent).toBe(50);
+    expect(c4.missingCombinations).toBe(256);
+    expect(c4.isComplete).toBe(false);
+
+    const c8 = runFor([0, 1, 2, 3, 4, 5, 6, 7], [
+      makeCapture('superadmin|INT-TABLE|desktop-standard|filter-nepal', { module: 'Interactions' }),
+      makeCapture('superadmin|INT-WF|desktop-standard|recorded', { module: 'Interactions' }),
+      makeCapture('clientadmin|R-01|v1|restricted', { outcome: 'restricted' }),
+    ]);
+    expect(c8.completedPrimaryCombinations).toBe(512);
+    expect(c8.selectedCombinationCoveragePercent).toBe(100);
+    expect(c8.selectedRouteCoveragePercent).toBe(100);
+    expect(c8.uniquePrimaryRoutesTested).toBe(64);
+    expect(c8.missingCombinations).toBe(0);
+    expect(c8.duplicateCombinations).toBe(0);
+    expect(c8.additionalInteractionCaptures).toBe(1);
+    expect(c8.recordingRows).toBe(1);
+    expect(c8.additionalPersonaCaptures).toBe(1);
+    expect(c8.isComplete).toBe(true);
+
+    // Duplicate capture must be counted and prevent isComplete
+    const cDup = runFor([0, 1, 2, 3, 4, 5, 6, 7], [makeCapture(plannedGlobalKeys[0])]);
+    expect(cDup.duplicateCombinations).toBe(1);
+    expect(cDup.isComplete).toBe(false);
+
+    // Missing capture (511/512) must NOT report 100% or isComplete
+    const allButOne = plannedGlobalKeys.slice(0, 511).map((k) => makeCapture(k));
+    const cMissing = computeGlobalCoverage({
+      totalManifestRoutes: 64,
+      selectedRouteIds,
+      currentBatchRouteIds: selectedRouteIds,
+      plannedGlobalKeys,
+      plannedBatchKeys: plannedGlobalKeys,
+      captures: allButOne,
+    });
+    expect(cMissing.completedPrimaryCombinations).toBe(511);
+    expect(cMissing.missingCombinations).toBe(1);
+    expect(cMissing.selectedCombinationCoveragePercent).toBe(99.8);
+    expect(cMissing.isComplete).toBe(false);
   });
 
   test('emulation: exact viewport, DPR, touch, and reduced-motion apply per context', async ({ browser }) => {

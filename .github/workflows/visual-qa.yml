@@ -128,6 +128,23 @@ jobs:
             kill $API_PID || true
             exit 1
           fi
+          # P772-C01: Single pre-flight auth check (no retries, zero password/body logging)
+          DIAG_DIR="src/UI/Nexus3PLFrontend/visual-qa-results/${VISUAL_QA_RUN_ID}"
+          mkdir -p "$DIAG_DIR"
+          LOGIN_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:5000/api/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d "$(node -e 'process.stdout.write(JSON.stringify({email:process.env.QA_SUPERADMIN_EMAIL,password:process.env.QA_SUPERADMIN_PASSWORD}))')" || echo "000")
+          echo "Pre-flight auth login HTTP status: $LOGIN_STATUS"
+          if [ "$LOGIN_STATUS" != "200" ]; then
+            node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({stage:"ci-preflight-login",httpStatus:Number(process.argv[2]),classification:process.argv[2]==="401"?"invalid-credentials-secret-mismatch":process.argv[2]==="403"?"forbidden":process.argv[2]==="500"?"server-error":"backend-unavailable",ownerAction:"Update QA_SUPERADMIN_PASSWORD repository secret to match the isolated CI DbInitializer seed account password (never logged here)."},null,2));' "$DIAG_DIR/auth-diagnostic.json" "$LOGIN_STATUS"
+            if [ "$LOGIN_STATUS" = "401" ]; then
+              echo "ERROR: QA_SUPERADMIN_PASSWORD secret does not match the isolated CI DbInitializer seed account (HTTP 401). Update the repository secret in GitHub Settings -> Secrets and variables -> Actions." >&2
+            else
+              echo "ERROR: Pre-flight authentication failed with HTTP $LOGIN_STATUS." >&2
+            fi
+            kill $API_PID || true
+            exit 1
+          fi
           (cd src/UI/Nexus3PLFrontend && npm run build && npx vite preview --port 3001 --strictPort --host 127.0.0.1) &
           UI_PID=$!
           UI_READY=false
@@ -154,6 +171,7 @@ jobs:
             src/UI/Nexus3PLFrontend/visual-qa-results/*/summary.json
             src/UI/Nexus3PLFrontend/visual-qa-results/*/defects.json
             src/UI/Nexus3PLFrontend/visual-qa-results/*/coverage.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/auth-diagnostic.json
             src/UI/Nexus3PLFrontend/visual-qa-results/*/report.html
             src/UI/Nexus3PLFrontend/visual-qa-results/*/ai-review/
             src/UI/Nexus3PLFrontend/visual-qa-results/*/screenshots/

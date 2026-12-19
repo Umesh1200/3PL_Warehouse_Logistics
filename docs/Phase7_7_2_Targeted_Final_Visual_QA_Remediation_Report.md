@@ -87,3 +87,56 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/run-visual-batche
 ### Stop Point
 
 Stopped at the **Phase 7.7.2 Formal Infrastructure Closure Gate**. No production UI redesign, no baseline approvals, no `main` merge, and no Phase 7.7.3 / Phase 8 changes made.
+
+---
+
+## 6. Final CI Authentication & Multi-Batch Coverage Correction (`P772-C01`, `P772-C02`, `INT-TABLE`)
+
+- **Baseline SHA:** `3498465123ba156394ff63a7516cfe312f72e25d` (`CI #587` 3/3 GREEN, `Visual QA CI #3` failed on auth)
+
+### `P772-C01` — Root Cause & Invalid-Login HTTP Verification
+
+- **Visual QA CI #3 (`50497515008`, Job `155813349331`) root cause:** The repository secret `QA_SUPERADMIN_PASSWORD` is configured in GitHub Actions, and its value does **not** match the password seeded by `DbInitializer.cs` on the fresh isolated CI PostgreSQL 16 database. By contrast, `phase73-postgres-verification.yml` passes because it authenticates against the seeded synthetic test account created by `DbInitializer.cs` in its ephemeral CI DB.
+- **HTTP 500 log vs actual HTTP 401 response:** `ExceptionHandlingMiddleware.cs` line 38 calls `_logger.LogError(ex, "Unhandled exception occurred: {Message}", ex.Message)` *before* `HandleExceptionAsync` maps `UnauthorizedException` to `HttpStatusCode.Unauthorized` (`401`). Live verification of `POST /api/v1/auth/login` with an invalid password returned actual **`STATUS=401`** (safe; zero production auth changes made).
+- **Corrections implemented:**
+  - `.github/workflows/visual-qa.yml`: Added a single non-retrying pre-flight `POST /api/v1/auth/login` status check (zero password/body logging) that writes sanitized `auth-diagnostic.json` (added to artifact upload allowlist) and fails immediately with owner guidance on `401`.
+  - `pilot.visual.spec.ts`: Upgraded `authenticateInMemory` (both `superadmin` and `clientadmin` call sites) to observe the actual login HTTP response, distinguish `401` / `403` / `500` / `backend-unavailable` / `auth-ok-navigation-timeout`, and persist sanitized `auth-diagnostic.json` even before the first screenshot.
+- **Owner action required for green authenticated Visual QA CI:** Update **`QA_SUPERADMIN_PASSWORD`** (and `QA_CLIENTADMIN_PASSWORD` if configured) in GitHub Settings → Secrets and variables → Actions to match the isolated CI `DbInitializer` seed account password (never printed or logged here).
+
+### `P772-C02` — Exact Global Multi-Batch Coverage & Resume Orchestration
+
+- Added pure helper `src/UI/Nexus3PLFrontend/e2e-visual/helpers/coverage.ts` (`computeGlobalCoverage`) tracking `totalManifestRoutes`, `selectedRoutesCount`, `currentBatchRoutesCount`, `plannedGlobalCombinations`, `plannedCurrentBatchCombinations`, `completedPrimaryCombinations`, `passed`/`failed`/`blocked`/`skipped`/`missing`/`duplicateCombinations`, `additionalInteractionCaptures`, `additionalPersonaCaptures`, and `recordingRows` separately.
+- Updated `types.ts`, `pilot.visual.spec.ts`, and `htmlReportBuilder.ts` so global route coverage and global combination coverage never mix `batchRoutesSet.size` with accumulated global numerators and never count `INT-*` rows as business routes.
+- Updated `scripts/qa/run-visual-batches.ps1` with explicit `-Resume` switch and ensured `-RetryFailed` automatically activates `-Resume` so batch 0 never wipes completed records.
+- **Controlled fixture self-test #12 (`detectors.spec.ts`):** `1/8 = 12.5%`, `2/8 = 25%`, `4/8 = 50%`, `8/8 = 100%` (`isComplete: true`), duplicate capture (`duplicateCombinations: 1`, `isComplete: false`), missing capture (`511/512 = 99.8%`, `missingCombinations: 1`, `isComplete: false`), and `INT-*` / `INT-WF` / `restricted` separation all **PASS**.
+- **Live 2-batch smoke + resume + retry (`batch-c02-verify`):**
+  - Batch 1/2: `primaryRoutes=2/4 (50%) primaryCombos=4/8 (50%, missing=4, dups=0) captures=12 passed=10 failed=0 restricted=1 interactions=5/6 (failed=0) recordings=1`
+  - Batch 2/2: `primaryRoutes=4/4 (100%) primaryCombos=8/8 (100%, missing=0, dups=0) captures=16 passed=14 failed=0 restricted=1 interactions=0/0 (failed=0)`
+  - `-Resume`: `Resume=true, RetryFailed=false`, all `16` captures retained (`missing=0, dups=0`).
+  - `-RetryFailed`: `Resume=true, RetryFailed=true`, all `16` captures retained (`missing=0, dups=0`).
+
+### `INT-TABLE` Stability & `INT-MODAL` Independence
+
+- `INT-TABLE` now waits for `role="status"` loading to clear and `data-testid="entity-table"` to become visible, fills semantic `data-testid="search-input"` with `'Nepal'`, waits for reload, and asserts strictly inside `entity-table tbody tr` containing `Nepal` + `BikramSambatDual`.
+- `INT-MODAL` is now independently runnable (navigates to `/app/admin/countries` and waits for populated `entity-table` if not already loaded).
+- Live verified in `batch-c02-verify`: `INT-TAB`, `INT-TABLE`, `INT-MODAL`, `INT-KBD`, `INT-EMPTY`, and `INT-WF` = **`passed`** (`workflow-interactions.webm` **`5,096,692` bytes**); `INT-FACILITY` = **`blocked`** (single seeded facility `FAC-ORD1`).
+
+### Exact Audit, Resume, Retry & Report Commands
+
+```powershell
+# Fresh complete 8-batch audit (512 primary combinations)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/run-visual-batches.ps1 -Scope full -Viewports all -BatchTotal 8 -Mode audit -RunId full-audit-phase773
+
+# Resume interrupted audit (preserves batch 0 completed records)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/run-visual-batches.ps1 -Scope full -Viewports all -BatchTotal 8 -Mode audit -RunId full-audit-phase773 -Resume
+
+# Retry failed captures only (implies -Resume)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/run-visual-batches.ps1 -Scope full -Viewports all -BatchTotal 8 -Mode audit -RunId full-audit-phase773 -RetryFailed
+
+# Open consolidated HTML report
+Start-Process "src\UI\Nexus3PLFrontend\visual-qa-results\full-audit-phase773\report.html"
+```
+
+### Stop Point
+
+Stopped at the **Phase 7.7.2 Formal Infrastructure Closure Gate**. No production UI redesign, baseline approvals, `main` merge, Phase 7.7.3, or Phase 8 changes made.

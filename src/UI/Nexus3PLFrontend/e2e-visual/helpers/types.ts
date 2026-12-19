@@ -121,6 +121,19 @@ export interface VisualQaSummary {
   compatibility: RunCompatibilityMetadata;
   totalManifestRoutes: number;
   selectedRoutesCount: number;
+  currentBatchRoutesCount: number;
+  plannedGlobalCombinations: number;
+  plannedCurrentBatchCombinations: number;
+  completedPrimaryCombinations: number;
+  passedCombinations: number;
+  failedCombinations: number;
+  blockedCombinations: number;
+  skippedCombinations: number;
+  missingCombinations: number;
+  duplicateCombinations: number;
+  additionalInteractionCaptures: number;
+  additionalPersonaCaptures: number;
+  recordingRows: number;
   routesTested: number;
   routesBlocked: number;
   routesSkipped: number;
@@ -145,6 +158,8 @@ export interface VisualQaSummary {
   accessibilityIncompleteCount: number;
   runtimeErrorsCount: number;
   selectedScopeCoveragePercent: number;
+  selectedCombinationCoveragePercent: number;
   globalManifestCoveragePercent: number;
   a11yCoveragePercent: number;
+  runComplete: boolean;
 }

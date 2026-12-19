@@ -13,6 +13,7 @@ import { ComparisonResultSummary, RouteCaptureResult, RunCompatibilityMetadata, 
 import { VisualRunStore, HARNESS_VERSION } from '../helpers/runStore';
 import { sanitizeText, stableShortHash } from '../helpers/sanitize';
 import { compareScreenshots } from '../helpers/imageCompare';
+import { computeGlobalCoverage } from '../helpers/coverage';
 import { writeHtmlReport } from '../reporters/htmlReportBuilder';
 import { writeAiReviewPack } from '../helpers/aiReviewPack';
 
@@ -61,17 +62,64 @@ function getCredentials(persona: 'superadmin' | 'clientadmin'): { email: string;
   return password ? { email, password } : null;
 }
 
-async function authenticateInMemory(browser: Browser, email: string, password: string) {
+async function authenticateInMemory(browser: Browser, persona: 'superadmin' | 'clientadmin', email: string, password: string, outDir: string) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
-  await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded', timeout: 25000 });
-  await page.getByLabel(/Work Email/i).fill(email);
-  await page.getByLabel(/Password/i).fill(password);
-  await page.getByRole('button', { name: /Sign In to Platform/i }).click();
-  await page.waitForURL(/\/app/, { timeout: 25000 });
-  const state = await ctx.storageState();
-  await ctx.close();
-  return state;
+  const writeDiag = (diag: Record<string, unknown>) => {
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'auth-diagnostic.json'), JSON.stringify({
+        timestamp: new Date().toISOString(),
+        persona,
+        emailDomain: email.includes('@') ? email.split('@')[1] : 'unknown',
+        ...diag,
+      }, null, 2));
+    } catch {
+      // Diagnostic write must not mask primary failure
+    }
+  };
+  try {
+    await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.getByLabel(/Work Email/i).fill(email);
+    await page.getByLabel(/Password/i).fill(password);
+
+    const loginRespPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/v1/auth/login') && r.request().method() === 'POST',
+      { timeout: 20000 },
+    ).catch(() => null);
+
+    await page.getByRole('button', { name: /Sign In to Platform/i }).click();
+    const loginResp = await loginRespPromise;
+
+    if (!loginResp) {
+      writeDiag({ stage: 'login-request', httpStatus: null, classification: 'backend-unavailable' });
+      throw new Error(`Authentication failed for ${persona}: backend login endpoint did not respond.`);
+    }
+
+    const status = loginResp.status();
+    if (status !== 200) {
+      const classification =
+        status === 401 ? 'invalid-credentials' :
+        status === 403 ? 'forbidden' :
+        status >= 500 ? 'server-error' :
+        status === 404 ? 'missing-endpoint' :
+        'unexpected-http-status';
+      writeDiag({ stage: 'login-response', httpStatus: status, classification });
+      throw new Error(`Authentication failed for ${persona}: HTTP ${status} (${classification}). Check isolated CI test credentials.`);
+    }
+
+    try {
+      await page.waitForURL(/\/app/, { timeout: 25000 });
+    } catch {
+      writeDiag({ stage: 'post-login-navigation', httpStatus: status, classification: 'auth-ok-navigation-timeout' });
+      throw new Error(`Authentication returned HTTP 200 for ${persona}, but navigation to /app timed out.`);
+    }
+
+    const state = await ctx.storageState();
+    return state;
+  } finally {
+    await ctx.close();
+  }
 }
 
 test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
@@ -189,7 +237,7 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
     }
 
     const superAdminStorage = requiresAuth && superAdminCreds
-      ? await authenticateInMemory(browser, superAdminCreds.email, superAdminCreds.password)
+      ? await authenticateInMemory(browser, 'superadmin', superAdminCreds.email, superAdminCreds.password, OUT_DIR)
       : undefined;
 
     for (const vp of batchViewports) {
@@ -340,7 +388,7 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
     // ClientAdmin strict authorization check (only when batch 0 runs)
     const restrictedKey = 'clientadmin|AN-03|desktop-standard|restricted';
     if (clientCreds && BATCH_INDEX === 0 && !store.hasCompleted(restrictedKey)) {
-      const cliState = await authenticateInMemory(browser, clientCreds.email, clientCreds.password);
+      const cliState = await authenticateInMemory(browser, 'clientadmin', clientCreds.email, clientCreds.password, OUT_DIR);
       const cliCtx = await browser.newContext({ storageState: cliState, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
       const cliPage = await cliCtx.newPage();
       personasTested.add('clientadmin');
@@ -507,11 +555,20 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
         });
 
         await runInteraction(intPage, 'superadmin|INT-TABLE|desktop-standard|filter-nepal', 'Data-Table Filter (Countries -> Nepal)', '/app/admin/countries', async () => {
-          await intPage.goto(`${BASE_URL}/app/admin/countries`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-          const ready = await waitForDeterministicReady(intPage, '/app/admin/countries', 'Countries & Jurisdictions', 12000);
+          await intPage.goto(`${BASE_URL}/app/admin/countries`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+          const ready = await waitForDeterministicReady(intPage, '/app/admin/countries', 'Countries & Jurisdictions', 15000);
           expect(ready.functionalReadinessPassed).toBe(true);
-          await intPage.getByPlaceholder(/search/i).first().fill('Nepal');
-          await intPage.getByText('BikramSambatDual').waitFor({ state: 'visible', timeout: 5000 });
+          const table = intPage.getByTestId('entity-table');
+          await intPage.locator('[role="status"]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
+          await table.waitFor({ state: 'visible', timeout: 12000 });
+          const searchInput = intPage.getByTestId('search-input');
+          await searchInput.waitFor({ state: 'visible', timeout: 8000 });
+          await searchInput.fill('Nepal');
+          // Wait for debounced/server filter update and assert strictly inside the matching table row
+          await intPage.locator('[role="status"]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
+          const nepalRow = table.locator('tbody tr').filter({ hasText: /Nepal/i }).first();
+          await nepalRow.waitFor({ state: 'visible', timeout: 10000 });
+          await expect(nepalRow).toContainText(/BikramSambatDual/i, { timeout: 5000 });
           const shot = 'screenshots/superadmin/MDM-01/desktop-standard/filtered-nepal.png';
           fs.mkdirSync(path.dirname(path.join(OUT_DIR, shot)), { recursive: true });
           await intPage.screenshot({ path: path.join(OUT_DIR, shot) });
@@ -519,7 +576,16 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
         });
 
         await runInteraction(intPage, 'superadmin|INT-MODAL|desktop-standard|inspect-modal', 'Modal Open & Escape Close (Countries Inspect)', '/app/admin/countries', async () => {
-          await intPage.getByRole('button', { name: /Inspect/i }).first().click();
+          // Ensure scenario is independently runnable even if INT-TABLE was skipped on resume
+          const table = intPage.getByTestId('entity-table');
+          if (!intPage.url().includes('/app/admin/countries') || !(await table.isVisible().catch(() => false))) {
+            await intPage.goto(`${BASE_URL}/app/admin/countries`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+            const ready = await waitForDeterministicReady(intPage, '/app/admin/countries', 'Countries & Jurisdictions', 15000);
+            expect(ready.functionalReadinessPassed).toBe(true);
+            await intPage.locator('[role="status"]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
+            await table.waitFor({ state: 'visible', timeout: 12000 });
+          }
+          await table.locator('tbody tr').first().getByRole('button', { name: /Inspect/i }).click();
           await intPage.locator('[role="dialog"]').waitFor({ state: 'visible', timeout: 5000 });
           const shot = 'screenshots/superadmin/MDM-01/desktop-standard/inspect-modal.png';
           fs.mkdirSync(path.dirname(path.join(OUT_DIR, shot)), { recursive: true });
@@ -619,11 +685,19 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
       }
     }
 
-    // Aggregate metrics — exclude synthetic INT-* rows from primary route counts (P772-R02)
+    // Aggregate metrics using consistent global denominators (P772-C02)
     const captures = store.captures;
     const findings = store.findings;
-    const primaryCaptures = captures.filter((c) => !c.routeId.startsWith('INT-') && c.state === 'default');
-    const uniqueRoutesTested = new Set(primaryCaptures.filter((c) => c.outcome === 'passed' || c.outcome === 'failed').map((c) => c.routeId)).size;
+    const plannedGlobalKeys = matrix.map((m) => `${m.route.authRequired ? 'superadmin' : 'public'}|${m.route.id}|${m.viewport.id}|default`);
+    const plannedBatchKeys = batchItems.map((m) => `${m.route.authRequired ? 'superadmin' : 'public'}|${m.route.id}|${m.viewport.id}|default`);
+    const cov = computeGlobalCoverage({
+      totalManifestRoutes: ROUTE_MANIFEST.length,
+      selectedRouteIds: allRoutes.map((r) => r.id),
+      currentBatchRouteIds: Array.from(batchRoutesSet),
+      plannedGlobalKeys,
+      plannedBatchKeys,
+      captures,
+    });
     const a11yScanned = captures.filter((c) => c.accessibilityScanned).length;
     const findingsBySeverity = { P0: 0, P1: 0, P2: 0, P3: 0 };
     for (const f of findings) findingsBySeverity[f.severity] += 1;
@@ -640,11 +714,24 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
       a11yMode: A11Y_MODE,
       baselineStatus: 'discovery-only-not-approved',
       compatibility: compat,
-      totalManifestRoutes: ROUTE_MANIFEST.length,
-      selectedRoutesCount: batchRoutesSet.size,
-      routesTested: uniqueRoutesTested,
-      routesBlocked: captures.filter((c) => c.outcome === 'blocked').length,
-      routesSkipped: Math.max(0, batchRoutesSet.size - uniqueRoutesTested),
+      totalManifestRoutes: cov.totalManifestRoutes,
+      selectedRoutesCount: cov.selectedRoutesCount,
+      currentBatchRoutesCount: cov.currentBatchRoutesCount,
+      plannedGlobalCombinations: cov.plannedGlobalCombinations,
+      plannedCurrentBatchCombinations: cov.plannedCurrentBatchCombinations,
+      completedPrimaryCombinations: cov.completedPrimaryCombinations,
+      passedCombinations: cov.passedCombinations,
+      failedCombinations: cov.failedCombinations,
+      blockedCombinations: cov.blockedCombinations,
+      skippedCombinations: cov.skippedCombinations,
+      missingCombinations: cov.missingCombinations,
+      duplicateCombinations: cov.duplicateCombinations,
+      additionalInteractionCaptures: cov.additionalInteractionCaptures,
+      additionalPersonaCaptures: cov.additionalPersonaCaptures,
+      recordingRows: cov.recordingRows,
+      routesTested: cov.uniquePrimaryRoutesTested,
+      routesBlocked: cov.blockedCombinations,
+      routesSkipped: Math.max(0, cov.selectedRoutesCount - cov.uniquePrimaryRoutesTested),
       viewportsTested: viewports.length,
       personasTested: personasTested.size,
       capturesTotal: captures.length,
@@ -665,19 +752,21 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
       accessibilityFindingsCount: findings.filter((f) => f.category === 'accessibility').length,
       accessibilityIncompleteCount: totalA11yIncomplete,
       runtimeErrorsCount: findings.filter((f) => f.category === 'runtime' || f.category === 'network').length,
-      selectedScopeCoveragePercent: batchRoutesSet.size === 0 ? 0 : Math.round((uniqueRoutesTested / batchRoutesSet.size) * 1000) / 10,
-      globalManifestCoveragePercent: Math.round((uniqueRoutesTested / ROUTE_MANIFEST.length) * 1000) / 10,
+      selectedScopeCoveragePercent: cov.selectedRouteCoveragePercent,
+      selectedCombinationCoveragePercent: cov.selectedCombinationCoveragePercent,
+      globalManifestCoveragePercent: cov.globalManifestRouteCoveragePercent,
       a11yCoveragePercent: captures.length === 0 ? 0 : Math.round((a11yScanned / captures.length) * 1000) / 10,
+      runComplete: cov.isComplete,
     };
 
     const { groupedIssues } = writeAiReviewPack(OUT_DIR, summary, captures, findings);
     summary.groupedDefectsCount = groupedIssues.length;
     fs.writeFileSync(path.join(OUT_DIR, 'summary.json'), JSON.stringify(summary, null, 2));
     fs.writeFileSync(path.join(OUT_DIR, 'defects.json'), JSON.stringify(findings, null, 2));
-    fs.writeFileSync(path.join(OUT_DIR, 'coverage.json'), JSON.stringify(captures, null, 2));
+    fs.writeFileSync(path.join(OUT_DIR, 'coverage.json'), JSON.stringify({ metrics: cov, captures }, null, 2));
     const reportPath = writeHtmlReport(OUT_DIR, summary, captures, findings, groupedIssues);
 
-    console.log(`[VISUAL QA COMPLETE] primaryRoutes=${uniqueRoutesTested}/${batchRoutesSet.size} captures=${summary.capturesTotal} passed=${summary.capturesPassed} failed=${summary.capturesFailed} restricted=${summary.capturesRestricted} interactions=${interactionsPassed}/${interactionsTested} (failed=${interactionsFailed}) recordings=${recordingsCaptured} comparisons=${comparisonsRun} a11yScanned=${a11yScanned}/${summary.capturesTotal} groups=${groupedIssues.length} report=${reportPath}`);
+    console.log(`[VISUAL QA COMPLETE] primaryRoutes=${cov.uniquePrimaryRoutesTested}/${cov.selectedRoutesCount} (${cov.selectedRouteCoveragePercent}%) primaryCombos=${cov.completedPrimaryCombinations}/${cov.plannedGlobalCombinations} (${cov.selectedCombinationCoveragePercent}%, missing=${cov.missingCombinations}, dups=${cov.duplicateCombinations}) captures=${summary.capturesTotal} passed=${summary.capturesPassed} failed=${summary.capturesFailed} restricted=${summary.capturesRestricted} interactions=${interactionsPassed}/${interactionsTested} (failed=${interactionsFailed}) recordings=${recordingsCaptured} comparisons=${comparisonsRun} a11yScanned=${a11yScanned}/${summary.capturesTotal} groups=${groupedIssues.length} report=${reportPath}`);
 
     if (MODE === 'strict' && (summary.capturesFailed > 0 || interactionsFailed > 0 || findingsBySeverity.P0 > 0 || findingsBySeverity.P1 > 0)) {
       throw new Error(`Strict Visual QA gate failed: failed=${summary.capturesFailed}, interactionsFailed=${interactionsFailed}, P0=${findingsBySeverity.P0}, P1=${findingsBySeverity.P1}`);

@@ -109,13 +109,14 @@ const DATA = ${safeData};
 const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const s = DATA.summary;
 const kpis = [
-  ['Selected Coverage', s.selectedScopeCoveragePercent + '%', s.routesTested + ' / ' + s.selectedRoutesCount + ' selected'],
-  ['Global Manifest', s.globalManifestCoveragePercent + '%', s.routesTested + ' / ' + s.totalManifestRoutes + ' total'],
+  ['Selected Route Coverage', s.selectedScopeCoveragePercent + '%', s.routesTested + ' / ' + s.selectedRoutesCount + ' routes'],
+  ['Combination Coverage', (s.selectedCombinationCoveragePercent ?? s.selectedScopeCoveragePercent) + '%', (s.completedPrimaryCombinations ?? s.capturesTotal) + ' / ' + (s.plannedGlobalCombinations ?? s.capturesTotal) + ' combos (missing: ' + (s.missingCombinations ?? 0) + ')'],
+  ['Global Manifest', s.globalManifestCoveragePercent + '%', s.routesTested + ' / ' + s.totalManifestRoutes + ' total routes'],
   ['Identity Verified', s.capturesIdentityVerified + ' / ' + s.capturesTotal, 'Readiness: ' + s.capturesReadinessPassed],
   ['Security Passed', s.capturesSecurityPassed + ' / ' + s.capturesTotal, 'Restricted: ' + s.capturesRestricted],
   ['A11y Coverage', s.a11yCoveragePercent + '%', s.capturesA11yScanned + ' scanned / ' + s.capturesA11ySkipped + ' skipped'],
-  ['Interactions', s.interactionsPassed + ' / ' + s.interactionsTested, 'Recordings: ' + s.recordingsCaptured],
-  ['Screenshots', s.screenshotsCaptured, s.viewportsTested + ' viewports'],
+  ['Interactions', s.interactionsPassed + ' / ' + s.interactionsTested, 'Addl: ' + (s.additionalInteractionCaptures ?? 0) + ' • Rec: ' + (s.recordingRows ?? s.recordingsCaptured)],
+  ['Screenshots', s.screenshotsCaptured, s.viewportsTested + ' viewports • dups: ' + (s.duplicateCombinations ?? 0)],
   ['P0 / P1 Findings', s.findingsBySeverity.P0 + ' / ' + s.findingsBySeverity.P1, 'P2: ' + s.findingsBySeverity.P2 + ' • P3: ' + s.findingsBySeverity.P3],
   ['Axe Violations', s.accessibilityFindingsCount, 'Incomplete: ' + s.accessibilityIncompleteCount],
   ['Runtime Errors', s.runtimeErrorsCount, 'Groups: ' + s.groupedDefectsCount],
