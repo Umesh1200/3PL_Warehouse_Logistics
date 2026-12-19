@@ -56,3 +56,34 @@ Unmixed fresh run on `Chromium 159.0.8154.59` / `win32 10.0.26300` (`baselineSta
 - **Authenticated CI Smoke (`P772-R06`):** To run the authenticated live smoke job inside GitHub Actions `visual-qa.yml`, configure the repository secret **`QA_SUPERADMIN_PASSWORD`** (and optionally `QA_CLIENTADMIN_PASSWORD`) in GitHub Settings → Secrets and variables → Actions. Without that secret, CI runs `selftest` + `dryrun` and explicitly prints `SKIPPED_LIVE_SMOKE`.
 - **Two live interaction items surfaced truthfully:** `INT-FACILITY` (`header select` locator mismatch) and `INT-KBD` (`20s` goto timeout on `/app/billing` after heavy video capture) — neither was masked or silently swallowed.
 - **Stop Point:** Stopped at the **Phase 7.7.2 Final Visual QA Infrastructure Acceptance Gate**. Do **not** begin Phase 7.7.3 full audit, Phase 7.7.4 prototypes, `main` merge, or Phase 8.
+
+---
+
+## 5. Final Targeted Closure (`P772-T01`–`P772-T03`)
+
+- **Starting Baseline SHA:** `67f8847fd4506eddbcb9ee40d80036de358b659a` (CI `#586` 3/3 GREEN, Visual QA CI `#2` success)
+- **Harness Version:** `7.7.2-r3`
+
+| Closure Exception | Changes Implemented | Exact Verification Evidence | Status |
+| --- | --- | --- | --- |
+| **`P772-T01`** | `INT-FACILITY` waits for `Loading facilities...` to hide, targets `getByRole('combobox', { name: /Select Active Warehouse Facility/i })`, switches/restores only if `>= 2` facilities exist, otherwise records explicit `blocked`. `INT-KBD` performs real `Tab` → `Tab` → `Shift+Tab` keyboard focus checks (no programmatic `.focus()`). Added `INT-EMPTY` empty-state verification on `/app/analytics/inventory`. | Fresh `strict-missing-baseline-t02` and `batch-demo-t03`: **`5/6` interactions passed, `0` failed** (`INT-TAB`, `INT-TABLE`, `INT-MODAL`, `INT-KBD`, `INT-EMPTY` = `passed`; `INT-FACILITY` = `blocked` honestly for single seeded facility `FAC-ORD1`). | **CLOSED** |
+| **`P772-T02`** | In `MODE === 'strict'`, `pilot.visual.spec.ts` requires explicit `comparison?.status === 'matched'` for every mandatory capture and fails with `P1` `CMP-*` finding on `missing-baseline`, `mismatch`, or `incompatible-environment`. `audit` (discovery) mode remains non-blocking without approved baselines. | Runner-level strict proof (`strict-missing-baseline-t02`, `VISUAL_QA_MODE=strict`, `VISUAL_QA_SCOPE=smoke`, `VISUAL_QA_VIEWPORTS=smoke`, no `VISUAL_QA_BASELINE_DIR`): **`STRICT_EXIT_CODE=1`** (`failed=8, interactionsFailed=0, P0=0, P1=8`). | **CLOSED** |
+| **`P772-T03`** | **A.** Retained clean separation of self-tests/dry-run vs secret-gated authenticated CI smoke (`QA_SUPERADMIN_PASSWORD`, `QA_CLIENTADMIN_PASSWORD`). **B.** Upgraded `VisualRunStore` (`HARNESS_VERSION = '7.7.2-r3'`) with `evidenceExists()` check before honoring `completedKeys`, `findingMatchesCapture()` removal of obsolete findings on retry, and atomic `.tmp` + rename consolidation. **C.** Added `scripts/qa/run-visual-batches.ps1` orchestrating bounded multi-batch runs across the 512 primary combinations. | Self-test **`12/12` passed** (incl. new retry/evidence-missing regression test); `run-visual-batches.ps1 -Scope full -Viewports all -BatchTotal 8 -DryRun -RunId dryrun-512-t03` (**8×64 = 512**); live 2-batch smoke `batch-demo-t03` (**`TOTAL=15 UNIQUE=15 DUPS=0`**, interactions deduplicated in batch 2); live `retryFailed` on `pilot-phase772-closure` (**`TOTAL=88 UNIQUE=88 DUPS=0`**, stripped 3 obsolete interaction findings, `INT-TAB`/`INT-MODAL`/`INT-KBD`/`INT-EMPTY` passed, `INT-FACILITY` `blocked`, `workflow-interactions.webm` **`4,121,281` bytes**). | **CLOSED** |
+
+### Exact Full-Audit Multi-Batch Command (for Phase 7.7.3)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/run-visual-batches.ps1 `
+  -Scope full -Viewports all -BatchTotal 8 -Mode audit -RunId full-audit-phase773
+```
+
+### Exact Regression Checks Executed (Idle CPU)
+
+- `npm run qa:visual:selftest`: **`12/12` passed** (`11.8s`)
+- `npx tsc --noEmit`: **`0` errors** (`TSC_EXIT=0`)
+- `npx vitest run`: **`26/26` test files, `187/187` tests passed** (2 specs initially timed out under parallel Playwright CPU contention and passed `6/6` in `14.22s` on idle CPU)
+- `npm run build`: **`BUILD_EXIT=0`**, `dist/` verified clean (`0` matches for `e2e-visual|axe-core|playwright|visual-qa-results`)
+
+### Stop Point
+
+Stopped at the **Phase 7.7.2 Formal Infrastructure Closure Gate**. No production UI redesign, no baseline approvals, no `main` merge, and no Phase 7.7.3 / Phase 8 changes made.

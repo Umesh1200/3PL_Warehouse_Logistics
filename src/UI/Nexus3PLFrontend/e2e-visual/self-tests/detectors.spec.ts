@@ -315,6 +315,80 @@ test.describe('Phase 7.7.2 Expanded Visual QA Self-Tests (P772-F01–F07)', () =
     }
   });
 
+  test('runStore: retry replaces obsolete findings, deduplicates keys, and invalidates missing evidence', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-vqa-retry-'));
+    try {
+      const meta = { appSha: 'abc', harnessVersion: HARNESS_VERSION, browserVersion: '159', os: 'win32', viewportsHash: 'v1', baselineVersion: 'none', testDataIdentity: 'dev' };
+      const shotRel = 'screenshots/ct01.png';
+      const shotAbs = path.join(tmpDir, shotRel);
+      fs.mkdirSync(path.dirname(shotAbs), { recursive: true });
+      fs.writeFileSync(shotAbs, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+      // 1. Initial failed capture with an obsolete finding + a second passed capture whose evidence will be deleted
+      const s1 = new VisualRunStore(tmpDir, meta, false);
+      s1.recordCapture({
+        captureKey: 'superadmin|CT-01|desktop-standard|default',
+        routeId: 'CT-01', route: '/app/dashboard', name: 'CT', module: 'Control Tower',
+        persona: 'superadmin', viewport: 'desktop-standard', state: 'default',
+        classification: 'api-failure', outcome: 'failed',
+        captureCompleted: true, pageIdentityVerified: false, functionalReadinessPassed: false,
+        accessibilityScanned: false, accessibilityIncompleteCount: 0, visualFindingsPresent: true,
+        securityExpectationPassed: true, visualAcceptanceStatus: 'not-approved-discovery',
+        screenshotPath: shotRel,
+        durationMs: 10, findingsCount: 1, axeViolationsCount: 0, runtimeErrorsCount: 1,
+      }, [{
+        id: 'OBSOLETE-1', severity: 'P1', status: 'confirmed-defect', category: 'runtime',
+        routeId: 'CT-01', route: '/app/dashboard', persona: 'superadmin', viewport: 'desktop-standard', state: 'default',
+        description: 'Transient failure before retry',
+      }]);
+
+      const missingRel = 'screenshots/missing.png';
+      s1.recordCapture({
+        captureKey: 'superadmin|CT-02|desktop-standard|default',
+        routeId: 'CT-02', route: '/app/admin/users', name: 'Users', module: 'Admin',
+        persona: 'superadmin', viewport: 'desktop-standard', state: 'default',
+        classification: 'valid-populated', outcome: 'passed',
+        captureCompleted: true, pageIdentityVerified: true, functionalReadinessPassed: true,
+        accessibilityScanned: true, accessibilityIncompleteCount: 0, visualFindingsPresent: false,
+        securityExpectationPassed: true, visualAcceptanceStatus: 'not-approved-discovery',
+        screenshotPath: missingRel,
+        durationMs: 10, findingsCount: 0, axeViolationsCount: 0, runtimeErrorsCount: 0,
+      }, []);
+
+      // 2. Resume with retryFailed: true
+      const s2 = new VisualRunStore(tmpDir, meta, { resume: true, retryFailed: true });
+      expect(s2.hasCompleted('superadmin|CT-01|desktop-standard|default')).toBe(false);
+      expect(s2.hasCompleted('superadmin|CT-02|desktop-standard|default')).toBe(false);
+      expect(s2.findings.some((f) => f.id === 'OBSOLETE-1')).toBe(false);
+
+      // 3. Re-record CT-01 as passed with no findings; verify deduplication and clean reload
+      s2.recordCapture({
+        captureKey: 'superadmin|CT-01|desktop-standard|default',
+        routeId: 'CT-01', route: '/app/dashboard', name: 'CT', module: 'Control Tower',
+        persona: 'superadmin', viewport: 'desktop-standard', state: 'default',
+        classification: 'valid-populated', outcome: 'passed',
+        captureCompleted: true, pageIdentityVerified: true, functionalReadinessPassed: true,
+        accessibilityScanned: true, accessibilityIncompleteCount: 0, visualFindingsPresent: false,
+        securityExpectationPassed: true, visualAcceptanceStatus: 'not-approved-discovery',
+        screenshotPath: shotRel,
+        durationMs: 12, findingsCount: 0, axeViolationsCount: 0, runtimeErrorsCount: 0,
+      }, []);
+
+      const ct01Rows = s2.captures.filter((c) => c.captureKey === 'superadmin|CT-01|desktop-standard|default');
+      expect(ct01Rows.length).toBe(1);
+      expect(ct01Rows[0].outcome).toBe('passed');
+      expect(s2.findings.length).toBe(0);
+
+      const s3 = new VisualRunStore(tmpDir, meta, { resume: true, retryFailed: false });
+      expect(s3.hasCompleted('superadmin|CT-01|desktop-standard|default')).toBe(true);
+      expect(s3.hasCompleted('superadmin|CT-02|desktop-standard|default')).toBe(false);
+      expect(s3.captures.filter((c) => c.captureKey === 'superadmin|CT-01|desktop-standard|default').length).toBe(1);
+      expect(s3.findings.some((f) => f.id === 'OBSOLETE-1')).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   test('emulation: exact viewport, DPR, touch, and reduced-motion apply per context', async ({ browser }) => {
     const ctx = await browser.newContext({
       viewport: { width: mobile.width, height: mobile.height },

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { RouteCaptureResult, RunCompatibilityMetadata, VisualFinding } from './types';
 
-export const HARNESS_VERSION = '7.7.2-r2';
+export const HARNESS_VERSION = '7.7.2-r3';
 
 export interface StoreOptions {
   resume: boolean;
@@ -10,8 +10,11 @@ export interface StoreOptions {
 }
 
 /**
- * Incremental JSONL run store with failure isolation, explicit failed-retry policy,
- * compatibility validation, and deduplication across resumes (P772-R02).
+ * Incremental JSONL run store with:
+ * - compatibility validation before resume
+ * - explicit failed-retry policy that REPLACES obsolete findings for retried captures (P772-T03-B)
+ * - evidence-file existence validation before treating a capture as complete
+ * - duplicate-free consolidated capture & finding arrays
  */
 export class VisualRunStore {
   private readonly capturesFile: string;
@@ -56,6 +59,22 @@ export class VisualRunStore {
     return null;
   }
 
+  private evidenceExists(item: RouteCaptureResult): boolean {
+    if (item.screenshotPath) {
+      const abs = path.join(this.outDir, item.screenshotPath);
+      return fs.existsSync(abs) && fs.statSync(abs).size > 0;
+    }
+    if (item.recordingPath) {
+      const abs = path.join(this.outDir, item.recordingPath);
+      return fs.existsSync(abs) && fs.statSync(abs).size > 0;
+    }
+    return item.outcome === 'blocked' || item.outcome === 'skipped' || item.captureCompleted;
+  }
+
+  private findingMatchesCapture(f: VisualFinding, c: RouteCaptureResult): boolean {
+    return f.persona === c.persona && f.routeId === c.routeId && f.viewport === c.viewport && f.state === c.state;
+  }
+
   private loadExisting(): void {
     const byKey = new Map<string, RouteCaptureResult>();
     if (fs.existsSync(this.capturesFile)) {
@@ -63,19 +82,22 @@ export class VisualRunStore {
         if (!line.trim()) continue;
         try {
           const item = JSON.parse(line) as RouteCaptureResult;
-          // Ignore incomplete/corrupt capture rows lacking required captureKey or outcome
           if (!item.captureKey || !item.outcome) continue;
-          // Latest record wins if a failed capture was retried
           byKey.set(item.captureKey, item);
         } catch {
           // Ignore truncated trailing line after hard crash
         }
       }
     }
+
+    const retriedKeys = new Set<string>();
     for (const [k, item] of byKey.entries()) {
       this.captures.push(item);
-      if (item.captureCompleted && !(this.retryFailed && item.outcome === 'failed')) {
+      const validEvidence = this.evidenceExists(item);
+      if (item.captureCompleted && validEvidence && !(this.retryFailed && item.outcome === 'failed')) {
         this.completedKeys.add(k);
+      } else if (this.retryFailed && item.outcome === 'failed') {
+        retriedKeys.add(k);
       }
     }
 
@@ -86,6 +108,12 @@ export class VisualRunStore {
         try {
           const f = JSON.parse(line) as VisualFinding;
           if (!f.id || seenFindingIds.has(f.id)) continue;
+          // Exclude obsolete findings belonging to captures queued for retry
+          const staleForRetry = Array.from(retriedKeys).some((rk) => {
+            const c = byKey.get(rk);
+            return c ? this.findingMatchesCapture(f, c) : false;
+          });
+          if (staleForRetry) continue;
           seenFindingIds.add(f.id);
           this.findings.push(f);
         } catch {
@@ -96,23 +124,50 @@ export class VisualRunStore {
   }
 
   recordCapture(capture: RouteCaptureResult, findings: VisualFinding[]): void {
-    // Replace existing record with same captureKey (no duplicates on retry/resume)
+    // Remove obsolete findings from any prior attempt of this exact captureKey (P772-T03-B)
+    for (let i = this.findings.length - 1; i >= 0; i--) {
+      if (this.findingMatchesCapture(this.findings[i], capture)) {
+        this.findings.splice(i, 1);
+      }
+    }
+
     const existingIdx = this.captures.findIndex((c) => c.captureKey === capture.captureKey);
     if (existingIdx >= 0) {
       this.captures[existingIdx] = capture;
     } else {
       this.captures.push(capture);
     }
-    if (capture.captureCompleted && !(this.retryFailed && capture.outcome === 'failed')) {
+
+    if (capture.captureCompleted && this.evidenceExists(capture) && !(this.retryFailed && capture.outcome === 'failed')) {
       this.completedKeys.add(capture.captureKey);
+    } else {
+      this.completedKeys.delete(capture.captureKey);
     }
-    fs.appendFileSync(this.capturesFile, JSON.stringify(capture) + '\n');
+
     for (const f of findings) {
       if (!this.findings.some((ef) => ef.id === f.id)) {
         this.findings.push(f);
+      }
+    }
+
+    // Rewrite JSONL atomically on retry/replacement; append fast path for fresh keys
+    if (existingIdx >= 0) {
+      this.flushConsolidated();
+    } else {
+      fs.appendFileSync(this.capturesFile, JSON.stringify(capture) + '\n');
+      for (const f of findings) {
         fs.appendFileSync(this.findingsFile, JSON.stringify(f) + '\n');
       }
     }
+  }
+
+  flushConsolidated(): void {
+    const capTmp = `${this.capturesFile}.tmp`;
+    const findTmp = `${this.findingsFile}.tmp`;
+    fs.writeFileSync(capTmp, this.captures.map((c) => JSON.stringify(c)).join('\n') + (this.captures.length ? '\n' : ''));
+    fs.writeFileSync(findTmp, this.findings.map((f) => JSON.stringify(f)).join('\n') + (this.findings.length ? '\n' : ''));
+    fs.renameSync(capTmp, this.capturesFile);
+    fs.renameSync(findTmp, this.findingsFile);
   }
 
   hasCompleted(captureKey: string): boolean {

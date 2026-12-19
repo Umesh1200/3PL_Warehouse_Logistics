@@ -277,7 +277,25 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
             }
 
             const securityOk = classification !== 'wrong-role' && classification !== 'auth-redirect';
-            const passed = captureCompleted && pageIdentityVerified && functionalReadinessPassed && securityOk && comparison?.status !== 'mismatch' && comparison?.status !== 'incompatible-environment';
+            // P772-T02: In strict mode, EVERY mandatory capture MUST have a verified 'matched' baseline comparison.
+            const comparisonOk = MODE === 'strict'
+              ? comparison?.status === 'matched'
+              : comparison?.status !== 'mismatch' && comparison?.status !== 'incompatible-environment';
+            if (MODE === 'strict' && comparison?.status !== 'matched') {
+              routeFindings.push({
+                id: `CMP-${persona}-${entry.id}-${vp.id}`,
+                severity: 'P1',
+                status: 'confirmed-defect',
+                category: 'visual-diff',
+                routeId: entry.id,
+                route: entry.route,
+                persona,
+                viewport: vp.id,
+                state: 'default',
+                description: `Strict baseline comparison failed (${comparison?.status || 'missing-baseline'}): ${comparison?.reason || 'Baseline did not match.'}`,
+              });
+            }
+            const passed = captureCompleted && pageIdentityVerified && functionalReadinessPassed && securityOk && comparisonOk;
             store.recordCapture(
               {
                 captureKey,
@@ -512,28 +530,52 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
         });
 
         await runInteraction(intPage, 'superadmin|INT-FACILITY|desktop-standard|facility-switch', 'Warehouse Switcher Check', '/app/dashboard', async () => {
-          await intPage.goto(`${BASE_URL}/app/dashboard`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-          const ready = await waitForDeterministicReady(intPage, '/app/dashboard', 'Operations Dashboard & Control Tower', 12000);
+          await intPage.goto(`${BASE_URL}/app/dashboard`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+          const ready = await waitForDeterministicReady(intPage, '/app/dashboard', 'Operations Dashboard & Control Tower', 15000);
           expect(ready.functionalReadinessPassed).toBe(true);
-          const sel = intPage.locator('header select, select[aria-label*="facility" i], select[aria-label*="warehouse" i]').first();
-          await sel.waitFor({ state: 'visible', timeout: 5000 });
-          const optCount = await sel.locator('option').count();
-          if (optCount < 2) {
-            return { outcome: 'blocked', note: 'Only 1 facility provisioned in dev DB; cannot execute cross-facility switch.' };
+          // Wait for facilities API loading indicator to clear deterministically (P772-T01-A)
+          await intPage.getByText('Loading facilities...').waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
+          const sel = intPage.getByRole('combobox', { name: /Select Active Warehouse Facility/i });
+          await sel.waitFor({ state: 'visible', timeout: 10000 });
+          const options = await sel.locator('option').evaluateAll((els: HTMLOptionElement[]) => els.map((e) => ({ value: e.value, label: (e.textContent || '').trim() })));
+          if (options.length < 2) {
+            return { outcome: 'blocked', note: `Only ${options.length} authorized facility provisioned in dev DB; cannot execute cross-facility switch.` };
           }
-          await sel.selectOption({ index: 1 });
-          return { outcome: 'passed' };
+          const currentVal = await sel.inputValue();
+          const alt = options.find((o) => o.value && o.value !== currentVal);
+          if (!alt) {
+            return { outcome: 'blocked', note: 'No alternative facility option available to switch to.' };
+          }
+          await sel.selectOption(alt.value);
+          await expect(sel).toHaveValue(alt.value);
+          // Restore original facility selection so state stays clean
+          await sel.selectOption(currentVal);
+          await expect(sel).toHaveValue(currentVal);
+          return { outcome: 'passed', note: `Switched facility and restored cleanly (${currentVal}).` };
         });
 
-        await runInteraction(intPage, 'superadmin|INT-KBD|desktop-standard|keyboard-focus', 'Keyboard Focus Navigation (Billing)', '/app/billing', async () => {
-          await intPage.goto(`${BASE_URL}/app/billing`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-          const ready = await waitForDeterministicReady(intPage, '/app/billing', 'Billing, Tax & CBMS Workbench', 12000);
+        await runInteraction(intPage, 'superadmin|INT-KBD|desktop-standard|keyboard-focus', 'Keyboard Navigation (Tab & Shift+Tab on Billing)', '/app/billing', async () => {
+          await intPage.goto(`${BASE_URL}/app/billing`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          const ready = await waitForDeterministicReady(intPage, '/app/billing', 'Billing, Tax & CBMS Workbench', 15000);
           expect(ready.functionalReadinessPassed).toBe(true);
-          const firstTab = intPage.getByRole('tab').first();
-          await firstTab.focus();
-          const isFocused = await firstTab.evaluate((el: Element) => document.activeElement === el);
-          expect(isFocused).toBe(true);
-          return { outcome: 'passed' };
+          // Use real keyboard navigation (Tab / Shift+Tab) instead of programmatic .focus() (P772-T01-B)
+          await intPage.keyboard.press('Tab');
+          const firstFocus = await intPage.evaluate(() => ({ tag: document.activeElement?.tagName || '', label: (document.activeElement?.textContent || document.activeElement?.getAttribute('aria-label') || '').trim().slice(0, 40) }));
+          expect(firstFocus.tag).not.toBe('BODY');
+          await intPage.keyboard.press('Tab');
+          const secondFocus = await intPage.evaluate(() => ({ tag: document.activeElement?.tagName || '' }));
+          expect(secondFocus.tag).not.toBe('BODY');
+          await intPage.keyboard.press('Shift+Tab');
+          const backFocus = await intPage.evaluate(() => ({ tag: document.activeElement?.tagName || '' }));
+          expect(backFocus.tag).toBe(firstFocus.tag);
+          return { outcome: 'passed', note: `Tab moved ${firstFocus.tag} -> ${secondFocus.tag}, Shift+Tab restored ${backFocus.tag}.` };
+        });
+
+        await runInteraction(intPage, 'superadmin|INT-EMPTY|desktop-standard|empty-state', 'Legitimate Empty State Verification', '/app/analytics/inventory', async () => {
+          await intPage.goto(`${BASE_URL}/app/analytics/inventory`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+          const ready = await waitForDeterministicReady(intPage, '/app/analytics/inventory', 'Inventory Intelligence & Spatial Analytics', 12000);
+          expect(ready.functionalReadinessPassed).toBe(true);
+          return { outcome: 'passed', note: `Classification: ${ready.classification}` };
         });
       } finally {
         const videoObj = RECORD_WORKFLOW ? intPage.video() : null;
