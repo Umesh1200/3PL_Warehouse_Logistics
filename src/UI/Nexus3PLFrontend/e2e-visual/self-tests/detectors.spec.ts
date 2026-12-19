@@ -66,25 +66,153 @@ test.describe('Phase 7.7.2 Expanded Visual QA Self-Tests (P772-F01–F07)', () =
     expect(res.findings.some((v) => v.ruleId === 'label')).toBe(true);
   });
 
-  test('readiness: classifies dashboard-fallback, expected vs unexpected denial, wrong-role, and loading-timeout', async ({ page }) => {
-    await page.setContent(`<html><body><h1>Operations Dashboard & Control Tower</h1><p>Content here to exceed sixty characters for the readiness verification contract.</p></body></html>`);
-    const fb = await waitForDeterministicReady(page, '/app/admin/users', 'Users & Security Identities', 500);
+  test('readiness: distinguishes shell-only, blocking error, component-level Restricted, wrong-role, redirect, fallback', async ({ page }) => {
+    // 1. Heading with shell-only content (no table/tabs/form inside main)
+    await page.setContent(`<html><body><main><h1>Users & Security Identities</h1></main></body></html>`);
+    const shellOnly = await waitForDeterministicReady(page, '/app/admin/users', 'Users & Security Identities', 450, { profile: 'admin-mdm' });
+    expect(shellOnly.matched).toBe(false);
+    expect(shellOnly.functionalReadinessPassed).toBe(false);
+
+    // 2. Heading with blocking API error
+    await page.setContent(`<html><body><main><h1>Users & Security Identities</h1><p>Something went wrong loading data.</p></main></body></html>`);
+    const blocked = await waitForDeterministicReady(page, '/app/admin/users', 'Users & Security Identities', 450, { profile: 'admin-mdm', approvedAliases: ['blank'] });
+    expect(blocked.matched).toBe(false);
+    expect(blocked.classification).toBe('api-failure');
+
+    // 3. Legitimate component-level "Restricted" KPI card must NOT classify page as permission-denied
+    await page.setContent(`<html><body><main><h1>Operations Dashboard & Control Tower</h1><div class="card">Labor Velocity: Restricted</div><div class="card">Orders: 12</div><div>a</div><div>b</div><div>c</div><div>d</div><div>Long descriptive dashboard content here to exceed the threshold cleanly.</div></main></body></html>`);
+    const redactedOk = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 500, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(redactedOk.matched).toBe(true);
+    expect(redactedOk.classification).toBe('valid-populated');
+
+    // 4. Dashboard fallback
+    await page.setContent(`<html><body><main><h1>Operations Dashboard & Control Tower</h1><p>Content here.</p></main></body></html>`);
+    const fb = await waitForDeterministicReady(page, '/app/admin/users', 'Users & Security Identities', 450);
     expect(fb.matched).toBe(false);
     expect(fb.classification).toBe('dashboard-fallback');
 
-    await page.setContent(`<html><body><h1>403 Forbidden</h1><p>You do not have permission to view this page.</p></body></html>`);
-    const expDenied = await waitForDeterministicReady(page, '/app/analytics/workforce', 'Workforce', 500, { expectPermissionDenied: true });
+    // 5. Explicit page-level denial (expected vs unexpected)
+    await page.setContent(`<html><body><main><h1>403 Forbidden</h1><p>You do not have permission to view this page.</p></main></body></html>`);
+    const expDenied = await waitForDeterministicReady(page, '/app/analytics/workforce', 'Workforce', 450, { expectPermissionDenied: true });
     expect(expDenied.matched).toBe(true);
     expect(expDenied.classification).toBe('expected-permission-denied');
 
-    const unexpDenied = await waitForDeterministicReady(page, '/app/analytics/workforce', 'Workforce', 500, { expectPermissionDenied: false });
+    const unexpDenied = await waitForDeterministicReady(page, '/app/analytics/workforce', 'Workforce', 450, { expectPermissionDenied: false });
     expect(unexpDenied.matched).toBe(false);
     expect(unexpDenied.classification).toBe('unexpected-permission-denied');
 
-    await page.setContent(`<html><body><div aria-busy="true">Loading...</div></body></html>`);
+    // 6. Wrong role: restricted persona reached authorized business page
+    await page.setContent(`<html><body><main><h1>Workforce & Labor Productivity Intelligence</h1><div role="tablist"><button>Overview</button></div></main></body></html>`);
+    const wrongRole = await waitForDeterministicReady(page, '/app/analytics/workforce', 'Workforce & Labor Productivity Intelligence', 450, { expectPermissionDenied: true, approvedAliases: ['blank'] });
+    expect(wrongRole.matched).toBe(false);
+    expect(wrongRole.classification).toBe('wrong-role');
+
+    // 7. Loading timeout
+    await page.setContent(`<html><body><main><div aria-busy="true">Loading...</div></main></body></html>`);
     const timeout = await waitForDeterministicReady(page, '/app/admin/users', 'Users & Security Identities', 350);
     expect(timeout.matched).toBe(false);
     expect(timeout.classification).toBe('loading-timeout');
+  });
+
+  test('runtime: enforces filterHash, facility, ordering, replacement status, and epoch isolation on real aborts', async ({ page }) => {
+    const collector = attachRuntimeCollector(page);
+
+    // Case A: Same scope + same filter + LATER 200 replacement + destinationReady -> suppressed
+    let callCount = 0;
+    await page.route('http://mock.local/api/v1/items*', async (route) => {
+      callCount += 1;
+      if (callCount === 1) return route.abort('aborted');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+    collector.reset('ST-C1', '/st-c1', 'public', 'desktop-standard', 'default');
+    await page.setContent(`<html><body><script>
+      (async () => {
+        try { await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active'); } catch {}
+        await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active');
+      })();
+    </script></body></html>`);
+    await page.waitForTimeout(120);
+    collector.markNavigationComplete(true);
+    expect(collector.collectFindings().filter((f) => f.id.startsWith('ABORT-')).length).toBe(0);
+
+    // Case B: Different filter value -> MUST STILL BE FLAGGED
+    callCount = 0;
+    await page.unroute('http://mock.local/api/v1/items*');
+    await page.route('http://mock.local/api/v1/items*', async (route) => {
+      callCount += 1;
+      if (callCount === 1) return route.abort('aborted');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+    collector.reset('ST-C2', '/st-c2', 'public', 'desktop-standard', 'default');
+    await page.setContent(`<html><body><script>
+      (async () => {
+        try { await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active'); } catch {}
+        await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Inactive');
+      })();
+    </script></body></html>`);
+    await page.waitForTimeout(120);
+    collector.markNavigationComplete(true);
+    expect(collector.collectFindings().filter((f) => f.id.startsWith('ABORT-')).length).toBe(1);
+
+    // Case C: Prior 200 success followed by abort -> MUST STILL BE FLAGGED
+    callCount = 0;
+    await page.unroute('http://mock.local/api/v1/items*');
+    await page.route('http://mock.local/api/v1/items*', async (route) => {
+      callCount += 1;
+      if (callCount === 1) return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      return route.abort('aborted');
+    });
+    collector.reset('ST-C3', '/st-c3', 'public', 'desktop-standard', 'default');
+    await page.setContent(`<html><body><script>
+      (async () => {
+        await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active');
+        try { await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active'); } catch {}
+      })();
+    </script></body></html>`);
+    await page.waitForTimeout(120);
+    collector.markNavigationComplete(true);
+    expect(collector.collectFindings().filter((f) => f.id.startsWith('ABORT-')).length).toBe(1);
+
+    // Case D: Different facility -> MUST STILL BE FLAGGED
+    callCount = 0;
+    await page.unroute('http://mock.local/api/v1/items*');
+    await page.route('http://mock.local/api/v1/items*', async (route) => {
+      callCount += 1;
+      if (callCount === 1) return route.abort('aborted');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+    collector.reset('ST-C4', '/st-c4', 'public', 'desktop-standard', 'default');
+    await page.setContent(`<html><body><script>
+      (async () => {
+        try { await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active'); } catch {}
+        await fetch('http://mock.local/api/v1/items?facilityId=f2&clientId=c1&status=Active');
+      })();
+    </script></body></html>`);
+    await page.waitForTimeout(120);
+    collector.markNavigationComplete(true);
+    expect(collector.collectFindings().filter((f) => f.id.startsWith('ABORT-')).length).toBe(1);
+
+    // Case E: Replacement succeeded BUT destination NOT ready -> MUST STILL BE FLAGGED
+    callCount = 0;
+    await page.unroute('http://mock.local/api/v1/items*');
+    await page.route('http://mock.local/api/v1/items*', async (route) => {
+      callCount += 1;
+      if (callCount === 1) return route.abort('aborted');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+    collector.reset('ST-C5', '/st-c5', 'public', 'desktop-standard', 'default');
+    await page.setContent(`<html><body><script>
+      (async () => {
+        try { await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active'); } catch {}
+        await fetch('http://mock.local/api/v1/items?facilityId=f1&clientId=c1&status=Active');
+      })();
+    </script></body></html>`);
+    await page.waitForTimeout(120);
+    collector.markNavigationComplete(false);
+    expect(collector.collectFindings().filter((f) => f.id.startsWith('ABORT-')).length).toBe(1);
+
+    await page.unroute('http://mock.local/api/v1/items*');
+    collector.dispose();
   });
 
   test('privacy: sanitizes canary email, JWT, Bearer, password KV, headers, and path tokens', async () => {

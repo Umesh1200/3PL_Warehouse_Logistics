@@ -1,12 +1,33 @@
 import { Page } from '@playwright/test';
 import { CaptureClassification } from './types';
 
+export type ReadinessProfile =
+  | 'public'
+  | 'login'
+  | 'dashboard'
+  | 'analytics'
+  | 'admin-mdm'
+  | 'operations'
+  | 'billing';
+
 export interface PageIdentityResult {
   matched: boolean;
+  pageIdentityVerified: boolean;
+  functionalReadinessPassed: boolean;
   classification: CaptureClassification;
   actualHeading: string;
   currentPath: string;
   hasEmptyState: boolean;
+  reasonDetail?: string;
+}
+
+export interface ReadinessContract {
+  expectedRoute: string;
+  expectedHeading: string;
+  profile?: ReadinessProfile;
+  expectPermissionDenied?: boolean;
+  approvedAliases?: string[];
+  timeoutMs?: number;
 }
 
 /**
@@ -27,19 +48,23 @@ export async function stabilizeAnimationsForCapture(page: Page): Promise<void> {
   }).catch(() => {});
 }
 
-export interface ReadinessContract {
-  expectedRoute: string;
-  expectedHeading: string;
-  expectPermissionDenied?: boolean;
-  approvedAliases?: string[];
-  timeoutMs?: number;
+function inferProfile(route: string): ReadinessProfile {
+  if (route === '/login') return 'login';
+  if (!route.startsWith('/app')) return 'public';
+  if (route === '/app/dashboard' || route === '/app') return 'dashboard';
+  if (route.startsWith('/app/analytics/')) return 'analytics';
+  if (route === '/app/billing') return 'billing';
+  if (route.startsWith('/app/admin/')) return 'admin-mdm';
+  return 'operations';
 }
 
 /**
- * Authoritative deterministic page-readiness contract (P772-F01).
- * Verifies canonical pathname (or approved alias), expected heading,
- * non-busy settlement, absence of unintended /login redirect,
- * absence of DashboardPage fallback, and explicit permission-denial classification.
+ * Authoritative, independent page-identity & functional-readiness contract (P772-R01).
+ * - Checks canonical pathname (or approved alias), heading, and route-family content
+ *   inside the main workspace container (never shell/sidebar text length alone).
+ * - Requires a PAGE-LEVEL permission-denied indicator (never broad body-text "restricted",
+ *   so legitimate redacted KPI cards do NOT falsely trigger permission-denied).
+ * - Keeps pageIdentityVerified and functionalReadinessPassed distinct.
  */
 export async function waitForDeterministicReady(
   page: Page,
@@ -49,6 +74,7 @@ export async function waitForDeterministicReady(
   contract?: Partial<ReadinessContract>,
 ): Promise<PageIdentityResult> {
   const expectDenied = Boolean(contract?.expectPermissionDenied);
+  const profile = contract?.profile || inferProfile(expectedRoute);
   const allowedPaths = new Set([expectedRoute.split('?')[0], ...(contract?.approvedAliases || [])]);
   const deadline = Date.now() + timeoutMs;
 
@@ -59,25 +85,66 @@ export async function waitForDeterministicReady(
   let currentPath = '';
   let sawBusy = false;
   let hasEmptyState = false;
+  let identityMatched = false;
 
   while (Date.now() < deadline) {
-    const state = await page.evaluate(() => {
-      const h = document.querySelector('h1, h2');
-      const busy = document.querySelectorAll('[aria-busy="true"], .skeleton, .loading-spinner, [data-loading="true"]').length;
-      const bodyText = (document.body.innerText || '').trim();
-      const isDenied = /403 forbidden|access denied|do not have permission|not authorized|restricted/i.test(bodyText)
-        && !/operations dashboard & control tower/i.test((h?.textContent || '').trim());
-      const hasExplicitEmpty = /no (active |priced |integration |matching )?(inventory|records|data|connections|results)|unavailable|select a client above/i.test(bodyText);
-      const hasMainContent = bodyText.length > 60;
+    const state = await page.evaluate((prof) => {
+      const mainEl = document.querySelector('main, .app-content, .page-content, [role="main"]') || document.body;
+      const h = mainEl.querySelector('h1, h2') || document.querySelector('h1, h2');
+      const heading = h ? (h.textContent || '').trim() : '';
+      const mainText = ((mainEl as HTMLElement).innerText || '').trim();
+      const busy = mainEl.querySelectorAll('[aria-busy="true"], .skeleton, .loading-spinner, [data-loading="true"]').length;
+
+      // Strict PAGE-LEVEL permission-denied detection (ignores component-level "Restricted" KPI cards)
+      const hasDeniedContainer = mainEl.querySelector('[data-testid*="permission-denied"], [data-testid*="access-denied"], [data-testid*="forbidden"]') !== null;
+      const hasDeniedHeading = /403 forbidden|access denied|permission denied|not authorized/i.test(heading);
+      const hasDeniedBanner = /^(?:403\s*forbidden|access denied|you do not have permission)/im.test(mainText);
+      const isPageDenied = hasDeniedContainer || hasDeniedHeading || hasDeniedBanner;
+
+      // Blocking error state detection
+      const hasBlockingError = /something went wrong|unexpected application error|unhandled error/i.test(mainText);
+
+      // Legitimate empty-state detection inside main workspace
+      const hasExplicitEmpty = /no (active |priced |integration |matching )?(inventory|records|data|connections|results)|unavailable|select a client above|no shipment found|not found/i.test(mainText);
+
+      // Route-family distinctive business landmark / control checks (beyond heading & shell text)
+      let hasDistinctiveContent = false;
+      if (prof === 'login') {
+        hasDistinctiveContent = document.querySelector('input[type="password"]') !== null && document.querySelector('button[type="submit"]') !== null;
+      } else if (prof === 'public') {
+        hasDistinctiveContent = mainText.length >= 40 && mainEl.querySelector('a, button, input') !== null;
+      } else if (prof === 'dashboard') {
+        hasDistinctiveContent = mainText.length >= 80 && mainEl.querySelectorAll('div, section, article').length >= 6;
+      } else if (prof === 'analytics') {
+        hasDistinctiveContent = mainEl.querySelector('[role="tablist"], [data-testid*="filter"], table, svg, .analytics-kpi-grid, .analytics-page') !== null || hasExplicitEmpty;
+      } else if (prof === 'billing') {
+        hasDistinctiveContent = mainEl.querySelector('[role="tablist"], table, select') !== null || hasExplicitEmpty;
+      } else if (prof === 'admin-mdm') {
+        hasDistinctiveContent = mainEl.querySelector('table, input[type="search"], input[placeholder*="search" i], button, form') !== null || hasExplicitEmpty;
+      } else {
+        hasDistinctiveContent = mainEl.querySelector('table, [role="tablist"], form, input, button') !== null || hasExplicitEmpty;
+      }
+
       return {
-        heading: h ? (h.textContent || '').trim() : '',
+        heading,
         path: window.location.pathname,
         busyCount: busy,
-        isDenied,
+        isPageDenied,
+        hasBlockingError,
         hasExplicitEmpty,
-        hasMainContent,
+        hasDistinctiveContent,
+        mainTextLen: mainText.length,
       };
-    }).catch(() => ({ heading: '', path: '', busyCount: 1, isDenied: false, hasExplicitEmpty: false, hasMainContent: false }));
+    }, profile).catch(() => ({
+      heading: '',
+      path: '',
+      busyCount: 1,
+      isPageDenied: false,
+      hasBlockingError: false,
+      hasExplicitEmpty: false,
+      hasDistinctiveContent: false,
+      mainTextLen: 0,
+    }));
 
     actualHeading = state.heading;
     currentPath = state.path;
@@ -86,51 +153,116 @@ export async function waitForDeterministicReady(
 
     // 1. Unexpected redirect to /login on protected route
     if (expectedRoute !== '/login' && expectedRoute.startsWith('/app') && currentPath === '/login') {
-      return { matched: false, classification: 'auth-redirect', actualHeading, currentPath, hasEmptyState: false };
+      return {
+        matched: false,
+        pageIdentityVerified: false,
+        functionalReadinessPassed: false,
+        classification: 'auth-redirect',
+        actualHeading,
+        currentPath,
+        hasEmptyState: false,
+        reasonDetail: 'Protected route redirected to /login.',
+      };
     }
 
-    // 2. Explicit permission-denied screen
-    if (state.isDenied && expectedRoute.startsWith('/app')) {
+    // 2. Strict page-level permission denial
+    if (state.isPageDenied && expectedRoute.startsWith('/app')) {
       return {
         matched: expectDenied,
+        pageIdentityVerified: true,
+        functionalReadinessPassed: expectDenied,
         classification: expectDenied ? 'expected-permission-denied' : 'unexpected-permission-denied',
         actualHeading,
         currentPath,
         hasEmptyState: false,
+        reasonDetail: expectDenied ? 'Expected page-level access denial verified.' : 'Unexpected page-level access denial.',
       };
     }
 
-    // 3. Authorized route identity check (pathname + heading + content + settled)
-    const pathMatches = allowedPaths.has(currentPath) || (expectedRoute.startsWith('/track/') && currentPath.startsWith('/track/'));
+    const pathMatches =
+      allowedPaths.has(currentPath) || (expectedRoute.startsWith('/track/') && currentPath.startsWith('/track/'));
     const headingMatches = actualHeading.toLowerCase().includes(expectedHeading.toLowerCase());
-    if (pathMatches && headingMatches && state.busyCount === 0 && state.hasMainContent) {
-      if (expectDenied) {
-        // Security failure: restricted persona gained access to prohibited page
-        return { matched: false, classification: 'wrong-role', actualHeading, currentPath, hasEmptyState };
+    if (pathMatches && headingMatches) {
+      identityMatched = true;
+      if (state.hasBlockingError) {
+        return {
+          matched: false,
+          pageIdentityVerified: true,
+          functionalReadinessPassed: false,
+          classification: 'api-failure',
+          actualHeading,
+          currentPath,
+          hasEmptyState,
+          reasonDetail: 'Blocking error boundary/message rendered inside main content.',
+        };
       }
-      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
-      return {
-        matched: true,
-        classification: state.hasExplicitEmpty ? 'valid-empty' : 'valid-populated',
-        actualHeading,
-        currentPath,
-        hasEmptyState,
-      };
+      if (state.busyCount === 0 && state.hasDistinctiveContent) {
+        if (expectDenied) {
+          return {
+            matched: false,
+            pageIdentityVerified: true,
+            functionalReadinessPassed: false,
+            classification: 'wrong-role',
+            actualHeading,
+            currentPath,
+            hasEmptyState,
+            reasonDetail: 'Security violation: restricted persona gained access to prohibited page.',
+          };
+        }
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
+        return {
+          matched: true,
+          pageIdentityVerified: true,
+          functionalReadinessPassed: true,
+          classification: state.hasExplicitEmpty ? 'valid-empty' : 'valid-populated',
+          actualHeading,
+          currentPath,
+          hasEmptyState,
+        };
+      }
     }
 
     await page.waitForTimeout(200);
   }
 
-  // Final deterministic failure classification
   if (sawBusy) {
-    return { matched: false, classification: 'loading-timeout', actualHeading, currentPath, hasEmptyState };
+    return {
+      matched: false,
+      pageIdentityVerified: identityMatched,
+      functionalReadinessPassed: false,
+      classification: 'loading-timeout',
+      actualHeading,
+      currentPath,
+      hasEmptyState,
+      reasonDetail: 'Loading indicators remained active past timeout.',
+    };
   }
   if (
     expectedRoute !== '/app/dashboard' &&
     expectedRoute !== '/app' &&
     actualHeading.toLowerCase().includes('operations dashboard & control tower')
   ) {
-    return { matched: false, classification: 'dashboard-fallback', actualHeading, currentPath, hasEmptyState };
+    return {
+      matched: false,
+      pageIdentityVerified: false,
+      functionalReadinessPassed: false,
+      classification: 'dashboard-fallback',
+      actualHeading,
+      currentPath,
+      hasEmptyState,
+      reasonDetail: 'Router fell back to DashboardPage instead of requested route.',
+    };
   }
-  return { matched: false, classification: 'wrong-page', actualHeading, currentPath, hasEmptyState };
+  return {
+    matched: false,
+    pageIdentityVerified: identityMatched,
+    functionalReadinessPassed: false,
+    classification: 'wrong-page',
+    actualHeading,
+    currentPath,
+    hasEmptyState,
+    reasonDetail: identityMatched
+      ? 'Heading matched, but distinctive route-family content did not render.'
+      : `Expected "${expectedHeading}" at "${expectedRoute}", got "${actualHeading}" at "${currentPath}".`,
+  };
 }

@@ -31,6 +31,7 @@ export interface RuntimeCollector {
 
 /**
  * Extracts non-sensitive correlation scope keys (hashes only — zero raw IDs/params persisted).
+ * Normalizes repeated query parameters and sorts name=value pairs deterministically (P772-R04).
  */
 function extractCorrelation(req: Request): { endpoint: string; facilityKey: string; clientKey: string; filterHash: string } {
   const endpoint = sanitizeUrl(req.url());
@@ -39,13 +40,20 @@ function extractCorrelation(req: Request): { endpoint: string; facilityKey: stri
   const tenantHdr = headers['x-tenant-id'] || headers['x-client-id'] || '';
   let queryFac = '';
   let queryClient = '';
-  let queryRest = '';
+  let normalizedFilter = '';
   try {
     const u = new URL(req.url());
     queryFac = u.searchParams.get('facilityId') || '';
     queryClient = u.searchParams.get('clientId') || '';
-    const keys = Array.from(u.searchParams.keys()).sort();
-    queryRest = keys.join(',');
+    // Normalized sorted name=value pairs including repeated params (hashed so values never leak)
+    const pairs: string[] = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      if (kl === 'facilityid' || kl === 'clientid') continue;
+      pairs.push(`${kl}=${v}`);
+    }
+    pairs.sort();
+    normalizedFilter = pairs.join('&');
   } catch {
     // ignore malformed URL
   }
@@ -53,14 +61,15 @@ function extractCorrelation(req: Request): { endpoint: string; facilityKey: stri
     endpoint,
     facilityKey: facHdr || queryFac ? stableShortHash(facHdr || queryFac) : 'none',
     clientKey: tenantHdr || queryClient ? stableShortHash(tenantHdr || queryClient) : 'none',
-    filterHash: queryRest ? stableShortHash(queryRest) : 'none',
+    filterHash: normalizedFilter ? stableShortHash(normalizedFilter) : 'none',
   };
 }
 
 /**
- * Request-correlated runtime & network collector (P772-F04).
- * - Never lets a previous success explain a later cancellation.
- * - Never lets a different facility/client/endpoint satisfy correlation.
+ * Request-correlated runtime & network collector (P772-R04).
+ * - Requires SAME method + endpoint + facility + client + normalized filterHash
+ *   for a later 2xx replacement to explain an earlier aborted request.
+ * - Requires destinationReady === true before accepting a replacement as resolved.
  * - Prevents late responses from previous route epochs leaking into the next route.
  * - Sanitizes all URLs, console text, and exception messages.
  */
@@ -108,14 +117,14 @@ export function attachRuntimeCollector(page: Page): RuntimeCollector {
   const onResponse = (resp: Response) => {
     const req = resp.request();
     const tracked = reqMap.get(req);
-    if (!tracked || tracked.epoch !== epoch) return; // ignore late responses from previous route
+    if (!tracked || tracked.epoch !== epoch) return; // fence late responses from prior epochs
     tracked.status = resp.status();
     tracked.finishedAt = Date.now();
   };
 
   const onRequestFailed = (req: Request) => {
     const tracked = reqMap.get(req);
-    if (!tracked || tracked.epoch !== epoch) return; // ignore late failures from previous route
+    if (!tracked || tracked.epoch !== epoch) return; // fence late failures from prior epochs
     tracked.finishedAt = Date.now();
     const reason = req.failure()?.errorText || 'unknown';
     if (/ERR_ABORTED/i.test(reason)) {
@@ -174,11 +183,10 @@ export function attachRuntimeCollector(page: Page): RuntimeCollector {
         });
       }
 
-      // Check real HTTP >= 400 and non-abort network errors
       const counts = new Map<string, number>();
       for (const r of requests) {
         if (r.epoch !== epoch) continue;
-        const scopeKey = `${r.method} ${r.canonicalEndpoint} [fac:${r.facilityKey},cli:${r.clientKey}]`;
+        const scopeKey = `${r.method} ${r.canonicalEndpoint} [fac:${r.facilityKey},cli:${r.clientKey},flt:${r.filterHash}]`;
         counts.set(scopeKey, (counts.get(scopeKey) || 0) + 1);
 
         if (typeof r.status === 'number' && (r.status === 0 || r.status >= 400)) {
@@ -196,24 +204,26 @@ export function attachRuntimeCollector(page: Page): RuntimeCollector {
           continue;
         }
 
-        // Strict cancellation correlation (P772-F04):
-        // Expected ONLY if a LATER request (id > r.id) with SAME method + endpoint + facility + client
-        // completed with 2xx inside the same route epoch.
+        // Strict cancellation correlation (P772-R04):
+        // Expected ONLY when destinationReady is true AND a LATER request (id > r.id)
+        // with identical method + endpoint + facility + client + normalized filterHash returned 2xx.
         if (r.aborted) {
-          const hasValidReplacement = requests.some(
-            (other) =>
-              other.epoch === r.epoch &&
-              other.id > r.id &&
-              other.method === r.method &&
-              other.canonicalEndpoint === r.canonicalEndpoint &&
-              other.facilityKey === r.facilityKey &&
-              other.clientKey === r.clientKey &&
-              typeof other.status === 'number' &&
-              other.status >= 200 &&
-              other.status < 300,
-          );
+          const hasValidReplacement =
+            destinationReady &&
+            requests.some(
+              (other) =>
+                other.epoch === r.epoch &&
+                other.id > r.id &&
+                other.method === r.method &&
+                other.canonicalEndpoint === r.canonicalEndpoint &&
+                other.facilityKey === r.facilityKey &&
+                other.clientKey === r.clientKey &&
+                other.filterHash === r.filterHash &&
+                typeof other.status === 'number' &&
+                other.status >= 200 &&
+                other.status < 300,
+            );
           if (!hasValidReplacement) {
-            // Unresolved cancellation — remain visible as review candidate
             findings.push({
               id: `ABORT-${prefix}-${n++}`,
               severity: 'P3',
@@ -221,7 +231,7 @@ export function attachRuntimeCollector(page: Page): RuntimeCollector {
               category: 'network',
               ...ctx,
               correlationKey: stableShortHash(scopeKey),
-              description: `Unresolved aborted request (no later 2xx same-scope replacement${destinationReady ? ', destination ready' : ''}): ${scopeKey}`,
+              description: `Unresolved aborted request (no later 2xx exact-scope replacement${destinationReady ? ', destination ready' : ', destination not ready'}): ${scopeKey}`,
             });
           }
         }
