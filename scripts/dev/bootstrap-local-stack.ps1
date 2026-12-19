@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch]$SkipMigrate,
-    [int]$ReadyTimeoutSeconds = 60
+    [int]$ReadyTimeoutSeconds = 60,
+    [ValidateSet('Auto', 'Local', 'Docker')]
+    [string]$Mode = 'Auto'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,8 +42,37 @@ function Test-TcpReachable([string]$hostName, [int]$port, [int]$timeoutMs = 800)
     }
 }
 
-# 1. Check for port conflict on 5000 (API).
-#    Port 3001 (Vite frontend) is checked race-free right before Vite binds in scripts/dev/start-frontend.mjs.
+function Test-RedisPing([string]$hostName, [int]$port, [int]$timeoutMs = 1500) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.ReceiveTimeout = $timeoutMs
+        $client.SendTimeout = $timeoutMs
+        $async = $client.BeginConnect($hostName, $port, $null, $null)
+        if (-not ($async.AsyncWaitHandle.WaitOne($timeoutMs, $false) -and $client.Connected)) {
+            return "UNREACHABLE"
+        }
+        $client.EndConnect($async)
+        $stream = $client.GetStream()
+        $payload = [System.Text.Encoding]::ASCII.GetBytes("*1`r`n`$4`r`nPING`r`n")
+        $stream.Write($payload, 0, $payload.Length)
+        $buffer = New-Object byte[] 128
+        $read = $stream.Read($buffer, 0, $buffer.Length)
+        if ($read -le 0) {
+            return "EMPTY"
+        }
+        $response = [System.Text.Encoding]::ASCII.GetString($buffer, 0, $read).Trim()
+        if ($response -like "+PONG*") { return "PONG" }
+        if ($response -like "-NOAUTH*") { return "NOAUTH" }
+        return "UNEXPECTED:$response"
+    }
+    catch {
+        return "ERROR:$($_.Exception.Message)"
+    }
+    finally {
+        $client.Dispose()
+    }
+}
+
 function Test-PortInUse([int]$port, [string]$serviceName) {
     $listeners = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if ($listeners) {
@@ -54,80 +85,195 @@ function Test-PortInUse([int]$port, [string]$serviceName) {
     }
 }
 
-Test-PortInUse -port 5000 -serviceName "ASP.NET Core WebApi"
-
-# 2. Prefer already-running local PostgreSQL (127.0.0.1:5432) and Redis (127.0.0.1:6379) so Docker remains optional.
-$localPgUp = Test-TcpReachable -hostName "127.0.0.1" -port 5432
-$localRedisUp = Test-TcpReachable -hostName "127.0.0.1" -port 6379
-
-if ($localPgUp -and $localRedisUp) {
-    Write-Step "Detected locally running PostgreSQL (127.0.0.1:5432) and Redis (127.0.0.1:6379); Docker is not required."
+function Invoke-NativeQuiet([scriptblock]$command) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $command 2>&1 | ForEach-Object { "$_" }
+        return @{
+            ExitCode = $LASTEXITCODE
+            Output   = ($output -join " ").Trim()
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
 }
-else {
-    Write-Step "Local PostgreSQL/Redis not both listening (PG: $localPgUp, Redis: $localRedisUp). Falling back to Docker Compose..."
+
+function Assert-DockerReady {
     if (-not (Test-Path $composeFile)) {
-        Fail-Bootstrap "docker-compose.yml not found at '$composeFile' and local PostgreSQL/Redis are not both running." "Start local PostgreSQL (5432) and Redis (6379), or restore docker-compose.yml."
+        Fail-Bootstrap "docker-compose.yml not found at '$composeFile'." "Restore docker-compose.yml, or run local PostgreSQL (127.0.0.1:5432) and Redis (127.0.0.1:6379) with -Mode Local."
     }
-
-    Write-Step "Checking Docker Desktop availability..."
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-        Fail-Bootstrap "Docker CLI ('docker') is not installed and local PostgreSQL/Redis are not both running." "Either install & start local PostgreSQL (5432) + Redis (6379), or install Docker Desktop and restart Visual Studio."
+        Fail-Bootstrap "Docker CLI ('docker') is not installed or not on PATH." "Either start local PostgreSQL (5432) + Redis (6379), or install Docker Desktop and restart Visual Studio."
     }
-
-    $dockerInfo = & docker info --format "{{.ServerVersion}}" 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        Fail-Bootstrap "Docker Desktop is not running and local PostgreSQL/Redis are not both listening ($dockerInfo)." "Either start local PostgreSQL (5432) + Redis (6379), OR start Docker Desktop and press F5 again."
+    $dockerRes = Invoke-NativeQuiet { docker info --format "{{.ServerVersion}}" }
+    if ($dockerRes.ExitCode -ne 0) {
+        Fail-Bootstrap "Docker Desktop is not running or unreachable ($($dockerRes.Output))." "Either start local PostgreSQL (5432) + Redis (6379), OR start Docker Desktop and press F5 again."
     }
-    Write-Step "Docker Desktop is running (Engine $dockerInfo)."
+    Write-Step "Docker Desktop is running (Engine $($dockerRes.Output))."
+}
 
-    # 3. Start PostgreSQL 16 and Redis 7 idempotently via Docker Compose
-    Write-Step "Ensuring PostgreSQL 16 and Redis 7 containers are running (docker compose up -d postgres redis)..."
+function Get-DockerContainerState([string]$containerName) {
+    $res = Invoke-NativeQuiet { docker inspect -f "{{.State.Running}}" $containerName }
+    return ($res.ExitCode -eq 0 -and $res.Output -eq "true")
+}
+
+function Start-DockerServices([string[]]$services) {
+    if ($services.Count -eq 0) { return }
+    $svcList = $services -join " "
+    Write-Step "Starting Docker Compose service(s): $svcList..."
     Push-Location $repoRoot
     try {
-        & docker compose -f $composeFile up -d postgres redis
+        & docker compose -f $composeFile up -d @services
         if ($LASTEXITCODE -ne 0) {
-            Fail-Bootstrap "docker compose up -d postgres redis failed with exit code $LASTEXITCODE." "Inspect Docker Desktop logs or port conflicts on 5432 / 6379."
+            Fail-Bootstrap "docker compose up -d $svcList failed with exit code $LASTEXITCODE." "Inspect Docker Desktop logs or resolve port conflicts on 5432 / 6379."
         }
     }
     finally {
         Pop-Location
     }
-
-    # 4. Wait for PostgreSQL 16 readiness
-    Write-Step "Waiting for PostgreSQL 16 readiness (warehouse3pl_postgres)..."
-    $deadline = (Get-Date).AddSeconds($ReadyTimeoutSeconds)
-    $pgReady = $false
-    while ((Get-Date) -lt $deadline) {
-        $pgOut = & docker exec warehouse3pl_postgres pg_isready -U postgres -d warehouse3pl_db 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            $pgReady = $true
-            break
-        }
-        Start-Sleep -Seconds 1
-    }
-    if (-not $pgReady) {
-        Fail-Bootstrap "PostgreSQL 16 did not become ready within ${ReadyTimeoutSeconds}s." "Check 'docker logs warehouse3pl_postgres' and ensure port 5432 is not blocked."
-    }
-    Write-Step "PostgreSQL 16 is ready."
-
-    # 5. Wait for Redis 7 readiness
-    Write-Step "Waiting for Redis 7 readiness (warehouse3pl_redis)..."
-    $redisReady = $false
-    while ((Get-Date) -lt $deadline) {
-        $redisOut = & docker exec warehouse3pl_redis redis-cli ping 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($redisOut -match "PONG")) {
-            $redisReady = $true
-            break
-        }
-        Start-Sleep -Seconds 1
-    }
-    if (-not $redisReady) {
-        Fail-Bootstrap "Redis 7 did not respond with PONG within ${ReadyTimeoutSeconds}s." "Check 'docker logs warehouse3pl_redis' and ensure port 6379 is not blocked."
-    }
-    Write-Step "Redis 7 is ready."
 }
 
-# 6. Optionally apply pending EF Core migrations via supported --migrate-db entry point (when run standalone)
+function Wait-DockerPostgresReady([int]$timeoutSeconds) {
+    Write-Step "Waiting for PostgreSQL 16 readiness (warehouse3pl_postgres)..."
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $pgRes = Invoke-NativeQuiet { docker exec warehouse3pl_postgres pg_isready -U postgres -d warehouse3pl_db }
+        if ($pgRes.ExitCode -eq 0) {
+            Write-Step "PostgreSQL 16 (Docker) is ready."
+            return
+        }
+        Start-Sleep -Seconds 1
+    }
+    Fail-Bootstrap "PostgreSQL 16 did not become ready within ${timeoutSeconds}s." "Check 'docker logs warehouse3pl_postgres' and ensure port 5432 is not blocked."
+}
+
+function Wait-DockerRedisReady([int]$timeoutSeconds) {
+    Write-Step "Waiting for Redis 7 readiness (warehouse3pl_redis)..."
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $redisRes = Invoke-NativeQuiet { docker exec warehouse3pl_redis redis-cli ping }
+        if ($redisRes.ExitCode -eq 0 -and ($redisRes.Output -match "PONG")) {
+            Write-Step "Redis 7 (Docker) is ready."
+            return
+        }
+        Start-Sleep -Seconds 1
+    }
+    Fail-Bootstrap "Redis 7 did not respond with PONG within ${timeoutSeconds}s." "Check 'docker logs warehouse3pl_redis' and ensure port 6379 is not blocked."
+}
+
+function Verify-LocalRedisReady([int]$port = 6379) {
+    $ping = Test-RedisPing -hostName "127.0.0.1" -port $port
+    if ($ping -eq "PONG") {
+        Write-Step "Local Redis (127.0.0.1:$port) responded with PONG."
+        return
+    }
+    if ($ping -eq "NOAUTH") {
+        Write-Step "Local Redis (127.0.0.1:$port) is reachable and requires authentication (NOAUTH)."
+        return
+    }
+    Fail-Bootstrap "Port $port is listening on 127.0.0.1, but Redis PING failed ($ping)." "Stop the conflicting process on port $port or configure a healthy Redis 7 instance."
+}
+
+function Verify-LocalPostgresReachable([int]$port = 5432) {
+    if (-not (Test-TcpReachable -hostName "127.0.0.1" -port $port -timeoutMs 1500)) {
+        Fail-Bootstrap "Local PostgreSQL (127.0.0.1:$port) is not reachable." "Start PostgreSQL 16 on port $port or run with -Mode Docker."
+    }
+    Write-Step "Local PostgreSQL TCP endpoint (127.0.0.1:$port) is reachable."
+}
+
+# 1. Check for port conflict on 5000 (API).
+#    Port 3001 (Vite frontend) is checked race-free right before Vite binds in scripts/dev/start-frontend.mjs.
+Test-PortInUse -port 5000 -serviceName "ASP.NET Core WebApi"
+
+# 2. Resolve dependency mode without causing mixed local/Docker port conflicts.
+$pgPort = 5432
+$redisPort = 6379
+$localPgUp = Test-TcpReachable -hostName "127.0.0.1" -port $pgPort
+$localRedisUp = Test-TcpReachable -hostName "127.0.0.1" -port $redisPort
+
+Write-Step "Dependency probe (Mode=$Mode): PostgreSQL(${pgPort})=$localPgUp, Redis(${redisPort})=$localRedisUp."
+
+$useDockerPg = $false
+$useDockerRedis = $false
+
+if ($Mode -eq 'Local') {
+    if (-not $localPgUp -or -not $localRedisUp) {
+        Fail-Bootstrap "Mode 'Local' requested, but dependencies are not both listening (PG: $localPgUp, Redis: $localRedisUp)." "Start local PostgreSQL ($pgPort) and Redis ($redisPort), or run with -Mode Auto / -Mode Docker."
+    }
+    Verify-LocalPostgresReachable -port $pgPort
+    Verify-LocalRedisReady -port $redisPort
+    Write-Step "Using local PostgreSQL and Redis (Docker not required)."
+}
+elseif ($Mode -eq 'Docker') {
+    Assert-DockerReady
+    $dockerPgRunning = Get-DockerContainerState "warehouse3pl_postgres"
+    $dockerRedisRunning = Get-DockerContainerState "warehouse3pl_redis"
+    if ($localPgUp -and -not $dockerPgRunning) {
+        Fail-Bootstrap "Mode 'Docker' requested, but port $pgPort is already bound by a non-Docker process." "Stop the local PostgreSQL service on port $pgPort, or run with -Mode Auto."
+    }
+    if ($localRedisUp -and -not $dockerRedisRunning) {
+        Fail-Bootstrap "Mode 'Docker' requested, but port $redisPort is already bound by a non-Docker process." "Stop the local Redis service on port $redisPort, or run with -Mode Auto."
+    }
+    Start-DockerServices -services @("postgres", "redis")
+    $useDockerPg = $true
+    $useDockerRedis = $true
+}
+else {
+    # Auto mode: supports (a) both local, (b) both Docker, and (c) mixed local+Docker without port conflicts.
+    if ($localPgUp -and $localRedisUp) {
+        Verify-LocalPostgresReachable -port $pgPort
+        Verify-LocalRedisReady -port $redisPort
+        Write-Step "Detected healthy local PostgreSQL and Redis; Docker is not required."
+    }
+    else {
+        Assert-DockerReady
+        $servicesToStart = @()
+
+        if (-not $localPgUp) {
+            $servicesToStart += "postgres"
+            $useDockerPg = $true
+        }
+        else {
+            if (Get-DockerContainerState "warehouse3pl_postgres") {
+                Write-Step "PostgreSQL ($pgPort) is already served by container 'warehouse3pl_postgres'."
+                $useDockerPg = $true
+            }
+            else {
+                Write-Step "Mixed mode: using existing local PostgreSQL on 127.0.0.1:$pgPort (skipping Docker 'postgres' to avoid port conflict)."
+                Verify-LocalPostgresReachable -port $pgPort
+            }
+        }
+
+        if (-not $localRedisUp) {
+            $servicesToStart += "redis"
+            $useDockerRedis = $true
+        }
+        else {
+            if (Get-DockerContainerState "warehouse3pl_redis") {
+                Write-Step "Redis ($redisPort) is already served by container 'warehouse3pl_redis'."
+                $useDockerRedis = $true
+            }
+            else {
+                Write-Step "Mixed mode: using existing local Redis on 127.0.0.1:$redisPort (skipping Docker 'redis' to avoid port conflict)."
+                Verify-LocalRedisReady -port $redisPort
+            }
+        }
+
+        Start-DockerServices -services $servicesToStart
+    }
+}
+
+# 3. Wait for any Docker-managed dependency readiness.
+if ($useDockerPg) {
+    Wait-DockerPostgresReady -timeoutSeconds $ReadyTimeoutSeconds
+}
+if ($useDockerRedis) {
+    Wait-DockerRedisReady -timeoutSeconds $ReadyTimeoutSeconds
+}
+
+# 4. Optionally apply pending EF Core migrations via supported --migrate-db entry point (when run standalone)
 if (-not $SkipMigrate) {
     Write-Step "Applying pending EF Core migrations via --migrate-db..."
     $connStr = $env:ConnectionStrings__DefaultConnection
