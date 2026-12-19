@@ -209,8 +209,18 @@ using (var scope = app.Services.CreateScope())
 
     try
     {
-        var dbInitializer = scope.ServiceProvider.GetRequiredService<DbInitializer>();
-        await dbInitializer.SeedAsync();
+        var tenantProvider = scope.ServiceProvider.GetRequiredService<Warehouse3PL.Application.Common.Interfaces.ITenantProvider>();
+        var previousBypass = tenantProvider.BypassTenantFilter;
+        tenantProvider.BypassTenantFilter = true;
+        try
+        {
+            var dbInitializer = scope.ServiceProvider.GetRequiredService<DbInitializer>();
+            await dbInitializer.SeedAsync();
+        }
+        finally
+        {
+            tenantProvider.BypassTenantFilter = previousBypass;
+        }
         startupReadiness.MarkReady();
     }
     catch (Exception ex)
