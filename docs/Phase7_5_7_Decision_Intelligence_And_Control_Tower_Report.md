@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA (Targeted Terminal Exception Closure P757-F01-R03–F04-R03):** `41fedad651978d99512165681136dfaf725d23d1`
+- **Submitted Implementation SHA (Final Two Closure Exceptions P757-F03-R04 & P757-F04-R04):** `5a3bf01776b6861b9c869dfbf79c1ec1056eb935`
+- **Previous Terminal Exception SHA (P757-F01-R03–F04-R03):** `41fedad651978d99512165681136dfaf725d23d1` (Docs HEAD: `d72df7f67ccc5f94a8405c2492c6dcf7a6238a9e`)
 - **Previous Consolidated Terminal SHA (P757-F01-R02–F04-R02):** `2fb827195c8157e199bb55dfe20784cd40a0fa90` (Docs HEAD: `ea8b37b6dd2636841b124af67c69a03c61430a5e`)
 - **Previous Targeted Residual SHA (P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41` (Docs HEAD: `dcf6e3769be0163964bd9d991c26d6d359493e2e`)
 - **Previous Remediation Implementation SHA (P757-F01–F06):** `27ba8f71961ff90f47347b18625b48f60675b5ae` (Docs HEAD: `01346ef754efe1819d3e065da74e5f9f468513fa`)
@@ -216,3 +217,35 @@
 - **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
 
 - **Stop Point:** Targeted terminal exception closure (`P757-F01-R03`–`P757-F04-R03`) is submitted for the **Phase 7.5.7 Formal Closure Acceptance Gate**. Phase 8 has not been initiated.
+
+---
+
+## 8. Final Two Closure Exceptions (`P757-F03-R04` & `P757-F04-R04`)
+
+### 8.1 Closure Summary
+
+| Finding | Resolution Summary |
+| --- | --- |
+| **P757-F03-R04** | **Exact Active Facility-Set Projection Coverage:** Resolved the exact authorized active facility ID set (`!f.IsDeleted && f.IsActive`) in `AnalyticsQueryService.GetExecutiveOverviewAsync` and restricted productivity, dock/yard, and inventory projection queries strictly to `expectedFacilityIds`. Aligned inventory projection freshness to the facility-wide inventory KPI grain (`i.ClientId == null`), preventing fresh client-specific inventory rows from substituting for missing facility-wide snapshots. Evaluated `HasCompleteProjectionCoverage` by exact facility set membership (`expectedFacilityIds.All(prodFacSet.Contains) && expectedFacilityIds.All(dockFacSet.Contains) && expectedFacilityIds.All(invFacSet.Contains)`), so inactive Facility C projections never mask missing active Facility B coverage while preserving per-facility worst-case freshness (`1m` + `120m` -> `Stale`). |
+| **P757-F04-R04** | **Complete Contractual SLA Cohort & Verified Shipping Completion Evidence:** Removed silent `.Take(500)` from `AnalyticsQueryService.GetOrderFulfillmentSlaDashboardAsync` so the full applicable authorized cohort is aggregated (retaining `.Take(20)` only for displayed `UrgentOrders`; verified `500` late + `500` on-time contractual orders = exact `50.00%` across `1,000` orders). Resolved authoritative shipping completion timestamps for `Completed` orders from linked `Package -> Shipment.DispatchedAtUtc` (falling back only to verified `DeliveredAtUtc`, never unrelated `DeliveryStatusUpdatedAtUtc`), so orders dispatched on time but delivered later are never misclassified as shipping SLA breaches and completed orders without verified completion timestamps are excluded as `MissingCompletionEvidenceOrdersCount`. Updated `ControlTowerTelemetryPanels.tsx` to render `SLA: Insufficient Evidence`, `{n} missing completion evidence`, and `Incomplete Contractual Cohort` distinctly from `SLA: No Orders`. |
+
+### 8.2 Verified Final CI Evidence (Workflow `#572` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#572`
+- **Run ID:** `50296449797` (`conclusion: success`, `run_attempt: 1`)
+- **Final Implementation SHA:** `5a3bf01776b6861b9c869dfbf79c1ec1056eb935`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50296449797`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `155139289187` | `success` | `1,737/1,737` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `155139288974` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `155139289303` | `success` | `21/21` scenarios passed |
+
+### 8.3 Local Frontend Verification (Post-R04 Closure)
+
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run --maxWorkers=1`:** `26/26` test files passed, `185/185` tests passed
+- **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
+
+- **Stop Point:** Final two closure exceptions (`P757-F03-R04` & `P757-F04-R04`) are submitted for the **Phase 7.5.7 Formal Closure Acceptance Gate**. Phase 8 has not been initiated.
