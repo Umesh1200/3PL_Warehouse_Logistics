@@ -273,17 +273,44 @@ if ($useDockerRedis) {
     Wait-DockerRedisReady -timeoutSeconds $ReadyTimeoutSeconds
 }
 
-# 4. Optionally apply pending EF Core migrations via supported --migrate-db entry point (when run standalone)
+# 4. Verify actual host-side PostgreSQL authentication, target database existence, and SELECT 1.
+#    (A TCP check or container loopback pg_isready alone never verifies host password auth.)
+$webApiProj = Join-Path $repoRoot "src\Presentation\Warehouse3PL.WebApi\Warehouse3PL.WebApi.csproj"
+$webApiDir = Split-Path $webApiProj -Parent
+$webApiDll = Join-Path $webApiDir "bin\Debug\net10.0\Warehouse3PL.WebApi.dll"
+
+if ([string]::IsNullOrWhiteSpace($env:ASPNETCORE_ENVIRONMENT)) {
+    $env:ASPNETCORE_ENVIRONMENT = "Development"
+}
+
+Write-Step "Verifying actual PostgreSQL authentication and SELECT 1 via host driver..."
+if (Test-Path $webApiDll) {
+    $checkRes = Invoke-NativeQuiet { dotnet $webApiDll --check-db --contentRoot $webApiDir }
+}
+else {
+    $checkRes = Invoke-NativeQuiet { dotnet run --project $webApiProj --no-launch-profile -- --check-db }
+}
+
+if ($checkRes.ExitCode -eq 10) {
+    Fail-Bootstrap "PostgreSQL authentication failed (SQLSTATE 28P01)." "Verify ConnectionStrings:DefaultConnection matches the running PostgreSQL instance (set via 'dotnet user-secrets set ConnectionStrings:DefaultConnection ... --project src/Presentation/Warehouse3PL.WebApi', env var, or launch profile). Do NOT reset existing volumes."
+}
+elseif ($checkRes.ExitCode -eq 11) {
+    Fail-Bootstrap "Target PostgreSQL database does not exist (SQLSTATE 3D000)." "Check the Database name in ConnectionStrings:DefaultConnection and ensure the existing Docker/local database is present."
+}
+elseif ($checkRes.ExitCode -ne 0) {
+    Fail-Bootstrap "PostgreSQL authenticated readiness check failed (exit $($checkRes.ExitCode)): $($checkRes.Output)" "Verify PostgreSQL is accepting TCP connections on the configured host/port and credentials are valid."
+}
+Write-Step "$($checkRes.Output)"
+
+# 5. Optionally apply pending EF Core migrations via supported --migrate-db entry point (using env var, not CLI secret args)
 if (-not $SkipMigrate) {
     Write-Step "Applying pending EF Core migrations via --migrate-db..."
-    $connStr = $env:ConnectionStrings__DefaultConnection
-    if ([string]::IsNullOrWhiteSpace($connStr)) {
-        $connStr = "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword"
+    if (Test-Path $webApiDll) {
+        & dotnet $webApiDll --migrate-db --contentRoot $webApiDir
     }
-    $env:ConnectionStrings__DefaultConnection = $connStr
-    $env:ASPNETCORE_ENVIRONMENT = "Development"
-    $webApiProj = Join-Path $repoRoot "src\Presentation\Warehouse3PL.WebApi\Warehouse3PL.WebApi.csproj"
-    & dotnet run --project $webApiProj --no-launch-profile -- --migrate-db --connection $connStr
+    else {
+        & dotnet run --project $webApiProj --no-launch-profile -- --migrate-db
+    }
     if ($LASTEXITCODE -ne 0) {
         Fail-Bootstrap "EF Core migration (--migrate-db) failed with exit code $LASTEXITCODE." "Review the migration error output above; no inventory or business data was deleted."
     }

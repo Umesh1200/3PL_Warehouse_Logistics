@@ -16,6 +16,52 @@ using Warehouse3PL.Infrastructure.Services.Reference;
 using Warehouse3PL.WebApi.Extensions;
 using Warehouse3PL.WebApi.Middleware;
 
+// Supported database connectivity & authentication verification entry point (no passwords logged or passed via CLI):
+//   dotnet run --project src/Presentation/Warehouse3PL.WebApi -- --check-db
+if (args.Any(a => string.Equals(a, "--check-db", StringComparison.OrdinalIgnoreCase)))
+{
+    var checkHostArgs = args.Where(a => !string.Equals(a, "--check-db", StringComparison.OrdinalIgnoreCase)).ToArray();
+    var checkBuilder = Host.CreateApplicationBuilder(checkHostArgs);
+    var checkConnStr = checkBuilder.Configuration.GetConnectionString("DefaultConnection")
+        ?? "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword";
+
+    var csb = new Npgsql.NpgsqlConnectionStringBuilder(checkConnStr) { Timeout = 5, CommandTimeout = 5 };
+    try
+    {
+        await using var conn = new Npgsql.NpgsqlConnection(csb.ConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1;";
+        var result = await cmd.ExecuteScalarAsync();
+        if (result is null || Convert.ToInt32(result) != 1)
+        {
+            Console.Error.WriteLine($"DB_CHECK_FAILED: Unexpected SELECT 1 result on {csb.Host}:{csb.Port}/{csb.Database}.");
+            Environment.ExitCode = 13;
+            return;
+        }
+        Console.WriteLine($"DB_AUTH_OK: Authenticated to PostgreSQL {csb.Host}:{csb.Port}/{csb.Database} as '{csb.Username}' (SELECT 1 = 1).");
+        return;
+    }
+    catch (Npgsql.PostgresException pgEx) when (pgEx.SqlState == "28P01")
+    {
+        Console.Error.WriteLine($"DB_AUTH_FAILED (28P01): Password authentication failed for user '{csb.Username}' on {csb.Host}:{csb.Port}/{csb.Database}. Verify ConnectionStrings:DefaultConnection (env var, User Secrets, or appsettings.json).");
+        Environment.ExitCode = 10;
+        return;
+    }
+    catch (Npgsql.PostgresException pgEx) when (pgEx.SqlState == "3D000")
+    {
+        Console.Error.WriteLine($"DB_NOT_FOUND (3D000): Target database '{csb.Database}' does not exist on {csb.Host}:{csb.Port}.");
+        Environment.ExitCode = 11;
+        return;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"DB_UNREACHABLE: Could not authenticate/query PostgreSQL at {csb.Host}:{csb.Port}/{csb.Database} ({ex.GetType().Name}).");
+        Environment.ExitCode = 12;
+        return;
+    }
+}
+
 // Supported executable database migration entry point (enforces MDM-1.6 preflight & maintenance lock):
 //   dotnet run --project src/Presentation/Warehouse3PL.WebApi -- --migrate-db [--target <MigrationId>] [--seed-catalogs] [--connection <ConnStr>]
 if (args.Any(a => string.Equals(a, "--migrate-db", StringComparison.OrdinalIgnoreCase)))
@@ -47,7 +93,7 @@ if (args.Any(a => string.Equals(a, "--migrate-db", StringComparison.OrdinalIgnor
     var migBuilder = Host.CreateApplicationBuilder(hostArgs.ToArray());
     var connStr = cliConnStr
         ?? migBuilder.Configuration.GetConnectionString("DefaultConnection")
-        ?? "Host=localhost;Database=warehouse3pl_db;Username=postgres;Password=postgres";
+        ?? "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword";
 
     migBuilder.Services.AddHttpContextAccessor();
     migBuilder.Services.AddSingleton<IDateTimeProvider, DateTimeProvider>();

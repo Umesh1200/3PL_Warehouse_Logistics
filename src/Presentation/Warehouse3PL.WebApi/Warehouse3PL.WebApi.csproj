@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591</NoWarn>
+    <UserSecretsId>nexus3pl-warehouse-webapi-dev</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

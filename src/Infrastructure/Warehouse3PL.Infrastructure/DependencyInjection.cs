@@ -223,7 +223,7 @@ public static class DependencyInjection
         services.AddScoped<AuditableEntityInterceptor>();
 
         var connectionString = configuration.GetConnectionString("DefaultConnection")
-            ?? "Host=localhost;Database=warehouse3pl_db;Username=postgres;Password=postgres";
+            ?? "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword";
 
         services.AddDbContext<ApplicationDbContext>((sp, options) =>
         {
