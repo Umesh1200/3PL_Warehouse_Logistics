@@ -1,15 +1,24 @@
 name: Automated Visual QA (Phase 7.7.2)
 
 on:
+  push:
+    branches:
+      - feature/phase-7-enterprise-frontend
+    paths:
+      - '.github/workflows/visual-qa.yml'
+      - 'scripts/qa/**'
+      - 'src/UI/Nexus3PLFrontend/playwright.visual.config.ts'
+      - 'src/UI/Nexus3PLFrontend/e2e-visual/**'
   workflow_dispatch:
     inputs:
       scope:
-        description: 'Visual QA scope (selftest | smoke | pilot)'
+        description: 'Visual QA scope (selftest | dryrun | smoke | pilot)'
         required: false
         default: 'smoke'
         type: choice
         options:
           - selftest
+          - dryrun
           - smoke
           - pilot
       mode:
@@ -27,7 +36,7 @@ concurrency:
 
 jobs:
   visual-qa:
-    name: Visual QA Detector Self-Tests & Smoke (Chromium)
+    name: Visual QA Self-Tests, Dry-Run & Smoke (Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -73,12 +82,16 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
 
-      - name: Run Visual QA detector self-tests
+      - name: Run expanded Visual QA detector self-tests
         working-directory: src/UI/Nexus3PLFrontend
         run: npm run qa:visual:selftest
 
-      - name: Run Visual QA smoke suite against live synthetic stack
-        if: ${{ inputs.scope != 'selftest' }}
+      - name: Run 512-combination route & viewport dry-run
+        working-directory: src/UI/Nexus3PLFrontend
+        run: npm run qa:visual:dryrun
+
+      - name: Run Visual QA smoke suite (only when isolated CI secret credentials are configured)
+        if: ${{ inputs.scope != 'selftest' && inputs.scope != 'dryrun' }}
         env:
           ASPNETCORE_ENVIRONMENT: Development
           ASPNETCORE_URLS: http://127.0.0.1:5000
@@ -92,37 +105,47 @@ jobs:
           VISUAL_QA_SCOPE: ${{ inputs.scope || 'smoke' }}
           VISUAL_QA_VIEWPORTS: ${{ inputs.scope == 'pilot' && 'all' || 'smoke' }}
           VISUAL_QA_MODE: ${{ inputs.mode || 'audit' }}
-          VISUAL_QA_A11Y: 'true'
+          VISUAL_QA_A11Y_MODE: 'quick'
+          QA_SUPERADMIN_EMAIL: ${{ secrets.QA_SUPERADMIN_EMAIL || 'admin@3pllogistics.com' }}
+          QA_SUPERADMIN_PASSWORD: ${{ secrets.QA_SUPERADMIN_PASSWORD }}
+          QA_CLIENTADMIN_EMAIL: ${{ secrets.QA_CLIENTADMIN_EMAIL || 'client.admin@apexretail.com' }}
+          QA_CLIENTADMIN_PASSWORD: ${{ secrets.QA_CLIENTADMIN_PASSWORD }}
         run: |
+          if [ -z "$QA_SUPERADMIN_PASSWORD" ]; then
+            echo "SKIPPED_LIVE_SMOKE: Configure QA_SUPERADMIN_PASSWORD secret in repository settings to enable authenticated CI visual smoke."
+            exit 0
+          fi
           dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile -- --migrate-db
           dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile --no-build &
           API_PID=$!
+          API_READY=false
           for i in $(seq 1 45); do
-            if curl -sf http://127.0.0.1:5000/api/v1/health/ready > /dev/null; then break; fi
+            if curl -sf http://127.0.0.1:5000/api/v1/health/ready > /dev/null; then API_READY=true; break; fi
             sleep 2
           done
+          if [ "$API_READY" != "true" ]; then
+            echo "ERROR: WebApi did not become ready within timeout." >&2
+            kill $API_PID || true
+            exit 1
+          fi
           (cd src/UI/Nexus3PLFrontend && npm run build && npx vite preview --port 3001 --strictPort --host 127.0.0.1) &
           UI_PID=$!
+          UI_READY=false
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:3001/ > /dev/null; then break; fi
+            if curl -sf http://127.0.0.1:3001/ > /dev/null; then UI_READY=true; break; fi
             sleep 1
           done
-          export QA_SUPERADMIN_EMAIL="admin@3pllogistics.com"
-          export QA_SUPERADMIN_PASSWORD="${{ secrets.QA_SUPERADMIN_PASSWORD }}"
-          if [ -z "$QA_SUPERADMIN_PASSWORD" ]; then
-            export QA_SUPERADMIN_PASSWORD=$(grep -A 5 '"admin@3pllogistics.com"' src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbInitializer.cs | sed -n 's/.*HashPassword("\([^"]*\)").*/\1/p' | head -n1)
-          fi
-          export QA_CLIENTADMIN_EMAIL="client.admin@apexretail.com"
-          export QA_CLIENTADMIN_PASSWORD="${{ secrets.QA_CLIENTADMIN_PASSWORD }}"
-          if [ -z "$QA_CLIENTADMIN_PASSWORD" ]; then
-            export QA_CLIENTADMIN_PASSWORD=$(grep -A 5 '"client.admin@apexretail.com"' src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbInitializer.cs | sed -n 's/.*HashPassword("\([^"]*\)").*/\1/p' | head -n1)
+          if [ "$UI_READY" != "true" ]; then
+            echo "ERROR: Frontend preview did not become ready within timeout." >&2
+            kill $API_PID $UI_PID || true
+            exit 1
           fi
           (cd src/UI/Nexus3PLFrontend && npx playwright test -c playwright.visual.config.ts --project=visual-pilot)
           EXIT_CODE=$?
           kill $API_PID $UI_PID || true
           exit $EXIT_CODE
 
-      - name: Upload sanitized Visual QA report & screenshots
+      - name: Upload sanitized Visual QA report & screenshots (allowlisted only)
         if: always()
         uses: actions/upload-artifact@v4
         with:

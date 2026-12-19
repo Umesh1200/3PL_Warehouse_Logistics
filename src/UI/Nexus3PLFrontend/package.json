@@ -16,7 +16,8 @@
     "qa:visual:mobile": "node -e \"process.env.VISUAL_QA_VIEWPORTS='mobile';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
     "qa:visual:accessibility": "node -e \"process.env.VISUAL_QA_A11Y='true';process.env.VISUAL_QA_VIEWPORTS='smoke';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
     "qa:visual:record": "node -e \"process.env.VISUAL_QA_VIDEO_MODE='on';process.env.VISUAL_QA_SCOPE='smoke';process.env.VISUAL_QA_VIEWPORTS='desktop-standard';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
-    "qa:visual:report": "node -e \"const fs=require('fs'),p=require('path'),d='visual-qa-results';const dirs=fs.readdirSync(d).sort().reverse();console.log(p.resolve(d,dirs[0],'report.html'))\"",
+    "qa:visual:dryrun": "node -e \"process.env.VISUAL_QA_DRY_RUN='true';process.env.VISUAL_QA_SCOPE='full';process.env.VISUAL_QA_VIEWPORTS='all';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:report": "node -e \"const fs=require('fs'),p=require('path'),d='visual-qa-results';const dirs=fs.readdirSync(d).map(n=>({n,t:fs.statSync(p.join(d,n)).mtimeMs})).filter(x=>fs.existsSync(p.join(d,x.n,'report.html'))).sort((a,b)=>b.t-a.t);if(!dirs.length)process.exit(1);console.log(p.resolve(d,dirs[0].n,'report.html'))\"",
     "qa:visual:selftest": "playwright test -c playwright.visual.config.ts --project=visual-selftest"
   },
   "dependencies": {

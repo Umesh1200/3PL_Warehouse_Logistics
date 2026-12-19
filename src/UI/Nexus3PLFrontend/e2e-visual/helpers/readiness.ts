@@ -1,10 +1,12 @@
 import { Page } from '@playwright/test';
+import { CaptureClassification } from './types';
 
 export interface PageIdentityResult {
   matched: boolean;
-  reason?: 'matched' | 'login-redirect' | 'dashboard-fallback' | 'permission-denied' | 'heading-mismatch';
+  classification: CaptureClassification;
   actualHeading: string;
   currentPath: string;
+  hasEmptyState: boolean;
 }
 
 /**
@@ -25,69 +27,110 @@ export async function stabilizeAnimationsForCapture(page: Page): Promise<void> {
   }).catch(() => {});
 }
 
+export interface ReadinessContract {
+  expectedRoute: string;
+  expectedHeading: string;
+  expectPermissionDenied?: boolean;
+  approvedAliases?: string[];
+  timeoutMs?: number;
+}
+
 /**
- * Waits for fonts, loading indicators, and layout stability with bounded timeout.
- * Never relies solely on fixed delays or networkidle.
+ * Authoritative deterministic page-readiness contract (P772-F01).
+ * Verifies canonical pathname (or approved alias), expected heading,
+ * non-busy settlement, absence of unintended /login redirect,
+ * absence of DashboardPage fallback, and explicit permission-denial classification.
  */
 export async function waitForDeterministicReady(
   page: Page,
   expectedRoute: string,
   expectedHeading: string,
   timeoutMs = 15000,
+  contract?: Partial<ReadinessContract>,
 ): Promise<PageIdentityResult> {
+  const expectDenied = Boolean(contract?.expectPermissionDenied);
+  const allowedPaths = new Set([expectedRoute.split('?')[0], ...(contract?.approvedAliases || [])]);
   const deadline = Date.now() + timeoutMs;
 
-  // 1. Wait for DOM & document.fonts.ready
   await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 10000) }).catch(() => {});
   await page.evaluate(() => (document as any).fonts?.ready).catch(() => {});
 
-  // 2. Poll until expected heading appears OR known fallback/redirect settles
   let actualHeading = '';
   let currentPath = '';
+  let sawBusy = false;
+  let hasEmptyState = false;
+
   while (Date.now() < deadline) {
     const state = await page.evaluate(() => {
       const h = document.querySelector('h1, h2');
       const busy = document.querySelectorAll('[aria-busy="true"], .skeleton, .loading-spinner, [data-loading="true"]').length;
       const bodyText = (document.body.innerText || '').trim();
+      const isDenied = /403 forbidden|access denied|do not have permission|not authorized|restricted/i.test(bodyText)
+        && !/operations dashboard & control tower/i.test((h?.textContent || '').trim());
+      const hasExplicitEmpty = /no (active |priced |integration |matching )?(inventory|records|data|connections|results)|unavailable|select a client above/i.test(bodyText);
+      const hasMainContent = bodyText.length > 60;
       return {
         heading: h ? (h.textContent || '').trim() : '',
         path: window.location.pathname,
         busyCount: busy,
-        isDenied: /403 forbidden|access denied|do not have permission|not authorized/i.test(bodyText),
+        isDenied,
+        hasExplicitEmpty,
+        hasMainContent,
       };
-    }).catch(() => ({ heading: '', path: '', busyCount: 1, isDenied: false }));
+    }).catch(() => ({ heading: '', path: '', busyCount: 1, isDenied: false, hasExplicitEmpty: false, hasMainContent: false }));
 
     actualHeading = state.heading;
     currentPath = state.path;
+    sawBusy = state.busyCount > 0;
+    hasEmptyState = state.hasExplicitEmpty;
 
-    // Explicit login redirect check (protected route redirected to /login)
+    // 1. Unexpected redirect to /login on protected route
     if (expectedRoute !== '/login' && expectedRoute.startsWith('/app') && currentPath === '/login') {
-      return { matched: false, reason: 'login-redirect', actualHeading, currentPath };
+      return { matched: false, classification: 'auth-redirect', actualHeading, currentPath, hasEmptyState: false };
     }
 
-    // Explicit permission-denied screen check (must NOT count as authorized business capture)
+    // 2. Explicit permission-denied screen
     if (state.isDenied && expectedRoute.startsWith('/app')) {
-      return { matched: false, reason: 'permission-denied', actualHeading, currentPath };
+      return {
+        matched: expectDenied,
+        classification: expectDenied ? 'expected-permission-denied' : 'unexpected-permission-denied',
+        actualHeading,
+        currentPath,
+        hasEmptyState: false,
+      };
     }
 
+    // 3. Authorized route identity check (pathname + heading + content + settled)
+    const pathMatches = allowedPaths.has(currentPath) || (expectedRoute.startsWith('/track/') && currentPath.startsWith('/track/'));
     const headingMatches = actualHeading.toLowerCase().includes(expectedHeading.toLowerCase());
-    if (headingMatches && state.busyCount === 0) {
-      // Allow 2 animation frames for layout to settle
+    if (pathMatches && headingMatches && state.busyCount === 0 && state.hasMainContent) {
+      if (expectDenied) {
+        // Security failure: restricted persona gained access to prohibited page
+        return { matched: false, classification: 'wrong-role', actualHeading, currentPath, hasEmptyState };
+      }
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
-      return { matched: true, reason: 'matched', actualHeading, currentPath };
+      return {
+        matched: true,
+        classification: state.hasExplicitEmpty ? 'valid-empty' : 'valid-populated',
+        actualHeading,
+        currentPath,
+        hasEmptyState,
+      };
     }
 
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(200);
   }
 
-  // Classify final mismatch reason
+  // Final deterministic failure classification
+  if (sawBusy) {
+    return { matched: false, classification: 'loading-timeout', actualHeading, currentPath, hasEmptyState };
+  }
   if (
     expectedRoute !== '/app/dashboard' &&
     expectedRoute !== '/app' &&
     actualHeading.toLowerCase().includes('operations dashboard & control tower')
   ) {
-    return { matched: false, reason: 'dashboard-fallback', actualHeading, currentPath };
+    return { matched: false, classification: 'dashboard-fallback', actualHeading, currentPath, hasEmptyState };
   }
-
-  return { matched: false, reason: 'heading-mismatch', actualHeading, currentPath };
+  return { matched: false, classification: 'wrong-page', actualHeading, currentPath, hasEmptyState };
 }
