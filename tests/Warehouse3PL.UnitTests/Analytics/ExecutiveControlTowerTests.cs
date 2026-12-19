@@ -1020,20 +1020,24 @@ public class ExecutiveControlTowerTests
         dalProd.UpdatedAt = now.AddMinutes(-120);
         await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, dalProd);
 
-        // 2. P757-F04-R03: 1 contractual on-time + 1 contractual late + 1 Completed missing completion timestamp + 1 heuristic order => EXACTLY 50% contractual adherence!
+        // 2. P757-F04-R03/R05: 1 contractual on-time (full early delivery) + 1 contractual late (verified late dispatch) + 1 Completed missing completion timestamp + 1 heuristic order => EXACTLY 50% contractual adherence!
+        var lateDispOrderId = Guid.NewGuid();
+        var lateDispShpId = Guid.NewGuid();
         await context.OutboundOrders.AddRangeAsync(
             new OutboundOrder
             {
                 Id = Guid.NewGuid(), OrderNumber = "SLA-ONTIME", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
                 CustomerName = "OnTime Buyer", Status = OutboundOrderStatus.Completed,
                 OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-1),
+                DeliveryStatus = OrderDeliveryStatus.Delivered,
                 DeliveredAtUtc = now.AddHours(-2)
             },
             new OutboundOrder
             {
-                Id = Guid.NewGuid(), OrderNumber = "SLA-LATE", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                Id = lateDispOrderId, OrderNumber = "SLA-LATE", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
                 CustomerName = "Late Buyer", Status = OutboundOrderStatus.Completed,
                 OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-2),
+                DeliveryStatus = OrderDeliveryStatus.Delivered,
                 DeliveredAtUtc = now.AddHours(-1)
             },
             new OutboundOrder
@@ -1049,6 +1053,17 @@ public class ExecutiveControlTowerTests
                 CustomerName = "Heuristic Buyer", Status = OutboundOrderStatus.Allocated,
                 OrderDateUtc = now.AddHours(-30), RequiredShipDateUtc = null
             });
+        await context.Shipments.AddAsync(new Shipment
+        {
+            Id = lateDispShpId, FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-SLA-LATE-19", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-1)
+        });
+        await context.Packages.AddAsync(new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = lateDispOrderId, ShipmentId = lateDispShpId, PackageNumber = "PKG-SLA-LATE-19"
+        });
         await context.SaveChangesAsync();
 
         var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
@@ -1191,6 +1206,114 @@ public class ExecutiveControlTowerTests
         Assert.Equal(1000, bulkSla.ContractualEvaluatedOrdersCount);
         Assert.Equal(50.00m, bulkSla.ContractualSlaAdherencePercent);
         Assert.Equal(20, bulkSla.UrgentOrders.Count);
+    }
+
+    [Fact]
+    public async Task Test_21_ControlTower_R05_ShippingSlaEvidence_CompleteMultiPackageDispatch_And_LateDeliveryWithoutDispatch()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+        var reqShip = now.AddHours(-4);
+
+        // 1. Verified on-time dispatch followed by late delivery => CompletedWithinSla
+        var ordOnTimeDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-ONTIME-DISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "OnTime Dispatch Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var shpOnTime = new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-R05-OT", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-5)
+        };
+        var pkgOnTime = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordOnTimeDisp.Id, ShipmentId = shpOnTime.Id, PackageNumber = "PKG-R05-OT"
+        };
+
+        // 2. Verified late dispatch => CompletedOutsideSla
+        var ordLateDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-LATE-DISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Late Dispatch Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var shpLate = new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-R05-LATE", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-2)
+        };
+        var pkgLate = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordLateDisp.Id, ShipmentId = shpLate.Id, PackageNumber = "PKG-R05-LATE"
+        };
+
+        // 3. Missing dispatch evidence with late delivery => Insufficient evidence (NOT a breach!)
+        var ordLateDelivNoDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-LATE-DELIV-NODISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Late Deliv No Disp Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+
+        // 4. Verified full delivery BEFORE shipping deadline => CompletedWithinSla
+        var ordEarlyFullDeliv = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-EARLY-DELIV", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Early Delivery Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-6)
+        };
+
+        // 5. Incomplete multi-package dispatch evidence (pkg 1 dispatched on time, pkg 2 NOT dispatched) with late delivery => Insufficient evidence!
+        var ordIncompleteMulti = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-INCOMPLETE-MULTI", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Incomplete MultiPkg Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var pkgMulti1 = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordIncompleteMulti.Id, ShipmentId = shpOnTime.Id, PackageNumber = "PKG-R05-M1"
+        };
+        var pkgMulti2 = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordIncompleteMulti.Id, ShipmentId = null, PackageNumber = "PKG-R05-M2"
+        };
+
+        await context.OutboundOrders.AddRangeAsync(ordOnTimeDisp, ordLateDisp, ordLateDelivNoDisp, ordEarlyFullDeliv, ordIncompleteMulti);
+        await context.Shipments.AddRangeAsync(shpOnTime, shpLate);
+        await context.Packages.AddRangeAsync(pkgOnTime, pkgLate, pkgMulti1, pkgMulti2);
+        await context.SaveChangesAsync();
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var sla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.ChicagoFacilityId, fix.ClientAlphaId, now);
+
+        // Conclusive orders = #1 (on-time disp) + #2 (late disp) + #4 (early full delivery) = 3 (2 on-time, 1 late => 66.67%)
+        // Inconclusive orders = #3 (late delivery without dispatch) + #5 (incomplete multi-package dispatch) = 2
+        Assert.Equal(3, sla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(2, sla.CompletedWithinSlaCount);
+        Assert.Equal(1, sla.CompletedOutsideSlaCount);
+        Assert.Equal(66.67m, sla.ContractualSlaAdherencePercent);
+        Assert.Equal(2, sla.MissingCompletionEvidenceOrdersCount);
+        Assert.False(sla.HasCompleteContractualSlaCohort);
+        Assert.Equal("IncompleteContractualCohort", sla.SlaDeadlineBasis);
     }
 
     #endregion

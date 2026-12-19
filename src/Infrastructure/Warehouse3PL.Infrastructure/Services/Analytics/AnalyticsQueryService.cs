@@ -582,12 +582,14 @@ public class AnalyticsQueryService : IAnalyticsQueryService
                 o.OrderDateUtc,
                 o.RequiredShipDateUtc,
                 o.Status,
+                o.DeliveryStatus,
                 o.DeliveredAtUtc
             })
             .ToListAsync(cancellationToken);
 
-        // Resolve authoritative shipment dispatch timestamps for Completed orders via Package -> Shipment.DispatchedAtUtc
-        // so orders dispatched on time but delivered later are never misclassified as shipping SLA breaches!
+        // P757-F04-R05: Resolve COMPLETE package/shipment dispatch evidence for Completed orders.
+        // An order has authoritative dispatch evidence ONLY when it has at least one non-deleted package
+        // and EVERY non-deleted package is linked to a non-deleted, non-cancelled Shipment with DispatchedAtUtc.
         var completedOrderIds = orders
             .Where(o => o.Status == OutboundOrderStatus.Completed)
             .Select(o => o.Id)
@@ -595,20 +597,32 @@ public class AnalyticsQueryService : IAnalyticsQueryService
         var dispatchedAtByOrderId = new Dictionary<Guid, DateTime>();
         if (completedOrderIds.Count > 0)
         {
-            var dispatchRows = await _dbContext.Packages
+            var packageRows = await _dbContext.Packages
                 .AsNoTracking()
-                .Where(p => !p.IsDeleted &&
-                            completedOrderIds.Contains(p.OutboundOrderId) &&
-                            p.Shipment != null &&
-                            !p.Shipment.IsDeleted &&
-                            p.Shipment.Status != ShipmentStatus.Cancelled &&
-                            p.Shipment.DispatchedAtUtc.HasValue)
-                .GroupBy(p => p.OutboundOrderId)
-                .Select(g => new { OrderId = g.Key, DispatchedAtUtc = g.Max(p => p.Shipment!.DispatchedAtUtc!.Value) })
+                .Where(p => !p.IsDeleted && completedOrderIds.Contains(p.OutboundOrderId))
+                .Select(p => new
+                {
+                    p.OutboundOrderId,
+                    HasVerifiedDispatch = p.Shipment != null &&
+                                          !p.Shipment.IsDeleted &&
+                                          p.Shipment.Status != ShipmentStatus.Cancelled &&
+                                          p.Shipment.DispatchedAtUtc.HasValue,
+                    DispatchedAtUtc = p.Shipment != null &&
+                                      !p.Shipment.IsDeleted &&
+                                      p.Shipment.Status != ShipmentStatus.Cancelled
+                        ? p.Shipment.DispatchedAtUtc
+                        : null
+                })
                 .ToListAsync(cancellationToken);
-            foreach (var row in dispatchRows)
+
+            foreach (var grp in packageRows.GroupBy(p => p.OutboundOrderId))
             {
-                dispatchedAtByOrderId[row.OrderId] = DateTime.SpecifyKind(row.DispatchedAtUtc, DateTimeKind.Utc);
+                if (grp.All(p => p.HasVerifiedDispatch && p.DispatchedAtUtc.HasValue))
+                {
+                    dispatchedAtByOrderId[grp.Key] = DateTime.SpecifyKind(
+                        grp.Max(p => p.DispatchedAtUtc!.Value),
+                        DateTimeKind.Utc);
+                }
             }
         }
 
@@ -635,28 +649,39 @@ public class AnalyticsQueryService : IAnalyticsQueryService
 
             if (order.Status == OutboundOrderStatus.Completed)
             {
-                // P757-F04-R04: Prefer verified Shipment.DispatchedAtUtc for RequiredShipDateUtc; fall back only to verified DeliveredAtUtc.
-                // Never substitute unrelated DeliveryStatusUpdatedAtUtc! Exclude missing completion evidence from contractual adherence.
-                DateTime? completionTs = dispatchedAtByOrderId.TryGetValue(order.Id, out var shipDispatchedUtc)
-                    ? shipDispatchedUtc
-                    : order.DeliveredAtUtc;
-                if (!completionTs.HasValue)
+                // P757-F04-R05:
+                // 1) Complete multi-package Shipment.DispatchedAtUtc is authoritative for shipping SLA (on-time or late).
+                // 2) Verified full delivery (DeliveryStatus == Delivered && DeliveredAtUtc <= reqDate) proves on-time shipping.
+                // 3) Late delivery without authoritative dispatch evidence, or incomplete multi-package dispatch evidence
+                //    without conclusive full early delivery, is inconclusive and MUST be excluded from contractual adherence.
+                if (dispatchedAtByOrderId.TryGetValue(order.Id, out var shipDispatchedUtc))
                 {
-                    missingCompletionEvidenceCount++;
-                    continue;
+                    if (!isHeuristic) contractualTotal++;
+                    if (shipDispatchedUtc <= reqDate)
+                    {
+                        slaStatus = FulfillmentSlaStatus.CompletedWithinSla;
+                        completedWithin++;
+                        if (!isHeuristic) contractualWithin++;
+                    }
+                    else
+                    {
+                        slaStatus = FulfillmentSlaStatus.CompletedOutsideSla;
+                        completedOutside++;
+                    }
                 }
-
-                if (!isHeuristic) contractualTotal++;
-                if (completionTs.Value <= reqDate)
+                else if (order.DeliveryStatus == OrderDeliveryStatus.Delivered &&
+                         order.DeliveredAtUtc.HasValue &&
+                         order.DeliveredAtUtc.Value <= reqDate)
                 {
+                    if (!isHeuristic) contractualTotal++;
                     slaStatus = FulfillmentSlaStatus.CompletedWithinSla;
                     completedWithin++;
                     if (!isHeuristic) contractualWithin++;
                 }
                 else
                 {
-                    slaStatus = FulfillmentSlaStatus.CompletedOutsideSla;
-                    completedOutside++;
+                    missingCompletionEvidenceCount++;
+                    continue;
                 }
             }
             else
