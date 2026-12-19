@@ -4,7 +4,8 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Baseline (Phase 7.5.6 Formal Closure):** `593a06e1d6c83580dfa3f529a318ed1a945a072b` (Implementation SHA: `b767fe61cf704dd5197755ab58d03d74d3005e66`)
-- **Submitted Implementation SHA (Final Two Closure Exceptions P757-F03-R04 & P757-F04-R04):** `5a3bf01776b6861b9c869dfbf79c1ec1056eb935`
+- **Submitted Implementation SHA (Final Shipping SLA Evidence Closure P757-F04-R05):** `96452ac1a017657f85dfbecaf1659085239c3ba2`
+- **Previous Final Two Closure Exceptions SHA (P757-F03-R04 & P757-F04-R04):** `5a3bf01776b6861b9c869dfbf79c1ec1056eb935` (Docs HEAD: `89d808fcd162f1639b76ad7fecbaa1d076862569`)
 - **Previous Terminal Exception SHA (P757-F01-R03–F04-R03):** `41fedad651978d99512165681136dfaf725d23d1` (Docs HEAD: `d72df7f67ccc5f94a8405c2492c6dcf7a6238a9e`)
 - **Previous Consolidated Terminal SHA (P757-F01-R02–F04-R02):** `2fb827195c8157e199bb55dfe20784cd40a0fa90` (Docs HEAD: `ea8b37b6dd2636841b124af67c69a03c61430a5e`)
 - **Previous Targeted Residual SHA (P757-F01-R01–F05-R01):** `12598974e7e016de2cb58056b3c7881b2fae0f41` (Docs HEAD: `dcf6e3769be0163964bd9d991c26d6d359493e2e`)
@@ -249,3 +250,35 @@
 - **`npm run build` (`vite build`):** succeeded cleanly (`0` errors)
 
 - **Stop Point:** Final two closure exceptions (`P757-F03-R04` & `P757-F04-R04`) are submitted for the **Phase 7.5.7 Formal Closure Acceptance Gate**. Phase 8 has not been initiated.
+
+---
+
+## 9. Final Shipping SLA Evidence Closure (`P757-F04-R05`)
+
+### 9.1 Closure Summary
+
+| Finding | Resolution Summary |
+| --- | --- |
+| **P757-F04-R05** | **Complete Multi-Package Dispatch Evidence & No Late-Delivery Breach Inference:** Updated `AnalyticsQueryService.GetOrderFulfillmentSlaDashboardAsync` to inspect ALL non-deleted packages belonging to each `Completed` order and treat `Shipment.DispatchedAtUtc` as authoritative only when every package links to a non-deleted, non-cancelled shipment with `DispatchedAtUtc` populated (`grp.All(...)`). Verified full delivery (`DeliveryStatus == OrderDeliveryStatus.Delivered && DeliveredAtUtc <= RequiredShipDateUtc`) continues to prove on-time shipping, while late delivery without authoritative dispatch evidence and incomplete multi-package dispatch evidence without conclusive early full delivery are excluded from the contractual adherence denominator and counted in `MissingCompletionEvidenceOrdersCount` (never misclassified as shipping SLA breaches). |
+
+### 9.2 Verified Final CI Evidence (Workflow `#574` — 3/3 GREEN on Attempt 1)
+
+- **Workflow:** `#574`
+- **Run ID:** `50434781133` (`conclusion: success`, `run_attempt: 1`)
+- **Final Implementation SHA:** `96452ac1a017657f85dfbecaf1659085239c3ba2`
+- **URL:** `https://github.com/Umesh1200/3PL_Warehouse_Logistics/actions/runs/50434781133`
+
+| Job | Job ID | Conclusion | Verified Coverage |
+| --- | --- | --- | --- |
+| `.NET Unit & Security Regression Tests` | `155616663860` | `success` | `1,738/1,738` passed (`0` failed, `0` skipped) |
+| `rollback-retry` (PostgreSQL 16 + Redis 7) | `155616664133` | `success` | `PG-1` through `PG-142.5` passed cleanly |
+| `MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)` | `155616664147` | `success` | `21/21` scenarios passed |
+
+### 9.3 Local Verification (Post-R05 Closure)
+
+- **`dotnet test tests/Warehouse3PL.UnitTests`:** `1,738/1,738` passed (`0` failed, `0` skipped)
+- **`dotnet build tests/verification/Phase73PostgresCheck`:** succeeded (`0` errors)
+- **`npx tsc --noEmit`:** `0` errors
+- **`npx vitest run src/test/control-tower.test.tsx --maxWorkers=1`:** `15/15` passed (no frontend files modified in R05)
+
+- **Stop Point:** Final shipping SLA evidence closure (`P757-F04-R05`) is submitted for the **Phase 7.5.7 Formal Closure Acceptance Gate**. Phase 8 has not been initiated.
