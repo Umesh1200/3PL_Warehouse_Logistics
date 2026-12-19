@@ -44,3 +44,8 @@ artifacts/
 Thumbs.db
 # Generated frontend handoff archives are release artifacts, not source.
 src/UI/Nexus3PLFrontend-scaffold.zip
+
+## Automated Visual QA runtime outputs (keep local; never commit raw screenshots/traces/videos)
+visual-qa-results/
+src/UI/Nexus3PLFrontend/visual-qa-results/
+.impeccable/config.local.json

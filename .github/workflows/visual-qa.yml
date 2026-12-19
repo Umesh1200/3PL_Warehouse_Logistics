@@ -1,0 +1,138 @@
+name: Automated Visual QA (Phase 7.7.2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Visual QA scope (selftest | smoke | pilot)'
+        required: false
+        default: 'smoke'
+        type: choice
+        options:
+          - selftest
+          - smoke
+          - pilot
+      mode:
+        description: 'Audit mode (audit reports defects; strict fails on P0/P1)'
+        required: false
+        default: 'audit'
+        type: choice
+        options:
+          - audit
+          - strict
+
+concurrency:
+  group: visual-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual-qa:
+    name: Visual QA Detector Self-Tests & Smoke (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/UI/Nexus3PLFrontend/package-lock.json
+
+      - name: Install frontend dependencies & Chromium
+        working-directory: src/UI/Nexus3PLFrontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Visual QA detector self-tests
+        working-directory: src/UI/Nexus3PLFrontend
+        run: npm run qa:visual:selftest
+
+      - name: Run Visual QA smoke suite against live synthetic stack
+        if: ${{ inputs.scope != 'selftest' }}
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://127.0.0.1:5000
+          NEXUS_VS_BOOTSTRAP: 'false'
+          Monitoring__Enabled: 'false'
+          ConnectionStrings__DefaultConnection: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword
+          Redis__EnableRedis: 'true'
+          Redis__ConnectionString: 127.0.0.1:6379,abortConnect=false
+          Cors__AllowedOrigins__0: http://127.0.0.1:3001
+          VISUAL_QA_RUN_ID: ci-${{ github.run_id }}
+          VISUAL_QA_SCOPE: ${{ inputs.scope || 'smoke' }}
+          VISUAL_QA_VIEWPORTS: ${{ inputs.scope == 'pilot' && 'all' || 'smoke' }}
+          VISUAL_QA_MODE: ${{ inputs.mode || 'audit' }}
+          VISUAL_QA_A11Y: 'true'
+        run: |
+          dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile -- --migrate-db
+          dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile --no-build &
+          API_PID=$!
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:5000/api/v1/health/ready > /dev/null; then break; fi
+            sleep 2
+          done
+          (cd src/UI/Nexus3PLFrontend && npm run build && npx vite preview --port 3001 --strictPort --host 127.0.0.1) &
+          UI_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3001/ > /dev/null; then break; fi
+            sleep 1
+          done
+          export QA_SUPERADMIN_EMAIL="admin@3pllogistics.com"
+          export QA_SUPERADMIN_PASSWORD="${{ secrets.QA_SUPERADMIN_PASSWORD }}"
+          if [ -z "$QA_SUPERADMIN_PASSWORD" ]; then
+            export QA_SUPERADMIN_PASSWORD=$(grep -A 5 '"admin@3pllogistics.com"' src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbInitializer.cs | sed -n 's/.*HashPassword("\([^"]*\)").*/\1/p' | head -n1)
+          fi
+          export QA_CLIENTADMIN_EMAIL="client.admin@apexretail.com"
+          export QA_CLIENTADMIN_PASSWORD="${{ secrets.QA_CLIENTADMIN_PASSWORD }}"
+          if [ -z "$QA_CLIENTADMIN_PASSWORD" ]; then
+            export QA_CLIENTADMIN_PASSWORD=$(grep -A 5 '"client.admin@apexretail.com"' src/Infrastructure/Warehouse3PL.Infrastructure/Persistence/Seed/DbInitializer.cs | sed -n 's/.*HashPassword("\([^"]*\)").*/\1/p' | head -n1)
+          fi
+          (cd src/UI/Nexus3PLFrontend && npx playwright test -c playwright.visual.config.ts --project=visual-pilot)
+          EXIT_CODE=$?
+          kill $API_PID $UI_PID || true
+          exit $EXIT_CODE
+
+      - name: Upload sanitized Visual QA report & screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-qa-report-${{ github.run_id }}
+          path: |
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/summary.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/defects.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/coverage.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/report.html
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/ai-review/
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/screenshots/
+          retention-days: 7
+          if-no-files-found: ignore

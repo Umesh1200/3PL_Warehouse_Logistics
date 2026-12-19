@@ -8,7 +8,16 @@
     "dev:vs": "node ../../../scripts/dev/start-frontend.mjs",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "qa:visual": "playwright test -c playwright.visual.config.ts --project=visual-pilot",
+    "qa:visual:smoke": "node -e \"process.env.VISUAL_QA_SCOPE='smoke';process.env.VISUAL_QA_VIEWPORTS='smoke';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:full": "node -e \"process.env.VISUAL_QA_SCOPE='full';process.env.VISUAL_QA_VIEWPORTS='all';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:desktop": "node -e \"process.env.VISUAL_QA_VIEWPORTS='desktop';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:mobile": "node -e \"process.env.VISUAL_QA_VIEWPORTS='mobile';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:accessibility": "node -e \"process.env.VISUAL_QA_A11Y='true';process.env.VISUAL_QA_VIEWPORTS='smoke';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:record": "node -e \"process.env.VISUAL_QA_VIDEO_MODE='on';process.env.VISUAL_QA_SCOPE='smoke';process.env.VISUAL_QA_VIEWPORTS='desktop-standard';require('child_process').execSync('npx playwright test -c playwright.visual.config.ts --project=visual-pilot',{stdio:'inherit'})\"",
+    "qa:visual:report": "node -e \"const fs=require('fs'),p=require('path'),d='visual-qa-results';const dirs=fs.readdirSync(d).sort().reverse();console.log(p.resolve(d,dirs[0],'report.html'))\"",
+    "qa:visual:selftest": "playwright test -c playwright.visual.config.ts --project=visual-selftest"
   },
   "dependencies": {
     "lucide-react": "^1.77.0",
@@ -16,6 +25,7 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.65.1",
     "@testing-library/react": "^16.3.0",
     "@types/node": "^26.6.6",

@@ -25,6 +25,6 @@ export default defineConfig({
     environment: 'jsdom',
     restoreMocks: true,
     globals: true,
-    exclude: ['e2e/**', 'e2e-live/**', 'node_modules/**', 'dist/**']
+    exclude: ['e2e/**', 'e2e-live/**', 'e2e-visual/**', 'visual-qa-results/**', 'node_modules/**', 'dist/**']
   }
 });
