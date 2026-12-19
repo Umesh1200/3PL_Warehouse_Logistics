@@ -132,3 +132,43 @@ describe('VS-F01-R01: Authoritative Readiness & Recoverable Login State', () => 
     );
   });
 });
+
+describe('P761-F06: Development Login Shortcuts & Auth Error Handling', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('populates only real backend-seeded emails without embedding passwords or stale .local accounts', () => {
+    renderLogin(vi.fn(), { enableReadinessProbe: false });
+
+    const shortcuts = screen.getByTestId('dev-login-shortcuts');
+    expect(shortcuts.textContent).not.toMatch(/superadmin@3pl\.local|ops@3pl\.local|client@tenant\.local/i);
+
+    fireEvent.click(screen.getByTestId('dev-login-superadmin'));
+    expect((screen.getByLabelText(/Work Email/i) as HTMLInputElement).value).toBe('admin@3pllogistics.com');
+    expect((screen.getByLabelText(/Password/i) as HTMLInputElement).value).toBe('');
+
+    fireEvent.click(screen.getByTestId('dev-login-clientadmin'));
+    expect((screen.getByLabelText(/Work Email/i) as HTMLInputElement).value).toBe('client.admin@apexretail.com');
+    expect((screen.getByLabelText(/Password/i) as HTMLInputElement).value).toBe('');
+  });
+
+  it('distinguishes HTTP 401 invalid credentials from API unavailability and keeps the form usable', async () => {
+    const loginMock = vi.fn().mockRejectedValue({
+      status: 401,
+      data: { detail: 'Invalid email or password.' },
+      message: 'Unauthorized',
+    });
+
+    renderLogin(loginMock, { enableReadinessProbe: false });
+
+    fireEvent.change(screen.getByLabelText(/Work Email/i), { target: { value: 'admin@3pllogistics.com' } });
+    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 'WrongPass!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Platform/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/Invalid email or password\./i);
+    expect(screen.queryByTestId('backend-initializing-banner')).toBeNull();
+    expect((screen.getByRole('button', { name: /Sign In to Platform/i }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});

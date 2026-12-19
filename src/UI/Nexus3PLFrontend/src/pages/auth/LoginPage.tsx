@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter, Link } from '../../context/RouterContext';
 import logoFull from '../../assets/logo-full.svg';
+import { DEV_LOGIN_ACCOUNTS } from '../../config/devLoginAccounts';
 
 interface LoginPageProps {
   /** Override automatic dev-mode readiness probe (used in unit tests). */
@@ -25,10 +26,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [backendStatus, setBackendStatus] = useState<'ready' | 'initializing'>('ready');
   const [retryCount, setRetryCount] = useState(0);
 
+  const passwordInputRef = React.useRef<HTMLInputElement>(null);
   const isDevMode = Boolean(import.meta.env.DEV);
   const isExpired = queryParams.get('expired') === 'true';
   const redirectTarget = queryParams.get('redirect') || '/app/dashboard';
-  const showDemoCredentials = Boolean(import.meta.env.DEV || import.meta.env.VITE_APP_MODE === 'demo');
+  const showDevQuickFill = import.meta.env.DEV;
   const shouldProbeReadiness =
     enableReadinessProbe !== undefined
       ? enableReadinessProbe
@@ -137,10 +139,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   };
 
-  const fillSyntheticCredentials = (u: string, p: string) => {
-    setEmail(u);
-    setPassword(p);
+  const fillDevAccountEmail = (devEmail: string) => {
+    setEmail(devEmail);
+    setPassword('');
     setErrorMessage(null);
+    setErrorIsTransientStartup(false);
+    passwordInputRef.current?.focus();
   };
 
   return (
@@ -212,6 +216,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <div className="form-group">
               <label htmlFor="login-password">Password</label>
               <input
+                ref={passwordInputRef}
                 id="login-password"
                 type="password"
                 className="form-control"
@@ -234,35 +239,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </button>
           </form>
 
-          {/* Quick-Fill Sandbox Credentials for Development / Demo Mode */}
-          {showDemoCredentials && (
-            <div className="sandbox-panel">
+          {/* Development-only email quick-fill (dead-code-eliminated from production builds) */}
+          {import.meta.env.DEV && showDevQuickFill && (
+            <div className="sandbox-panel" data-testid="dev-login-shortcuts">
               <div className="sandbox-header">
-                <span className="sandbox-badge">DEMO & QA CREDENTIALS</span>
-                <span className="sandbox-note">Click to populate synthetic test account</span>
+                <span className="sandbox-badge">DEV ACCOUNT SHORTCUTS</span>
+                <span className="sandbox-note">
+                  Populates seeded dev email only. Passwords are never embedded in the frontend; obtain local dev
+                  passwords from <code>DbInitializer.cs</code>.
+                </span>
               </div>
               <div className="sandbox-buttons">
-                <button
-                  type="button"
-                  className="btn-sandbox"
-                  onClick={() => fillSyntheticCredentials('superadmin@3pl.local', 'SuperAdmin123!')}
-                >
-                  SuperAdmin (All Perms)
-                </button>
-                <button
-                  type="button"
-                  className="btn-sandbox"
-                  onClick={() => fillSyntheticCredentials('ops@3pl.local', 'OpsStaff123!')}
-                >
-                  Ops Staff (Warehouse)
-                </button>
-                <button
-                  type="button"
-                  className="btn-sandbox"
-                  onClick={() => fillSyntheticCredentials('client@tenant.local', 'ClientTenant123!')}
-                >
-                  Client Tenant (Scoped)
-                </button>
+                {DEV_LOGIN_ACCOUNTS.map((account) => (
+                  <button
+                    key={account.id}
+                    type="button"
+                    className="btn-sandbox"
+                    data-testid={`dev-login-${account.id}`}
+                    onClick={() => fillDevAccountEmail(account.email)}
+                  >
+                    {account.label} — {account.email}
+                  </button>
+                ))}
               </div>
             </div>
           )}
