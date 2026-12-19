@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "1.0.0",
+  "phase": "7.7.3",
+  "runId": "full-audit-phase773",
+  "appSha": "d46809efe006ad5ea0959c72e32d2074ae315c6d",
+  "baselineStatus": "discovery-only-not-approved",
+  "coverage": {
+    "manifestRoutes": 64,
+    "plannedPrimaryCombinations": 512,
+    "completedPrimaryCombinations": 512,
+    "passedPrimaryCombinations": 504,
+    "failedPrimaryCombinations": 8,
+    "blockedCombinations": 0,
+    "skippedCombinations": 0,
+    "missingCombinations": 0,
+    "duplicateCombinations": 0,
+    "screenshotsCaptured": 516,
+    "a11yScanned": 512,
+    "a11yViolations": 418,
+    "a11yIncomplete": 96
+  },
+  "automatedRawCounts": {
+    "total": 779,
+    "P0": 0,
+    "P1": 16,
+    "P2": 640,
+    "P3": 123,
+    "groupedRootCauses": 7
+  },
+  "findings": [
+    { "id": "VQA-001", "severity": "P1", "category": "accessibility", "status": "confirmed-defect", "routes": ["OPS-01", "OPS-02"], "viewports": "all-8", "rawOccurrences": 16, "owner": "ReceivingPage / PutawayPage (.form-select)", "ruleId": "select-name", "targetStage": "7.7.10", "title": "Select controls missing accessible label" },
+    { "id": "VQA-002", "severity": "P2", "category": "visual-component", "status": "confirmed-defect", "routes": ["AN-04", "AN-05", "ADM-06", "ADM-07"], "viewports": "all-8", "rawOccurrences": 4, "owner": "Shared TabBar / Button CSS", "ruleId": "unstyled-tabs-duplicate-refresh", "targetStage": "7.7.6", "title": "Unstyled raw tab bars and duplicate Refresh Data button" },
+    { "id": "VQA-003", "severity": "P2", "category": "visual-layout", "status": "confirmed-defect", "routes": ["OPS-03"], "viewports": "all-8", "rawOccurrences": 1, "owner": "StockOnHandPage", "ruleId": "table-header-collision", "targetStage": "7.7.10", "title": "Colliding numeric table headers and unstyled search input" },
+    { "id": "VQA-004", "severity": "P2", "category": "product-honesty", "status": "confirmed-defect", "routes": ["CT-01"], "viewports": "all-8", "rawOccurrences": 1, "owner": "DashboardPage (Control Tower)", "ruleId": "misleading-zero-health-score", "targetStage": "7.7.8", "title": "PROJECTIONS UNAVAILABLE contradicted by 0 KPIs and green 100/100 health badge" },
+    { "id": "VQA-005", "severity": "P2", "category": "error-handling", "status": "confirmed-defect", "routes": ["PUB-03"], "viewports": "all-8", "rawOccurrences": 8, "owner": "PublicTrackingPage", "ruleId": "raw-rfc9110-json-exposed", "targetStage": "7.7.7", "title": "Raw RFC 9110 404 JSON and traceId rendered to public users" },
+    { "id": "VQA-006", "severity": "P2", "category": "accessibility", "status": "confirmed-defect", "routes": "61-routes", "viewports": "all-8", "rawOccurrences": 252, "owner": "tokens.css / shared CSS", "ruleId": "color-contrast", "targetStage": "7.7.5", "title": "WCAG AA color-contrast failures across 61 routes" },
+    { "id": "VQA-007", "severity": "P2", "category": "accessibility-responsive", "status": "confirmed-defect", "routes": "25-routes", "viewports": ["tablet-landscape", "tablet-portrait", "mobile-standard", "mobile-small", "warehouse-handheld"], "rawOccurrences": 238, "owner": "Sidebar.tsx (a.nav-link) / shared controls", "ruleId": "touch-target-size", "targetStage": "7.7.7", "title": "Undersized touch targets on tablet, mobile, and handheld viewports" },
+    { "id": "VQA-008", "severity": "P2", "category": "accessibility", "status": "confirmed-defect", "routes": "20-routes", "viewports": "all-8", "rawOccurrences": 128, "owner": "Shared icon/action buttons", "ruleId": "label-content-name-mismatch", "targetStage": "7.7.6", "title": "Accessible name does not contain visible label text" },
+    { "id": "VQA-009", "severity": "P2", "category": "responsive", "status": "confirmed-defect", "routes": ["AN-01", "AN-05"], "viewports": ["warehouse-handheld", "mobile-small"], "rawOccurrences": 2, "owner": "Shared analytics scope toolbar", "ruleId": "right-edge-clip", "targetStage": "7.7.14", "title": "Facility pill and observation window dropdown clip off right edge at 360px" },
+    { "id": "VQA-010", "severity": "P2", "category": "information-hierarchy", "status": "confirmed-defect", "routes": "40+-routes", "viewports": "all-8", "rawOccurrences": 40, "owner": "AppShell.tsx + page headers", "ruleId": "duplicate-page-heading", "targetStage": "7.7.7", "title": "Duplicate page heading rendered in both AppShell and card header" },
+    { "id": "VQA-011", "severity": "P2", "category": "data-hygiene-ux", "status": "confirmed-defect", "routes": ["MDM-11"], "viewports": "all-8", "rawOccurrences": 1, "owner": "DynamicEntityPage (Locations schema)", "ruleId": "raw-uuid-hardcoded-city", "targetStage": "7.7.9", "title": "Raw UUID hierarchy path and hardcoded Chicago Central Hub subtitle" },
+    { "id": "VQA-012", "severity": "P2", "category": "navigation-ia", "status": "usability-improvement", "routes": "all-authenticated", "viewports": "all-8", "rawOccurrences": 1, "owner": "Sidebar.tsx", "ruleId": "flat-sidebar-overflow", "targetStage": "7.7.7", "title": "61 non-collapsible sidebar items with wrapped labels and no search" },
+    { "id": "VQA-013", "severity": "P2", "category": "accessibility", "status": "confirmed-defect", "routes": ["ADM-05", "ADM-06", "AN-01", "CT-01"], "viewports": "6-viewports", "rawOccurrences": 16, "owner": "Scrollable table wrappers", "ruleId": "scrollable-region-focusable", "targetStage": "7.7.15", "title": "Scrollable regions missing keyboard focusability" },
+    { "id": "VQA-014", "severity": "P2", "category": "accessibility", "status": "confirmed-defect", "routes": ["ADM-06", "AN-04", "AN-05"], "viewports": ["mobile-small", "warehouse-handheld"], "rawOccurrences": 6, "owner": "Unstyled tab buttons", "ruleId": "target-size", "targetStage": "7.7.6", "title": "Tab buttons fail WCAG 2.5.8 target-size at 360px" },
+    { "id": "VQA-015", "severity": "P3", "category": "component-polish", "status": "confirmed-defect", "routes": ["MDM-05", "MDM-07", "MDM-09", "MDM-14", "MDM-15", "MDM-18", "MDM-22", "MDM-25", "MDM-27", "MDM-28", "MDM-29", "MDM-30", "MDM-31", "MDM-32"], "viewports": "all-8", "rawOccurrences": 14, "owner": "DynamicList empty state", "ruleId": "double-plus-cta", "targetStage": "7.7.9", "title": "Literal double-plus '+ + New ...' in empty-state primary buttons" },
+    { "id": "VQA-016", "severity": "P3", "category": "network-lifecycle", "status": "confirmed-defect", "routes": "12-routes", "viewports": "all-8", "rawOccurrences": 123, "owner": "Sidebar.tsx + schemaService.ts", "ruleId": "aborted-schemas-request", "targetStage": "7.7.7", "title": "GET /api/v1/schemas aborted due to signal bypassing dedupe and revalidate:true" },
+    { "id": "VQA-017", "severity": "P3", "category": "design-system", "status": "design-recommendation", "routes": "app-wide", "viewports": "all-8", "rawOccurrences": 1, "owner": "tokens.css / base.css / 24 inline styles", "ruleId": "purple-saas-fragmentation", "targetStage": "7.7.5", "title": "Purple/indigo #5254e6, glow shadows, 40 uppercase rules, 156 native selects" },
+    { "id": "VQA-018", "severity": "P3", "category": "copy-hygiene", "status": "confirmed-defect", "routes": ["FAC-ORD1-all", "MDM-06", "MDM-01"], "viewports": "all-8", "rawOccurrences": 3, "owner": "Seed data / schema copy / Modal", "ruleId": "typos-and-readonly-label", "targetStage": "7.7.9", "title": "Seeded typo 'Kathmandu Fullfillment', 'Draft-to-VerifiedApproved', 'Cancel' on read-only modal" },
+    { "id": "VQA-019", "severity": "P3", "category": "responsive-ux", "status": "usability-improvement", "routes": ["OPS-04"], "viewports": ["tablet-portrait", "mobile-standard", "mobile-small", "warehouse-handheld"], "rawOccurrences": 1, "owner": "OutboundOrdersPage", "ruleId": "expanded-mobile-filter-wall", "targetStage": "7.7.11", "title": "Expanded filter panel consumes 70-100% of mobile/tablet viewport" },
+    { "id": "VQA-020", "severity": "P3", "category": "usability-density", "status": "usability-improvement", "routes": ["ADM-02", "CT-01", "BIL-01"], "viewports": "desktop", "rawOccurrences": 3, "owner": "RolesPage / DashboardPage / BillingPage", "ruleId": "layout-density-imbalance", "targetStage": "7.7.8", "title": "Unpaginated permissions dump, orphaned 4+2 KPI grid, wrapped orphan billing tab" }
+  ]
+}
