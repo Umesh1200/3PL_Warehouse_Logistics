@@ -63,6 +63,7 @@ server.listen(PORT, HOST, () => {
   console.log(` Concept A (Modern)  : http://${HOST}:${PORT}/concept-a/`);
   console.log(` Concept B (Minimal) : http://${HOST}:${PORT}/concept-b/`);
   console.log(` Concept C (Ops)     : http://${HOST}:${PORT}/concept-c/`);
+  console.log(` Concept D (Nexus)   : http://${HOST}:${PORT}/concept-d/`);
   console.log(' Press Ctrl+C to stop this isolated prototype server.');
   console.log('==============================================================');
 });
