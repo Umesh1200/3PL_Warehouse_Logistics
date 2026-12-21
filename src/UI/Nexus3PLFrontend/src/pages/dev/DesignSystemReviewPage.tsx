@@ -144,7 +144,7 @@ export const DesignSystemReviewPage: React.FC = () => {
 
         <section className="ds-rev-sheet" aria-labelledby="ds-sec-table">
           <h2 className="ds-rev-h2" id="ds-sec-table">Density-aware inventory table foundation</h2>
-          <div className="ds-rev-table-wrap">
+          <div className="ds-rev-table-wrap ds-focus-ring" tabIndex={0} role="region" aria-label="Sample inventory table">
             <table className="ds-rev-table">
               <thead>
                 <tr>

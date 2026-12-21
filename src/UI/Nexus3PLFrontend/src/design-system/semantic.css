@@ -184,7 +184,7 @@
   --ds-chart-stale:           var(--ds-primitive-amber-500);
 }
 
-/* === Explicit Density Overrides === */
+/* === Explicit Density Overrides (re-bind component height contracts so cascade updates reliably) === */
 [data-ds-density="compact"] {
   --ds-density-row-height:    36px;
   --ds-density-ctrl-height:   34px;
@@ -193,6 +193,9 @@
   --ds-density-card-pad:      16px;
   --ds-density-field-gap:     12px;
   --ds-density-touch-target:  36px;
+  --ds-btn-height:            34px;
+  --ds-input-height:          34px;
+  --ds-table-row-height:      36px;
 }
 
 [data-ds-density="comfortable"] {
@@ -203,6 +206,9 @@
   --ds-density-card-pad:      20px;
   --ds-density-field-gap:     16px;
   --ds-density-touch-target:  40px;
+  --ds-btn-height:            40px;
+  --ds-input-height:          40px;
+  --ds-table-row-height:      44px;
 }
 
 [data-ds-density="touch"] {
@@ -213,4 +219,7 @@
   --ds-density-card-pad:      20px;
   --ds-density-field-gap:     16px;
   --ds-density-touch-target:  44px;
+  --ds-btn-height:            44px;
+  --ds-input-height:          44px;
+  --ds-table-row-height:      52px;
 }
