@@ -7,5 +7,5 @@
 | Screenshot | Route | Viewport | Decoded | DPR | Bytes |
 | --- | --- | --- | --- | ---: | ---: |
 | ![CT-01 1366x768](screenshots/ct01-dashboard-1366x768.png) | `/app/dashboard` | `1366x768` | `1366x768` | 1 | 230,551 |
-| ![CT-01 360x640](screenshots/ct01-dashboard-360x640.png) | `/app/dashboard` | `360x640` | `720x1280` | 1 | 194,713 |
+| ![CT-01 360x640](screenshots/ct01-dashboard-360x640.png) | `/app/dashboard` | `360x640` | `720x1280` | 2 | 194,713 |
 | ![OPS-03 768x1024](screenshots/ops03-inventory-768x1024.png) | `/app/inventory/stock` | `768x1024` | `768x1024` | 1 | 97,472 |

@@ -9,7 +9,7 @@
 - **Evidence Packages (Preserved):**
   - `docs/visual-evidence/phase-7-7-5-live-compat/` (initial 10-PNG live pilot set, preserved for comparison)
   - `docs/visual-evidence/phase-7-7-5-r01-settled/` (**3 regenerated settled PNGs**, **100% SHA-256 verified**)
-- **Gate Status:** **STOP — Phase 7.7.5 Terminal Evidence Acceptance Gate** (Phase 7.7.6 NOT started)
+- **Gate Status:** **ACCEPTED & CLOSED** (Implementation CI `50828298789` 3/3 GREEN · Authenticated Visual QA CI `50828298803` SUCCESS: HTTP 200, 14 self-tests, 8/8 primary combinations)
 
 ---
 
@@ -27,7 +27,7 @@
 
 ## 2. Authoritative Pilot Route Mapping & Live Verification (`PILOT` 10×8)
 
-- **Authoritative routes:** `PUB-02` (`/login`), `CT-01` (`/app/dashboard`), `OPS-01` (`/app/inbound/receiving`), **`OPS-02` (`/app/inbound/putaway`)**, `OPS-03` (`/app/inventory/stock`), **`OPS-04` (`/app/outbound/orders`)**, `MDM-01` (`/app/admin/countries`), `BIL-01` (`/app/billing`), `AN-01` (`/app/analytics/inventory`), `AN-06`, `AN-07` (`10/10` routes × `8` viewports = **`80/80 (100%)`**, `missing: 0`, `duplicates: 0`).
+- **Authoritative 10-route pilot manifest:** `PUB-02` (`/login`), `CT-01` (`/app/dashboard`), `AN-01` (`/app/analytics/inventory`), `AN-06` (`/app/analytics/monitoring`), `AN-07` (`/app/analytics/decisions`), `MDM-01` (`/app/admin/countries`), `OPS-01` (`/app/inbound/receiving`), `OPS-03` (`/app/inventory/stock`), `OPS-04` (`/app/outbound/orders`), `BIL-01` (`/app/billing`) (`10/10` routes × `8` viewports = **`80/80 (100%)`**, `missing: 0`, `duplicates: 0`; `OPS-02` Directed Putaway is outside the pilot scope).
 - **Settled re-run (`phase775-r01-settled`, SHA `60d402a`):**
   - Captures: `86` (`85` passed, `0` failed, `0` restricted, `85` identity-verified, `86` security-passed)
   - Visual QA self-tests (`npm run qa:visual:selftest`): **`14/14 PASS`** (includes new `P775-R01` positive/negative readiness tests)

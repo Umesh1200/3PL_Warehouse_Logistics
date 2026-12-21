@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DENSITY_MODES, type DensityMode } from '../../design-system/tokens';
+import { ComponentShowcaseSection } from './ComponentShowcaseSection';
 import './DesignSystemReviewPage.css';
 
 const CORE_SWATCHES = [
@@ -293,6 +294,10 @@ export const DesignSystemReviewPage: React.FC = () => {
             </svg>
           </section>
         </div>
+
+        <section className="ds-rev-sheet" aria-label="Interactive component showcase">
+          <ComponentShowcaseSection />
+        </section>
       </div>
     </div>
   );

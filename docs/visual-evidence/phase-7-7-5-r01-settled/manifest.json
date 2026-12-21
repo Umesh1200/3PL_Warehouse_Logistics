@@ -27,7 +27,7 @@
       "requestedViewport": "360x640",
       "decodedWidth": 720,
       "decodedHeight": 1280,
-      "devicePixelRatio": 1,
+      "devicePixelRatio": 2,
       "bytes": 194713,
       "sha256": "3310f768ffacfdb81bbfca7caa8804a942046a9d8e403f13c1390827c49831ab",
       "implementationSha": "60d402a87a1902af3a209b86876bc9454de8dfce"
