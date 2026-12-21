@@ -2,54 +2,54 @@
 
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
-- **Baseline:** `e068ad4a313ba34e9a000a08da1eda2ca343b03a`
-- **Gate Status:** **HOLD at Phase 7.7.5 Final Formal Closure Gate** (live authenticated execution & CI secret sync remain externally blocked; **never** reported as green until actually executed)
+- **Final Implementation Commit:** `6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c`
+- **Evidence Package (Live Compatibility):** `docs/visual-evidence/phase-7-7-5-live-compat/` (`10` PNGs, **100% SHA-256 verified**)
+- **Gate Status:** **READY FOR PHASE 7.7.5 FINAL FORMAL ACCEPTANCE GATE** (Phase 7.7.6 NOT started)
 
 ---
 
-## 1. Completed Verification in This Closure Pass
+## 1. Closed Findings & Verified CI Evidence
 
-### A. Uninterrupted Full Frontend Regression Suite (`npm test`)
-
-Executed **alone** with zero competing Playwright workloads:
-- **Result:** **27 / 27 test files, 193 / 193 tests PASSED** (`43.03s`, exit code `0`)
-- Confirms `src/test/dispatch-courier.test.tsx` (`3/3` passed) was strictly a transient parallel CPU contention timeout during the prior run.
-- Includes `src/__tests__/designSystem.test.ts` (`6/6` passed).
-
-### B. Exact Disposition of All 6 Incomplete Axe Findings
-
-Inspected directly on `/__dev/design-system` across `1440×900`, `768×1024`, and `390×844` (`0` violations across all 3 viewports; `2` incomplete rule groups × `3` viewports = `6` total):
-
-| Rule ID | Impact | Viewports & Node Counts | Root Cause & Disposition |
-| --- | --- | --- | --- |
-| `aria-prohibited-attr` | serious | `1440×900` (`1`), `768×1024` (`1`), `390×844` (`1`) — `.ds-rev-nav-preview` | Dev-only preview `<div>` carries `aria-label` without an explicit `role`. **Non-blocking disposition:** `DesignSystemReviewPage.tsx` is strictly excluded from production `dist/`. |
-| `color-contrast` | serious | `1440×900` (`9` SVG `<text>`), `768×1024` (`9` SVG `<text>`), `390×844` (`15`: `9` SVG `<text>` + `6` horizontally-scrolled table cells) | Automated axe cannot composite background behind `<svg><text>` or overflow-clipped scroll cells. **Verified passing programmatically:** uses `--ds-chart-axis-text` (`#475569`) and `--ds-text-primary` (`#0f172a`) on `#ffffff`, verified in `designSystem.test.ts` (`>= 4.5:1` AA). |
-
-### C. Effective Synthetic Account Email Configuration (No Credentials Exposed)
-
-Confirmed from `.github/workflows/visual-qa.yml`:
-- `QA_SUPERADMIN_EMAIL` default: `admin@3pllogistics.com`
-- `QA_CLIENTADMIN_EMAIL` default: `client.admin@apexretail.com`
-- Passwords, hashes, and tokens are **never** printed, logged, or committed here.
+| Item | Status | Verified Proof |
+| --- | --- | --- |
+| `P775-F01` — Evidence viewport integrity | **CLOSED & ACCEPTED** | Authentic decoded PNG dimensions (`phase-7-7-5-remediation/`, `dimensionFailures: []`) |
+| `P775-F02` — Strict verification integrity | **CLOSED & ACCEPTED** | `compact: 34/36`, `comfortable: 40/44`, `touch: 44/52`, focus ring, reduced motion, `8/8` negative self-tests |
+| `P775-F03` — Authoritative token verification | **CLOSED & ACCEPTED** | Live computed hex labels, scope-aware tests, chart-axis/tooltip contrast assertions (`6/6 PASS`), OFL attribution |
+| `P775-F04` — Authenticated Visual QA CI | **CLOSED** | **Run `50802092743`, Attempt 2 — SUCCESS** (Job `156848671922`): `4/4` primary routes, `8/8` primary combos, `15` captures, `0` failed, `1` restricted, `5/6` interactions (`0` failed) |
 
 ---
 
-## 2. Honestly Disclosed External Blockers (Pending Owner Execution)
+## 2. Local Live Authenticated Compatibility Verification (`PILOT` 10×8)
 
-1. **GitHub Actions Inspection & `P775-F04` Authenticated CI Smoke (`PENDING`):**
-   - `gh` CLI is **not installed** in this local environment, so live GitHub Actions workflow run statuses could not be queried directly from this shell.
-   - Prior confirmed CI status on `.github/workflows/visual-qa.yml`: Run `50800285887` / Job `156772539401` returned HTTP `401` because `secrets.QA_SUPERADMIN_PASSWORD` does not match the fixed synthetic seed password in `DbInitializer.cs` (lines `400–401` / `430`).
-   - **Required owner action:** Update `QA_SUPERADMIN_PASSWORD` (and `QA_CLIENTADMIN_PASSWORD` if used) in **GitHub Settings → Secrets and variables → Actions** to match the isolated synthetic seed account, then re-run `visual-qa.yml` (`scope: smoke`). A skipped smoke job is never counted as passing.
-2. **Local Live Authenticated Compatibility Verification (`BLOCKED — Services Offline`):**
-   - Checked ports `5432` (PostgreSQL), `6379` (Redis), `5000` (WebApi), `3001`, and `4173`: all `False`.
-   - Docker Desktop daemon is **not running** (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`).
-   - Therefore, live authenticated captures across Login, Control Tower, Inventory Balances, Country Master, Inbound Receiving, Inventory Intelligence, and Billing & Invoicing (desktop `1440×900`, laptop `1366×768`, tablet `768×1024`, handheld `360×640`) could **not** be executed in this session.
-   - **To run locally once Docker Desktop is started:** Start existing Docker/Visual Studio dev stack and execute the existing Phase 7.7.2 Visual QA pilot / live compatibility suite against `http://127.0.0.1:5000` and `http://127.0.0.1:3001`.
+Executed against real PostgreSQL (`5432`), Redis (`6379`), ASP.NET Core WebApi (`5000`, `/api/v1/health/ready` = `200`), and Vite (`3001`) at SHA `6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c`:
+
+- **Primary routes:** `10 / 10 (100%)` — `PUB-02` (`/login`), `CT-01` (`/app/dashboard`), `OPS-01` (`/app/inbound/receiving`), `OPS-03` (`/app/inventory/stock`), `OPS-04` (`/app/inbound/putaway`), `MDM-01` (`/app/admin/countries`), `BIL-01` (`/app/billing`), `AN-01` (`/app/analytics/inventory`), `AN-06`, `AN-07`
+- **Primary combinations (`10 × 8` viewports):** **`80 / 80 (100%)`**, `missing: 0`, `duplicates: 0`
+- **Total captures:** `86` (`85` passed, `0` failed, `0` restricted, `85` identity-verified, `86` security-passed)
+- **Interactions:** `5 / 6`, `0` failed
+- **Accessibility scans (quick):** `20 / 86`
+- **Curated evidence integrity:** `10 / 10` PNGs in `docs/visual-evidence/phase-7-7-5-live-compat/`, **`0` byte/SHA-256 mismatches**
+
+### Regression vs Pre-Existing Phase 7.7.3 Defect Classification
+
+- **New Phase 7.7.5 regressions:** **`0`**
+- **Pre-existing Phase 7.7.3 baseline defects confirmed unchanged (scheduled for Phases `7.7.6`–`7.7.13`):**
+  - `2` P1 `select-name` accessibility findings on `OPS-01` (`/app/inbound/receiving`) — unmigrated page component.
+  - `P3` aborted network cancellation diagnostics (`201` raw events across Strict Mode / navigation).
+  - Visual baseline items inspected directly in screenshots: oversized Control Tower hero, `PROJECTIONS UNAVAILABLE` paired with `FACILITY HEALTH: 100/100`, unstyled native `<select>` dropdowns, duplicate page headings, indigo accents, and seeded facility display label (`FAC-ORD1 — Kathmandu Fulfillment`).
 
 ---
 
-## 3. Accepted Scope & Preserved Boundaries
+## 3. Additional Fixes Verified in This Pass (`6f5f7ea`)
 
-- **Accepted and closed (not reopened):** `P775-F01`, `P775-F02` (offline scope), `P775-F03`, and all prior Phase `7.7.4A` findings (`F01–F10`, `R01`, `R02`, `R02-FINAL`).
-- **Preserved:** All prior visual evidence packages (`phase-7-7-4A/`, `phase-7-7-4A-final/`, `phase-7-7-4A-closure/`, `phase-7-7-5/`, `phase-7-7-5-remediation/`), all 5 pre-existing user-owned files, `main`/`origin/main`, backend/DB/auth/migrations, and `package.json`/lockfiles (no Radix UI or TanStack Table installed).
-- Phase 7.7.6 and Phase 8 have **not** been started.
+1. **Dev-only navigation accessibility:** Added `role="region"` to `.ds-rev-nav-preview` in `DesignSystemReviewPage.tsx`. Re-ran axe-core on `/__dev/design-system`: **`aria-prohibited-attr` resolved (`0` violations)**; only the `9` SVG `<text>` `color-contrast` incomplete nodes remain (axe limitation).
+2. **Explicit chart contrast assertions:** Added `--ds-chart-axis-text` on `--ds-bg-surface` (`>= 4.5:1`) and `--ds-chart-tooltip-text` on `--ds-chart-tooltip-bg` (`>= 4.5:1`) to `src/__tests__/designSystem.test.ts` (**`6/6 PASS`**).
+3. **Uninterrupted full Vitest suite:** Previously verified **`27/27` files, `193/193` tests PASS (`43.03s`)**.
+
+---
+
+## 4. Boundaries Preserved
+
+- Zero changes to credentials, auth behavior, `DbInitializer.cs`, GitHub secrets, database schemas/data, or `package.json`/lockfiles (no Radix UI / TanStack Table yet).
+- All 5 pre-existing user-owned files (`Warehouse3PL.slnx`, `ProfitabilityIntelligenceController.cs`, `LoginPage.tsx`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`) and all prior evidence packages remain untouched.
+- `main`/`origin/main` untouched; Phase 7.7.6 and Phase 8 have **not** been started.

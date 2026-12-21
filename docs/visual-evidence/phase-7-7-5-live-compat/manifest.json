@@ -1,0 +1,120 @@
+{
+  "phase": "7.7.5-live-compat",
+  "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c",
+  "generatedAt": "2026-12-21T14:52:21.332Z",
+  "syntheticDataOnly": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 10,
+  "screenshots": [
+    {
+      "file": "screenshots/pub02-login-1440x900.png",
+      "routeId": "PUB-02",
+      "route": "/login",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 59947,
+      "sha256": "55fd9373b01ea4965ff8af4fd2b4475f70f6af22754b36c5414724aa5ef4bdf3",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ct01-dashboard-1440x900.png",
+      "routeId": "CT-01",
+      "route": "/app/dashboard",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 257407,
+      "sha256": "4babb48363cf34dfd9fddc5e9fe9011ea3df5955abaefaf4c9681fa400b660f1",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ct01-dashboard-1366x768.png",
+      "routeId": "CT-01",
+      "route": "/app/dashboard",
+      "viewport": "1366x768",
+      "decodedWidth": 1366,
+      "decodedHeight": 768,
+      "bytes": 206407,
+      "sha256": "7443765b75ba8a2df4572e83b4fd048de8366d7a9913b34016c1417aad00c535",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ct01-dashboard-360x640.png",
+      "routeId": "CT-01",
+      "route": "/app/dashboard",
+      "viewport": "360x640",
+      "decodedWidth": 720,
+      "decodedHeight": 1280,
+      "bytes": 168945,
+      "sha256": "59c2cdccc6e1db9361931326ccadaa223114fd45252dce37f6b8c26cef50c78b",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ops03-inventory-1440x900.png",
+      "routeId": "OPS-03",
+      "route": "/app/inventory/stock",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 155018,
+      "sha256": "f576cb62d0b6504f7e85a5f32bf573a4eb75f54cd62e42bd17ecf19fae1a2ad4",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ops01-receiving-1440x900.png",
+      "routeId": "OPS-01",
+      "route": "/app/inbound/receiving",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 118977,
+      "sha256": "e706aaf54a62eb2c994e6ef91cd367d912fd0017db641401bd1e1c054e03ea58",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/mdm01-countries-1440x900.png",
+      "routeId": "MDM-01",
+      "route": "/app/admin/countries",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 132489,
+      "sha256": "baab20358e8d7439eae181da6c77ddf073e0fc9bea13decff979f122bf5288d5",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/an01-inventory-intel-1440x900.png",
+      "routeId": "AN-01",
+      "route": "/app/analytics/inventory",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 184673,
+      "sha256": "77d497a26a82d759e30707377f3c7dcd5cf5fb5980d506a8faaacc00cf306b3b",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/bil01-billing-1440x900.png",
+      "routeId": "BIL-01",
+      "route": "/app/billing",
+      "viewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "bytes": 118138,
+      "sha256": "da34c4dd456b15531c4ea6f42d6963c0b27aae9b6be5d7cee0377b3a7966c22b",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    },
+    {
+      "file": "screenshots/ops03-inventory-768x1024.png",
+      "routeId": "OPS-03",
+      "route": "/app/inventory/stock",
+      "viewport": "768x1024",
+      "decodedWidth": 768,
+      "decodedHeight": 1024,
+      "bytes": 59724,
+      "sha256": "c9cdd1e1d8d7dfe9f4209291d6fd064e90ae4da5c5db1b5d5081e3ab6a065adf",
+      "implementationSha": "6f5f7eafa624e9f1cee0e2fde5ce8bf75ad3965c"
+    }
+  ]
+}
