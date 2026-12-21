@@ -72,22 +72,63 @@ function startServer() {
 export function checkNoOverlapMetrics(metrics) {
   if (metrics.rows < 1) return { ok: false, reason: 'zero-visible-rows' };
   if (metrics.statuses < 1) return { ok: false, reason: 'zero-visible-statuses' };
+  if (metrics.statuses !== metrics.rows) return { ok: false, reason: 'status-row-count-mismatch' };
+  if (metrics.actions !== metrics.rows) return { ok: false, reason: 'action-row-count-mismatch' };
   if (metrics.statuses !== metrics.actions) return { ok: false, reason: 'status-action-count-mismatch' };
+  if (Array.isArray(metrics.rowChecks)) {
+    if (metrics.rowChecks.length !== metrics.rows) return { ok: false, reason: 'row-checks-length-mismatch' };
+    for (const rc of metrics.rowChecks) {
+      if (rc.statusCount !== 1) return { ok: false, reason: rc.statusCount === 0 ? 'row-missing-status' : 'row-duplicate-status' };
+      if (rc.actionCount !== 1) return { ok: false, reason: rc.actionCount === 0 ? 'row-missing-action' : 'row-duplicate-action' };
+      if (!rc.sameRow) return { ok: false, reason: 'cross-row-association' };
+      if (!rc.nonZeroRects) return { ok: false, reason: 'zero-size-rect' };
+      if (!rc.noOverlap) return { ok: false, reason: 'status-overlaps-actions' };
+    }
+  }
   if (!metrics.allNonZeroRects) return { ok: false, reason: 'zero-size-rect' };
   if (!metrics.noOverlap) return { ok: false, reason: 'status-overlaps-actions' };
   return { ok: true };
 }
 
+export function checkAnalyticsChartConsistency({ expectedTotal, expectedSeriesSum, renderedBarValues, kpiText }) {
+  if (!Array.isArray(renderedBarValues) || renderedBarValues.length === 0) {
+    return { ok: false, reason: 'no-rendered-chart-bars', renderedSum: 0 };
+  }
+  const renderedSum = renderedBarValues.reduce((a, v) => a + v, 0);
+  if (renderedSum !== expectedSeriesSum) {
+    return { ok: false, reason: 'rendered-chart-sum-mismatch', renderedSum };
+  }
+  if (!kpiText.includes(expectedTotal)) {
+    return { ok: false, reason: 'kpi-text-mismatch', renderedSum };
+  }
+  if (!expectedTotal.startsWith(renderedSum.toLocaleString())) {
+    return { ok: false, reason: 'rendered-sum-kpi-format-mismatch', renderedSum };
+  }
+  return { ok: true, renderedSum };
+}
+
 async function runOverlapCheck(page) {
   const m = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll('.d-inv-desktop tbody tr')).filter((r) => r.getBoundingClientRect().height > 0);
-    const sts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-col-status')).filter((el) => el.getBoundingClientRect().width > 0);
-    const acts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-pin-right')).filter((el) => el.getBoundingClientRect().width > 0);
-    const allNonZeroRects = sts.every((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }) && acts.every((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-    const noOverlap = sts.every((s, i) => acts[i] && s.getBoundingClientRect().right <= acts[i].getBoundingClientRect().left + 1);
-    return { rows: rows.length, statuses: sts.length, actions: acts.length, allNonZeroRects, noOverlap };
+    const rowChecks = rows.map((row) => {
+      const sts = Array.from(row.querySelectorAll('.d-col-status'));
+      const acts = Array.from(row.querySelectorAll('.d-pin-right'));
+      const s = sts[0];
+      const a = acts[0];
+      const sameRow = sts.length === 1 && acts.length === 1 && s.closest('tr') === row && a.closest('tr') === row;
+      const sr = s?.getBoundingClientRect();
+      const ar = a?.getBoundingClientRect();
+      const nonZeroRects = Boolean(sr && ar && sr.width > 0 && sr.height > 0 && ar.width > 0 && ar.height > 0);
+      const noOverlap = Boolean(nonZeroRects && sr.right <= ar.left + 1);
+      return { statusCount: sts.length, actionCount: acts.length, sameRow, nonZeroRects, noOverlap };
+    });
+    const statuses = rowChecks.reduce((acc, r) => acc + r.statusCount, 0);
+    const actions = rowChecks.reduce((acc, r) => acc + r.actionCount, 0);
+    const allNonZeroRects = rowChecks.length > 0 && rowChecks.every((r) => r.nonZeroRects);
+    const noOverlap = rowChecks.length > 0 && rowChecks.every((r) => r.noOverlap);
+    return { rows: rows.length, statuses, actions, allNonZeroRects, noOverlap, rowChecks };
   });
-  return { ...m, ...checkNoOverlapMetrics(m) };
+  return { rows: m.rows, statuses: m.statuses, actions: m.actions, allNonZeroRects: m.allNonZeroRects, noOverlap: m.noOverlap, ...checkNoOverlapMetrics(m) };
 }
 
 async function main() {
@@ -219,7 +260,7 @@ async function main() {
     report.overlapChecks.filtered1366 = await runOverlapCheck(page);
     report.assertions.inventoryOverlapStrictPass = report.overlapChecks.default1366.ok && report.overlapChecks.filtered1366.ok;
 
-    // 8. P774A-R02C: Exact 7d/30d/90d Analytics totals AND chart-series sum equality for KTM & ORD
+    // 8. P774A-R02C / R02-FINAL: Independently compare RENDERED chart-series DOM values vs displayed KPI vs fixture totals
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const fid of ['FAC-KTM1', 'FAC-ORD1']) {
       report.analyticsChecks[fid] = {};
@@ -229,9 +270,21 @@ async function main() {
         const sum = expected.series.reduce((a, x) => a + x.actual, 0);
         await page.click('#dcb-d-an-per');
         await page.locator('#dcb-list-d-an-per .d-cb-opt', { hasText: expected.label }).click();
-        const txt = await page.textContent('main');
-        const ok = txt.includes(expected.totalThroughput) && expected.totalThroughput.startsWith(sum.toLocaleString());
-        report.analyticsChecks[fid][per] = { ok, expected: expected.totalThroughput, seriesSum: sum };
+        const kpiText = await page.textContent('main');
+        const renderedBarValues = await page.evaluate(() =>
+          Array.from(document.querySelectorAll('svg.d-svg .d-bar-actual')).map((el) => {
+            const tip = el.getAttribute('data-dtip') || '';
+            const m = tip.match(/Actual:\s*([\d,]+)/);
+            return m ? Number(m[1].replace(/,/g, '')) : NaN;
+          }).filter((n) => Number.isFinite(n))
+        );
+        const check = checkAnalyticsChartConsistency({
+          expectedTotal: expected.totalThroughput,
+          expectedSeriesSum: sum,
+          renderedBarValues,
+          kpiText,
+        });
+        report.analyticsChecks[fid][per] = { ...check, expected: expected.totalThroughput, fixtureSum: sum, renderedBars: renderedBarValues.length };
       }
     }
     report.assertions.analyticsAllPeriodsExact = Object.values(report.analyticsChecks).every((f) => Object.values(f).every((p) => p.ok));
