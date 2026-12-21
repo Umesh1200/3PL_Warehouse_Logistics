@@ -1,0 +1,81 @@
+{
+  "phase": "7.7.4A-closure",
+  "concept": "concept-d",
+  "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+  "generatedAt": "2026-12-21T12:09:56.571Z",
+  "syntheticDataOnly": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 7,
+  "screenshots": [
+    {
+      "file": "screenshots/r01-handheld-receiving-initial.png",
+      "screen": "receiving",
+      "viewport": "360x640",
+      "interactionState": "initial",
+      "caption": "R01: Initial handheld Receiving (96 EA · 200 CS received, 2 EA damaged, 102 EA remaining)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 50208,
+      "sha256": "255a3729e1c1b2e511ef02f5e07042cb80170ffda0709c0a419fa8afd6853dd5"
+    },
+    {
+      "file": "screenshots/r01-handheld-receiving-after-edit.png",
+      "screen": "receiving",
+      "viewport": "360x640",
+      "interactionState": "after-manual-edit",
+      "caption": "R01: After manual edit 96→100 & 2→3 (100 EA · 200 CS received, 3 EA damaged, 97 EA remaining)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 46761,
+      "sha256": "5a8b3445c7f33beb620e8fc3add299729bb7d4cd2bf85a58b80f4f0eb3cae92f"
+    },
+    {
+      "file": "screenshots/r01-handheld-receiving-after-scan.png",
+      "screen": "receiving",
+      "viewport": "360x640",
+      "interactionState": "after-barcode-scan",
+      "caption": "R01: After barcode scan +1 EA (101 EA · 200 CS received, 3 EA damaged, 96 EA remaining)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 51280,
+      "sha256": "09caf2e3c08f7ea9dd053a88a5d16ba2d13f646b55094ca241412661df961126"
+    },
+    {
+      "file": "screenshots/r01-handheld-receiving-over-receipt-error.png",
+      "screen": "receiving",
+      "viewport": "360x640",
+      "interactionState": "over-receipt-rejected",
+      "caption": "R01: Over-receipt blocked from confirmation (remains In Progress)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 53235,
+      "sha256": "dfbe83a1833ffe1d92e48f0f5d16c23e79210ce3d18c7b90c8b01582514622be"
+    },
+    {
+      "file": "screenshots/r02-filtered-inventory-1366x768.png",
+      "screen": "inventory",
+      "viewport": "1366x768",
+      "interactionState": "filtered-no-overlap",
+      "caption": "R02: Filtered Inventory at 1366×768 — Expiring clear of pinned Actions",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 132874,
+      "sha256": "f18fa30ec49fcb9eeceed3a279cefaa57981d698829cfd8a6397139f44bd06bd"
+    },
+    {
+      "file": "screenshots/r02-dashboard-loading-1440x900.png",
+      "screen": "dashboard",
+      "viewport": "1440x900",
+      "interactionState": "loading",
+      "caption": "R02: Dashboard loading skeleton state (zero leaked live numbers)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 56457,
+      "sha256": "ab77a79e0fabc3a0f796288c9ad7b7f87158f5ae5e7774a6b09a7b8ba8c698e1"
+    },
+    {
+      "file": "screenshots/r02-analytics-chicago-30d-1440x900.png",
+      "screen": "analytics",
+      "viewport": "1440x900",
+      "interactionState": "chicago-30d",
+      "caption": "R02: Chicago 30-day Analytics (73,650 units, USD partition)",
+      "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+      "bytes": 118446,
+      "sha256": "71d4130cd3f2deae8d20843ce935f6b671d422777ffe426d770eccaf5afde8c3"
+    }
+  ]
+}
