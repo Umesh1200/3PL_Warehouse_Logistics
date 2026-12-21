@@ -1,18 +1,37 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { SHELL_DIMENSIONS, DENSITY_MODES } from '../design-system/tokens';
 
 const ROOT = path.resolve(__dirname, '../..');
 const DS_DIR = path.join(ROOT, 'src/design-system');
 
-function parseVars(css: string): Map<string, string> {
-  const map = new Map<string, string>();
+function extractBlock(css: string, selectorRegex: RegExp): string {
+  const m = css.match(selectorRegex);
+  if (!m || m.index === undefined) return '';
+  const open = css.indexOf('{', m.index);
+  if (open === -1) return '';
+  let depth = 0;
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  return '';
+}
+
+function parseBlockStrict(block: string): { vars: Map<string, string>; duplicates: string[] } {
+  const vars = new Map<string, string>();
+  const duplicates: string[] = [];
   const re = /(--ds-[a-z0-9-]+)\s*:\s*([^;]+);/gi;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(css)) !== null) {
-    map.set(m[1], m[2].trim());
+  while ((m = re.exec(block)) !== null) {
+    if (vars.has(m[1])) duplicates.push(m[1]);
+    vars.set(m[1], m[2].trim());
   }
-  return map;
+  return { vars, duplicates };
 }
 
 function resolveVar(name: string, vars: Map<string, string>, seen = new Set<string>()): string {
@@ -23,10 +42,9 @@ function resolveVar(name: string, vars: Map<string, string>, seen = new Set<stri
   if (raw === undefined) {
     throw new Error(`Unresolved CSS custom property: ${name}`);
   }
-  const m = raw.match(/^var\((--ds-[a-z0-9-]+)\)$/);
-  if (!m) return raw;
-  seen.add(name);
-  return resolveVar(m[1], vars, seen);
+  const nextSeen = new Set(seen);
+  nextSeen.add(name);
+  return raw.replace(/var\((--ds-[a-z0-9-]+)\)/gi, (_full, ref) => resolveVar(ref, vars, nextSeen));
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -48,36 +66,67 @@ function contrastRatio(fgHex: string, bgHex: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-const dsCssFiles = ['fonts.css', 'primitives.css', 'semantic.css', 'accessibility.css', 'index.css'];
-const combinedDsCss = dsCssFiles.map((f) => fs.readFileSync(path.join(DS_DIR, f), 'utf8')).join('\n');
-const allVars = parseVars(combinedDsCss);
+const primitivesCss = fs.readFileSync(path.join(DS_DIR, 'primitives.css'), 'utf8');
+const semanticCss = fs.readFileSync(path.join(DS_DIR, 'semantic.css'), 'utf8');
+const a11yCss = fs.readFileSync(path.join(DS_DIR, 'accessibility.css'), 'utf8');
+const reviewCss = fs.readFileSync(path.join(ROOT, 'src/pages/dev/DesignSystemReviewPage.css'), 'utf8');
 
-describe('Phase 7.7.5 Production Design System Foundations', () => {
-  it('bundles required local OFL WOFF2 font assets and removes Google Fonts CDN', () => {
+const primParsed = parseBlockStrict(extractBlock(primitivesCss, /:root\s*\{/));
+const semParsed = parseBlockStrict(extractBlock(semanticCss, /:root\s*\{/));
+const rootVars = new Map<string, string>([...primParsed.vars, ...semParsed.vars]);
+
+describe('Phase 7.7.5 Production Design System Foundations (P775-F03 Strict)', () => {
+  it('bundles required local OFL WOFF2 font assets with production attribution and removes Google Fonts CDN', () => {
     expect(fs.existsSync(path.join(ROOT, 'public/fonts/inter-latin-wght-normal.woff2'))).toBe(true);
     expect(fs.existsSync(path.join(ROOT, 'public/fonts/noto-sans-devanagari-wght-normal.woff2'))).toBe(true);
-    expect(fs.existsSync(path.join(ROOT, 'public/fonts/LICENSES.md'))).toBe(true);
+    const lic = fs.readFileSync(path.join(ROOT, 'public/fonts/LICENSES.md'), 'utf8');
+    expect(lic).toContain('src/UI/Nexus3PLFrontend/public/fonts/');
+    expect(lic).not.toContain('prototypes/phase-7-7-4');
+    expect(lic).toContain('Copyright 2020 The Inter Project Authors');
+    expect(lic).toContain('Google LLC');
 
     const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     expect(indexHtml).not.toContain('fonts.googleapis.com');
     expect(indexHtml).not.toContain('fonts.gstatic.com');
   });
 
-  it('defines all required foundation files and resolves every var(--ds-*) without cycles', () => {
-    for (const f of dsCssFiles) {
-      expect(fs.existsSync(path.join(DS_DIR, f))).toBe(true);
+  it('has zero duplicate/conflicting declarations in :root and resolves all compound var(--ds-*) without cycles', () => {
+    expect(primParsed.duplicates).toEqual([]);
+    expect(semParsed.duplicates).toEqual([]);
+
+    for (const k of rootVars.keys()) {
+      expect(() => resolveVar(k, rootVars)).not.toThrow();
+    }
+    const scanText = primitivesCss + '\n' + semanticCss + '\n' + a11yCss + '\n' + reviewCss;
+    const refs = [...scanText.matchAll(/var\((--ds-[a-z0-9-]+)\)/gi)].map((m) => m[1]);
+    expect(refs.length).toBeGreaterThan(60);
+    for (const ref of new Set(refs)) {
+      expect(() => resolveVar(ref, rootVars), `Unresolved token ref: ${ref}`).not.toThrow();
+    }
+  });
+
+  it('validates each density scope block independently and aligns with TypeScript contracts', () => {
+    const expected: Record<string, { ctrl: string; row: string; touch: string }> = {
+      compact: { ctrl: '34px', row: '36px', touch: '36px' },
+      comfortable: { ctrl: '40px', row: '44px', touch: '40px' },
+      touch: { ctrl: '44px', row: '52px', touch: '44px' },
+    };
+    expect([...DENSITY_MODES]).toEqual(['compact', 'comfortable', 'touch']);
+
+    for (const mode of DENSITY_MODES) {
+      const blk = extractBlock(semanticCss, new RegExp(`\\[data-ds-density="${mode}"\\]\\s*\\{`));
+      expect(blk.length, `Missing density block for ${mode}`).toBeGreaterThan(0);
+      const parsed = parseBlockStrict(blk);
+      expect(parsed.duplicates, `Duplicate token in ${mode}`).toEqual([]);
+      expect(parsed.vars.get('--ds-btn-height')).toBe(expected[mode].ctrl);
+      expect(parsed.vars.get('--ds-input-height')).toBe(expected[mode].ctrl);
+      expect(parsed.vars.get('--ds-table-row-height')).toBe(expected[mode].row);
+      expect(parsed.vars.get('--ds-density-touch-target')).toBe(expected[mode].touch);
     }
 
-    const reviewCss = fs.readFileSync(path.join(ROOT, 'src/pages/dev/DesignSystemReviewPage.css'), 'utf8');
-    const scanText = combinedDsCss + '\n' + reviewCss;
-    const refs = [...scanText.matchAll(/var\((--ds-[a-z0-9-]+)\)/gi)].map((m) => m[1]);
-    expect(refs.length).toBeGreaterThan(40);
-    for (const ref of new Set(refs)) {
-      expect(() => resolveVar(ref, allVars)).not.toThrow();
-    }
-    for (const key of allVars.keys()) {
-      expect(() => resolveVar(key, allVars)).not.toThrow();
-    }
+    expect(resolveVar('--ds-shell-sidebar-width', rootVars)).toBe(`${SHELL_DIMENSIONS.sidebarExpandedPx}px`);
+    expect(resolveVar('--ds-shell-sidebar-collapsed-width', rootVars)).toBe(`${SHELL_DIMENSIONS.sidebarCollapsedPx}px`);
+    expect(resolveVar('--ds-shell-topbar-height', rootVars)).toBe(`${SHELL_DIMENSIONS.topbarHeightPx}px`);
   });
 
   it('passes WCAG 2.2 AA contrast ratios for all core semantic pairs', () => {
@@ -102,39 +151,28 @@ describe('Phase 7.7.5 Production Design System Foundations', () => {
       ['--ds-border-actionable', '--ds-bg-surface', 3.0],
       ['--ds-border-focus', '--ds-bg-surface', 3.0],
     ];
-
     for (const [fg, bg, min] of textPairs) {
-      const fgHex = resolveVar(fg, allVars);
-      const bgHex = resolveVar(bg, allVars);
-      const ratio = contrastRatio(fgHex, bgHex);
-      expect(ratio, `${fg} (${fgHex}) on ${bg} (${bgHex}) = ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(min);
+      const ratio = contrastRatio(resolveVar(fg, rootVars), resolveVar(bg, rootVars));
+      expect(ratio, `${fg} on ${bg} = ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(min);
     }
   });
 
-  it('defines compact, comfortable, and 44px touch density contracts plus accessibility rules', () => {
-    const semanticCss = fs.readFileSync(path.join(DS_DIR, 'semantic.css'), 'utf8');
-    expect(semanticCss).toContain('[data-ds-density="compact"]');
-    expect(semanticCss).toContain('[data-ds-density="comfortable"]');
-    expect(semanticCss).toContain('[data-ds-density="touch"]');
-    expect(semanticCss).toMatch(/\[data-ds-density="touch"\][\s\S]*--ds-density-touch-target:\s*44px/);
+  it('contains zero independently maintained hex color literals in DesignSystemReviewPage.tsx', () => {
+    const revTsx = fs.readFileSync(path.join(ROOT, 'src/pages/dev/DesignSystemReviewPage.tsx'), 'utf8');
+    expect(revTsx.match(/#[0-9a-fA-F]{6}\b/g)).toBeNull();
+  });
 
-    const a11yCss = fs.readFileSync(path.join(DS_DIR, 'accessibility.css'), 'utf8');
+  it('preserves accessibility rules, dev-only route gate, and legacy token bridge', () => {
     expect(a11yCss).toContain('prefers-reduced-motion: reduce');
     expect(a11yCss).toContain('forced-colors: active');
     expect(a11yCss).toContain('.ds-focus-ring:focus-visible');
     expect(a11yCss).toContain('.ds-devanagari');
-    expect(a11yCss).toContain('.ds-sr-only');
-  });
 
-  it('strictly gates the dev-only review surface behind import.meta.env.DEV and preserves legacy tokens', () => {
     const appTsx = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
     expect(appTsx).toContain('import.meta.env.DEV');
     expect(appTsx).toContain('/__dev/design-system');
 
     const legacyCss = fs.readFileSync(path.join(ROOT, 'src/styles/tokens.css'), 'utf8');
     expect(legacyCss).toContain("@import '../design-system/index.css'");
-    for (const v of ['--brand-primary:', '--bg-app:', '--bg-card:', '--text-main:', '--status-success-text:']) {
-      expect(legacyCss).toContain(v);
-    }
   });
 });

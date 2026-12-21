@@ -132,7 +132,8 @@
   background: var(--ds-bg-surface);
   color: var(--ds-text-primary);
   font-size: var(--ds-type-body-size);
-  min-width: 220px;
+  width: min(100%, 340px);
+  min-width: 240px;
 }
 
 .ds-rev-table-wrap {

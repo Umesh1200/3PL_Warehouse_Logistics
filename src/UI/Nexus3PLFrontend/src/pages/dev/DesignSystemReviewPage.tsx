@@ -1,18 +1,18 @@
-import React, { useState } from 'react';
-import { DENSITY_MODES, type DensityMode, SHELL_DIMENSIONS } from '../../design-system/tokens';
+import React, { useEffect, useRef, useState } from 'react';
+import { DENSITY_MODES, type DensityMode } from '../../design-system/tokens';
 import './DesignSystemReviewPage.css';
 
 const CORE_SWATCHES = [
-  { name: 'Brand Primary', varName: '--ds-brand-primary', hex: '#155EEF' },
-  { name: 'Brand Hover', varName: '--ds-brand-primary-hover', hex: '#0E4DCE' },
-  { name: 'Brand Soft', varName: '--ds-brand-primary-soft', hex: '#EFF4FF' },
-  { name: 'Teal Accent', varName: '--ds-brand-accent', hex: '#0F766E' },
-  { name: 'Nav Slate 900', varName: '--ds-nav-bg', hex: '#0F172A' },
-  { name: 'Nav Slate 800', varName: '--ds-nav-bg-hover', hex: '#1E293B' },
-  { name: 'Canvas', varName: '--ds-bg-canvas', hex: '#F4F6F9' },
-  { name: 'Surface', varName: '--ds-bg-surface', hex: '#FFFFFF' },
-  { name: 'Border Subtle', varName: '--ds-border-subtle', hex: '#E2E8F0' },
-  { name: 'Border Action', varName: '--ds-border-actionable', hex: '#64748B' },
+  { name: 'Brand Primary', varName: '--ds-brand-primary' },
+  { name: 'Brand Hover', varName: '--ds-brand-primary-hover' },
+  { name: 'Brand Soft', varName: '--ds-brand-primary-soft' },
+  { name: 'Teal Accent', varName: '--ds-brand-accent' },
+  { name: 'Nav Slate 900', varName: '--ds-nav-bg' },
+  { name: 'Nav Slate 800', varName: '--ds-nav-bg-hover' },
+  { name: 'Canvas', varName: '--ds-bg-canvas' },
+  { name: 'Surface', varName: '--ds-bg-surface' },
+  { name: 'Border Subtle', varName: '--ds-border-subtle' },
+  { name: 'Border Action', varName: '--ds-border-actionable' },
 ];
 
 const STATUS_BADGES = [
@@ -24,6 +24,17 @@ const STATUS_BADGES = [
   { label: 'Stale Snapshot', bg: '--ds-evidence-stale-bg', fg: '--ds-evidence-stale-text', br: '--ds-evidence-stale-border', dot: '--ds-status-warning-dot' },
   { label: 'Restricted', bg: '--ds-evidence-restricted-bg', fg: '--ds-evidence-restricted-text', br: '--ds-evidence-restricted-border', dot: '--ds-status-neutral-dot' },
   { label: 'Verified Zero', bg: '--ds-evidence-zero-bg', fg: '--ds-evidence-zero-text', br: '--ds-evidence-zero-border', dot: '--ds-status-info-dot' },
+];
+
+const SPACING_TOKENS = [
+  '--ds-primitive-space-1',
+  '--ds-primitive-space-2',
+  '--ds-primitive-space-3',
+  '--ds-primitive-space-4',
+  '--ds-primitive-space-5',
+  '--ds-primitive-space-6',
+  '--ds-primitive-space-8',
+  '--ds-primitive-space-12',
 ];
 
 const CHART_BARS = [
@@ -41,11 +52,53 @@ const SAMPLE_ROWS = [
   { sku: 'ORD-PHARMA-INSULIN-COLD-2ML', lot: 'LOT-ORD-991A', avail: '85 PK', cost: 'USD -1,240.50', status: STATUS_BADGES[2] },
 ];
 
+function rgbToHex(rgb: string): string {
+  const m = rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+  if (!m) return rgb.trim();
+  const hex = (n: string) => Number(n).toString(16).padStart(2, '0').toUpperCase();
+  return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+}
+
 export const DesignSystemReviewPage: React.FC = () => {
   const [density, setDensity] = useState<DensityMode>('compact');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const swatchRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [computedColors, setComputedColors] = useState<Record<string, string>>({});
+  const [computedDims, setComputedDims] = useState<{
+    sidebar: string;
+    collapsed: string;
+    topbar: string;
+    ctrlH: string;
+    rowH: string;
+    spacing: Record<string, string>;
+  }>({ sidebar: '', collapsed: '', topbar: '', ctrlH: '', rowH: '', spacing: {} });
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const cs = getComputedStyle(el);
+    const colors: Record<string, string> = {};
+    for (const sw of CORE_SWATCHES) {
+      const box = swatchRefs.current[sw.varName];
+      colors[sw.varName] = box ? rgbToHex(getComputedStyle(box).backgroundColor) : cs.getPropertyValue(sw.varName).trim();
+    }
+    const spacing: Record<string, string> = {};
+    for (const tok of SPACING_TOKENS) {
+      spacing[tok] = cs.getPropertyValue(tok).trim();
+    }
+    setComputedColors(colors);
+    setComputedDims({
+      sidebar: cs.getPropertyValue('--ds-shell-sidebar-width').trim(),
+      collapsed: cs.getPropertyValue('--ds-shell-sidebar-collapsed-width').trim(),
+      topbar: cs.getPropertyValue('--ds-shell-topbar-height').trim(),
+      ctrlH: cs.getPropertyValue('--ds-btn-height').trim(),
+      rowH: cs.getPropertyValue('--ds-table-row-height').trim(),
+      spacing,
+    });
+  }, [density]);
 
   return (
-    <div className="ds-rev ds-motion-safe" data-ds-density={density} data-testid="ds-review-surface">
+    <div ref={rootRef} className="ds-rev ds-motion-safe" data-ds-density={density} data-testid="ds-review-surface">
       <div className="ds-rev-inner">
         <header className="ds-rev-header">
           <div>
@@ -72,7 +125,7 @@ export const DesignSystemReviewPage: React.FC = () => {
                 {m.charAt(0).toUpperCase() + m.slice(1)}
               </button>
             ))}
-            <label htmlFor="ds-sample-inp" className="ds-sr-only">Sample SKU input</label>
+            <label htmlFor="ds-sample-inp" className="ds-sr-only">Sample SKU location input</label>
             <input
               id="ds-sample-inp"
               className="ds-rev-ctrl-input ds-focus-ring"
@@ -80,19 +133,23 @@ export const DesignSystemReviewPage: React.FC = () => {
             />
           </div>
           <p className="ds-rev-sub">
-            Active density: <strong className="ds-mono">{density}</strong> · Shell contract: sidebar {SHELL_DIMENSIONS.sidebarExpandedPx}px / collapsed {SHELL_DIMENSIONS.sidebarCollapsedPx}px / topbar {SHELL_DIMENSIONS.topbarHeightPx}px
+            Active density: <strong className="ds-mono">{density}</strong> · Controls: <strong className="ds-mono">{computedDims.ctrlH || '—'}</strong> · Row contract: <strong className="ds-mono">{computedDims.rowH || '—'}</strong> · Shell: sidebar <strong className="ds-mono">{computedDims.sidebar || '—'}</strong> / collapsed <strong className="ds-mono">{computedDims.collapsed || '—'}</strong> / topbar <strong className="ds-mono">{computedDims.topbar || '—'}</strong>
           </p>
         </section>
 
         <section className="ds-rev-sheet" aria-labelledby="ds-sec-colors">
-          <h2 className="ds-rev-h2" id="ds-sec-colors">Core semantic color system</h2>
+          <h2 className="ds-rev-h2" id="ds-sec-colors">Core semantic color system (computed live from CSS tokens)</h2>
           <div className="ds-rev-swatches">
             {CORE_SWATCHES.map((sw) => (
               <div key={sw.varName} className="ds-rev-swatch">
-                <div className="ds-rev-swatch-box" style={{ backgroundColor: `var(${sw.varName})` }} />
+                <div
+                  ref={(node) => { swatchRefs.current[sw.varName] = node; }}
+                  className="ds-rev-swatch-box"
+                  style={{ backgroundColor: `var(${sw.varName})` }}
+                />
                 <div className="ds-rev-swatch-meta">
                   <strong>{sw.name}</strong>
-                  <span className="ds-mono">{sw.hex}</span>
+                  <span className="ds-mono" data-token-hex={sw.varName}>{computedColors[sw.varName] || '…'}</span>
                 </div>
               </div>
             ))}
@@ -130,7 +187,7 @@ export const DesignSystemReviewPage: React.FC = () => {
               <p className="ds-devanagari" style={{ marginTop: 8, fontSize: 15 }}>
                 काठमाडौं गोदाम केन्द्र — मौज्दात सन्तुलन र प्राप्तिका विवरणहरू
               </p>
-              <p className="ds-mono" style={{ marginTop: 6, color: 'var(--ds-text-secondary)' }}>
+              <p className="ds-mono" style={{ marginTop: 6, color: 'var(--ds-text-secondary)', wordBreak: 'break-all' }}>
                 APX-GELATO-VANILLA-1L-COLDCHAIN-RESERVE · LOT-APX-GEL26
               </p>
             </div>
@@ -184,13 +241,18 @@ export const DesignSystemReviewPage: React.FC = () => {
 
         <div className="ds-rev-grid-2">
           <section className="ds-rev-sheet" aria-labelledby="ds-sec-space">
-            <h2 className="ds-rev-h2" id="ds-sec-space">4px spacing scale &amp; elevation</h2>
-            {[4, 8, 12, 16, 20, 24, 32, 48].map((px) => (
-              <div key={px} className="ds-rev-space-bar">
-                <span className="ds-mono" style={{ width: 42 }}>{px}px</span>
-                <div className="ds-rev-space-fill" style={{ width: px * 4 }} />
-              </div>
-            ))}
+            <h2 className="ds-rev-h2" id="ds-sec-space">4px spacing scale &amp; elevation (computed)</h2>
+            {SPACING_TOKENS.map((tok) => {
+              const raw = computedDims.spacing[tok] || '0px';
+              const px = parseFloat(raw) || 0;
+              return (
+                <div key={tok} className="ds-rev-space-bar">
+                  <span className="ds-mono" style={{ width: 42 }}>{raw}</span>
+                  <div className="ds-rev-space-fill" style={{ width: `calc(var(${tok}) * 4)` }} />
+                  <span className="ds-sr-only">{tok}: {px}px</span>
+                </div>
+              );
+            })}
             <div className="ds-rev-row" style={{ marginTop: 12 }}>
               <div className="ds-rev-elev-card" style={{ boxShadow: 'var(--ds-shadow-xs)' }}>Surface XS</div>
               <div className="ds-rev-elev-card" style={{ boxShadow: 'var(--ds-shadow-dropdown)' }}>Dropdown</div>
