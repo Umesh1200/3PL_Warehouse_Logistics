@@ -1,6 +1,6 @@
 # Phase 7.7 — Enterprise UI/UX Modernization Roadmap
 
-- **Current Stage:** **Phase 7.7.5 — Remediation Complete (`P775-F01–F03` CLOSED, `P775-F04` root cause documented) — HOLD AT FINAL ACCEPTANCE GATE**
+- **Current Stage:** **Phase 7.7.5 — Offline Scope Accepted & Vitest `193/193` Green; Live Auth & CI Secret Pending Owner — HOLD AT FINAL CLOSURE GATE**
 - **Accepted Discovery Baseline:** `2353366bebb27399b625cbcca32e7736778f80c2` (`7.7.0` & `7.7.1` formally accepted)
 - **Accepted Visual QA Audit Baseline:** `f767b8f95242aeced53cac0cecd3c4aea5ca0768` (`7.7.3`: `64×8=512`, `20` distinct `VQA-*`, `2.3/5`)
 - **Constraint:** Preserve the exact approved sequence below. Developer must approve Concept D (or hybrid) before `7.7.5`. Zero backend/DB/API changes planned.
