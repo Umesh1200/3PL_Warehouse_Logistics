@@ -1,0 +1,12 @@
+/* Nexus3PL Production Design System — Ordered Entry Point
+ * Import order guarantees deterministic cascade:
+ *   1. Local OFL variable fonts
+ *   2. Primitive raw scales
+ *   3. Semantic, layout, density & chart contracts
+ *   4. Accessibility & typography utilities
+ */
+
+@import './fonts.css';
+@import './primitives.css';
+@import './semantic.css';
+@import './accessibility.css';

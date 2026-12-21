@@ -39,8 +39,24 @@ import { DecisionIntelligencePage } from './pages/analytics/Decisions/DecisionIn
 import { UserType } from './types/auth';
 import './styles/base.css';
 
+const DevDesignSystemReviewPage = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('./pages/dev/DesignSystemReviewPage').then((m) => ({
+        default: m.DesignSystemReviewPage,
+      }))
+    )
+  : null;
+
 const AppRoutes: React.FC = () => {
   const { path } = useRouter();
+
+  if (import.meta.env.DEV && DevDesignSystemReviewPage && path === '/__dev/design-system') {
+    return (
+      <React.Suspense fallback={<div style={{ padding: 24 }}>Loading design system review…</div>}>
+        <DevDesignSystemReviewPage />
+      </React.Suspense>
+    );
+  }
 
   if (path === '/' || path === '') {
     return <LandingPage />;

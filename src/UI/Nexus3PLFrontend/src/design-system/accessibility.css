@@ -1,0 +1,74 @@
+/* Nexus3PL Production Design System — Accessibility & Typography Utilities
+ * Opt-in utility classes; does NOT globally override unmigrated production pages.
+ */
+
+.ds-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ds-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-mono {
+  font-family: var(--ds-font-mono);
+  font-size: var(--ds-type-mono-size);
+}
+
+.ds-devanagari {
+  font-family: var(--ds-font-devanagari);
+  line-height: var(--ds-primitive-leading-deva);
+}
+
+.ds-focus-ring:focus-visible {
+  outline: var(--ds-focus-ring-width) solid var(--ds-focus-ring-color);
+  outline-offset: var(--ds-focus-ring-offset);
+}
+
+.ds-status-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ds-primitive-space-1);
+  padding: 2px var(--ds-primitive-space-2);
+  border-radius: var(--ds-badge-radius);
+  font-size: var(--ds-type-badge-size);
+  font-weight: var(--ds-primitive-weight-semibold);
+  border: 1px solid transparent;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ds-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ds-primitive-radius-full);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-motion-safe,
+  .ds-motion-safe * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .ds-focus-ring:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .ds-status-marker {
+    border-color: CanvasText;
+  }
+}

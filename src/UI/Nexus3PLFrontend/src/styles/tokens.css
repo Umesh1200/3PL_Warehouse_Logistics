@@ -1,4 +1,10 @@
-/* Nexus3PL Design Tokens - Sneat + Logistics Fusion (WCAG 2.2 Level AA Verified) */
+/* Nexus3PL Design Tokens — Phase 7.7.5 Production Design System + Legacy Compatibility Bridge
+ * Imports authoritative Concept D production tokens (--ds-*) and local OFL fonts.
+ * Existing legacy variables below retain their Phase 7.7.3 values to avoid unintended
+ * redesign of unmigrated pages during incremental migration (Phases 7.7.6–7.7.14).
+ */
+@import '../design-system/index.css';
+
 :root {
   /* Brand Identity */
   --brand-primary:          #5254e6;  /* Contrast on White: 5.57:1 (PASS >= 4.5:1) */
@@ -41,7 +47,7 @@
   --status-info-border:     #7ce4f8;
 
   /* Layout, Radii & Shadows */
-  --font-family:            'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-family:            var(--ds-font-sans);
   --radius-xs:              4px;
   --radius-sm:              6px;
   --radius-md:              10px;
