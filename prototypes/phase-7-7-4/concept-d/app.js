@@ -2,7 +2,7 @@
  * Concept D — Production-Clean Application Shell Controller
  * Prototype-only controls live strictly inside a collapsed floating pill (never cluttering the header!).
  */
-import { FACILITIES, NAV_GROUPS, INITIAL_INVENTORY, INITIAL_COUNTRIES, DASHBOARD_STATES } from './data.js';
+import { FACILITIES, NAV_GROUPS, INITIAL_INVENTORY, INITIAL_COUNTRIES, DASHBOARD_STATES, LOCATIONS } from './data.js';
 import { icon, esc, badge, combobox, bindComboboxes, bindChartTooltips, openOverlay, toast } from './components.js';
 import { renderLogin, renderDashboard, renderInventory, getFilteredInv, renderMaster, renderReceiving, renderAnalytics, renderTracking, renderComponents, renderPreview } from './screens.js';
 
@@ -104,16 +104,15 @@ function renderSidebar() {
     </nav>
     <div class="d-sb-foot">
       <div class="d-sb-user"><span class="d-avatar">OS</span><span class="d-sb-utxt"><strong>Ops Supervisor</strong><small>${esc(state.facilityId)}</small></span></div>
+      <button type="button" class="d-sb-insp-link" id="d-insp-toggle" aria-expanded="${state.inspectorOpen}" title="Open Prototype Inspector (Alt+I)">${icon('sliders', 13)}<span class="d-sb-lbl">Prototype controls</span></button>
     </div>
   </aside>${mobileOpen ? '<div class="d-backdrop" id="d-mob-bd"></div>' : ''}`;
 }
 
 function renderInspector() {
-  if (!state.inspectorOpen) {
-    return `<button type="button" class="d-proto-pill" id="d-insp-toggle" aria-expanded="false" aria-label="Open prototype inspector">${icon('sliders', 13)}<span>Inspector</span></button>`;
-  }
+  if (!state.inspectorOpen) return '';
   return `<div class="d-proto-panel" role="region" aria-label="Prototype controls">
-    <div class="d-between" style="margin-bottom:8px"><strong style="font-size:12px">Prototype Inspector</strong><button type="button" class="d-icon-btn d-btn-xs" id="d-insp-toggle" aria-label="Close prototype inspector">${icon('close', 14)}</button></div>
+    <div class="d-between" style="margin-bottom:8px"><strong style="font-size:12px">Prototype Inspector (Alt+I)</strong><button type="button" class="d-icon-btn d-btn-xs" id="d-insp-close" aria-label="Close prototype inspector">${icon('close', 14)}</button></div>
     <div class="d-field" style="margin-bottom:8px"><label>Dashboard evidence state</label>${combobox({ id: 'd-insp-state', label: 'Evidence state', value: state.dashboardState, options: DASHBOARD_STATES.map((s) => ({ value: s.id, label: s.label })), searchable: false })}</div>
     <div class="d-actions-row">
       <button type="button" class="d-btn d-btn-secondary d-btn-sm" id="d-insp-reset">${icon('refresh', 13)} Reset data</button>
@@ -237,6 +236,7 @@ function bindAll() {
     openOverlay({ title: `Notifications · ${f.code}`, variant: 'drawer', bodyHtml: f.exceptions.map((e) => `<div class="d-exc-item"><div class="d-exc-left">${badge(e.priority)}<div class="d-exc-title" style="margin-top:4px">${esc(e.target)}</div><div class="d-muted">${esc(e.meta)}</div></div></div>`).join(''), footerHtml: `<button type="button" class="d-btn d-btn-secondary" data-ov-close>Close</button>` });
   });
   root.querySelector('#d-insp-toggle')?.addEventListener('click', () => setState((s) => ({ ...s, inspectorOpen: !s.inspectorOpen })));
+  root.querySelector('#d-insp-close')?.addEventListener('click', () => setState({ inspectorOpen: false }));
   root.querySelector('#d-insp-reset')?.addEventListener('click', () => { setState(defaultState()); toast('Prototype data reset'); });
 
   // Login
@@ -250,7 +250,16 @@ function bindAll() {
   root.querySelectorAll('[data-pipe-id]').forEach((b) => b.addEventListener('click', () => {
     const p = FACILITIES[state.facilityId].pipeline.find((x) => x.id === b.dataset.pipeId);
     if (!p) return;
-    openOverlay({ title: `${p.stage} Queue · ${state.facilityId}`, variant: 'drawer', bodyHtml: `<div class="d-form-stack"><div>${badge(p.state, p.tone)}</div><div><strong>Queue depth:</strong> ${esc(p.queue)}</div><div><strong>Average wait:</strong> ${esc(p.wait)}</div><p class="d-muted">${esc(p.detail)}</p></div>`, footerHtml: `<button type="button" class="d-btn d-btn-secondary" data-ov-close>Close</button>` });
+    const ds = state.dashboardState;
+    const isUnavail = ds === 'unavailable';
+    const isZero = ds === 'zero';
+    const isStale = ds === 'stale';
+    const bodyHtml = isUnavail
+      ? `<div class="d-form-stack"><div>${badge('No data', 'neutral')}</div><p class="d-muted">No projection snapshot is available for <strong>${esc(state.facilityId)}</strong>. Queue depth and wait times are suppressed instead of displaying stale or fabricated values.</p></div>`
+      : isZero
+        ? `<div class="d-form-stack"><div>${badge('Idle · Verified 0', 'neutral')}</div><div><strong>Queue depth:</strong> 0</div><div><strong>Average wait:</strong> 0m</div><p class="d-muted">Verified zero activity recorded for ${esc(p.stage)} in this period.</p></div>`
+        : `<div class="d-form-stack"><div>${badge(isStale ? `${p.state} (Stale)` : p.state, isStale ? 'warning' : p.tone)}</div><div><strong>Queue depth:</strong> ${esc(p.queue)}</div><div><strong>Average wait:</strong> ${esc(p.wait)}</div><p class="d-muted">${esc(p.detail)}</p></div>`;
+    openOverlay({ title: `${p.stage} Queue · ${state.facilityId}`, variant: 'drawer', bodyHtml, footerHtml: `<button type="button" class="d-btn d-btn-secondary" data-ov-close>Close</button>` });
   }));
 
   // Inventory
@@ -329,7 +338,10 @@ function bindAll() {
   root.querySelector('#dc-toast')?.addEventListener('click', () => toast('Prototype toast notification'));
 
   bindComboboxes(root, (id, val) => {
-    if (id === 'd-hdr-fac') setState((s) => ({ ...s, facilityId: val, invSelected: [], invFilters: { ...s.invFilters, page: 1 } }));
+    if (id === 'd-hdr-fac') {
+      const firstLoc = LOCATIONS.find((l) => l.facility === val)?.id || '';
+      setState((s) => ({ ...s, facilityId: val, demoLoc: firstLoc, invSelected: [], invFilters: { ...s.invFilters, page: 1 } }));
+    }
     else if (id === 'd-insp-state') setState({ dashboardState: val });
     else if (id === 'd-inv-client') setState((s) => ({ ...s, invFilters: { ...s.invFilters, client: val, page: 1 } }));
     else if (id === 'd-inv-status') setState((s) => ({ ...s, invFilters: { ...s.invFilters, status: val, page: 1 } }));
@@ -344,6 +356,7 @@ function bindAll() {
 
 window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (state.screen !== 'login') openCmd(); }
+  if (e.altKey && e.key.toLowerCase() === 'i') { e.preventDefault(); setState((s) => ({ ...s, inspectorOpen: !s.inspectorOpen })); }
 });
 
 render();

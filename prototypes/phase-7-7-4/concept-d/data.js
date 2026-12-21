@@ -21,6 +21,63 @@ export const FACILITIES = {
     dualDate: '2083-09-05 BS',
     localTime: '19:45 NPT',
     lastSync: '2m ago',
+    lastSuccessSync: '19:43 NPT',
+    lastRefreshAttempt: '19:45 NPT',
+    analyticsByPeriod: {
+      '7d': {
+        label: 'Last 7 days',
+        totalThroughput: '6,410 units',
+        avgSla: '97.8%',
+        avgTurnDays: '19.4 d',
+        series: [
+          { hour: 'D-6', actual: 840, planned: 850 }, { hour: 'D-5', actual: 910, planned: 880 },
+          { hour: 'D-4', actual: 965, planned: 900 }, { hour: 'D-3', actual: 880, planned: 900 },
+          { hour: 'D-2', actual: 945, planned: 920 }, { hour: 'D-1', actual: 956, planned: 930 },
+          { hour: 'Today', actual: 914, planned: 900 },
+        ],
+        categories: [
+          { category: 'Cold-Chain Dairy', skus: 14, turnDays: 10.4, fillPct: 87, slaPct: 98.8, variance: 11200 },
+          { category: 'Specialty Tea & Dry', skus: 28, turnDays: 22.8, fillPct: 75, slaPct: 99.2, variance: 5400 },
+          { category: 'High-Altitude Spices', skus: 11, turnDays: 18.2, fillPct: 69, slaPct: 97.9, variance: 3100 },
+          { category: 'Consumer Electronics', skus: 19, turnDays: 28.5, fillPct: 65, slaPct: 96.4, variance: -4200 },
+          { category: 'Artisan Textiles', skus: 16, turnDays: 36.1, fillPct: 57, slaPct: 95.8, variance: -2600 },
+        ],
+      },
+      '30d': {
+        label: 'Last 30 days',
+        totalThroughput: '27,840 units',
+        avgSla: '97.3%',
+        avgTurnDays: '25.1 d',
+        series: [
+          { hour: 'W1', actual: 6520, planned: 6400 }, { hour: 'W2', actual: 7110, planned: 6900 },
+          { hour: 'W3', actual: 6980, planned: 7000 }, { hour: 'W4', actual: 7230, planned: 7100 },
+        ],
+        categories: [
+          { category: 'Cold-Chain Dairy', skus: 14, turnDays: 11.2, fillPct: 86, slaPct: 98.4, variance: 42500 },
+          { category: 'Specialty Tea & Dry', skus: 28, turnDays: 24.5, fillPct: 74, slaPct: 99.1, variance: 18200 },
+          { category: 'High-Altitude Spices', skus: 11, turnDays: 19.8, fillPct: 68, slaPct: 97.6, variance: 11400 },
+          { category: 'Consumer Electronics', skus: 19, turnDays: 31.0, fillPct: 64, slaPct: 96.2, variance: -14800 },
+          { category: 'Artisan Textiles', skus: 16, turnDays: 39.2, fillPct: 58, slaPct: 95.4, variance: -9600 },
+        ],
+      },
+      '90d': {
+        label: 'Last 90 days',
+        totalThroughput: '81,260 units',
+        avgSla: '96.9%',
+        avgTurnDays: '26.8 d',
+        series: [
+          { hour: 'Oct', actual: 25400, planned: 25000 }, { hour: 'Nov', actual: 28020, planned: 27500 },
+          { hour: 'Dec', actual: 27840, planned: 27400 },
+        ],
+        categories: [
+          { category: 'Cold-Chain Dairy', skus: 14, turnDays: 12.1, fillPct: 84, slaPct: 98.1, variance: 118400 },
+          { category: 'Specialty Tea & Dry', skus: 28, turnDays: 25.9, fillPct: 73, slaPct: 98.9, variance: 51600 },
+          { category: 'High-Altitude Spices', skus: 11, turnDays: 21.4, fillPct: 66, slaPct: 97.1, variance: 29800 },
+          { category: 'Consumer Electronics', skus: 19, turnDays: 33.4, fillPct: 62, slaPct: 95.8, variance: -39200 },
+          { category: 'Artisan Textiles', skus: 16, turnDays: 41.0, fillPct: 56, slaPct: 94.9, variance: -24100 },
+        ],
+      },
+    },
     healthScore: 94,
     kpis: {
       inbound: { value: 486, unit: 'units', target: 520, delta: '+6.4%', deltaNote: 'vs prior shift' },
@@ -86,6 +143,60 @@ export const FACILITIES = {
     dualDate: 'Gregorian',
     localTime: '08:15 CST',
     lastSync: '1m ago',
+    lastSuccessSync: '08:14 CST',
+    lastRefreshAttempt: '08:15 CST',
+    analyticsByPeriod: {
+      '7d': {
+        label: 'Last 7 days',
+        totalThroughput: '17,420 units',
+        avgSla: '98.6%',
+        avgTurnDays: '18.2 d',
+        series: [
+          { hour: 'D-6', actual: 2380, planned: 2350 }, { hour: 'D-5', actual: 2510, planned: 2450 },
+          { hour: 'D-4', actual: 2620, planned: 2500 }, { hour: 'D-3', actual: 2410, planned: 2450 },
+          { hour: 'D-2', actual: 2490, planned: 2480 }, { hour: 'D-1', actual: 2550, planned: 2520 },
+          { hour: 'Today', actual: 2460, planned: 2400 },
+        ],
+        categories: [
+          { category: 'Pharma Cold-Storage', skus: 18, turnDays: 8.1, fillPct: 92, slaPct: 99.7, variance: 4800 },
+          { category: 'Consumer Electronics', skus: 34, turnDays: 21.0, fillPct: 80, slaPct: 98.4, variance: 2600 },
+          { category: 'Specialty Coffee', skus: 21, turnDays: 15.8, fillPct: 83, slaPct: 99.1, variance: 1540 },
+          { category: 'Retail Apparel', skus: 45, turnDays: 35.4, fillPct: 71, slaPct: 96.8, variance: -1180 },
+        ],
+      },
+      '30d': {
+        label: 'Last 30 days',
+        totalThroughput: '73,650 units',
+        avgSla: '98.3%',
+        avgTurnDays: '21.4 d',
+        series: [
+          { hour: 'W1', actual: 17850, planned: 17600 }, { hour: 'W2', actual: 18940, planned: 18500 },
+          { hour: 'W3', actual: 18210, planned: 18400 }, { hour: 'W4', actual: 18650, planned: 18600 },
+        ],
+        categories: [
+          { category: 'Pharma Cold-Storage', skus: 18, turnDays: 8.6, fillPct: 91, slaPct: 99.6, variance: 18400 },
+          { category: 'Consumer Electronics', skus: 34, turnDays: 22.4, fillPct: 79, slaPct: 98.2, variance: 9200 },
+          { category: 'Specialty Coffee', skus: 21, turnDays: 16.5, fillPct: 82, slaPct: 99.0, variance: 6150 },
+          { category: 'Retail Apparel', skus: 45, turnDays: 38.0, fillPct: 72, slaPct: 96.4, variance: -4320 },
+        ],
+      },
+      '90d': {
+        label: 'Last 90 days',
+        totalThroughput: '216,400 units',
+        avgSla: '98.0%',
+        avgTurnDays: '22.9 d',
+        series: [
+          { hour: 'Oct', actual: 69100, planned: 68500 }, { hour: 'Nov', actual: 73650, planned: 72400 },
+          { hour: 'Dec', actual: 73650, planned: 73100 },
+        ],
+        categories: [
+          { category: 'Pharma Cold-Storage', skus: 18, turnDays: 9.0, fillPct: 90, slaPct: 99.5, variance: 52100 },
+          { category: 'Consumer Electronics', skus: 34, turnDays: 24.1, fillPct: 77, slaPct: 97.9, variance: 24800 },
+          { category: 'Specialty Coffee', skus: 21, turnDays: 17.8, fillPct: 80, slaPct: 98.7, variance: 17900 },
+          { category: 'Retail Apparel', skus: 45, turnDays: 40.2, fillPct: 70, slaPct: 95.9, variance: -11900 },
+        ],
+      },
+    },
     healthScore: 89,
     kpis: {
       inbound: { value: 1240, unit: 'units', target: 1200, delta: '+3.3%', deltaNote: 'vs prior shift' },
@@ -226,6 +337,27 @@ export const INITIAL_COUNTRIES = [
   { id: 'GB', iso2: 'GB', iso3: 'GBR', name: 'United Kingdom', currency: 'GBP', timezone: 'Europe/London', calendar: 'Gregorian', vatRate: '20% VAT', status: 'Active' },
   { id: 'SG', iso2: 'SG', iso3: 'SGP', name: 'Singapore', currency: 'SGD', timezone: 'Asia/Singapore', calendar: 'Gregorian', vatRate: '9% GST', status: 'Active' },
   { id: 'JP', iso2: 'JP', iso3: 'JPN', name: 'Japan', currency: 'JPY', timezone: 'Asia/Tokyo', calendar: 'Gregorian', vatRate: '10%', status: 'Inactive' },
+];
+
+export const CURRENCIES = [
+  { value: 'NPR', label: 'NPR — Nepalese Rupee', sublabel: '2 minor units' },
+  { value: 'USD', label: 'USD — US Dollar', sublabel: '2 minor units' },
+  { value: 'AED', label: 'AED — UAE Dirham', sublabel: '2 minor units' },
+  { value: 'INR', label: 'INR — Indian Rupee', sublabel: '2 minor units' },
+  { value: 'GBP', label: 'GBP — British Pound', sublabel: '2 minor units' },
+  { value: 'SGD', label: 'SGD — Singapore Dollar', sublabel: '2 minor units' },
+  { value: 'EUR', label: 'EUR — Euro', sublabel: '2 minor units' },
+  { value: 'JPY', label: 'JPY — Japanese Yen', sublabel: '0 minor units' },
+];
+
+export const TIMEZONES = [
+  { value: 'Asia/Kathmandu', label: 'Asia/Kathmandu (GMT+5:45)' },
+  { value: 'America/Chicago', label: 'America/Chicago (CST/CDT)' },
+  { value: 'Asia/Dubai', label: 'Asia/Dubai (GMT+4)' },
+  { value: 'Asia/Kolkata', label: 'Asia/Kolkata (GMT+5:30)' },
+  { value: 'Europe/London', label: 'Europe/London (GMT/BST)' },
+  { value: 'Asia/Singapore', label: 'Asia/Singapore (GMT+8)' },
+  { value: 'Asia/Tokyo', label: 'Asia/Tokyo (GMT+9)' },
 ];
 
 export const DASHBOARD_STATES = [
