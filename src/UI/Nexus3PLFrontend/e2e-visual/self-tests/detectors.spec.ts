@@ -116,6 +116,59 @@ test.describe('Phase 7.7.2 Expanded Visual QA Self-Tests (P772-F01–F07)', () =
     expect(timeout.classification).toBe('loading-timeout');
   });
 
+  test('readiness (P775-R01): enforces settled Control Tower and Inventory Balances states', async ({ page }) => {
+    // 1. Dashboard skeleton rejected
+    await page.setContent(`<html><body><main><h1>Operations Dashboard & Control Tower</h1><div class="skeleton-line"></div><div class="skeleton-kpi"></div><div>x</div><div>y</div><div>z</div><div>w</div><div>Long dashboard shell content placeholder text to surpass threshold cleanly.</div></main></body></html>`);
+    const dashSkel = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 400, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(dashSkel.matched).toBe(false);
+    expect(dashSkel.classification).toBe('loading-timeout');
+    expect(dashSkel.reasonDetail).toContain('skeleton');
+
+    // 2. Transient "Loading facilities" / "Default Hub" rejected
+    await page.setContent(`<html><body><header>Loading facilities...</header><main><h1>Operations Dashboard & Control Tower</h1><div>Default Hub</div><div>a</div><div>b</div><div>c</div><div>d</div><div>e</div><div>Long dashboard content placeholder text to surpass threshold cleanly.</div></main></body></html>`);
+    const dashFac = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 400, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(dashFac.matched).toBe(false);
+    expect(dashFac.classification).toBe('loading-timeout');
+    expect(dashFac.reasonDetail).toContain('facility');
+
+    // 3. Inventory loading text rejected
+    await page.setContent(`<html><body><main><h1>Stock on Hand & Inventory Ledger</h1><p>Loading real-time stock balances...</p></main></body></html>`);
+    const invLoad = await waitForDeterministicReady(page, '/app/inventory/stock', 'Stock on Hand & Inventory Ledger', 400, { profile: 'operations', approvedAliases: ['blank'] });
+    expect(invLoad.matched).toBe(false);
+    expect(invLoad.classification).toBe('loading-timeout');
+    expect(invLoad.reasonDetail).toContain('inventory loading');
+
+    // 4. Populated dashboard accepted
+    await page.setContent(`<html><body><header>FAC-KTM1 — Kathmandu Fulfillment</header><main><h1>Operations Dashboard & Control Tower</h1><div>Inbound: 12 pallets</div><div>Putaway: 8 tasks</div><div>Picking: 45 units</div><div>Orders: 10</div><div>Utilization: 68%</div><div>Live telemetry synchronized cleanly.</div></main></body></html>`);
+    const dashLive = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 500, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(dashLive.matched).toBe(true);
+    expect(dashLive.classification).toBe('valid-populated');
+
+    // 5. Resolved unavailable projections accepted
+    await page.setContent(`<html><body><header>FAC-KTM1 — Kathmandu Fulfillment</header><main><h1>Operations Dashboard & Control Tower</h1><div>PROJECTIONS UNAVAILABLE</div><div>Snapshot Not Synchronized</div><div>a</div><div>b</div><div>c</div><div>d</div><div>Resolved dashboard telemetry state with unavailable projections.</div></main></body></html>`);
+    const dashUnavail = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 500, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(dashUnavail.matched).toBe(true);
+    expect(dashUnavail.classification).toBe('valid-empty');
+
+    // 6. Verified zero accepted
+    await page.setContent(`<html><body><header>FAC-KTM1 — Kathmandu Fulfillment</header><main><h1>Operations Dashboard & Control Tower</h1><div>Verified Zero</div><div>0 pallets</div><div>0 tasks</div><div>a</div><div>b</div><div>c</div><div>Resolved zero-activity operational day with confirmed telemetry.</div></main></body></html>`);
+    const dashZero = await waitForDeterministicReady(page, '/app/dashboard', 'Operations Dashboard & Control Tower', 500, { profile: 'dashboard', approvedAliases: ['blank'] });
+    expect(dashZero.matched).toBe(true);
+    expect(dashZero.classification).toBe('valid-empty');
+
+    // 7. Populated inventory accepted
+    await page.setContent(`<html><body><header>FAC-KTM1 — Kathmandu Fulfillment</header><main><h1>Stock on Hand & Inventory Ledger</h1><table><tbody><tr><td>SKU-1</td><td>60</td></tr></tbody></table></main></body></html>`);
+    const invPop = await waitForDeterministicReady(page, '/app/inventory/stock', 'Stock on Hand & Inventory Ledger', 500, { profile: 'operations', approvedAliases: ['blank'] });
+    expect(invPop.matched).toBe(true);
+    expect(invPop.classification).toBe('valid-populated');
+
+    // 8. Legitimate empty inventory accepted
+    await page.setContent(`<html><body><header>FAC-KTM1 — Kathmandu Fulfillment</header><main><h1>Stock on Hand & Inventory Ledger</h1><p>No inventory records match the current filter.</p></main></body></html>`);
+    const invEmpty = await waitForDeterministicReady(page, '/app/inventory/stock', 'Stock on Hand & Inventory Ledger', 500, { profile: 'operations', approvedAliases: ['blank'] });
+    expect(invEmpty.matched).toBe(true);
+    expect(invEmpty.classification).toBe('valid-empty');
+  });
+
   test('runtime: enforces filterHash, facility, ordering, replacement status, and epoch isolation on real aborts', async ({ page }) => {
     const collector = attachRuntimeCollector(page);
 
