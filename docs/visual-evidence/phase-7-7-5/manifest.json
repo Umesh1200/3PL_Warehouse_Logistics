@@ -1,0 +1,82 @@
+{
+  "phase": "7.7.5",
+  "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6",
+  "generatedAt": "2026-12-21T12:26:34.839Z",
+  "syntheticDataOnly": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 8,
+  "screenshots": [
+    {
+      "file": "screenshots/ds-review-desktop-1440x900.png",
+      "viewport": "1440x900",
+      "state": "compact-full",
+      "caption": "Production Design System review surface (1440×900, compact)",
+      "bytes": 153506,
+      "sha256": "a92d6f6baf86f2a3289bf603f74d877bed65f71d4a9888a5639517d69706980b",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/ds-review-touch-1366x768.png",
+      "viewport": "1366x768",
+      "state": "touch-density",
+      "caption": "Touch density mode (44px target height) at 1366×768",
+      "bytes": 101480,
+      "sha256": "a7ac7b8a59818bf7587ef4747e90e676b9a15710a57829a51af7b2c277f4dc10",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/ds-review-1366x768.png",
+      "viewport": "1366x768",
+      "state": "responsive",
+      "caption": "Production Design System review at 1366x768",
+      "bytes": 99246,
+      "sha256": "8855e44e46d9cfd15a9dedc9bf1fbe4d2124fabd6a89c96eefbbbeebd11ba247",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/ds-review-768x1024.png",
+      "viewport": "768x1024",
+      "state": "responsive",
+      "caption": "Production Design System review at 768x1024",
+      "bytes": 102997,
+      "sha256": "64e46ae12459e8d39b9cdf8a14be8d09d75837461c135e81a083b56f1656b22b",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/ds-review-390x844.png",
+      "viewport": "390x844",
+      "state": "responsive",
+      "caption": "Production Design System review at 390x844",
+      "bytes": 38264,
+      "sha256": "7e3508f48e85d542058be5c9261978dd37106440911e9e3142dd6afe6caa41ad",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/ds-review-360x640.png",
+      "viewport": "360x640",
+      "state": "responsive",
+      "caption": "Production Design System review at 360x640",
+      "bytes": 31422,
+      "sha256": "e40021aa775aa1923690b3cd6c4ac3a090ac169608b5f10e59843e536c3ff05e",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/compat-landing-1440x900.png",
+      "viewport": "1440x900",
+      "state": "compat",
+      "caption": "Existing Landing page compatibility check (local OFL fonts active)",
+      "bytes": 264141,
+      "sha256": "5398e7e5ec9213b9574880e53f7c9ff9366b88811fa3ba3ff7ad96b2105050c0",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    },
+    {
+      "file": "screenshots/compat-login-1440x900.png",
+      "viewport": "1440x900",
+      "state": "compat",
+      "caption": "Existing Login page compatibility check (local OFL fonts active)",
+      "bytes": 74922,
+      "sha256": "e2fc7767701b2b0075a4844e7eac53d5024df3790517929bb7ea1c66e27ec38c",
+      "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6"
+    }
+  ]
+}
