@@ -1,0 +1,89 @@
+{
+  "phase": "7.7.4A",
+  "implementationSha": "2e5b333436862345d19a875d8c455796efd69467",
+  "syntheticDataOnly": true,
+  "tag": "pass2",
+  "plannedCombos": 64,
+  "executedCombos": 64,
+  "overflows": [],
+  "consoleErrors": [],
+  "a11yScans": 24,
+  "a11yFailures": [],
+  "assertions": {
+    "ktmNoChicagoLeak": true,
+    "facilitySwitchUpdatesAll": true,
+    "comboboxSingleStep": true,
+    "allEightEvidenceStates": true,
+    "scannerFocusPreserved": true,
+    "modalFocusRestored": true
+  },
+  "fontLoaded": true,
+  "rowMetrics1366": {
+    "fullyVisible": 10,
+    "partiallyVisible": 0,
+    "totalOnPage": 10
+  },
+  "screenshots": [
+    {
+      "scr": "dashboard",
+      "vp": "1440x900",
+      "file": "pass2_dashboard_1440x900.png"
+    },
+    {
+      "scr": "dashboard",
+      "vp": "1366x768",
+      "file": "pass2_dashboard_1366x768.png"
+    },
+    {
+      "scr": "dashboard",
+      "vp": "360x640",
+      "file": "pass2_dashboard_360x640.png"
+    },
+    {
+      "scr": "inventory",
+      "vp": "1440x900",
+      "file": "pass2_inventory_1440x900.png"
+    },
+    {
+      "scr": "inventory",
+      "vp": "1366x768",
+      "file": "pass2_inventory_1366x768.png"
+    },
+    {
+      "scr": "inventory",
+      "vp": "360x640",
+      "file": "pass2_inventory_360x640.png"
+    },
+    {
+      "scr": "master",
+      "vp": "1440x900",
+      "file": "pass2_master_1440x900.png"
+    },
+    {
+      "scr": "receiving",
+      "vp": "1440x900",
+      "file": "pass2_receiving_1440x900.png"
+    },
+    {
+      "scr": "analytics",
+      "vp": "1440x900",
+      "file": "pass2_analytics_1440x900.png"
+    },
+    {
+      "scr": "tracking",
+      "vp": "1440x900",
+      "file": "pass2_tracking_1440x900.png"
+    },
+    {
+      "scr": "components",
+      "vp": "1440x900",
+      "file": "pass2_components_1440x900.png"
+    },
+    {
+      "scr": "login",
+      "vp": "1440x900",
+      "file": "pass2_login_1440x900.png"
+    }
+  ],
+  "curatedEvidenceCount": 42
+}
