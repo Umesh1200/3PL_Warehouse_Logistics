@@ -222,7 +222,7 @@ const ShowcaseInner: React.FC = () => {
       )}
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Create country record" subtitle="Keyboard Escape closes and restores focus" footer={<><Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button><Button variant="primary" onClick={() => { setModalOpen(false); toast.push('Saved'); }}>Save</Button></>}>
-        <FormField label="Country name" required><TextInput defaultValue="Nepal" /></FormField>
+        <FormField id="modal-country-name" label="Country name" required><TextInput id="modal-country-name" defaultValue="Nepal" /></FormField>
       </Modal>
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title="Inventory lot details" footer={<Button variant="secondary" onClick={() => setDrawerOpen(false)}>Close</Button>}>
         <p className="ui-hint">Slide-over drawer using production elevation and Escape dismissal.</p>

@@ -29,10 +29,17 @@ export interface FormFieldProps {
 export const FormField: React.FC<FormFieldProps> = ({ id, label, required, hint, error, children }) => {
   const autoId = useId();
   const fieldId = id || autoId;
+  const control = React.isValidElement<{ id?: string; 'aria-describedby'?: string }>(children)
+    ? React.cloneElement(children, {
+        id: children.props.id || fieldId,
+        ...(error ? { 'aria-describedby': `${fieldId}-err` } : hint ? { 'aria-describedby': `${fieldId}-hint` } : {}),
+      })
+    : children;
+  const resolvedId = React.isValidElement<{ id?: string }>(children) && children.props.id ? children.props.id : fieldId;
   return (
     <div className="ui-field">
-      <FieldLabel htmlFor={fieldId} required={required}>{label}</FieldLabel>
-      {children}
+      <FieldLabel htmlFor={resolvedId} required={required}>{label}</FieldLabel>
+      {control}
       {error ? <FieldError id={`${fieldId}-err`}>{error}</FieldError> : hint ? <FieldHint id={`${fieldId}-hint`}>{hint}</FieldHint> : null}
     </div>
   );
