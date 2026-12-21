@@ -15,7 +15,7 @@
 | **7.7.1** | Impeccable configuration | **ACCEPTED** (`2353366`) |
 | **7.7.2** | Automated Visual QA infrastructure | **ACCEPTED** (`d46809e`; CI #4 auth secret pending) |
 | **7.7.3** | Existing application visual defect baseline | **ACCEPTED** (`f767b8f`) |
-| **7.7.4 / 7.7.4A** | Interactive prototypes (A/B/C + refined **Concept D**) | **COMPLETE — HOLD AT SELECTION GATE** |
+| **7.7.4 / 7.7.4A** | Interactive prototypes (A/B/C + remediated **Concept D**) | **COMPLETE — HOLD AT FINAL SELECTION GATE** (`459be11` / `phase-7-7-4A-final`) |
 | **7.7.5** | Approved enterprise design system | NOT STARTED |
 | **7.7.6** | Shared enterprise component library | NOT STARTED |
 | **7.7.7** | Application shell, navigation and authentication | NOT STARTED |

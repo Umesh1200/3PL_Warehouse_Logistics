@@ -1,0 +1,43 @@
+{
+  "phase": "7.7.4A-final",
+  "implementationSha": "459be11a3a667e4d42ceae5021aad912edfce68a",
+  "executedAt": "2026-12-21T11:51:37.190Z",
+  "plannedCombos": 64,
+  "executedCombos": 64,
+  "overflows": [],
+  "consoleErrors": [],
+  "a11yScans": 24,
+  "a11yFailures": [],
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "assertions": {
+    "noFloatingInspector": true,
+    "locationScopedToKtm": true,
+    "comboboxSingleStep": true,
+    "unavailableTableConsistent": true,
+    "zeroDrawerConsistent": true,
+    "allEightEvidenceStates": true,
+    "analyticsPeriodsDistinct": true,
+    "noPinnedOverlap1366": true,
+    "receivingUomPartitionExact": true,
+    "scannerFocusPreserved": true,
+    "receivingScanUpdatesPartition": true,
+    "facilitySwitchUpdatesReceiving": true,
+    "modalFocusRestored": true
+  },
+  "rowMetrics1366": {
+    "fullyVisible": 10,
+    "partiallyVisible": 0,
+    "totalOnPage": 10
+  },
+  "publishedEvidenceCount": 38,
+  "publishedFromSha": "459be11a3a667e4d42ceae5021aad912edfce68a"
+}
