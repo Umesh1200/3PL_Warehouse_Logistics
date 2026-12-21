@@ -187,8 +187,8 @@ export function bindComboboxes(root, onChange) {
       const r = btn.getBoundingClientRect();
       pop.classList.toggle('is-up', window.innerHeight - r.bottom < 250 && r.top > 250);
       draw('');
-      if (search) { search.value = ''; setTimeout(() => search.focus(), 5); }
-      else { setTimeout(() => pop.focus(), 5); }
+      if (search) { search.value = ''; search.focus(); }
+      else { pop.focus(); }
     };
 
     // Single authoritative keydown handler — stopPropagation prevents double-move bubbling!
@@ -220,6 +220,7 @@ export function bindComboboxes(root, onChange) {
       wrap.classList.contains('is-open') ? closeAll() : open();
     });
     btn.addEventListener('keydown', (e) => {
+      if (wrap.classList.contains('is-open')) { handleKey(e); return; }
       if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
         e.preventDefault(); e.stopPropagation(); open();
       }

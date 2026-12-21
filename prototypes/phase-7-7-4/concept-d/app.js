@@ -318,9 +318,29 @@ function bindAll() {
     toast(`+1 scanned · ${m.sku}`);
     root.querySelector('#d-rcv-inp')?.focus();
   });
-  root.querySelectorAll('.d-qty-inp').forEach((inp) => inp.addEventListener('change', () => {
-    const rec = state.receivingByFac[state.facilityId];
-    setState((s) => ({ ...s, receivingByFac: { ...s.receivingByFac, [s.facilityId]: { ...rec, lines: rec.lines.map((l) => l.id === inp.dataset.rl ? { ...l, [inp.dataset.f]: Math.max(0, Number(inp.value) || 0) } : l) } } }));
+  // Authoritative quantity binding for BOTH desktop and mobile/handheld receiving fields (P774A-R01)
+  root.querySelectorAll('input[data-rl][data-f]').forEach((inp) => inp.addEventListener('change', () => {
+    const lineId = inp.dataset.rl;
+    const field = inp.dataset.f;
+    const facId = state.facilityId;
+    const nextVal = Math.max(0, Number(inp.value) || 0);
+    const rec = state.receivingByFac[facId];
+    if (!rec) return;
+    const cur = rec.lines.find((l) => l.id === lineId);
+    if (!cur || cur[field] === nextVal) return;
+    state = {
+      ...state,
+      receivingByFac: {
+        ...state.receivingByFac,
+        [facId]: {
+          ...rec,
+          lines: rec.lines.map((l) => (l.id === lineId ? { ...l, [field]: nextVal } : l)),
+        },
+      },
+    };
+    save();
+    // Defer DOM replacement past Chromium's native blur/change cycle to avoid innerHTML teardown errors
+    queueMicrotask(() => render());
   }));
   root.querySelector('#d-rcv-confirm')?.addEventListener('click', () => {
     const rec = state.receivingByFac[state.facilityId];

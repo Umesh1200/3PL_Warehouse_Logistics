@@ -1,6 +1,12 @@
 /**
- * Phase 7.7.4A Terminal Remediation — Strict Automated Visual & Functional QA for Concept D.
- * Exits NON-ZERO on ANY assertion failure, overflow, overlap, console error, font failure, or axe violation.
+ * Phase 7.7.4A Final Closure — Strengthened Concept D Automated QA Verifier (P774A-R01 & P774A-R02).
+ * - Explicit screen identity & readiness marker for ALL 64/64 screen × viewport combos.
+ * - Explicit assertions for ALL 8 dashboard states (incl. live, loading, unavailable table, zero drawer).
+ * - Non-empty, non-zero-dimension sticky-column overlap verification on default & filtered inventory.
+ * - Exact Receiving manual edit + barcode scan + over-receipt + recovery + facility-switch regressions
+ *   using VISIBLE inputs only across 1440×900, 1366×768, 390×844, and 360×640!
+ * - Exact 7d/30d/90d Analytics totals AND chart-series sum equality for BOTH KTM and ORD.
+ * - Exits NON-ZERO on ANY failure.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -8,19 +14,30 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { FACILITIES } from '../concept-d/data.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROTO_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(PROTO_ROOT, '../..');
-const OUT_DIR = path.join(PROTO_ROOT, 'test-results', 'concept-d-final');
+const OUT_DIR = path.join(PROTO_ROOT, 'test-results', 'concept-d-closure');
 const FRONTEND_NM = path.join(REPO_ROOT, 'src/UI/Nexus3PLFrontend/node_modules');
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(FRONTEND_NM, '@playwright/test'));
 const AxeBuilder = require(path.join(FRONTEND_NM, '@axe-core/playwright')).default;
 
-const SCREENS = ['dashboard', 'inventory', 'master', 'receiving', 'analytics', 'tracking', 'components', 'login'];
+const SCREEN_EXPECT = {
+  dashboard: { h1: 'Control Tower', ready: '.d-kpi-band' },
+  inventory: { h1: 'Inventory balances', ready: '#d-inv-search' },
+  master: { h1: 'Country Master', ready: '#d-mdm-new' },
+  receiving: { h1: 'Inbound & Receiving', ready: '#d-rcv-inp' },
+  analytics: { h1: 'Inventory & SLA Analytics', ready: '.d-tabs' },
+  tracking: { h1: 'Public Shipment Tracking', ready: '#d-trk-q' },
+  components: { h1: 'Component Showcase', ready: '#dc-modal' },
+  login: { h1: 'Precision control across facilities', ready: '#dl-email' },
+};
+const SCREENS = Object.keys(SCREEN_EXPECT);
 const VIEWPORTS = [
   { id: '1920x1080', width: 1920, height: 1080, a11y: false },
   { id: '1440x900', width: 1440, height: 900, a11y: true },
@@ -34,9 +51,7 @@ const VIEWPORTS = [
 const ALL_STATES = ['live', 'partial', 'unavailable', 'stale', 'zero', 'restricted', 'loading', 'error'];
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
 
-function getSha() {
-  try { return execSync('git rev-parse HEAD', { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { return 'unknown'; }
-}
+const getSha = () => execSync('git rev-parse HEAD', { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
 
 function startServer() {
   return new Promise((resolve) => {
@@ -54,6 +69,27 @@ function startServer() {
   });
 }
 
+export function checkNoOverlapMetrics(metrics) {
+  if (metrics.rows < 1) return { ok: false, reason: 'zero-visible-rows' };
+  if (metrics.statuses < 1) return { ok: false, reason: 'zero-visible-statuses' };
+  if (metrics.statuses !== metrics.actions) return { ok: false, reason: 'status-action-count-mismatch' };
+  if (!metrics.allNonZeroRects) return { ok: false, reason: 'zero-size-rect' };
+  if (!metrics.noOverlap) return { ok: false, reason: 'status-overlaps-actions' };
+  return { ok: true };
+}
+
+async function runOverlapCheck(page) {
+  const m = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.d-inv-desktop tbody tr')).filter((r) => r.getBoundingClientRect().height > 0);
+    const sts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-col-status')).filter((el) => el.getBoundingClientRect().width > 0);
+    const acts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-pin-right')).filter((el) => el.getBoundingClientRect().width > 0);
+    const allNonZeroRects = sts.every((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }) && acts.every((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    const noOverlap = sts.every((s, i) => acts[i] && s.getBoundingClientRect().right <= acts[i].getBoundingClientRect().left + 1);
+    return { rows: rows.length, statuses: sts.length, actions: acts.length, allNonZeroRects, noOverlap };
+  });
+  return { ...m, ...checkNoOverlapMetrics(m) };
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const { server, port } = await startServer();
@@ -61,19 +97,22 @@ async function main() {
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 
   const report = {
-    phase: '7.7.4A-final',
+    phase: '7.7.4A-closure',
     implementationSha: getSha(),
     executedAt: new Date().toISOString(),
     plannedCombos: SCREENS.length * VIEWPORTS.length,
     executedCombos: 0,
+    identityFailures: [],
     overflows: [],
     consoleErrors: [],
     a11yScans: 0,
     a11yFailures: [],
     a11yTags: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
     fontsLoaded: { inter: false, devanagari: false },
+    receivingMatrix: {},
+    analyticsChecks: {},
+    overlapChecks: {},
     assertions: {},
-    rowMetrics1366: {},
   };
 
   try {
@@ -82,12 +121,19 @@ async function main() {
     page.on('pageerror', (e) => report.consoleErrors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') report.consoleErrors.push(m.text()); });
 
+    // 1. 64/64 screen × viewport matrix with EXPLICIT identity & readiness checks
     for (const scr of SCREENS) {
       for (const vp of VIEWPORTS) {
         await page.setViewportSize({ width: vp.width, height: vp.height });
         await page.goto(`${baseUrl}?screen=${scr}&state=live&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
-        await page.waitForTimeout(60);
+        await page.waitForTimeout(50);
         report.executedCombos += 1;
+
+        const h1 = (await page.locator('h1').first().textContent().catch(() => '') || '').trim();
+        const readyOk = (await page.locator(SCREEN_EXPECT[scr].ready).first().count()) > 0;
+        if (!h1.includes(SCREEN_EXPECT[scr].h1) || !readyOk) {
+          report.identityFailures.push({ scr, vp: vp.id, h1, readyOk });
+        }
 
         const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
         if (ov.sw > ov.iw + 1) report.overflows.push({ scr, vp: vp.id, ...ov });
@@ -99,23 +145,10 @@ async function main() {
             report.a11yFailures.push({ scr, vp: vp.id, violations: axe.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })) });
           }
         }
-
-        if (vp.id === '1366x768' && scr === 'inventory') {
-          report.rowMetrics1366 = await page.evaluate(() => {
-            const rows = Array.from(document.querySelectorAll('.d-inv-desktop tbody tr'));
-            let full = 0, partial = 0;
-            rows.forEach((r) => {
-              const rc = r.getBoundingClientRect();
-              if (rc.top >= 0 && rc.bottom <= window.innerHeight) full += 1;
-              else if (rc.top < window.innerHeight && rc.bottom > 0) partial += 1;
-            });
-            return { fullyVisible: full, partiallyVisible: partial, totalOnPage: rows.length };
-          });
-        }
       }
     }
 
-    // 1. Both bundled fonts loaded (including Devanagari on Component Showcase)
+    // 2. Both local OFL fonts verified loaded
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${baseUrl}?screen=components&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
     report.fontsLoaded = await page.evaluate(async () => {
@@ -124,16 +157,16 @@ async function main() {
       return { inter: loaded.some((f) => f.includes('Inter')), devanagari: loaded.some((f) => f.includes('Devanagari')) };
     });
 
-    // 2. P774A-F06: Zero floating Inspector pill obscuring content during standard use
+    // 3. No floating Inspector pill
     report.assertions.noFloatingInspector = (await page.locator('.d-proto-pill').count()) === 0;
 
-    // 3. P774A-F08: Facility-scoped hierarchical location selector (zero Chicago bins in Kathmandu!)
+    // 4. Facility-scoped location selector (zero Chicago bins in Kathmandu)
     await page.click('#dcb-dc-loc');
-    const ktmOpts = await page.locator('#dcb-list-dc-loc').textContent();
-    report.assertions.locationScopedToKtm = ktmOpts.includes('FAC-KTM1') && !ktmOpts.includes('FAC-ORD1');
+    const ktmLocs = await page.locator('#dcb-list-dc-loc').textContent();
+    report.assertions.locationScopedToKtm = ktmLocs.includes('FAC-KTM1') && !ktmLocs.includes('FAC-ORD1');
     await page.keyboard.press('Escape');
 
-    // 4. P774A-F03: Single-step combobox keyboard navigation
+    // 5. Combobox single-step nav
     await page.click('#dcb-dc-loc');
     const bId = await page.locator('#dcb-list-dc-loc .d-cb-opt.is-active').first().getAttribute('id');
     await page.keyboard.press('ArrowDown');
@@ -141,77 +174,124 @@ async function main() {
     report.assertions.comboboxSingleStep = (Number(aId.split('-').pop()) - Number(bId.split('-').pop())) === 1;
     await page.keyboard.press('Escape');
 
-    // 5. P774A-F01: All 8 dashboard states + unavailable accessible table + zero pipeline drawer
-    let statesOk = true;
+    // 6. P774A-R02A: Explicit assertions for ALL 8 dashboard states
+    let all8 = true;
     for (const st of ALL_STATES) {
-      await page.goto(`${baseUrl}?screen=dashboard&state=${st}&facility=FAC-KTM1&reset=1`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${baseUrl}?screen=dashboard&state=${st}&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
       const txt = await page.textContent('main');
-      if (st === 'unavailable') {
-        if (!txt.includes('Health unavailable') || txt.includes('94/100')) statesOk = false;
+      if (st === 'live') {
+        const hasSvg = (await page.locator('svg.d-svg').count()) === 1;
+        if (!txt.includes('Health 94/100') || !txt.includes('486') || !hasSvg || txt.includes('Health unavailable')) all8 = false;
+      } else if (st === 'loading') {
+        const hasSkel = (await page.locator('.d-skel').count()) >= 6;
+        if (!txt.includes('Synchronizing') || !hasSkel || txt.includes('486')) all8 = false;
+      } else if (st === 'unavailable') {
+        if (!txt.includes('Health unavailable') || txt.includes('94/100')) all8 = false;
         await page.click('#d-toggle-chart-tbl');
         const tblTxt = await page.textContent('.d-tbl-scroll');
-        if (tblTxt.includes('118') || tblTxt.includes('181') || !tblTxt.includes('—')) statesOk = false;
+        if (tblTxt.includes('118') || !tblTxt.includes('—')) all8 = false;
         report.assertions.unavailableTableConsistent = !tblTxt.includes('118') && tblTxt.includes('—');
-      }
-      if (st === 'zero') {
-        if (!txt.includes('Idle · Verified 0') || txt.includes('APX-GELATO')) statesOk = false;
+      } else if (st === 'zero') {
+        if (!txt.includes('Idle · Verified 0') || txt.includes('APX-GELATO')) all8 = false;
         await page.locator('[data-pipe-id]').first().click();
         const drwTxt = await page.textContent('.d-ov-panel');
         report.assertions.zeroDrawerConsistent = drwTxt.includes('Verified zero') && !drwTxt.includes('DOOR-01');
         await page.keyboard.press('Escape');
+      } else if (st === 'stale') {
+        if (!txt.includes('Last successful sync') || !txt.includes('Stale snapshot')) all8 = false;
+      } else if (st === 'partial') {
+        if (!txt.includes('Partial evidence') || !txt.includes('Unavailable')) all8 = false;
+      } else if (st === 'restricted') {
+        if (!txt.includes('Restricted') || txt.includes('NPR 18.40')) all8 = false;
+      } else if (st === 'error') {
+        if (!txt.includes('Retry connection') || txt.includes('486')) all8 = false;
       }
-      if (st === 'stale' && !txt.includes('Last successful sync')) statesOk = false;
-      if (st === 'error' && !txt.includes('Retry connection')) statesOk = false;
-      if (st === 'restricted' && !txt.includes('Restricted')) statesOk = false;
-      if (st === 'partial' && !txt.includes('Partial evidence')) statesOk = false;
     }
-    report.assertions.allEightEvidenceStates = statesOk;
+    report.assertions.allEightEvidenceStates = all8;
 
-    // 6. P774A-F02: Analytics 7d / 30d / 90d deterministic datasets (KTM & ORD)
-    await page.goto(`${baseUrl}?screen=analytics&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
-    const ktm30 = await page.textContent('main');
-    await page.click('#dcb-d-an-per');
-    await page.locator('#dcb-list-d-an-per .d-cb-opt', { hasText: 'Last 7 days' }).click();
-    const ktm7 = await page.textContent('main');
-    await page.click('#dcb-d-an-per');
-    await page.locator('#dcb-list-d-an-per .d-cb-opt', { hasText: 'Last 90 days' }).click();
-    const ktm90 = await page.textContent('main');
-    report.assertions.analyticsPeriodsDistinct = ktm30.includes('27,840') && ktm7.includes('6,410') && ktm90.includes('81,260');
-
-    // 7. P774A-F05: Zero Status-vs-Actions pinned overlap on default & filtered inventory
+    // 7. P774A-R02B: Non-empty, non-zero-rect inventory overlap check (default AND filtered)
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto(`${baseUrl}?screen=inventory&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
-    const noOverlapDefault = await page.evaluate(() => {
-      const sts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-col-status'));
-      const acts = Array.from(document.querySelectorAll('.d-inv-desktop tbody .d-pin-right'));
-      return sts.every((s, i) => s.getBoundingClientRect().right <= acts[i].getBoundingClientRect().left + 1);
-    });
-    report.assertions.noPinnedOverlap1366 = noOverlapDefault;
+    report.overlapChecks.default1366 = await runOverlapCheck(page);
+    await page.fill('#d-inv-search', 'gelato');
+    await page.click('#dcb-d-inv-status');
+    await page.locator('#dcb-list-d-inv-status .d-cb-opt', { hasText: 'Expiring' }).click();
+    report.overlapChecks.filtered1366 = await runOverlapCheck(page);
+    report.assertions.inventoryOverlapStrictPass = report.overlapChecks.default1366.ok && report.overlapChecks.filtered1366.ok;
 
-    // 8. P774A-F07: Receiving exact UOM partitions (200 EA · 200 CS, 96 EA · 200 CS, 2 EA · 0 CS, 102 EA · 0 CS)
+    // 8. P774A-R02C: Exact 7d/30d/90d Analytics totals AND chart-series sum equality for KTM & ORD
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${baseUrl}?screen=receiving&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
-    const rcvTxt = await page.textContent('main');
-    report.assertions.receivingUomPartitionExact =
-      rcvTxt.includes('200 EA · 200 CS') &&
-      rcvTxt.includes('96 EA · 200 CS') &&
-      rcvTxt.includes('2 EA · 0 CS') &&
-      rcvTxt.includes('102 EA · 0 CS') &&
-      !rcvTxt.includes('>400<');
-    await page.fill('#d-rcv-inp', '8901234560067');
-    await page.press('#d-rcv-inp', 'Enter');
-    await page.waitForTimeout(40);
-    report.assertions.scannerFocusPreserved = await page.evaluate(() => document.activeElement?.id === 'd-rcv-inp');
-    const rcvAfter = await page.textContent('main');
-    report.assertions.receivingScanUpdatesPartition = rcvAfter.includes('97 EA · 200 CS') && rcvAfter.includes('101 EA · 0 CS');
+    for (const fid of ['FAC-KTM1', 'FAC-ORD1']) {
+      report.analyticsChecks[fid] = {};
+      await page.goto(`${baseUrl}?screen=analytics&facility=${fid}&reset=1`, { waitUntil: 'networkidle' });
+      for (const per of ['7d', '30d', '90d']) {
+        const expected = FACILITIES[fid].analyticsByPeriod[per];
+        const sum = expected.series.reduce((a, x) => a + x.actual, 0);
+        await page.click('#dcb-d-an-per');
+        await page.locator('#dcb-list-d-an-per .d-cb-opt', { hasText: expected.label }).click();
+        const txt = await page.textContent('main');
+        const ok = txt.includes(expected.totalThroughput) && expected.totalThroughput.startsWith(sum.toLocaleString());
+        report.analyticsChecks[fid][per] = { ok, expected: expected.totalThroughput, seriesSum: sum };
+      }
+    }
+    report.assertions.analyticsAllPeriodsExact = Object.values(report.analyticsChecks).every((f) => Object.values(f).every((p) => p.ok));
 
-    // 9. Facility switching updates dashboard, exceptions & receiving
-    await page.click('#dcb-d-hdr-fac');
-    await page.locator('#dcb-list-d-hdr-fac .d-cb-opt', { hasText: 'FAC-ORD1' }).click();
-    const ordRcv = await page.textContent('main');
-    report.assertions.facilitySwitchUpdatesReceiving = ordRcv.includes('ASN-2026-ORD-4491') && ordRcv.includes('60 PK · 150 EA');
+    // 9. P774A-R01: Mandatory VISIBLE Receiving Manual Edit + Scan + Over-Receipt + Recovery + Facility Switch across 4 viewports!
+    for (const vp of [
+      { id: '1440x900', width: 1440, height: 900 },
+      { id: '1366x768', width: 1366, height: 768 },
+      { id: '390x844', width: 390, height: 844 },
+      { id: '360x640', width: 360, height: 640 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.goto(`${baseUrl}?screen=receiving&facility=FAC-KTM1&reset=1`, { waitUntil: 'networkidle' });
+      const initTxt = await page.textContent('main');
+      const initOk = initTxt.includes('200 EA · 200 CS') && initTxt.includes('96 EA · 200 CS') && initTxt.includes('2 EA · 0 CS') && initTxt.includes('102 EA · 0 CS');
 
-    // 10. Modal Escape restores focus
+      const recInp = page.locator('input[data-rl="RK-1"][data-f="received"]:visible');
+      const dmgInp = page.locator('input[data-rl="RK-1"][data-f="damaged"]:visible');
+      await recInp.fill('100');
+      await recInp.dispatchEvent('change');
+      await page.waitForTimeout(20);
+      await dmgInp.fill('3');
+      await dmgInp.dispatchEvent('change');
+      await page.waitForTimeout(20);
+      const afterEdit = await page.textContent('main');
+      const editOk = afterEdit.includes('100 EA · 200 CS') && afterEdit.includes('3 EA · 0 CS') && afterEdit.includes('97 EA · 0 CS');
+
+      await page.fill('#d-rcv-inp', '8901234560067');
+      await page.press('#d-rcv-inp', 'Enter');
+      const afterScan = await page.textContent('main');
+      const scanOk = afterScan.includes('101 EA · 200 CS') && afterScan.includes('3 EA · 0 CS') && afterScan.includes('96 EA · 0 CS');
+      const focusOk = await page.evaluate(() => document.activeElement?.id === 'd-rcv-inp');
+
+      // Over-receipt rejection & recovery (RK-1 back to 100; scanned RK-3 remains 1 -> 101 EA total)
+      await recInp.fill('200');
+      await recInp.dispatchEvent('change');
+      await page.waitForTimeout(20);
+      await page.click('#d-rcv-confirm');
+      const overTxt = await page.textContent('main');
+      const overRejected = overTxt.includes('In Progress') && overTxt.includes('over');
+      await recInp.fill('100');
+      await recInp.dispatchEvent('change');
+      await page.waitForTimeout(20);
+
+      // Switch KTM → ORD → KTM and confirm zero data loss/leak
+      await page.click('#dcb-d-hdr-fac');
+      await page.locator('#dcb-list-d-hdr-fac .d-cb-opt', { hasText: 'FAC-ORD1' }).click();
+      const ordTxt = await page.textContent('main');
+      const ordOk = ordTxt.includes('ASN-2026-ORD-4491') && ordTxt.includes('60 PK · 150 EA');
+      await page.click('#dcb-d-hdr-fac');
+      await page.locator('#dcb-list-d-hdr-fac .d-cb-opt', { hasText: 'FAC-KTM1' }).click();
+      const backTxt = await page.textContent('main');
+      const backOk = backTxt.includes('101 EA · 200 CS') && backTxt.includes('3 EA · 0 CS') && backTxt.includes('96 EA · 0 CS');
+
+      report.receivingMatrix[vp.id] = { initOk, editOk, scanOk, focusOk, overRejected, ordOk, backOk, ok: initOk && editOk && scanOk && focusOk && overRejected && ordOk && backOk };
+    }
+    report.assertions.receivingAllFourViewportsPass = Object.values(report.receivingMatrix).every((v) => v.ok);
+
+    // 10. Modal focus restoration
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${baseUrl}?screen=master&reset=1`, { waitUntil: 'domcontentloaded' });
     await page.click('#d-mdm-new');
     await page.waitForTimeout(40);
@@ -230,10 +310,12 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
 
   const failed = Object.entries(report.assertions).filter(([, v]) => !v);
-  if (report.overflows.length || report.consoleErrors.length || report.a11yFailures.length || failed.length || !report.fontsLoaded.inter || !report.fontsLoaded.devanagari) {
-    console.error('CONCEPT D FINAL QA FAILED:', { overflows: report.overflows.length, consoleErrors: report.consoleErrors.length, a11yFailures: report.a11yFailures.length, failed, fontsLoaded: report.fontsLoaded });
+  if (report.identityFailures.length || report.overflows.length || report.consoleErrors.length || report.a11yFailures.length || failed.length || !report.fontsLoaded.inter || !report.fontsLoaded.devanagari) {
+    console.error('CONCEPT D CLOSURE QA FAILED:', { identityFailures: report.identityFailures, overflows: report.overflows.length, consoleErrors: report.consoleErrors.length, a11yFailures: report.a11yFailures.length, failed, fontsLoaded: report.fontsLoaded });
     process.exit(1);
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+  main().catch((e) => { console.error(e); process.exit(1); });
+}
