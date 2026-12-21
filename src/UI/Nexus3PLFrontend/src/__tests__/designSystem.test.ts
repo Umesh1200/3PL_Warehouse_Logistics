@@ -150,6 +150,8 @@ describe('Phase 7.7.5 Production Design System Foundations (P775-F03 Strict)', (
       ['--ds-evidence-zero-text', '--ds-evidence-zero-bg', 4.5],
       ['--ds-border-actionable', '--ds-bg-surface', 3.0],
       ['--ds-border-focus', '--ds-bg-surface', 3.0],
+      ['--ds-chart-axis-text', '--ds-bg-surface', 4.5],
+      ['--ds-chart-tooltip-text', '--ds-chart-tooltip-bg', 4.5],
     ];
     for (const [fg, bg, min] of textPairs) {
       const ratio = contrastRatio(resolveVar(fg, rootVars), resolveVar(bg, rootVars));

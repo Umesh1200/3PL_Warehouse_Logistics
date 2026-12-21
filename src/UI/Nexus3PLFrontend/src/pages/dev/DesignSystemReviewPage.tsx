@@ -191,7 +191,7 @@ export const DesignSystemReviewPage: React.FC = () => {
                 APX-GELATO-VANILLA-1L-COLDCHAIN-RESERVE · LOT-APX-GEL26
               </p>
             </div>
-            <div className="ds-rev-nav-preview" aria-label="Deep slate navigation surface preview">
+            <div className="ds-rev-nav-preview" role="region" aria-label="Deep slate navigation surface preview">
               <div className="ds-rev-nav-item is-active">Control Tower</div>
               <div className="ds-rev-nav-item">Inbound &amp; Receiving</div>
               <div className="ds-rev-nav-item">Inventory Balances</div>
