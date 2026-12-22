@@ -158,10 +158,10 @@ export async function measureTabWrap(page, roleName) {
 
   await page.locator(`[role="${roleName}"] [data-qa-fidx="0"]`).focus();
   await page.keyboard.press('Shift+Tab');
-  const wrapBackward = await page.evaluate((r, li) => {
+  const wrapBackward = await page.evaluate(({ r, li }) => {
     const a = document.activeElement;
     return Boolean(a && a.closest(`[role="${r}"]`) && a.getAttribute('data-qa-fidx') === String(li));
-  }, roleName, lastIdx);
+  }, { r: roleName, li: lastIdx });
 
   return { ok: wrapForward && wrapBackward, count: focusInfo.count, wrapForward, wrapBackward };
 }
