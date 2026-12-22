@@ -42,7 +42,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
   useEffect(() => {
     if (!open) return;
     const el = document.getElementById(`cmd-opt-${activeIdx}`);
-    el?.scrollIntoView({ block: 'nearest' });
+    if (typeof el?.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
   }, [open, activeIdx]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

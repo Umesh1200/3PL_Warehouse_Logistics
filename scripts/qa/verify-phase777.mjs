@@ -291,7 +291,7 @@ async function main() {
     const activeLinks = await page.locator('aside a[aria-current="page"]').evaluateAll((els) => els.map((e) => e.getAttribute('href')));
     summary.activeCurrentCountPutaway = activeLinks.length;
     summary.checks.putawaySingleActiveNavItem = activeLinks.length === 1 && activeLinks[0] === '/app/inbound/putaway';
-    await page.locator('aside a[href="/app/dashboard"]').click();
+    await page.locator('aside a.n3-nav-link[href="/app/dashboard"]').click();
     await page.waitForTimeout(150);
 
     // CommandPalette (Ctrl+K -> filter -> Enter navigates to /app/inventory)

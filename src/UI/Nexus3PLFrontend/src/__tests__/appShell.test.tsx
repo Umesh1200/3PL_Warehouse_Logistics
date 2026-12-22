@@ -14,23 +14,31 @@ import { SchemaRegistryEntry } from '../types/schema';
 
 const POPULATED_REGISTRY: SchemaRegistryEntry[] = [
   {
-    name: 'CountryProfile',
+    entityName: 'CountryProfile',
     title: 'Country Profile',
     pluralTitle: 'Countries & Jurisdictions',
     module: 'Global & Platform',
+    moduleOrder: 1,
+    displayOrder: 1,
+    version: '1.0.0',
     route: '/app/admin/countries',
     icon: 'Compass',
-    permissions: { view: 'global:reference:view' },
-  } as SchemaRegistryEntry,
+    readOnlyCatalog: false,
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+  },
   {
-    name: 'UnknownServerEntity',
+    entityName: 'UnknownServerEntity',
     title: 'Unknown Rogue Route',
     pluralTitle: 'Unknown Rogue Routes',
     module: 'Global & Platform',
+    moduleOrder: 1,
+    displayOrder: 2,
+    version: '1.0.0',
     route: '/app/admin/rogue-unknown',
     icon: 'Boxes',
-    permissions: { view: 'none' },
-  } as SchemaRegistryEntry,
+    readOnlyCatalog: false,
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+  },
 ];
 
 describe('Phase 7.7.7 / P777-F02 — Authoritative Navigation Permissions & Populated Registry Reconciliation', () => {
