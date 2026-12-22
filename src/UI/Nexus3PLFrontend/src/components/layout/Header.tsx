@@ -56,7 +56,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleNav, onOpenCommandPalett
           </button>
         )}
 
-        <div className="n3-fac-slot" aria-label="Active Warehouse Facility">
+        <div className="n3-fac-slot" role="group" aria-label="Active Warehouse Facility">
           {isLoadingFacilities ? (
             <span className="n3-fac-empty">Loading facilities…</span>
           ) : facilityOptions.length > 0 ? (
@@ -114,28 +114,30 @@ export const Header: React.FC<HeaderProps> = ({ onToggleNav, onOpenCommandPalett
           </span>
         )}
 
-        <DropdownMenu
-          triggerLabel={`${fullName} (${primaryRole})`}
-          items={[
-            {
-              id: 'identity',
-              label: `${fullName}${user?.email ? ` · ${user.email}` : ''}`,
-              disabled: true,
-              onSelect: () => {},
-            },
-            {
-              id: 'role',
-              label: `Role: ${primaryRole}`,
-              disabled: true,
-              onSelect: () => {},
-            },
-            {
-              id: 'signout',
-              label: 'Sign out',
-              onSelect: handleSignOut,
-            },
-          ]}
-        />
+        <div className="n3-profile-menu-desktop">
+          <DropdownMenu
+            triggerLabel={`${fullName} (${primaryRole})`}
+            items={[
+              {
+                id: 'identity',
+                label: `${fullName}${user?.email ? ` · ${user.email}` : ''}`,
+                disabled: true,
+                onSelect: () => {},
+              },
+              {
+                id: 'role',
+                label: `Role: ${primaryRole}`,
+                disabled: true,
+                onSelect: () => {},
+              },
+              {
+                id: 'signout',
+                label: 'Sign out',
+                onSelect: handleSignOut,
+              },
+            ]}
+          />
+        </div>
 
         <button
           type="button"

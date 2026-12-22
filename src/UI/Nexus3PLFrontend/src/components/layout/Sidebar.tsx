@@ -209,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Search size={13} />
               </span>
               <input
-                type="search"
+                type="text"
                 className="n3-nav-search-input"
                 placeholder="Filter menu…"
                 aria-label="Filter navigation menu"

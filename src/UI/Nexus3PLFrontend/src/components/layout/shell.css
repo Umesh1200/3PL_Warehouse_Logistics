@@ -202,17 +202,30 @@
 
 .n3-nav-search-clear {
   position: absolute;
-  right: 5px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
   background: transparent;
   border: 0;
-  color: #98a2b3;
+  color: #667085;
   cursor: pointer;
-  padding: 3px;
+  padding: 0;
   border-radius: 4px;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .n3-nav-search-clear:hover {
+  color: #101828;
+  background: #f2f4f7;
+}
+
+.n3-sidebar .n3-nav-search-clear {
+  color: #98a2b3;
+}
+
+.n3-sidebar .n3-nav-search-clear:hover {
   color: #ffffff;
   background: #344054;
 }
@@ -633,6 +646,19 @@
   color: #667085;
 }
 
+.n3-profile-menu-desktop {
+  display: inline-flex;
+  align-items: center;
+}
+
+.n3-profile-menu-desktop .ui-btn {
+  height: 34px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* === Responsive Breakpoints === */
 @media (max-width: 1024px) {
   .n3-tenant-chip,
@@ -643,6 +669,9 @@
 }
 
 @media (max-width: 768px) {
+  .n3-profile-menu-desktop {
+    display: none;
+  }
   .n3-sidebar {
     position: fixed;
     top: 0;

@@ -75,7 +75,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
         </span>
         <input
           ref={inputRef}
-          type="search"
+          type="text"
           aria-label="Search navigation commands"
           placeholder="Search pages, modules, or routes…"
           className="ui-input"
