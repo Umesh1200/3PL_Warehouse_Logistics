@@ -1,0 +1,106 @@
+{
+  "phase": "7.7.6-residual",
+  "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+  "generatedAt": "2026-12-22T11:50:16.276Z",
+  "syntheticDataOnly": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 6,
+  "screenshots": [
+    {
+      "file": "screenshots/res-controls-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 1166,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "controls-tab",
+      "caption": "Controls, validation errors, NumberInput, toggles & feedback",
+      "bytes": 118916,
+      "sha256": "7e5e84d88edfc33c1a4512ddf97838caacf4b326e68420095221964dacee7bcc",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/res-multiselect-open-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "multiselect-open",
+      "caption": "MultiSelect popup dynamically placed strictly inside viewport",
+      "bytes": 129680,
+      "sha256": "8ea54bd1dfb51a51e502321f903d72076e1abe0afaf892363a9eb1129404332a",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/res-hierarchy-drilldown-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 505,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "hierarchy-drilldown",
+      "caption": "Hierarchical location progressive drill-down with Up & breadcrumb",
+      "bytes": 78722,
+      "sha256": "f6c1d7a9d44d0711fffef236d557c8a73b5dbb39b2c2bda10fe11a33aaaaebf9",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/res-warehouse-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 558,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "warehouse-tab",
+      "caption": "Warehouse scanner, KPI redaction, UTC->NPT Bikram Sambat & badges",
+      "bytes": 79526,
+      "sha256": "f790ed5b997334a7effe0a82ca0732f91bc5f1b37d1753d8a6bc08d433c013c6",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/res-nested-dialog-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "nested-dialog",
+      "caption": "Searchable selector opened inside Radix Dialog",
+      "bytes": 136559,
+      "sha256": "a5d9bca02dcc2d13923beaa20f11dc5830c41c74b2c7e0fea315123fea483b18",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/res-warehouse-handheld-360x640.png",
+      "requestedViewport": "360x640",
+      "decodedWidth": 640,
+      "decodedHeight": 2286,
+      "devicePixelRatio": 2,
+      "captureMode": "section",
+      "state": "handheld-dpr2",
+      "caption": "Phase 7.7.6 Warehouse showcase on fresh 360×640 DPR=2 touch context",
+      "bytes": 183197,
+      "sha256": "271fd4c5549e0d4998d793527be70b94845b0b1f8b2536bfdabd72cf0278ee80",
+      "implementationSha": "3d39ad81cf35b836bcd3dd73f62fab1c08415f29",
+      "validation": {
+        "ok": true
+      }
+    }
+  ]
+}
