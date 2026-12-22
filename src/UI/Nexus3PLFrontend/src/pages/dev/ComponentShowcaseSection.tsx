@@ -213,7 +213,7 @@ const ShowcaseInner: React.FC = () => {
                 />
               </FormField>
               <Card>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
                   <KpiValue label="Cost-to-serve" value="NPR 18.40" sublabel="Per handled unit" evidence="estimated" />
                   <KpiValue label="Executive margin" value="NPR 999,999.00" sublabel="Redacted" evidence="restricted" />
                 </div>
