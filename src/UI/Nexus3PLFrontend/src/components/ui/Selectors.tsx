@@ -73,10 +73,10 @@ function usePopupPlacement(
       if (!rect) return;
       const spaceBelow = window.innerHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
-      const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+      const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
       const avail = openUp ? spaceAbove : spaceBelow;
-      // Reserve ~50px for search header inside popup
-      const maxHeight = Math.max(88, Math.min(preferredMax, Math.floor(avail - 52)));
+      // Reserve ~64px for search header, borders & padding inside popup
+      const maxHeight = Math.max(88, Math.min(preferredMax, Math.floor(avail - 64)));
       setPlacement({ openUp, maxHeight });
     };
     update();

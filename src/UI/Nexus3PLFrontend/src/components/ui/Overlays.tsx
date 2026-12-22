@@ -70,12 +70,33 @@ export interface ModalProps {
   children: React.ReactNode;
 }
 
-export const Modal: React.FC<ModalProps> = ({ open, onClose, title, subtitle, variant = 'modal', footer, children }) => (
+export const Modal: React.FC<ModalProps> = ({ open, onClose, title, subtitle, variant = 'modal', footer, children }) => {
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  React.useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      triggerRef.current = document.activeElement as HTMLElement | null;
+    } else if (!open && wasOpenRef.current) {
+      const el = triggerRef.current;
+      triggerRef.current = null;
+      if (el?.isConnected) requestAnimationFrame(() => el.focus());
+    }
+    wasOpenRef.current = open;
+  }, [open]);
+
+  return (
   <RadixDialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
     <RadixDialog.Portal>
       <RadixDialog.Overlay className={`ui-ov-bg ${variant === 'drawer' ? 'is-drawer' : ''}`.trim()}>
         <RadixDialog.Content
           className="ui-ov-panel"
+          onCloseAutoFocus={(e) => {
+            if (triggerRef.current?.isConnected) {
+              e.preventDefault();
+              triggerRef.current.focus();
+            }
+          }}
           onEscapeKeyDown={(e) => {
             const target = e.currentTarget as HTMLElement | null;
             if (target?.querySelector('.ui-cb-pop')) {
@@ -102,7 +123,8 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, subtitle, va
       </RadixDialog.Overlay>
     </RadixDialog.Portal>
   </RadixDialog.Root>
-);
+  );
+};
 
 export const Dialog = Modal;
 export const Drawer: React.FC<Omit<ModalProps, 'variant'>> = (props) => <Modal {...props} variant="drawer" />;
