@@ -248,7 +248,7 @@ async function main() {
     await page.waitForTimeout(50);
     summary.checks.nestedChildOpenBeforeEscape = await page.locator('#modal-country-sel-list').isVisible();
     await scan('nested-selector-dialog', '1440x900');
-    await captureChecked('res-nested-dialog-1440x900.png', null, 1440, 900, 1, 'Warehouse & overlays', 'nested-dialog', 'Searchable selector opened inside Radix Dialog');
+    await captureChecked('res-nested-dialog-1440x900.png', null, 1440, 900, 1, null, 'nested-dialog', 'Searchable selector opened inside Radix Dialog');
 
     // 1st Escape -> closes child ONLY, parent stays open, focus returns to #modal-country-sel
     await page.keyboard.press('Escape');
