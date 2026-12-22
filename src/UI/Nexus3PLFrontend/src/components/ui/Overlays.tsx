@@ -139,11 +139,34 @@ export const ConfirmationDialog: React.FC<{
   description: string;
   confirmLabel?: string;
   destructive?: boolean;
-}> = ({ open, onCancel, onConfirm, title, description, confirmLabel = 'Confirm', destructive = false }) => (
+}> = ({ open, onCancel, onConfirm, title, description, confirmLabel = 'Confirm', destructive = false }) => {
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  React.useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      triggerRef.current = document.activeElement as HTMLElement | null;
+    } else if (!open && wasOpenRef.current) {
+      const el = triggerRef.current;
+      triggerRef.current = null;
+      if (el?.isConnected) requestAnimationFrame(() => el.focus());
+    }
+    wasOpenRef.current = open;
+  }, [open]);
+
+  return (
   <RadixAlertDialog.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
     <RadixAlertDialog.Portal>
       <RadixAlertDialog.Overlay className="ui-ov-bg">
-        <RadixAlertDialog.Content className="ui-ov-panel">
+        <RadixAlertDialog.Content
+          className="ui-ov-panel"
+          onCloseAutoFocus={(e) => {
+            if (triggerRef.current?.isConnected) {
+              e.preventDefault();
+              triggerRef.current.focus();
+            }
+          }}
+        >
           <div className="ui-ov-head">
             <RadixAlertDialog.Title className="ui-section-title">{title}</RadixAlertDialog.Title>
           </div>
@@ -164,7 +187,8 @@ export const ConfirmationDialog: React.FC<{
       </RadixAlertDialog.Overlay>
     </RadixAlertDialog.Portal>
   </RadixAlertDialog.Root>
-);
+  );
+};
 
 /* === Toast Notifications === */
 interface ToastItem { id: number; message: string; }
