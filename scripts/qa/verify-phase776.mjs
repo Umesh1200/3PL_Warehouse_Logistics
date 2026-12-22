@@ -158,7 +158,7 @@ async function main() {
       let popupInViewport = true;
       if (popupLocator) {
         const box = await popupLocator.boundingBox();
-        popupInViewport = Boolean(box && box.width > 0 && box.height > 0 && box.top >= -1 && box.bottom <= reqH + 1);
+        popupInViewport = Boolean(box && box.width > 0 && box.height > 0 && box.y >= -1 && box.y + box.height <= reqH + 1);
       }
       const dest = path.join(SHOT_DIR, file);
       if (locator) await locator.screenshot({ path: dest });
