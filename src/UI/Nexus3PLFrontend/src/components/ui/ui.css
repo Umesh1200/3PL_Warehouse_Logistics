@@ -147,7 +147,7 @@
 .ui-cb-btn:focus-visible { outline: var(--ds-focus-ring-width) solid var(--ds-focus-ring-color); outline-offset: var(--ds-focus-ring-offset); }
 .ui-cb-btn:disabled { background: var(--ds-bg-surface-muted); color: var(--ds-text-disabled); cursor: not-allowed; }
 .ui-cb-val-txt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ui-cb-clear-btn { position: absolute; right: 26px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--ds-text-secondary); border-radius: var(--ds-primitive-radius-xs); cursor: pointer; }
+.ui-cb-clear-btn { position: absolute; right: 26px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--ds-text-secondary); border-radius: var(--ds-primitive-radius-xs); cursor: pointer; }
 .ui-cb-clear-btn:hover { background: var(--ds-bg-surface-hover); color: var(--ds-text-primary); }
 .ui-cb-clear-btn:focus-visible { outline: var(--ds-focus-ring-width) solid var(--ds-focus-ring-color); outline-offset: 1px; }
 .ui-cb-caret { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--ds-text-secondary); pointer-events: none; display: inline-flex; }
@@ -158,7 +158,7 @@
 .ui-hier-zones .ui-seg-btn.is-on { background: var(--ds-brand-primary-soft); color: var(--ds-brand-primary-ink); }
 .ui-pop-portal { position: static; z-index: 1100; }
 .ui-cb-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: var(--ds-primitive-radius-xs); background: var(--ds-brand-primary-soft); color: var(--ds-brand-primary-ink); font-size: var(--ds-type-badge-size); font-weight: var(--ds-primitive-weight-medium); }
-.ui-cb-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 2px; }
+.ui-cb-chip-x { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: inherit; cursor: pointer; padding: 0; font-size: 13px; line-height: 1; border-radius: 3px; }
 .ui-cb-chip-x:focus-visible { outline: 2px solid var(--ds-focus-ring-color); }
 .ui-cb-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); background: var(--ds-bg-surface-elevated); border: 1px solid var(--ds-border-default); border-radius: var(--ds-radius-control); box-shadow: var(--ds-shadow-dropdown); z-index: 950; overflow: hidden; }
 .ui-cb-pop.is-up { top: auto; bottom: calc(100% + 4px); }

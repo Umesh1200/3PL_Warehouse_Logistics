@@ -137,6 +137,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      e.nativeEvent.stopImmediatePropagation();
       closeAndRestore(true);
     } else if (e.key === 'Tab') {
       // Allow focus to move naturally while dismissing popup
@@ -338,7 +339,7 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!open) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); btnRef.current?.focus(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); setOpen(false); btnRef.current?.focus(); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx((i) => Math.max(i, findNextEnabled(filtered, i, 1))); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx((i) => { const n = findNextEnabled(filtered, i, -1); return n >= 0 ? n : i; }); }
     else if (e.key === 'Home') { e.preventDefault(); setActiveIdx(Math.max(0, findEdgeEnabled(filtered, true))); }
