@@ -1,0 +1,40 @@
+{
+  "phase": "7.7.7",
+  "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31",
+  "executedAt": "2026-12-22T14:44:39.971Z",
+  "verificationMode": "isolated-synthetic-api-fixture",
+  "liveBackendNote": "Local WebApi (127.0.0.1:5000) was offline during this run; live backend acceptance requires running stack.",
+  "bundleCheck": {
+    "devExcluded": false,
+    "leaked": [
+      "assets\\index-Dr8i8k2F.js"
+    ]
+  },
+  "measuredShell": {
+    "sidebarExpandedWidth": 240,
+    "sidebarCollapsedWidth": 64,
+    "headerHeight": 52,
+    "nativeSelectCount": 0
+  },
+  "vqa016SchemaRequestsInitial": 2,
+  "vqa016SchemaRequestsIncremental": 0,
+  "vqa016SchemaRequestsAcross3Routes": 2,
+  "activeCurrentCountPutaway": 1,
+  "overflows": [],
+  "a11yScans": 4,
+  "a11yFailures": [],
+  "checks": {
+    "expandedSidebar240px": true,
+    "collapsedRail64px": true,
+    "header52px": true,
+    "noNativeFacilitySelect": true,
+    "facilitySelectorOpened": true,
+    "commandPaletteOpenedAndNavigated": true,
+    "navSearchFiltered": true,
+    "profileMenuOpened": true,
+    "restrictedRoleHidesAdminEverywhere": true,
+    "putawaySingleActiveNavItem": true,
+    "vqa016InitialLoadedAndWarmCached": true,
+    "zeroOverflowsAll8Viewports": true
+  }
+}

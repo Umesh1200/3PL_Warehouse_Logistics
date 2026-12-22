@@ -24,7 +24,7 @@ const POPULATED_REGISTRY: SchemaRegistryEntry[] = [
     route: '/app/admin/countries',
     icon: 'Compass',
     readOnlyCatalog: false,
-    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false, hasEffectiveInspector: false, authorizedActions: [] },
   },
   {
     entityName: 'UnknownServerEntity',
@@ -37,7 +37,7 @@ const POPULATED_REGISTRY: SchemaRegistryEntry[] = [
     route: '/app/admin/rogue-unknown',
     icon: 'Boxes',
     readOnlyCatalog: false,
-    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false },
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false, hasEffectiveInspector: false, authorizedActions: [] },
   },
 ];
 

@@ -1,6 +1,6 @@
 # Phase 7.7 — Enterprise UI/UX Modernization Roadmap
 
-- **Current Stage:** **Phase 7.7.7 — CONCEPT D PRODUCTION SHELL COMPLETE (ISOLATED FIXTURE VERIFIED) — HOLD AT ACCEPTANCE GATE**
+- **Current Stage:** **Phase 7.7.7 — REMEDIATION COMPLETE (`P777-F01`–`F05` CODE/VERIFIER CLOSED; `F03` USER DIFF PRESERVED; LIVE CI PENDING) — HOLD AT ACCEPTANCE GATE**
 - **Accepted Discovery Baseline:** `2353366bebb27399b625cbcca32e7736778f80c2` (`7.7.0` & `7.7.1` formally accepted)
 - **Accepted Visual QA Audit Baseline:** `f767b8f95242aeced53cac0cecd3c4aea5ca0768` (`7.7.3`: `64×8=512`, `20` distinct `VQA-*`, `2.3/5`)
 - **Constraint:** Preserve the exact approved sequence below. Developer must approve Concept D (or hybrid) before `7.7.5`. Zero backend/DB/API changes planned.
@@ -18,7 +18,7 @@
 | **7.7.4 / 7.7.4A** | Interactive prototypes (A/B/C + accepted **Concept D** foundation) | **ACCEPTED & CLOSED** (`F01–F10`, `R01`, `R02-FINAL`; `495c734`) |
 | **7.7.5** | Approved enterprise design system | **ACCEPTED & CLOSED** (`60d402a` / CI `50828298789` & `50828298803` GREEN) |
 | **7.7.6** | Shared enterprise component library | **ACCEPTED & CLOSED** (`511a5e4` / `75579d6`; CI `51067205115`, `51068174837`, `51066869797` SUCCESS) |
-| **7.7.7** | Application shell, navigation and authentication | **COMPLETE (ISOLATED FIXTURE) — HOLD AT ACCEPTANCE GATE** (`0ccc8e4` / `phase-7-7-7`) |
+| **7.7.7** | Application shell, navigation and authentication | **REMEDIATED (`ba229cb` / `phase-7-7-7-remediation`) — LIVE CI PENDING** |
 | **7.7.8** | Dashboard and Control Tower | NOT STARTED |
 | **7.7.9** | Master data and administration | NOT STARTED |
 | **7.7.10** | Warehouse and inventory operations | NOT STARTED |
