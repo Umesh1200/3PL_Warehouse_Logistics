@@ -1,4 +1,5 @@
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
+import { selectFacilityByQuery } from './helpers/shellNav';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
@@ -538,9 +539,7 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await page.goto('/app/analytics/slotting');
     await expect(page.getByTestId('slotting-intelligence-page')).toBeVisible({ timeout: 20000 });
 
-    const facilitySelect = page.locator('header select').first();
-    await expect(facilitySelect).toBeVisible({ timeout: 10000 });
-    await facilitySelect.selectOption({ value: npFacilityId });
+    await selectFacilityByQuery(page, `FAC-KTM752-${suffix}`);
 
     // ── TAB 1: Space Utilization & Capacity (Error/Retry + Live Refresh + Zone & Location Measurements) ──
     await expect(page.getByTestId('space-utilization-tab')).toBeVisible({ timeout: 15000 });
@@ -663,7 +662,7 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     expect(Number(qtyCheck)).toBe(12);
 
     // ── Multi-Country Facility Switch: Nepal (NPR) -> US (USD) with actual US/USD economic assertions ──
-    await facilitySelect.selectOption({ value: usFacilityId });
+    await selectFacilityByQuery(page, 'FAC-ORD1');
     await expect(page.getByTestId('slotting-simulations-tab')).toBeVisible({ timeout: 15000 });
     const usClientSelect = page.locator('[data-testid="analytics-filter-bar"] select').first();
     await expect(usClientSelect).toBeVisible({ timeout: 10000 });
@@ -682,7 +681,7 @@ test.describe('Phase 7.5.2 — Live Space Utilization, Slotting Optimization & P
     await expect(page.getByTestId('slotting-simulations-tab')).toContainText('USD');
 
     // Switch back to Nepal facility
-    await facilitySelect.selectOption({ value: npFacilityId });
+    await selectFacilityByQuery(page, `FAC-KTM752-${suffix}`);
 
     // ── TAB 4: Product Affinity & Clustering (Exact Math, Clusters, Insufficient-Evidence Stale, Synchronized Obsolete-Response Protection) ──
     await page.getByTestId('tab-btn-affinity').click();

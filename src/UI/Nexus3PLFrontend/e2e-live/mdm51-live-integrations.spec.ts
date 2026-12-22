@@ -143,9 +143,9 @@ test.describe.serial('MDM-5.1 Live Backend Integration Hub, Credential Vault & O
     expect((await sweep1Promise).status()).toBe(200);
     await expect(page.getByTestId(`outbox-row-${eventKey}`)).toContainText('DeadLettered', { timeout: 15000 });
 
-    // Confirmed DLQ Replay via ConfirmActionModal
+    // Confirmed DLQ Replay via ConfirmActionModal (scoped to modal dialog — excludes sidebar search)
     await page.getByTestId(`replay-outbox-btn-${eventKey}`).click();
-    await page.getByRole('textbox').fill('Upstream schema fixed; authorized operator replay');
+    await page.getByRole('dialog').getByRole('textbox').fill('Upstream schema fixed; authorized operator replay');
     const replayPromise = page.waitForResponse((r) => r.url().includes('/replay') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Confirm Replay' }).click();
     expect((await replayPromise).status()).toBe(200);

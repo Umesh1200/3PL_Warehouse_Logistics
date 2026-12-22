@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { selectFacilityByQuery } from './helpers/shellNav';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -217,9 +218,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     expect((await request.post(`/api/v1/yard/assignments/${assignId}/confirm-dock`, { headers: { ...authHeaders, 'X-Facility-Id': facOrdId } })).ok()).toBe(true);
 
     // Ensure FAC-ORD1 is selected in the active facility picker
-    const ordPicker = page.getByLabel('Select Active Warehouse Facility');
-    await ordPicker.locator(`option[value="${facOrdId}"]`).waitFor({ state: 'attached', timeout: 10000 });
-    await ordPicker.selectOption(facOrdId);
+    await selectFacilityByQuery(page, 'FAC-ORD1');
 
     // 1. Control Tower Dashboard
     await navigateSpa(page, '/app/dashboard');
@@ -365,9 +364,7 @@ test.describe('MDM-2.7 Consolidated Dual-Facility Operational Browser E2E (A08)'
     expect(createFacResp.ok(), `POST /api/v1/facilities returned ${createFacResp.status()}`).toBe(true);
     const createdFac2 = await createFacResp.json();
     await page.reload();
-    const facPicker = page.getByLabel('Select Active Warehouse Facility');
-    await facPicker.locator(`option[value="${createdFac2.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
-    await facPicker.selectOption(createdFac2.id);
+    await selectFacilityByQuery(page, createdFac2.facilityCode);
     await expect(page.getByText('Asia/Kathmandu')).toBeVisible({ timeout: 10000 });
 
     // Verify FAC-ORD1 order does NOT leak into FAC-KTM-{suffix} Outbound Orders view

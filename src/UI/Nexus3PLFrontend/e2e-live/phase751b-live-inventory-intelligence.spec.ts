@@ -1,4 +1,5 @@
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
+import { expandNavGroup, selectFacilityByQuery } from './helpers/shellNav';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
@@ -376,16 +377,15 @@ test.describe('Phase 7.5.1B: Deterministic Multi-Country Inventory Intelligence 
     // 6. Browser verification as Admin
     await loginLiveUser(page, ADMIN_EMAIL, ADMIN_PASSWORD);
 
+    await expandNavGroup(page, 'Intelligence & analytics');
     const navLink = page.locator('aside a[href="/app/analytics/inventory"]');
     await expect(navLink).toBeVisible({ timeout: 15000 });
     await navLink.click();
     await page.waitForURL('**/app/analytics/inventory', { timeout: 15000 });
     await expect(page.getByTestId('inventory-intelligence-page')).toBeVisible({ timeout: 20000 });
 
-    // Select deterministic Nepal facility by stable ID
-    const facSwitcher = page.locator('select.facility-select');
-    await expect(facSwitcher).toBeVisible({ timeout: 15000 });
-    await facSwitcher.selectOption(facNpId);
+    // Select deterministic Nepal facility via Concept D searchable FacilitySelector
+    await selectFacilityByQuery(page, npFacCode);
     await expect(page.getByTestId('analytics-active-facility')).toContainText(npFacCode, { timeout: 15000 });
     await expect(page.getByTestId('analytics-active-facility')).toContainText('Asia/Kathmandu');
 
@@ -517,8 +517,8 @@ test.describe('Phase 7.5.1B: Deterministic Multi-Country Inventory Intelligence 
     await expect(page.getByTestId('sku-multiwindow-drilldown')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('sku-multiwindow-drilldown')).toContainText(npAlphaSku);
 
-    // Switch to deterministic US facility (FAC-ORD1) by stable ID and verify USD results + absence of Nepal SKU
-    await facSwitcher.selectOption(facUsId);
+    // Switch to deterministic US facility (FAC-ORD1) via Concept D searchable FacilitySelector
+    await selectFacilityByQuery(page, 'FAC-ORD1');
     await expect(page.getByTestId('analytics-active-facility')).toContainText('FAC-ORD1', { timeout: 15000 });
 
     await page.getByTestId('analytics-tab-aging').click();

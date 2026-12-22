@@ -1,4 +1,5 @@
 import { test, expect, APIRequestContext, Page } from '@playwright/test';
+import { selectFacilityByQuery } from './helpers/shellNav';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
 
@@ -55,15 +56,7 @@ async function loginUi(page: Page, email: string, password: string): Promise<voi
 }
 
 async function selectFacilityByCode(page: Page, code: string): Promise<void> {
-  const selector = page.locator('select[aria-label="Select Active Warehouse Facility"]');
-  await expect(selector).toBeVisible({ timeout: 15000 });
-  const optionValue = await selector.evaluate((el, targetCode) => {
-    const select = el as HTMLSelectElement;
-    const opt = Array.from(select.options).find((o) => (o.textContent || '').includes(targetCode));
-    return opt ? opt.value : '';
-  }, code);
-  expect(optionValue, `Facility option for ${code} not found`).not.toBe('');
-  await selector.selectOption(optionValue);
+  await selectFacilityByQuery(page, code);
 }
 
 test.describe('Phase 7.5.7 Live Backend E2E — Decision Intelligence & Control Tower', () => {

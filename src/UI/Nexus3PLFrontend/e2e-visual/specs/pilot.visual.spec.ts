@@ -599,25 +599,36 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
           await intPage.goto(`${BASE_URL}/app/dashboard`, { waitUntil: 'domcontentloaded', timeout: 25000 });
           const ready = await waitForDeterministicReady(intPage, '/app/dashboard', 'Operations Dashboard & Control Tower', 15000);
           expect(ready.functionalReadinessPassed).toBe(true);
-          // Wait for facilities API loading indicator to clear deterministically (P772-T01-A)
-          await intPage.getByText('Loading facilities...').waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
-          const sel = intPage.getByRole('combobox', { name: /Select Active Warehouse Facility/i });
-          await sel.waitFor({ state: 'visible', timeout: 10000 });
-          const options = await sel.locator('option').evaluateAll((els: HTMLOptionElement[]) => els.map((e) => ({ value: e.value, label: (e.textContent || '').trim() })));
+          // Wait for facilities API loading indicator to clear deterministically (P772-T01-A / P777-F05)
+          await intPage.getByText(/Loading facilities/i).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
+          const trigger = intPage.locator('#header-facility-selector');
+          await trigger.waitFor({ state: 'visible', timeout: 10000 });
+          const originalLabel = ((await trigger.textContent()) || '').trim();
+          await trigger.click();
+          const list = intPage.locator('#header-facility-selector-list');
+          await list.waitFor({ state: 'visible', timeout: 10000 });
+          const options = await list.locator('[role="option"]').evaluateAll((els) =>
+            els.map((e) => (e.textContent || '').trim()).filter(Boolean),
+          );
           if (options.length < 2) {
+            await intPage.keyboard.press('Escape');
             return { outcome: 'blocked', note: `Only ${options.length} authorized facility provisioned in dev DB; cannot execute cross-facility switch.` };
           }
-          const currentVal = await sel.inputValue();
-          const alt = options.find((o) => o.value && o.value !== currentVal);
-          if (!alt) {
+          const altIdx = options.findIndex((o) => !o.includes(originalLabel.split('—')[0].trim()));
+          if (altIdx < 0) {
+            await intPage.keyboard.press('Escape');
             return { outcome: 'blocked', note: 'No alternative facility option available to switch to.' };
           }
-          await sel.selectOption(alt.value);
-          await expect(sel).toHaveValue(alt.value);
-          // Restore original facility selection so state stays clean
-          await sel.selectOption(currentVal);
-          await expect(sel).toHaveValue(currentVal);
-          return { outcome: 'passed', note: `Switched facility and restored cleanly (${currentVal}).` };
+          const altLabel = options[altIdx];
+          await list.locator('[role="option"]').nth(altIdx).click();
+          await expect(trigger).toContainText(altLabel.split('—')[0].trim(), { timeout: 10000 });
+          // Restore original facility selection cleanly
+          await trigger.click();
+          await list.waitFor({ state: 'visible', timeout: 10000 });
+          const origCode = originalLabel.split('—')[0].trim();
+          await list.locator('[role="option"]', { hasText: origCode }).first().click();
+          await expect(trigger).toContainText(origCode, { timeout: 10000 });
+          return { outcome: 'passed', note: `Switched facility via searchable combobox and restored cleanly (${origCode}).` };
         });
 
         await runInteraction(intPage, 'superadmin|INT-KBD|desktop-standard|keyboard-focus', 'Keyboard Navigation (Tab & Shift+Tab on Billing)', '/app/billing', async () => {

@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { selectFacilityByQuery } from './helpers/shellNav';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -397,9 +398,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
     expect(createFacResp.ok(), `POST /api/v1/facilities returned ${createFacResp.status()}`).toBe(true);
     const createdFac2 = await createFacResp.json();
     await page.reload();
-    const facPicker = page.getByLabel('Select Active Warehouse Facility');
-    await facPicker.locator(`option[value="${createdFac2.id}"]`).waitFor({ state: 'attached', timeout: 10000 });
-    await facPicker.selectOption(createdFac2.id);
+    await selectFacilityByQuery(page, createdFac2.facilityCode);
     await expect(page.getByText('Asia/Kathmandu')).toBeVisible({ timeout: 10000 });
     await navigateSpa(page, '/app/admin/zones');
     await expect(page.getByText(zoneCode)).toHaveCount(0);

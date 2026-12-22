@@ -27,18 +27,29 @@ export interface AuthNavChecker {
   hasAnyPermission: (ps: string[]) => boolean;
 }
 
+const ADMIN_ROUTE_BY_PATH = new Map(ADMIN_SCHEMA_ROUTES.map((r) => [r.path, r]));
+
 export function buildAdminDomainItems(
   moduleName: AdminDomainModule,
   registryEntries: SchemaRegistryEntry[] | null,
 ): NavItem[] {
   if (registryEntries) {
-    return registryEntries
-      .filter((e) => e.module === moduleName && e.route)
-      .map((e) => ({
-        label: e.pluralTitle || e.title,
-        path: e.route,
-        icon: hasAppIcon(e.icon) ? e.icon : 'Boxes',
-      }));
+    const reconciled: NavItem[] = [];
+    for (const e of registryEntries) {
+      if (e.module !== moduleName || !e.route) continue;
+      // P777-F02: NEVER trust remote route alone to broaden authorization.
+      // Reconcile against authoritative ADMIN_SCHEMA_ROUTES; fail-closed on unknown routes.
+      const authoritative = ADMIN_ROUTE_BY_PATH.get(e.route);
+      if (!authoritative) continue;
+      reconciled.push({
+        label: e.pluralTitle || e.title || authoritative.label,
+        path: authoritative.path,
+        permissions: authoritative.requiredPermissions,
+        allowedUserTypes: authoritative.allowedUserTypes,
+        icon: hasAppIcon(e.icon) ? e.icon : authoritative.icon,
+      });
+    }
+    return reconciled;
   }
 
   return ADMIN_SCHEMA_ROUTES.filter((r) => r.module === moduleName).map((r) => ({
@@ -355,7 +366,32 @@ export function isNavItemVisible(item: NavItem, auth: AuthNavChecker): boolean {
   return false;
 }
 
-export function isRouteActive(currentPath: string, item: NavItem): boolean {
+/**
+ * P777-F04: Resolve the single most-specific matching navigation path.
+ * Ensures /app/inbound/putaway activates ONLY Directed Putaway (not Inbound & Receiving too).
+ */
+export function findActiveNavPath(currentPath: string, items: NavItem[]): string | null {
+  let exact: string | null = null;
+  let bestPrefix: string | null = null;
+  let bestPrefixLen = -1;
+
+  for (const item of items) {
+    if (currentPath === item.path || item.activePaths?.includes(currentPath)) {
+      exact = item.path;
+      break;
+    }
+    if (currentPath.startsWith(`${item.path}/`) && item.path.length > bestPrefixLen) {
+      bestPrefix = item.path;
+      bestPrefixLen = item.path.length;
+    }
+  }
+  return exact ?? bestPrefix;
+}
+
+export function isRouteActive(currentPath: string, item: NavItem, activePathOverride?: string | null): boolean {
+  if (activePathOverride !== undefined) {
+    return activePathOverride === item.path;
+  }
   return (
     currentPath === item.path ||
     currentPath.startsWith(`${item.path}/`) ||

@@ -39,6 +39,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
     setActiveIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open) return;
+    const el = document.getElementById(`cmd-opt-${activeIdx}`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx]);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -77,6 +83,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
           ref={inputRef}
           type="text"
           aria-label="Search navigation commands"
+          aria-controls="cmd-listbox"
+          aria-activedescendant={filtered[activeIdx] ? `cmd-opt-${activeIdx}` : undefined}
           placeholder="Search pages, modules, or routes…"
           className="ui-input"
           style={{ paddingLeft: 32, paddingRight: 32 }}
@@ -99,7 +107,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
         )}
       </div>
 
-      <div className="n3-cmd-list" role="listbox" aria-label="Authorized navigation routes">
+      <div id="cmd-listbox" className="n3-cmd-list" role="listbox" aria-label="Authorized navigation routes">
         {filtered.length === 0 ? (
           <div className="n3-nav-empty" style={{ color: '#667085', padding: '24px 8px' }}>
             No authorized routes match “{query}”.
@@ -112,6 +120,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, i
               <React.Fragment key={item.path}>
                 {showGroup && <div className="n3-cmd-group">{item.sectionTitle}</div>}
                 <button
+                  id={`cmd-opt-${idx}`}
                   type="button"
                   role="option"
                   aria-selected={idx === activeIdx}

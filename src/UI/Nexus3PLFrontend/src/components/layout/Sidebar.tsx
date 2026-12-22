@@ -10,6 +10,7 @@ import logoMark from '../../assets/logo-mark.svg';
 import { AppIcon } from '../common/AppIcon';
 import {
   buildNavigationSections,
+  findActiveNavPath,
   isNavItemVisible,
   isRouteActive,
   NavSection,
@@ -33,12 +34,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { hasPermission, hasAnyPermission, isSuperAdmin, user } = useAuth();
   const activeFacility = useOptionalFacility()?.activeFacility ?? null;
   const { path } = useRouter();
-  const [internalRegistry, setInternalRegistry] = useState<SchemaRegistryEntry[] | null>(null);
+  const [registryState, setRegistryState] = useState<{ scopeKey: string; entries: SchemaRegistryEntry[] | null }>({
+    scopeKey: '',
+    entries: null,
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false,
+  );
   const asideRef = useRef<HTMLElement>(null);
-
-  const registryEntries = externalRegistry !== undefined ? externalRegistry : internalRegistry;
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const prevMobileOpenRef = useRef(false);
 
   const authScope = useMemo(
     () =>
@@ -64,24 +71,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ],
   );
 
-  // VQA-016 fix: primitive scope key + honor 60s TTL cache (no revalidate:true thrash on every route)
+  // VQA-016 + P777-F02: primitive scope key, honor 60s TTL cache, and prevent stale cross-scope entries
   const scopeKey = useMemo(() => buildSchemaScopeKey(authScope), [authScope]);
+  const registryEntries =
+    externalRegistry !== undefined
+      ? externalRegistry
+      : registryState.scopeKey === scopeKey
+        ? registryState.entries
+        : null;
 
   useEffect(() => {
     if (externalRegistry !== undefined) return;
     if (!user?.userId || normalizeUserTypeStrict(user.userType) === UserType.Driver) {
-      setInternalRegistry(null);
+      setRegistryState({ scopeKey, entries: null });
       return;
     }
 
+    const requestScope = scopeKey;
     let active = true;
     schemaService
       .getRegistry(authScope)
       .then((entries) => {
-        if (active) setInternalRegistry(entries);
+        if (active && requestScope === scopeKey) {
+          setRegistryState({ scopeKey: requestScope, entries });
+        }
       })
       .catch(() => {
-        if (active) setInternalRegistry(null);
+        if (active && requestScope === scopeKey) {
+          setRegistryState({ scopeKey: requestScope, entries: null });
+        }
       });
 
     return () => {
@@ -89,6 +107,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeKey, externalRegistry]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobileViewport(window.innerWidth <= 768);
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Mobile drawer focus entry & restoration
+  useEffect(() => {
+    if (isMobileViewport && isOpen && !prevMobileOpenRef.current) {
+      requestAnimationFrame(() => closeBtnRef.current?.focus());
+    } else if (!isOpen && prevMobileOpenRef.current) {
+      requestAnimationFrame(() => {
+        const trigger = document.querySelector<HTMLElement>('[data-testid="mobile-nav-toggle"]');
+        trigger?.focus();
+      });
+    }
+    prevMobileOpenRef.current = isOpen;
+  }, [isOpen, isMobileViewport]);
 
   // Clear user-scoped search when account changes
   useEffect(() => {
@@ -134,14 +173,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       .filter((s) => s.items.length > 0);
   }, [sections, authChecker, query]);
 
-  // Auto-expand groups containing the active route
+  const activeNavPath = useMemo(
+    () => findActiveNavPath(path, sections.flatMap((s) => s.items)),
+    [path, sections],
+  );
+
+  // Auto-expand groups containing the single active route
   useEffect(() => {
+    if (!activeNavPath) return;
     for (const section of sections) {
-      if (section.items.some((item) => isRouteActive(path, item))) {
+      if (section.items.some((item) => item.path === activeNavPath)) {
         setOpenGroups((prev) => (prev[section.id] ? prev : { ...prev, [section.id]: true }));
       }
     }
-  }, [path, sections]);
+  }, [activeNavPath, sections]);
 
   const totalVisibleItems = useMemo(
     () => visibleSections.reduce((sum, s) => sum + s.items.length, 0),
@@ -176,7 +221,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ref={asideRef}
         className={`n3-sidebar ${collapsed ? 'is-collapsed' : ''} ${isOpen ? 'is-mobile-open' : ''}`}
         aria-label="Enterprise Navigation"
+        aria-hidden={isMobileViewport && !isOpen ? true : undefined}
         data-collapsed={collapsed ? 'true' : 'false'}
+        style={isMobileViewport && !isOpen ? { visibility: 'hidden' } : undefined}
       >
         <div className="n3-brand-row">
           <Link to="/app/dashboard" className="n3-brand-link" onClick={onClose} title="Nexus3PL Control Tower">
@@ -192,6 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </Link>
           {onClose && (
             <button
+              ref={closeBtnRef}
               type="button"
               className="n3-sidebar-close"
               onClick={onClose}
@@ -253,7 +301,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {expanded && (
                     <ul className="n3-nav-list">
                       {section.items.map((item) => {
-                        const active = isRouteActive(path, item);
+                        const active = isRouteActive(path, item, activeNavPath);
                         return (
                           <li key={item.path}>
                             <Link

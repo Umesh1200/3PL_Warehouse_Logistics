@@ -1,4 +1,5 @@
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
+import { selectFacilityByQuery } from './helpers/shellNav';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
@@ -64,14 +65,7 @@ function execSql(sql: string): string {
 }
 
 async function switchHeaderFacility(page: Page, facilityCode: string) {
-  const select = page.locator('header select').first();
-  await expect(select).toBeVisible({ timeout: 15000 });
-  const options = await select.locator('option').allTextContents();
-  const matchIdx = options.findIndex((o) => o.includes(facilityCode));
-  expect(matchIdx, `Facility ${facilityCode} not found in header switcher: ${options.join(', ')}`).toBeGreaterThanOrEqual(0);
-  const value = await select.locator('option').nth(matchIdx).getAttribute('value');
-  expect(value).toBeTruthy();
-  await select.selectOption(value!);
+  await selectFacilityByQuery(page, facilityCode);
 }
 
 test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2E (All 21 Mandatory Scenarios)', () => {

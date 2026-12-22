@@ -48,7 +48,7 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
 
   if (isLoading || !summary) {
     return (
-      <div className="kpi-grid" aria-label="Loading KPI Metrics">
+      <div className="kpi-grid" role="status" aria-label="Loading KPI Metrics">
         {[1, 2, 3, 4, 5, 6].map((i) => (
           <div key={i} className="kpi-card">
             <div className="kpi-card-header">

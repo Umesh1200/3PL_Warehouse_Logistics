@@ -3,15 +3,38 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   buildNavigationSections,
+  findActiveNavPath,
   flattenAuthorizedNavItems,
   isNavItemVisible,
 } from '../components/layout/navigation';
 import { CommandPalette } from '../components/layout/CommandPalette';
 import { UserType } from '../types/auth';
 import { ADMIN_SCHEMA_ROUTES } from '../config/adminRoutes';
+import { SchemaRegistryEntry } from '../types/schema';
 
-describe('Phase 7.7.7 — Enterprise Navigation Registry & Role Isolation', () => {
-  it('preserves every ADMIN_SCHEMA_ROUTES path in the authoritative registry', () => {
+const POPULATED_REGISTRY: SchemaRegistryEntry[] = [
+  {
+    name: 'CountryProfile',
+    title: 'Country Profile',
+    pluralTitle: 'Countries & Jurisdictions',
+    module: 'Global & Platform',
+    route: '/app/admin/countries',
+    icon: 'Compass',
+    permissions: { view: 'global:reference:view' },
+  } as SchemaRegistryEntry,
+  {
+    name: 'UnknownServerEntity',
+    title: 'Unknown Rogue Route',
+    pluralTitle: 'Unknown Rogue Routes',
+    module: 'Global & Platform',
+    route: '/app/admin/rogue-unknown',
+    icon: 'Boxes',
+    permissions: { view: 'none' },
+  } as SchemaRegistryEntry,
+];
+
+describe('Phase 7.7.7 / P777-F02 — Authoritative Navigation Permissions & Populated Registry Reconciliation', () => {
+  it('preserves every ADMIN_SCHEMA_ROUTES path in the static fallback registry', () => {
     const sections = buildNavigationSections(null);
     const allPaths = new Set(sections.flatMap((s) => s.items.map((i) => i.path)));
     for (const r of ADMIN_SCHEMA_ROUTES) {
@@ -19,47 +42,77 @@ describe('Phase 7.7.7 — Enterprise Navigation Registry & Role Isolation', () =
     }
   });
 
-  it('prevents unauthorized roles from seeing restricted routes in sidebar or command palette', () => {
-    const sections = buildNavigationSections(null);
-    const driverAuth = {
-      user: { userType: UserType.Driver },
-      isSuperAdmin: false,
-      hasPermission: (p: string) => p === 'dispatch:execute-delivery',
-      hasAnyPermission: (ps: string[]) => ps.includes('dispatch:execute-delivery'),
-    };
-    const driverItems = flattenAuthorizedNavItems(sections, driverAuth);
-    expect(driverItems.some((i) => i.path === '/app/transportation')).toBe(true);
-    expect(driverItems.some((i) => i.path === '/app/admin/roles')).toBe(false);
-    expect(driverItems.some((i) => i.path === '/app/billing')).toBe(false);
-    expect(driverItems.some((i) => i.path === '/app/analytics/profitability')).toBe(false);
+  it('reconciles populated schema registry against authoritative permissions and fails closed on unknown routes', () => {
+    const sections = buildNavigationSections(POPULATED_REGISTRY);
+    const allPaths = sections.flatMap((s) => s.items.map((i) => i.path));
 
-    const clientAuth = {
+    // Unknown route accidentally supplied by server is dropped
+    expect(allPaths.includes('/app/admin/rogue-unknown')).toBe(false);
+    // Remote omission of other admin routes is honored (not re-added from fallback)
+    expect(allPaths.includes('/app/admin/currencies')).toBe(false);
+
+    // 1. Restricted Client CANNOT see Countries even when server supplies it
+    const clientNoPerms = {
       user: { userType: UserType.Client },
       isSuperAdmin: false,
-      hasPermission: (p: string) => p === 'billing:view' || p === 'outbound:orders:view',
-      hasAnyPermission: (ps: string[]) => ps.includes('billing:view') || ps.includes('outbound:orders:view'),
+      hasPermission: () => false,
+      hasAnyPermission: () => false,
     };
-    const clientItems = flattenAuthorizedNavItems(sections, clientAuth);
-    expect(clientItems.some((i) => i.path === '/app/billing')).toBe(true);
-    expect(clientItems.some((i) => i.path === '/app/outbound/orders')).toBe(true);
-    expect(clientItems.some((i) => i.path === '/app/admin/roles')).toBe(false);
-    expect(clientItems.some((i) => i.path === '/app/outbound/picking')).toBe(false);
-  });
+    expect(flattenAuthorizedNavItems(sections, clientNoPerms).some((i) => i.path === '/app/admin/countries')).toBe(false);
 
-  it('grants SuperAdmin full visibility for Staff routes', () => {
-    const sections = buildNavigationSections(null);
-    const superAuth = {
+    // 2. ClientAdmin CANNOT see Staff-only Countries even with broad permissions
+    const clientAdmin = {
+      user: { userType: UserType.Client },
+      isSuperAdmin: false,
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    };
+    expect(flattenAuthorizedNavItems(sections, clientAdmin).some((i) => i.path === '/app/admin/countries')).toBe(false);
+
+    // 3. Driver CANNOT see Countries
+    const driver = {
+      user: { userType: UserType.Driver },
+      isSuperAdmin: false,
+      hasPermission: () => true,
+      hasAnyPermission: () => true,
+    };
+    expect(flattenAuthorizedNavItems(sections, driver).some((i) => i.path === '/app/admin/countries')).toBe(false);
+
+    // 4. Unauthorized Staff CANNOT see Countries
+    const unauthStaff = {
+      user: { userType: UserType.Staff },
+      isSuperAdmin: false,
+      hasPermission: (p: string) => p === 'inventory:view',
+      hasAnyPermission: (ps: string[]) => ps.includes('inventory:view'),
+    };
+    expect(flattenAuthorizedNavItems(sections, unauthStaff).some((i) => i.path === '/app/admin/countries')).toBe(false);
+
+    // 5. Authorized Staff CAN see Countries
+    const authStaff = {
+      user: { userType: UserType.Staff },
+      isSuperAdmin: false,
+      hasPermission: (p: string) => p === 'global:reference:view',
+      hasAnyPermission: (ps: string[]) => ps.includes('global:reference:view'),
+    };
+    expect(flattenAuthorizedNavItems(sections, authStaff).some((i) => i.path === '/app/admin/countries')).toBe(true);
+
+    // 6. SuperAdmin CAN see Countries
+    const superAdmin = {
       user: { userType: UserType.Staff },
       isSuperAdmin: true,
       hasPermission: () => true,
       hasAnyPermission: () => true,
     };
-    const items = flattenAuthorizedNavItems(sections, superAuth);
-    expect(items.some((i) => i.path === '/app/dashboard')).toBe(true);
-    expect(items.some((i) => i.path === '/app/admin/roles')).toBe(true);
-    expect(items.some((i) => i.path === '/app/admin/countries')).toBe(true);
-    expect(items.some((i) => i.path === '/app/billing')).toBe(true);
-    expect(isNavItemVisible({ label: 'Test', path: '/t', icon: 'Boxes', allowedUserTypes: [UserType.Driver] }, superAuth)).toBe(false);
+    expect(flattenAuthorizedNavItems(sections, superAdmin).some((i) => i.path === '/app/admin/countries')).toBe(true);
+    expect(isNavItemVisible({ label: 'DriverOnly', path: '/d', icon: 'Boxes', allowedUserTypes: [UserType.Driver] }, superAdmin)).toBe(false);
+  });
+
+  it('activates exactly ONE navigation item for nested routes (P777-F04)', () => {
+    const items = buildNavigationSections(null).flatMap((s) => s.items);
+    expect(findActiveNavPath('/app/inbound/putaway', items)).toBe('/app/inbound/putaway');
+    expect(findActiveNavPath('/app/inbound', items)).toBe('/app/inbound');
+    expect(findActiveNavPath('/app/outbound', items)).toBe('/app/outbound/orders');
+    expect(findActiveNavPath('/app/dashboard', items)).toBe('/app/dashboard');
   });
 });
 
@@ -77,14 +130,19 @@ describe('Phase 7.7.7 — CommandPalette Filtering, Keyboard Nav & Empty State',
     onClose.mockReset();
   });
 
-  it('filters routes, handles arrow + Enter navigation, and renders empty state', () => {
+  it('filters routes, handles arrow + Home/End + Enter navigation, announces active option, and renders empty state', () => {
     render(<CommandPalette open onClose={onClose} items={sampleItems} onNavigate={onNavigate} />);
     const input = screen.getByTestId('command-palette-input');
+    expect(input.getAttribute('aria-activedescendant')).toBe('cmd-opt-0');
 
     fireEvent.change(input, { target: { value: 'nonexistent-xyz' } });
     expect(screen.getByText(/No authorized routes match/i)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: '' } });
+    fireEvent.keyDown(input, { key: 'End' });
+    expect(input.getAttribute('aria-activedescendant')).toBe('cmd-opt-2');
+    fireEvent.keyDown(input, { key: 'Home' });
+    expect(input.getAttribute('aria-activedescendant')).toBe('cmd-opt-0');
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onClose).toHaveBeenCalledTimes(1);

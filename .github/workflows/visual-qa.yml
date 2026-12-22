@@ -9,6 +9,9 @@ on:
       - 'scripts/qa/**'
       - 'src/UI/Nexus3PLFrontend/playwright.visual.config.ts'
       - 'src/UI/Nexus3PLFrontend/e2e-visual/**'
+      - 'src/UI/Nexus3PLFrontend/src/components/layout/**'
+      - 'src/UI/Nexus3PLFrontend/src/components/ui/**'
+      - 'src/UI/Nexus3PLFrontend/src/pages/auth/**'
   workflow_dispatch:
     inputs:
       scope:

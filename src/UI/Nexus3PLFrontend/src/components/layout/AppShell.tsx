@@ -25,7 +25,10 @@ export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcr
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [registryEntries, setRegistryEntries] = useState<SchemaRegistryEntry[] | null>(null);
+  const [registryState, setRegistryState] = useState<{ scopeKey: string; entries: SchemaRegistryEntry[] | null }>({
+    scopeKey: '',
+    entries: null,
+  });
 
   const authScope = useMemo(
     () =>
@@ -52,21 +55,27 @@ export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcr
   );
 
   const scopeKey = useMemo(() => buildSchemaScopeKey(authScope), [authScope]);
+  const registryEntries = registryState.scopeKey === scopeKey ? registryState.entries : null;
 
-  // Single shared registry load per scope (cached 60s by schemaService — resolves VQA-016!)
+  // Single shared registry load per scope (cached 60s by schemaService — resolves VQA-016 + P777-F02!)
   useEffect(() => {
     if (!user?.userId || normalizeUserTypeStrict(user.userType) === UserType.Driver) {
-      setRegistryEntries(null);
+      setRegistryState({ scopeKey, entries: null });
       return;
     }
+    const requestScope = scopeKey;
     let active = true;
     schemaService
       .getRegistry(authScope)
       .then((entries) => {
-        if (active) setRegistryEntries(entries);
+        if (active && requestScope === scopeKey) {
+          setRegistryState({ scopeKey: requestScope, entries });
+        }
       })
       .catch(() => {
-        if (active) setRegistryEntries(null);
+        if (active && requestScope === scopeKey) {
+          setRegistryState({ scopeKey: requestScope, entries: null });
+        }
       });
     return () => {
       active = false;

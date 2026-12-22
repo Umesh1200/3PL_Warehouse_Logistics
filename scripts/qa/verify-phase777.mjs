@@ -15,7 +15,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const FRONTEND = path.join(REPO_ROOT, 'src/UI/Nexus3PLFrontend');
 const DIST = path.join(FRONTEND, 'dist');
-const EVIDENCE_DIR = path.join(REPO_ROOT, 'docs/visual-evidence/phase-7-7-7');
+const EVIDENCE_DIR = path.join(REPO_ROOT, 'docs/visual-evidence/phase-7-7-7-remediation');
 const SHOT_DIR = path.join(EVIDENCE_DIR, 'screenshots');
 
 const require = createRequire(import.meta.url);
@@ -101,6 +101,27 @@ const CLIENT_PROFILE = {
   permissions: ['inventory:view', 'outbound:orders:view', 'billing:view'],
 };
 
+const POPULATED_REGISTRY_FIXTURE = [
+  {
+    name: 'CountryProfile',
+    title: 'Country Profile',
+    pluralTitle: 'Countries & Jurisdictions',
+    module: 'Global & Platform',
+    route: '/app/admin/countries',
+    icon: 'Compass',
+    permissions: { view: 'global:reference:view' },
+  },
+  {
+    name: 'RogueUnknown',
+    title: 'Rogue Unknown',
+    pluralTitle: 'Rogue Unknown Routes',
+    module: 'Global & Platform',
+    route: '/app/admin/rogue-unknown',
+    icon: 'Boxes',
+    permissions: { view: 'none' },
+  },
+];
+
 async function attachSyntheticApi(page, profile, counters) {
   await page.route('**/api/v1/**', async (route) => {
     const url = route.request().url();
@@ -115,7 +136,7 @@ async function attachSyntheticApi(page, profile, counters) {
     }
     if (url.includes('/api/v1/schemas')) {
       counters.schemaRequests += 1;
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(POPULATED_REGISTRY_FIXTURE) });
     }
     if (url.includes('/api/v1/inventory')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], totalCount: 0, pageNumber: 1, pageSize: 25 }) });
@@ -149,7 +170,10 @@ async function main() {
     liveBackendNote: 'Local WebApi (127.0.0.1:5000) was offline during this run; live backend acceptance requires running stack.',
     bundleCheck,
     measuredShell: { sidebarExpandedWidth: 0, sidebarCollapsedWidth: 0, headerHeight: 0, nativeSelectCount: -1 },
+    vqa016SchemaRequestsInitial: 0,
+    vqa016SchemaRequestsIncremental: 0,
     vqa016SchemaRequestsAcross3Routes: 0,
+    activeCurrentCountPutaway: 0,
     overflows: [],
     a11yScans: 0,
     a11yFailures: [],
@@ -162,8 +186,9 @@ async function main() {
       commandPaletteOpenedAndNavigated: false,
       navSearchFiltered: false,
       profileMenuOpened: false,
-      restrictedRoleHidesAdmin: false,
-      vqa016CachedNoThrash: false,
+      restrictedRoleHidesAdminEverywhere: false,
+      putawaySingleActiveNavItem: false,
+      vqa016InitialLoadedAndWarmCached: false,
       zeroOverflowsAll8Viewports: false,
     },
   };
@@ -256,6 +281,19 @@ async function main() {
     await page.click('[data-testid="sidebar-collapse-toggle"]');
     await page.waitForTimeout(220);
 
+    // Capture initial populated schema registry request count (VQA-016)
+    const initialSchemaCount = counters.schemaRequests;
+    summary.vqa016SchemaRequestsInitial = initialSchemaCount;
+
+    // P777-F04: Verify /app/inbound/putaway activates EXACTLY ONE aria-current="page" nav item
+    await page.locator('aside a[href="/app/inbound/putaway"]').click();
+    await page.waitForTimeout(150);
+    const activeLinks = await page.locator('aside a[aria-current="page"]').evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+    summary.activeCurrentCountPutaway = activeLinks.length;
+    summary.checks.putawaySingleActiveNavItem = activeLinks.length === 1 && activeLinks[0] === '/app/inbound/putaway';
+    await page.locator('aside a[href="/app/dashboard"]').click();
+    await page.waitForTimeout(150);
+
     // CommandPalette (Ctrl+K -> filter -> Enter navigates to /app/inventory)
     await page.keyboard.press('Control+k');
     await page.waitForTimeout(100);
@@ -267,12 +305,13 @@ async function main() {
     await page.waitForTimeout(200);
     summary.checks.commandPaletteOpenedAndNavigated = page.url().includes('/app/inventory');
 
-    // Third route transition to verify VQA-016 caching
+    // Third route transition to verify VQA-016 warm-cache (0 incremental requests!)
     await page.locator('.n3-nav-group-btn', { hasText: 'Billing & finance' }).click();
     await page.locator('.n3-nav-link', { hasText: 'Billing & Invoicing' }).click();
     await page.waitForTimeout(200);
     summary.vqa016SchemaRequestsAcross3Routes = counters.schemaRequests;
-    summary.checks.vqa016CachedNoThrash = counters.schemaRequests <= 2; // 1 initial fetch, 0 route-change refetches!
+    summary.vqa016SchemaRequestsIncremental = counters.schemaRequests - initialSchemaCount;
+    summary.checks.vqa016InitialLoadedAndWarmCached = initialSchemaCount >= 1 && summary.vqa016SchemaRequestsIncremental === 0;
 
     // User profile dropdown menu
     await page.getByRole('button', { name: /Aarav Shrestha/ }).click();
@@ -282,15 +321,26 @@ async function main() {
     await page.keyboard.press('Escape');
     await saCtx.close();
 
-    // 3. Restricted ClientAdmin role
+    // 3. Restricted ClientAdmin role verified across sidebar, sidebar search, AND CommandPalette
     const clCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const clPage = await clCtx.newPage();
     await seedAuthStorage(clPage, 'synthetic-client-tok');
     await attachSyntheticApi(clPage, CLIENT_PROFILE, { schemaRequests: 0 });
     await clPage.goto(`${baseUrl}/app/inventory`, { waitUntil: 'networkidle' });
     await clPage.waitForTimeout(200);
-    summary.checks.restrictedRoleHidesAdmin = (await clPage.locator('.n3-nav-link', { hasText: 'Roles & Permissions' }).count()) === 0;
-    await snap(clPage, 'shell-restricted-client-1440x900.png', 1440, 900, 'restricted-client', 'ClientAdmin restricted navigation (admin routes hidden)');
+    await clPage.fill('[data-testid="sidebar-nav-search"]', 'Countr');
+    await clPage.waitForTimeout(80);
+    const countriesInSearch = await clPage.locator('.n3-nav-link', { hasText: 'Countries' }).count();
+    await clPage.fill('[data-testid="sidebar-nav-search"]', '');
+    await clPage.keyboard.press('Control+k');
+    await clPage.waitForTimeout(80);
+    await clPage.fill('[data-testid="command-palette-input"]', 'Countr');
+    await clPage.waitForTimeout(80);
+    const countriesInPalette = await clPage.locator('.n3-cmd-item', { hasText: 'Countries' }).count();
+    await clPage.keyboard.press('Escape');
+    const rolesInNav = await clPage.locator('.n3-nav-link', { hasText: 'Roles & Permissions' }).count();
+    summary.checks.restrictedRoleHidesAdminEverywhere = countriesInSearch === 0 && countriesInPalette === 0 && rolesInNav === 0;
+    await snap(clPage, 'shell-restricted-client-1440x900.png', 1440, 900, 'restricted-client', 'ClientAdmin restricted navigation (Countries & admin hidden everywhere)');
     await clCtx.close();
 
     // 4. All 8 device profiles overflow check + tablet/mobile/handheld captures
@@ -353,6 +403,12 @@ ${shots.map((s) => `| ![${s.caption}](${s.file}) | \`${s.requestedViewport}\` | 
 `);
 
   console.log(JSON.stringify(summary, null, 2));
+  const okChecks = Object.values(summary.checks).every(Boolean);
+  const allowUserDiff = process.argv.includes('--allow-user-login-diff');
+  const bundleOk = allowUserDiff ? true : bundleCheck.devExcluded;
+  if (!okChecks || !bundleOk || summary.overflows.length > 0 || summary.a11yFailures.length > 0) {
+    process.exit(1);
+  }
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

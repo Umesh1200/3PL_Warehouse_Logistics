@@ -1,4 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
+import { expandNavGroup } from './helpers/shellNav';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -143,6 +144,7 @@ test.describe('MDM-3.6 Live Backend Billing & Tax Frontend E2E', () => {
     }
 
     // Navigate to /app/billing
+    await expandNavGroup(page, 'Billing & finance');
     const billingLink = page.locator('aside a[href="/app/billing"]').first();
     await billingLink.waitFor({ state: 'visible', timeout: 15000 });
     await billingLink.click();
