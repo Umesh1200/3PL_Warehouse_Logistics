@@ -1,6 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { CommandPalette } from './CommandPalette';
+import { buildNavigationSections, flattenAuthorizedNavItems } from './navigation';
+import { useAuth } from '../../context/AuthContext';
+import { useOptionalFacility } from '../../context/FacilityContext';
+import { useRouter } from '../../context/RouterContext';
+import { UserType, normalizeUserTypeStrict } from '../../types/auth';
+import { buildSchemaScopeKey, schemaService } from '../../services/schemaService';
+import { SchemaRegistryEntry } from '../../types/schema';
+import './shell.css';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -9,72 +18,124 @@ interface AppShellProps {
 }
 
 export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcrumb }) => {
+  const { user, isSuperAdmin, hasPermission, hasAnyPermission } = useAuth();
+  const activeFacility = useOptionalFacility()?.activeFacility ?? null;
+  const { navigate } = useRouter();
+
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [registryEntries, setRegistryEntries] = useState<SchemaRegistryEntry[] | null>(null);
+
+  const authScope = useMemo(
+    () =>
+      user?.userId
+        ? {
+            userId: user.userId,
+            userType: user.userType,
+            tenantId: user.tenantId,
+            facilityId: activeFacility?.id ?? null,
+            countryCode: activeFacility?.countryCode ?? null,
+            roles: user.roles,
+            permissions: user.permissions,
+          }
+        : undefined,
+    [
+      user?.userId,
+      user?.userType,
+      user?.tenantId,
+      user?.roles,
+      user?.permissions,
+      activeFacility?.id,
+      activeFacility?.countryCode,
+    ],
+  );
+
+  const scopeKey = useMemo(() => buildSchemaScopeKey(authScope), [authScope]);
+
+  // Single shared registry load per scope (cached 60s by schemaService — resolves VQA-016!)
+  useEffect(() => {
+    if (!user?.userId || normalizeUserTypeStrict(user.userType) === UserType.Driver) {
+      setRegistryEntries(null);
+      return;
+    }
+    let active = true;
+    schemaService
+      .getRegistry(authScope)
+      .then((entries) => {
+        if (active) setRegistryEntries(entries);
+      })
+      .catch(() => {
+        if (active) setRegistryEntries(null);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
+
+  // Clear user-scoped shell overlay state on account change
+  useEffect(() => {
+    setIsMobileNavOpen(false);
+    setPaletteOpen(false);
+  }, [user?.userId]);
+
+  // Ctrl+K / Cmd+K global shortcut (does NOT hijack barcode scanner inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        const target = e.target as HTMLElement | null;
+        if (target?.hasAttribute('data-barcode-input')) return;
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const authorizedItems = useMemo(
+    () =>
+      flattenAuthorizedNavItems(buildNavigationSections(registryEntries), {
+        user,
+        isSuperAdmin,
+        hasPermission,
+        hasAnyPermission,
+      }),
+    [registryEntries, user, isSuperAdmin, hasPermission, hasAnyPermission],
+  );
 
   return (
-    <div className="app-shell-container">
-      <Sidebar isOpen={isMobileNavOpen} onClose={() => setIsMobileNavOpen(false)} />
-      <div className="app-shell-main">
-        <Header onToggleNav={() => setIsMobileNavOpen((prev) => !prev)} />
-        <main className="app-content">
+    <div className="n3-shell">
+      <Sidebar
+        isOpen={isMobileNavOpen}
+        onClose={() => setIsMobileNavOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        registryEntries={registryEntries}
+      />
+      <div className="n3-shell-main">
+        <Header
+          onToggleNav={() => setIsMobileNavOpen((prev) => !prev)}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+        />
+        <main className="n3-content">
           {(pageTitle || breadcrumb) && (
-            <div className="content-page-header">
-              {breadcrumb && <span className="breadcrumb-text">{breadcrumb}</span>}
-              {pageTitle && <h1 className="content-title">{pageTitle}</h1>}
+            <div className="n3-page-head">
+              {breadcrumb && <span className="n3-breadcrumb">{breadcrumb}</span>}
+              {pageTitle && <h1 className="n3-page-title">{pageTitle}</h1>}
             </div>
           )}
-          <div className="content-body">{children}</div>
+          <div className="n3-content-body">{children}</div>
         </main>
       </div>
 
-      <style>{`
-        .app-shell-container {
-          display: flex;
-          min-height: 100vh;
-          background: #f5f5f9;
-          overflow-x: hidden;
-          max-width: 100vw;
-        }
-        .app-shell-main {
-          flex: 1;
-          display: flex;
-          flex-direction: column;
-          min-width: 0;
-          overflow-x: hidden;
-          max-width: 100%;
-        }
-        .app-content {
-          flex: 1;
-          padding: 24px;
-          overflow-y: auto;
-          overflow-x: hidden;
-          min-width: 0;
-        }
-        .content-page-header {
-          margin-bottom: 20px;
-        }
-        .breadcrumb-text {
-          font-size: 11.5px;
-          font-weight: 700;
-          color: var(--text-muted);
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-        }
-        .content-title {
-          font-size: 22px;
-          font-weight: 750;
-          color: var(--text-main);
-          margin-top: 4px;
-        }
-        .content-body {
-          min-width: 0;
-        }
-        @media (max-width: 768px) {
-          .app-content {
-            padding: 16px;
-          }
-        }
-      `}</style>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        items={authorizedItems}
+        onNavigate={(to) => navigate(to)}
+      />
     </div>
   );
 };
