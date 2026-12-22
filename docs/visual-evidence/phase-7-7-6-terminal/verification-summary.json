@@ -1,0 +1,91 @@
+{
+  "phase": "7.7.6-terminal",
+  "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+  "executedAt": "2026-12-22T12:40:25.577Z",
+  "bundleCheck": {
+    "devExcluded": true,
+    "leaked": []
+  },
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "externalRequests": [],
+  "consoleErrors": [],
+  "overflows": [],
+  "deviceProfilesVerified": 8,
+  "a11yScans": 4,
+  "a11yFailures": [],
+  "a11yIncompleteByScan": [
+    {
+      "label": "controls-tab",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    },
+    {
+      "label": "multiselect-open",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "aria-prohibited-attr",
+          "nodes": 2
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 11
+        }
+      ]
+    },
+    {
+      "label": "warehouse-tab",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    },
+    {
+      "label": "nested-selector-dialog",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "aria-hidden-focus",
+          "nodes": 5
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    }
+  ],
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "checks": {
+    "expectedCaptureSetComplete": true,
+    "allCapturesValidated": true,
+    "comboboxSingleStep": true,
+    "multiselectAllEdgesInViewport": true,
+    "hierarchicalNavWorked": true,
+    "restrictedKpiRedacted": true,
+    "nestedChildOpenBeforeEscape": true,
+    "nestedFirstEscapeClosesChildOnly": true,
+    "nestedFirstEscapeFocusReturned": true,
+    "nestedSecondEscapeClosesParent": true,
+    "modalEscapeFocusRestoredToTrigger": true,
+    "modalTabFocusContained": true,
+    "drawerTabFocusContained": true,
+    "confirmTabFocusContained": true
+  }
+}
