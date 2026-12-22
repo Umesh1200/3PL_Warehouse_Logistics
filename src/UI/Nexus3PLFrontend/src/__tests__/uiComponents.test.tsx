@@ -179,7 +179,8 @@ describe('Phase 7.7.6 Consolidated Component Library (P776-F01–F04)', () => {
     };
     render(<Wrapper />);
     expect(screen.getByLabelText('Selected location hierarchy').textContent).toContain('B01');
-    fireEvent.click(screen.getByRole('button', { name: 'Dry' }));
+    fireEvent.click(screen.getByRole('button', { name: /KTM/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Dry/ }));
     fireEvent.click(screen.getByRole('combobox', { name: 'Warehouse location' }));
     expect(screen.getByRole('option', { name: /KTM → Dry → B05/ })).toBeTruthy();
     expect(screen.queryByRole('option', { name: /KTM → Cold → B01/ })).toBeNull();
@@ -231,9 +232,9 @@ describe('Phase 7.7.6 Consolidated Component Library (P776-F01–F04)', () => {
 
     const qty = screen.getByLabelText('Qty');
     fireEvent.change(qty, { target: { value: '12.' } });
-    expect(onNum).toHaveBeenLastCalledWith(null, '12.');
+    expect(onNum).toHaveBeenLastCalledWith(null, '12.', expect.objectContaining({ valid: false }));
     fireEvent.change(qty, { target: { value: '' } });
-    expect(onNum).toHaveBeenLastCalledWith(null, '');
+    expect(onNum).toHaveBeenLastCalledWith(null, '', expect.objectContaining({ valid: true, numericValue: null }));
 
     const bc = screen.getByLabelText('Barcode');
     fireEvent.keyDown(bc, { key: 'Enter' });

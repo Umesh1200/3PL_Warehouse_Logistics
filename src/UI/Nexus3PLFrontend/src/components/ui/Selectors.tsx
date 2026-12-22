@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { Button } from './Button';
 
 export interface SelectOption {
@@ -16,6 +16,7 @@ export interface ComboboxProps {
   value: string;
   onChange: (value: string) => void;
   options: SelectOption[];
+  selectedOptionOverride?: SelectOption | null;
   placeholder?: string;
   searchable?: boolean;
   clearable?: boolean;
@@ -50,8 +51,48 @@ function findEdgeEnabled(list: SelectOption[], fromStart: boolean): number {
   return -1;
 }
 
+/**
+ * Shared dynamic viewport collision & max-height placement hook (P776-R02).
+ * Recalculates upward/downward placement and scrollable option height on open,
+ * scroll (capture phase), and resize so popups never clip off-screen.
+ */
+function usePopupPlacement(
+  triggerRef: React.RefObject<HTMLElement | null>,
+  open: boolean,
+  preferredMax = 240,
+): { openUp: boolean; maxHeight: number } {
+  const [placement, setPlacement] = useState<{ openUp: boolean; maxHeight: number }>({
+    openUp: false,
+    maxHeight: preferredMax,
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+      const avail = openUp ? spaceAbove : spaceBelow;
+      // Reserve ~50px for search header inside popup
+      const maxHeight = Math.max(88, Math.min(preferredMax, Math.floor(avail - 52)));
+      setPlacement({ openUp, maxHeight });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, preferredMax, triggerRef]);
+
+  return placement;
+}
+
 export const Combobox: React.FC<ComboboxProps> = ({
-  id, label, value, onChange, options, placeholder = 'Select…',
+  id, label, value, onChange, options, selectedOptionOverride, placeholder = 'Select…',
   searchable = true, clearable = false, disabled = false, loading = false, error, onRetry,
   onSearchChange, emptyText = 'No matching options', required,
   'aria-invalid': ariaInvalid, 'aria-required': ariaRequired, 'aria-describedby': ariaDescribedBy,
@@ -62,7 +103,6 @@ export const Combobox: React.FC<ComboboxProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const [openUp, setOpenUp] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -70,9 +110,10 @@ export const Combobox: React.FC<ComboboxProps> = ({
   const optRefs = useRef<Array<HTMLDivElement | null>>([]);
   const typeaheadRef = useRef<{ buf: string; timer: ReturnType<typeof setTimeout> | null }>({ buf: '', timer: null });
 
-  const selected = options.find((o) => o.value === value);
+  const { openUp, maxHeight } = usePopupPlacement(btnRef, open);
+  const selected = options.find((o) => o.value === value) || (selectedOptionOverride?.value === value ? selectedOptionOverride : undefined);
   const filtered = useMemo(() => {
-    if (onSearchChange) return options; // server-filtered
+    if (onSearchChange) return options;
     const q = query.trim().toLowerCase();
     return q ? options.filter((o) => `${o.value} ${o.label} ${o.sublabel || ''}`.toLowerCase().includes(q)) : options;
   }, [options, query, onSearchChange]);
@@ -86,8 +127,6 @@ export const Combobox: React.FC<ComboboxProps> = ({
 
   const openList = () => {
     if (disabled) return;
-    const rect = btnRef.current?.getBoundingClientRect();
-    if (rect) setOpenUp(window.innerHeight - rect.bottom < 260 && rect.top > 260);
     setOpen(true);
     setQuery('');
     const selIdx = options.findIndex((o) => o.value === value && !o.disabled);
@@ -104,9 +143,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
   }, [open, loading, error, filtered.length]);
 
   useEffect(() => {
-    if (open && activeIdx >= 0) {
-      optRefs.current[activeIdx]?.scrollIntoView?.({ block: 'nearest' });
-    }
+    if (open && activeIdx >= 0) optRefs.current[activeIdx]?.scrollIntoView?.({ block: 'nearest' });
   }, [open, activeIdx]);
 
   useEffect(() => {
@@ -140,22 +177,15 @@ export const Combobox: React.FC<ComboboxProps> = ({
       e.nativeEvent.stopImmediatePropagation();
       closeAndRestore(true);
     } else if (e.key === 'Tab') {
-      // Allow focus to move naturally while dismissing popup
       closeAndRestore(false);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIdx((i) => {
-        const next = findNextEnabled(filtered, i, 1);
-        return next >= 0 ? next : i;
-      });
+      setActiveIdx((i) => { const next = findNextEnabled(filtered, i, 1); return next >= 0 ? next : i; });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      setActiveIdx((i) => {
-        const next = findNextEnabled(filtered, i, -1);
-        return next >= 0 ? next : i;
-      });
+      setActiveIdx((i) => { const next = findNextEnabled(filtered, i, -1); return next >= 0 ? next : i; });
     } else if (e.key === 'Home') {
       e.preventDefault();
       e.stopPropagation();
@@ -171,7 +201,6 @@ export const Combobox: React.FC<ComboboxProps> = ({
       e.stopPropagation();
       commit(filtered[activeIdx]);
     } else if (!searchable && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      // Typeahead jump for non-searchable Select
       const ta = typeaheadRef.current;
       ta.buf += e.key.toLowerCase();
       if (ta.timer) clearTimeout(ta.timer);
@@ -204,11 +233,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
           disabled={disabled}
           onClick={() => (open ? closeAndRestore(true) : openList())}
         >
-          {selected ? (
-            <span className="ui-cb-val-txt">{selected.label}</span>
-          ) : (
-            <span className="ui-cb-ph">{placeholder}</span>
-          )}
+          {selected ? <span className="ui-cb-val-txt">{selected.label}</span> : <span className="ui-cb-ph">{placeholder}</span>}
         </button>
         {clearable && selected && !disabled && (
           <button
@@ -248,7 +273,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
               />
             </div>
           )}
-          <div id={listId} role="listbox" aria-label={label} className="ui-cb-opts">
+          <div id={listId} role="listbox" aria-label={label} className="ui-cb-opts" style={{ maxHeight }}>
             {loading ? (
               <div className="ui-cb-empty" role="status">Loading options…</div>
             ) : error ? (
@@ -294,7 +319,7 @@ export const Select: React.FC<Omit<ComboboxProps, 'searchable'>> = (props) => (
   <Combobox {...props} searchable={false} />
 );
 
-/* === MultiSelect (ZERO nested interactive elements!) === */
+/* === MultiSelect (shared dynamic collision placement + zero nested buttons) === */
 export interface MultiSelectProps {
   id?: string;
   label: string;
@@ -318,6 +343,7 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
   const [announcement, setAnnouncement] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const { openUp, maxHeight } = usePopupPlacement(btnRef, open);
   const selected = options.filter((o) => values.includes(o.value));
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -340,7 +366,8 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!open) return;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); setOpen(false); btnRef.current?.focus(); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx((i) => Math.max(i, findNextEnabled(filtered, i, 1))); }
+    else if (e.key === 'Tab') { setOpen(false); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx((i) => { const n = findNextEnabled(filtered, i, 1); return n >= 0 ? n : i; }); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx((i) => { const n = findNextEnabled(filtered, i, -1); return n >= 0 ? n : i; }); }
     else if (e.key === 'Home') { e.preventDefault(); setActiveIdx(Math.max(0, findEdgeEnabled(filtered, true))); }
     else if (e.key === 'End') { e.preventDefault(); setActiveIdx(Math.max(0, findEdgeEnabled(filtered, false))); }
@@ -360,12 +387,7 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
               <span key={o.value} className="ui-cb-chip">
                 <span>{o.label}</span>
                 {!disabled && (
-                  <button
-                    type="button"
-                    aria-label={`Remove ${o.label}`}
-                    className="ui-cb-chip-x"
-                    onClick={() => toggle(o.value, o.label)}
-                  >
+                  <button type="button" aria-label={`Remove ${o.label}`} className="ui-cb-chip-x" onClick={() => toggle(o.value, o.label)}>
                     ×
                   </button>
                 )}
@@ -392,11 +414,11 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
         </div>
       </div>
       {open && (
-        <div className="ui-cb-pop">
+        <div className={`ui-cb-pop ${openUp ? 'is-up' : ''}`.trim()}>
           <div className="ui-cb-search">
             <input type="text" className="ui-input" value={query} placeholder="Filter options…" aria-label={`Filter ${label}`} onChange={(e) => { setQuery(e.target.value); setActiveIdx(0); }} />
           </div>
-          <div role="listbox" aria-multiselectable="true" aria-label={label} className="ui-cb-opts">
+          <div role="listbox" aria-multiselectable="true" aria-label={label} className="ui-cb-opts" style={{ maxHeight }}>
             {filtered.length === 0 ? (
               <div className="ui-cb-empty">No matching options</div>
             ) : (
@@ -425,7 +447,7 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
   );
 };
 
-/* === AsyncCombobox: Real Debounced Query, AbortController, Scope Invalidation, Stale Rejection === */
+/* === AsyncCombobox (P776-R01: Immediate invalidation BEFORE debounce starts!) === */
 export interface AsyncComboboxProps {
   id?: string;
   label: string;
@@ -453,58 +475,73 @@ export const AsyncCombobox: React.FC<AsyncComboboxProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevScopeRef = useRef(scopeKey);
+  const selectedCacheRef = useRef<SelectOption | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  const executeQuery = useCallback(async (q: string) => {
+  const matchedInOpts = options.find((o) => o.value === value);
+  if (matchedInOpts) selectedCacheRef.current = matchedInOpts;
+  if (!value) selectedCacheRef.current = null;
+
+  const invalidateInFlight = useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     abortRef.current?.abort();
+    abortRef.current = null;
+    seqRef.current += 1;
+  }, []);
+
+  const executeQuery = useCallback(async (q: string) => {
+    invalidateInFlight();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    const mySeq = ++seqRef.current;
+    const mySeq = seqRef.current;
     lastQueryRef.current = q;
     setLoading(true);
     setError(undefined);
     try {
       const next = await loader(q, ctrl.signal);
-      if (mySeq !== seqRef.current) return; // stale success discarded
+      if (mySeq !== seqRef.current) return;
       setOptions(next);
     } catch (err) {
-      if ((err as Error).name === 'AbortError' || mySeq !== seqRef.current) return; // stale error discarded
+      if ((err as Error).name === 'AbortError' || mySeq !== seqRef.current) return;
       setOptions([]);
       setError((err as Error).message || 'Lookup failed');
     } finally {
       if (mySeq === seqRef.current) setLoading(false);
     }
-  }, [loader]);
+  }, [invalidateInFlight, loader]);
 
-  // Invalidate obsolete options & clear stale selection when scopeKey changes
   useEffect(() => {
     const scopeChanged = prevScopeRef.current !== scopeKey;
     prevScopeRef.current = scopeKey;
     if (scopeChanged) {
-      abortRef.current?.abort();
-      seqRef.current += 1;
+      invalidateInFlight();
       setOptions([]);
       setError(undefined);
+      selectedCacheRef.current = null;
       lastQueryRef.current = '';
       if (value) onChangeRef.current('');
     }
     void executeQuery('');
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      abortRef.current?.abort();
-    };
-  }, [scopeKey, executeQuery]);
+    return () => invalidateInFlight();
+  }, [scopeKey, executeQuery, invalidateInFlight]);
 
   const handleSearchChange = useCallback((q: string) => {
+    // IMMEDIATE invalidation before debounce timer begins (P776-R01)
+    invalidateInFlight();
     lastQueryRef.current = q;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setOptions([]);
+    setError(undefined);
+    setLoading(true);
     if (debounceMs <= 0) {
       void executeQuery(q);
       return;
     }
     debounceRef.current = setTimeout(() => { void executeQuery(q); }, debounceMs);
-  }, [debounceMs, executeQuery]);
+  }, [debounceMs, executeQuery, invalidateInFlight]);
 
   return (
     <Combobox
@@ -513,6 +550,7 @@ export const AsyncCombobox: React.FC<AsyncComboboxProps> = ({
       value={value}
       onChange={onChange}
       options={options}
+      selectedOptionOverride={selectedCacheRef.current}
       placeholder={placeholder}
       clearable={clearable}
       disabled={disabled}
@@ -525,8 +563,8 @@ export const AsyncCombobox: React.FC<AsyncComboboxProps> = ({
   );
 };
 
-/* === Hierarchical Warehouse Location Selector (arbitrary depth + searchable paths) === */
-export interface LocationNode { value: string; path: string; zone: string; segments?: string[]; }
+/* === True Arbitrary-Depth Hierarchical Warehouse Location Selector (P776-R02) === */
+export interface LocationNode { value: string; path: string; zone: string; segments?: string[]; disabled?: boolean; }
 export const HierarchicalLocationSelect: React.FC<{
   id?: string;
   label?: string;
@@ -540,23 +578,60 @@ export const HierarchicalLocationSelect: React.FC<{
   id, label = 'Warehouse location', value, onChange, locations,
   'aria-describedby': ariaDescribedBy, 'aria-invalid': ariaInvalid, 'aria-required': ariaRequired,
 }) => {
-  const [zoneFilter, setZoneFilter] = useState<string>('ALL');
-  const zones = useMemo(() => Array.from(new Set(locations.map((l) => l.zone))), [locations]);
-  const scopedLocations = useMemo(
-    () => (zoneFilter === 'ALL' ? locations : locations.filter((l) => l.zone === zoneFilter)),
-    [locations, zoneFilter],
-  );
+  const [prefix, setPrefix] = useState<string[]>([]);
+
+  const nodesAtPrefix = useMemo(() => {
+    const childBranches = new Set<string>();
+    const terminals: LocationNode[] = [];
+    for (const loc of locations) {
+      const segs = loc.segments && loc.segments.length ? loc.segments : [loc.zone, loc.path];
+      const matches = prefix.every((p, i) => segs[i] === p);
+      if (!matches) continue;
+      if (segs.length > prefix.length + 1) {
+        childBranches.add(segs[prefix.length]);
+      } else {
+        terminals.push(loc);
+      }
+    }
+    return { branches: Array.from(childBranches), terminals };
+  }, [locations, prefix]);
+
+  const scopedLocations = useMemo(() => {
+    if (!prefix.length) return locations;
+    return locations.filter((loc) => {
+      const segs = loc.segments && loc.segments.length ? loc.segments : [loc.zone, loc.path];
+      return prefix.every((p, i) => segs[i] === p);
+    });
+  }, [locations, prefix]);
+
   const selected = locations.find((l) => l.value === value);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {zones.length > 1 && (
-        <div className="ui-hier-zones" role="group" aria-label="Filter by zone">
-          <button type="button" className={`ui-seg-btn ${zoneFilter === 'ALL' ? 'is-on' : ''}`} aria-pressed={zoneFilter === 'ALL'} onClick={() => setZoneFilter('ALL')}>All zones</button>
-          {zones.map((z) => (
-            <button key={z} type="button" className={`ui-seg-btn ${zoneFilter === z ? 'is-on' : ''}`} aria-pressed={zoneFilter === z} onClick={() => setZoneFilter(z)}>{z}</button>
+      {locations.length > 0 && (
+        <div className="ui-hier-zones" role="group" aria-label="Navigate location hierarchy">
+          {prefix.length > 0 && (
+            <button type="button" className="ui-seg-btn" onClick={() => setPrefix((p) => p.slice(0, -1))}>
+              <ChevronLeft size={12} aria-hidden="true" /> Up
+            </button>
+          )}
+          {nodesAtPrefix.branches.map((b) => (
+            <button key={b} type="button" className="ui-seg-btn" onClick={() => setPrefix((p) => [...p, b])}>
+              {b} <ChevronRight size={11} aria-hidden="true" />
+            </button>
           ))}
         </div>
+      )}
+      {prefix.length > 0 && (
+        <nav className="ui-breadcrumb" aria-label="Active hierarchy filter">
+          <button type="button" className="ui-cb-chip-x" onClick={() => setPrefix([])}>Root</button>
+          {prefix.map((seg, i) => (
+            <React.Fragment key={`${seg}-${i}`}>
+              <ChevronRight size={11} aria-hidden="true" />
+              <button type="button" className="ui-cb-chip-x" onClick={() => setPrefix((p) => p.slice(0, i + 1))}>{seg}</button>
+            </React.Fragment>
+          ))}
+        </nav>
       )}
       <Combobox
         id={id}
@@ -564,6 +639,7 @@ export const HierarchicalLocationSelect: React.FC<{
         value={value}
         onChange={onChange}
         clearable
+        emptyText="No locations in this branch"
         placeholder="Warehouse → Zone → Aisle → Rack → Level → Bin"
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid}
@@ -572,6 +648,7 @@ export const HierarchicalLocationSelect: React.FC<{
           value: l.value,
           label: l.path,
           sublabel: l.zone,
+          disabled: l.disabled,
         }))}
       />
       {selected?.segments && (

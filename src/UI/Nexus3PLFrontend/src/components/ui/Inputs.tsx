@@ -112,19 +112,66 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
 );
 SearchInput.displayName = 'SearchInput';
 
+export interface NumberValidationResult {
+  valid: boolean;
+  numericValue: number | null;
+  error?: string;
+}
+
+/**
+ * Exact decimal-safe validator (P776-R04): avoids IEEE-754 drift (e.g. 0.3 % 0.1),
+ * rejects excess precision, out-of-range, non-finite, and step violations without
+ * silently rounding or converting empty string to 0.
+ */
+export function validateNumberInput(
+  raw: string,
+  opts: { min?: number | string; max?: number | string; step?: number | string; precision?: number },
+): NumberValidationResult {
+  if (raw === '') return { valid: true, numericValue: null };
+  if (raw === '-' || raw.endsWith('.')) return { valid: false, numericValue: null, error: 'Incomplete number' };
+  if (!/^-?\d+(\.\d+)?$/.test(raw)) return { valid: false, numericValue: null, error: 'Invalid number' };
+
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return { valid: false, numericValue: null, error: 'Must be a finite number' };
+
+  const decPart = raw.includes('.') ? raw.split('.')[1] : '';
+  if (opts.precision !== undefined && decPart.length > opts.precision) {
+    return { valid: false, numericValue: null, error: `Maximum ${opts.precision} decimal places` };
+  }
+  if (opts.min !== undefined && num < Number(opts.min)) {
+    return { valid: false, numericValue: null, error: `Minimum value is ${opts.min}` };
+  }
+  if (opts.max !== undefined && num > Number(opts.max)) {
+    return { valid: false, numericValue: null, error: `Maximum value is ${opts.max}` };
+  }
+  if (opts.step !== undefined) {
+    const stepStr = String(opts.step);
+    const stepNum = Number(opts.step);
+    if (Number.isFinite(stepNum) && stepNum > 0) {
+      const base = opts.min !== undefined ? Number(opts.min) : 0;
+      const stepDec = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+      const baseStr = String(base);
+      const baseDec = baseStr.includes('.') ? baseStr.split('.')[1].length : 0;
+      const scale = Math.pow(10, Math.max(decPart.length, stepDec, baseDec));
+      const scaledDiff = Math.round((num - base) * scale);
+      const scaledStep = Math.round(stepNum * scale);
+      if (scaledStep > 0 && scaledDiff % scaledStep !== 0) {
+        return { valid: false, numericValue: null, error: `Value must be a multiple of ${opts.step}` };
+      }
+    }
+  }
+  return { valid: true, numericValue: num };
+}
+
 export interface NumberInputProps extends Omit<TextInputProps, 'type' | 'onChange' | 'value'> {
   value?: string | number | null;
-  onValueChange?: (val: number | null, raw: string) => void;
+  onValueChange?: (val: number | null, raw: string, meta?: NumberValidationResult) => void;
   onChange?: React.ChangeEventHandler<HTMLInputElement>;
   precision?: number;
 }
 
-/**
- * Safe decimal input: preserves intermediate states ("12.", "-", ""),
- * validates precision/min/max without silent rounding or converting empty to 0.
- */
 export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
-  ({ className = '', value, defaultValue, onValueChange, onChange, precision, min, max, invalid, ...rest }, ref) => {
+  ({ className = '', value, defaultValue, onValueChange, onChange, precision, min, max, step, invalid, ...rest }, ref) => {
     const [internal, setInternal] = useState<string>(defaultValue !== undefined ? String(defaultValue) : '');
     const isControlled = value !== undefined;
     const display = isControlled ? (value === null ? '' : String(value)) : internal;
@@ -135,19 +182,13 @@ export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
       if (!isControlled) setInternal(raw);
       onChange?.(e);
       if (onValueChange) {
-        if (raw === '' || raw === '-' || raw.endsWith('.')) {
-          onValueChange(null, raw);
-        } else {
-          const parsed = Number(raw);
-          onValueChange(Number.isFinite(parsed) ? parsed : null, raw);
-        }
+        const meta = validateNumberInput(raw, { min, max, step, precision });
+        onValueChange(meta.valid ? meta.numericValue : null, raw, meta);
       }
     };
 
-    const parsed = display !== '' && display !== '-' ? Number(display) : NaN;
-    const outOfRange = Number.isFinite(parsed) && ((min !== undefined && parsed < Number(min)) || (max !== undefined && parsed > Number(max)));
-    const badPrecision = precision !== undefined && display.includes('.') && display.split('.')[1].length > precision;
-    const isInvalid = Boolean(invalid || outOfRange || badPrecision);
+    const validation = validateNumberInput(display, { min, max, step, precision });
+    const isInvalid = Boolean(invalid || !validation.valid);
 
     return (
       <TextInput
