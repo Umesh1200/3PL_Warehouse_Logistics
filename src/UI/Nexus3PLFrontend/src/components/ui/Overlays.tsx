@@ -76,7 +76,12 @@ export const Modal: React.FC<ModalProps> = ({ open, onClose, title, subtitle, va
       <RadixDialog.Overlay className={`ui-ov-bg ${variant === 'drawer' ? 'is-drawer' : ''}`.trim()}>
         <RadixDialog.Content
           className="ui-ov-panel"
-          aria-describedby={subtitle ? undefined : undefined}
+          onEscapeKeyDown={(e) => {
+            const target = e.currentTarget as HTMLElement | null;
+            if (target?.querySelector('.ui-cb-pop')) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="ui-ov-head">
             <div>
