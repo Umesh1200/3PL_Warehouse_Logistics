@@ -1,11 +1,12 @@
 /**
- * Phase 7.7.6 Terminal Non-Vacuous Browser Verifier & Evidence Publisher (P776-T02)
- * - ZERO assumed-true validation flags anywhere (incl. handheld 360x640 DPR=2 capture).
- * - Measures active tab, target visibility, restricted KPI redaction, and all 4 popup edges from DOM.
- * - Compares decoded PNG dimensions against measured viewport OR section boundingBox × DPR (±3px rounding).
- * - Attaches console, pageerror, and external-request collectors to EVERY fresh browser context.
- * - Enforces exact-once presence of every EXPECTED_CAPTURES entry.
- * - Publishes to docs/visual-evidence/phase-7-7-6-terminal/ (preserves all prior packages).
+ * Phase 7.7.6 Final Non-Vacuous Browser Verifier & Evidence Publisher (P776-T02-R01)
+ * - Exports reusable live-DOM measurement functions shared with browser-backed negative self-tests.
+ * - ZERO assumed-true validation flags anywhere.
+ * - Measures active tab, target visibility, restricted KPI presence+redaction, all 4 popup edges
+ *   + clipping ancestors, real Tab/Shift+Tab last<->first wrapping, and actual device emulation.
+ * - Runs axe WCAG 2.2 AA scans at 1440x900, 768x1024, 390x844, and 360x640 (incl. interactive states).
+ * - Tests Combobox & MultiSelect placement + scroll/resize repositioning on desktop/tablet/mobile/handheld.
+ * - Publishes to docs/visual-evidence/phase-7-7-6-final/ (preserves all prior packages).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const FRONTEND = path.join(REPO_ROOT, 'src/UI/Nexus3PLFrontend');
 const DIST = path.join(FRONTEND, 'dist');
-const EVIDENCE_DIR = path.join(REPO_ROOT, 'docs/visual-evidence/phase-7-7-6-terminal');
+const EVIDENCE_DIR = path.join(REPO_ROOT, 'docs/visual-evidence/phase-7-7-6-final');
 const SHOT_DIR = path.join(EVIDENCE_DIR, 'screenshots');
 
 const require = createRequire(import.meta.url);
@@ -40,23 +41,148 @@ const DEVICE_PROFILES = [
 ];
 
 export const EXPECTED_CAPTURES = [
-  'term-controls-1440x900.png',
-  'term-multiselect-open-1440x900.png',
-  'term-hierarchy-1440x900.png',
-  'term-warehouse-1440x900.png',
-  'term-nested-dialog-1440x900.png',
-  'term-drawer-1440x900.png',
-  'term-confirm-1440x900.png',
-  'term-warehouse-handheld-360x640.png',
+  'final-controls-numeric-error-1440x900.png',
+  'final-multiselect-open-1440x900.png',
+  'final-hierarchy-1440x900.png',
+  'final-warehouse-1440x900.png',
+  'final-nested-dialog-1440x900.png',
+  'final-drawer-1440x900.png',
+  'final-confirm-1440x900.png',
+  'final-warehouse-handheld-360x640.png',
 ];
 
+// ---------------------------------------------------------------------------
+// Shared live-DOM measurement helpers (reused verbatim by browser selftests)
+// ---------------------------------------------------------------------------
+
+export async function measureTabActive(page, tabName) {
+  const tab = page.getByRole('tab', { name: tabName });
+  if ((await tab.count()) === 0) return false;
+  return (await tab.first().getAttribute('aria-selected')) === 'true';
+}
+
+export async function measureTargetVisible(locator) {
+  if (!locator || (await locator.count()) === 0) return false;
+  const box = await locator.first().boundingBox();
+  if (!box || box.width <= 0 || box.height <= 0) return false;
+  return await locator.first().isVisible();
+}
+
+export async function measureRestrictedKpi(containerLocator, kpiLabel = 'Executive margin', forbiddenSubstring = '999,999') {
+  if (!containerLocator || (await containerLocator.count()) === 0) {
+    return { ok: false, exists: false, redacted: false, leaked: false, reason: 'container-missing' };
+  }
+  const result = await containerLocator.first().evaluate((root, args) => {
+    const cards = Array.from(root.querySelectorAll('.ui-kpi'));
+    const target = cards.find((el) => (el.textContent || '').includes(args.label));
+    if (!target) return { exists: false, redacted: false, leaked: false };
+    const txt = target.textContent || '';
+    const redacted = txt.includes('Restricted');
+    const leaked = txt.includes(args.forbidden);
+    return { exists: true, redacted, leaked };
+  }, { label: kpiLabel, forbidden: forbiddenSubstring });
+  if (!result.exists) return { ok: false, ...result, reason: 'restricted-kpi-missing' };
+  if (result.leaked) return { ok: false, ...result, reason: 'restricted-kpi-leaked-amount' };
+  if (!result.redacted) return { ok: false, ...result, reason: 'restricted-kpi-not-redacted' };
+  return { ok: true, ...result };
+}
+
+export async function measurePopupBounds(popupLocator, reqW, reqH, tolerancePx = 1) {
+  if (!popupLocator || (await popupLocator.count()) === 0) {
+    return { ok: false, inViewport: false, inAncestors: false, reason: 'popup-missing' };
+  }
+  return await popupLocator.first().evaluate((el, args) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      return { ok: false, inViewport: false, inAncestors: false, reason: 'popup-zero-size' };
+    }
+    const vw = args.reqW || window.innerWidth;
+    const vh = args.reqH || window.innerHeight;
+    const tol = args.tol;
+    const inViewport = r.left >= -tol && r.top >= -tol && r.right <= vw + tol && r.bottom <= vh + tol;
+    if (!inViewport) {
+      const side = r.left < -tol ? 'left' : r.right > vw + tol ? 'right' : r.top < -tol ? 'top' : 'bottom';
+      return { ok: false, inViewport: false, inAncestors: true, reason: `popup-clipped-${side}`, rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw, vh } };
+    }
+    let parent = el.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      const cs = getComputedStyle(parent);
+      const clipsX = ['hidden', 'clip', 'auto', 'scroll'].includes(cs.overflowX);
+      const clipsY = ['hidden', 'clip', 'auto', 'scroll'].includes(cs.overflowY);
+      if (clipsX || clipsY) {
+        const pr = parent.getBoundingClientRect();
+        if (clipsX && (r.left < pr.left - tol || r.right > pr.right + tol)) {
+          return { ok: false, inViewport: true, inAncestors: false, reason: 'popup-clipped-ancestor-x' };
+        }
+        if (clipsY && (r.top < pr.top - tol || r.bottom > pr.bottom + tol)) {
+          return { ok: false, inViewport: true, inAncestors: false, reason: 'popup-clipped-ancestor-y' };
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return { ok: true, inViewport: true, inAncestors: true, rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw, vh } };
+  }, { reqW, reqH, tol: tolerancePx });
+}
+
+export async function measureOverlayFocusContainment(page, roleName) {
+  return await page.evaluate((r) => {
+    const active = document.activeElement;
+    if (!active) return false;
+    return Boolean(active.closest(`[role="${r}"]`));
+  }, roleName);
+}
+
+export async function measureTabWrap(page, roleName) {
+  const focusInfo = await page.evaluate((r) => {
+    const dlg = document.querySelector(`[role="${r}"]`);
+    if (!dlg) return { count: 0 };
+    const sel = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const els = Array.from(dlg.querySelectorAll(sel)).filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+    });
+    els.forEach((el, i) => el.setAttribute('data-qa-fidx', String(i)));
+    return { count: els.length };
+  }, roleName);
+
+  if (focusInfo.count < 2) {
+    return { ok: false, count: focusInfo.count, wrapForward: false, wrapBackward: false };
+  }
+  const lastIdx = focusInfo.count - 1;
+  await page.locator(`[role="${roleName}"] [data-qa-fidx="${lastIdx}"]`).focus();
+  await page.keyboard.press('Tab');
+  const wrapForward = await page.evaluate((r) => {
+    const a = document.activeElement;
+    return Boolean(a && a.closest(`[role="${r}"]`) && a.getAttribute('data-qa-fidx') === '0');
+  }, roleName);
+
+  await page.locator(`[role="${roleName}"] [data-qa-fidx="0"]`).focus();
+  await page.keyboard.press('Shift+Tab');
+  const wrapBackward = await page.evaluate((r, li) => {
+    const a = document.activeElement;
+    return Boolean(a && a.closest(`[role="${r}"]`) && a.getAttribute('data-qa-fidx') === String(li));
+  }, roleName, lastIdx);
+
+  return { ok: wrapForward && wrapBackward, count: focusInfo.count, wrapForward, wrapBackward };
+}
+
+export async function measureDeviceEmulation(page) {
+  return await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio || 1,
+    maxTouchPoints: navigator.maxTouchPoints || 0,
+    reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  }));
+}
+
 export function validateSectionCapture({
-  tabActive, targetVisible, restrictedLeaked, popupInViewport = true,
+  tabActive, targetVisible, restrictedLeaked, restrictedOk = true, popupInViewport = true,
   decodedWidth, decodedHeight, expectedWidth, expectedHeight, tolerancePx = 3,
 }) {
   if (!tabActive) return { ok: false, reason: 'wrong-showcase-tab' };
   if (!targetVisible) return { ok: false, reason: 'component-outside-viewport' };
-  if (restrictedLeaked) return { ok: false, reason: 'restricted-kpi-leaked-amount' };
+  if (restrictedLeaked || !restrictedOk) return { ok: false, reason: 'restricted-kpi-leaked-amount' };
   if (!popupInViewport) return { ok: false, reason: 'popup-clipped-outside-viewport' };
   if (decodedWidth <= 0 || decodedHeight <= 0) return { ok: false, reason: 'empty-image' };
   if (Math.abs(decodedWidth - expectedWidth) > tolerancePx) return { ok: false, reason: 'width-mismatch', expectedWidth, decodedWidth };
@@ -84,7 +210,7 @@ function sha256(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-function startViteDev(port = 4191) {
+function startViteDev(port = 4192) {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(FRONTEND, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
       cwd: FRONTEND,
@@ -125,12 +251,12 @@ async function main() {
   const implSha = getSha();
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   const bundleCheck = checkBundle();
-  const viteProc = await startViteDev(4191);
-  const baseUrl = 'http://127.0.0.1:4191';
+  const viteProc = await startViteDev(4192);
+  const baseUrl = 'http://127.0.0.1:4192';
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 
   const summary = {
-    phase: '7.7.6-terminal',
+    phase: '7.7.6-final',
     implementationSha: implSha,
     executedAt: new Date().toISOString(),
     bundleCheck,
@@ -138,26 +264,34 @@ async function main() {
     externalRequests: [],
     consoleErrors: [],
     overflows: [],
-    deviceProfilesVerified: 0,
+    deviceMeasurements: [],
+    popupPlacementChecks: [],
     a11yScans: 0,
     a11yFailures: [],
     a11yIncompleteByScan: [],
     a11yTags: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'],
+    numericErrorMessageVisible: '',
     checks: {
       expectedCaptureSetComplete: false,
       allCapturesValidated: false,
+      numericErrorVisiblyRendered: false,
       comboboxSingleStep: false,
       multiselectAllEdgesInViewport: false,
+      selectorPlacementAcrossViewports: false,
+      popupRepositionAfterScrollResize: false,
       hierarchicalNavWorked: false,
-      restrictedKpiRedacted: false,
+      restrictedKpiPresentAndRedacted: false,
       nestedChildOpenBeforeEscape: false,
       nestedFirstEscapeClosesChildOnly: false,
       nestedFirstEscapeFocusReturned: false,
       nestedSecondEscapeClosesParent: false,
       modalEscapeFocusRestoredToTrigger: false,
-      modalTabFocusContained: false,
-      drawerTabFocusContained: false,
-      confirmTabFocusContained: false,
+      modalTabWrapComplete: false,
+      drawerTabWrapComplete: false,
+      drawerFocusRestoredToTrigger: false,
+      confirmTabWrapComplete: false,
+      confirmFocusRestoredToTrigger: false,
+      all8DeviceEmulationsMatched: false,
     },
   };
   const shots = [];
@@ -169,34 +303,29 @@ async function main() {
       await page.waitForTimeout(50);
     }
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
-    const tabActive = tabName ? (await page.getByRole('tab', { name: tabName }).getAttribute('aria-selected')) === 'true' : true;
-    const targetBox = locator ? await locator.boundingBox() : null;
-    const targetVisible = locator ? Boolean(targetBox && targetBox.width > 0 && targetBox.height > 0 && await locator.isVisible()) : true;
-    let restrictedLeaked = false;
-    if (checkRedaction && locator) {
-      const txt = await locator.textContent();
-      restrictedLeaked = Boolean(txt?.includes('999,999'));
+    const tabActive = tabName ? await measureTabActive(page, tabName) : true;
+    const targetVisible = locator ? await measureTargetVisible(locator) : true;
+    let restrictedRes = { ok: true, leaked: false };
+    if (checkRedaction) {
+      restrictedRes = await measureRestrictedKpi(locator || page.locator('body'), 'Executive margin', '999,999');
     }
-    let popupInViewport = true;
+    let popupRes = { ok: true, inViewport: true, inAncestors: true };
     if (popupLocator) {
-      const pBox = await popupLocator.boundingBox();
-      popupInViewport = Boolean(
-        pBox && pBox.width > 0 && pBox.height > 0 &&
-        pBox.x >= -1 && pBox.y >= -1 &&
-        pBox.x + pBox.width <= reqW + 1 && pBox.y + pBox.height <= reqH + 1,
-      );
+      popupRes = await measurePopupBounds(popupLocator, reqW, reqH);
     }
     const dest = path.join(SHOT_DIR, file);
     if (locator) await locator.screenshot({ path: dest });
     else await page.screenshot({ path: dest, fullPage: false });
     const dec = optimizeAndReadSize(dest);
+    const targetBox = locator ? await locator.boundingBox() : null;
     const expectedWidth = Math.round((locator && targetBox ? targetBox.width : reqW) * dpr);
     const expectedHeight = Math.round((locator && targetBox ? targetBox.height : reqH) * dpr);
     const validation = validateSectionCapture({
       tabActive,
       targetVisible,
-      restrictedLeaked,
-      popupInViewport,
+      restrictedLeaked: restrictedRes.leaked,
+      restrictedOk: restrictedRes.ok,
+      popupInViewport: popupRes.ok,
       decodedWidth: dec.width,
       decodedHeight: dec.height,
       expectedWidth,
@@ -218,7 +347,7 @@ async function main() {
       implementationSha: implSha,
       validation,
     });
-    return { popupInViewport, restrictedLeaked, validation };
+    return { popupRes, restrictedRes, validation };
   };
 
   try {
@@ -226,9 +355,9 @@ async function main() {
     const page = await ctx.newPage();
     attachCollectors(page, baseUrl, summary);
 
-    const scan = async (label, vpId) => {
+    const scan = async (p, label, vpId) => {
       summary.a11yScans += 1;
-      const r = await new AxeBuilder({ page }).withTags(summary.a11yTags).analyze();
+      const r = await new AxeBuilder({ page: p }).withTags(summary.a11yTags).analyze();
       if (r.incomplete.length) summary.a11yIncompleteByScan.push({ label, vp: vpId, incomplete: r.incomplete.map((i) => ({ id: i.id, nodes: i.nodes.length })) });
       if (r.violations.length) summary.a11yFailures.push({ label, vp: vpId, violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })) });
     };
@@ -244,11 +373,17 @@ async function main() {
 
     const showcase = page.locator('section[aria-label="Interactive component showcase"]');
 
-    // Controls tab
-    await scan('controls-tab', '1440x900');
-    await captureMeasured(page, 'term-controls-1440x900.png', showcase, 1440, 900, 'Controls & forms', 'controls-tab', 'Controls, validation errors, NumberInput & feedback');
+    // Controls tab: trigger LIVE NumberInput precision-loss validation error before capture!
+    const qtyInput = page.locator('#sc-qty');
+    await qtyInput.fill('100000000000000.01');
+    await page.waitForTimeout(50);
+    const errText = await page.locator('#sc-qty').locator('xpath=ancestor::div[contains(@class,"ui-field")]//span[@role="alert"]').textContent().catch(() => '');
+    summary.numericErrorMessageVisible = (errText || '').trim();
+    summary.checks.numericErrorVisiblyRendered = summary.numericErrorMessageVisible.toLowerCase().includes('precision');
+    await scan(page, 'controls-numeric-error', '1440x900');
+    await captureMeasured(page, 'final-controls-numeric-error-1440x900.png', showcase, 1440, 900, 'Controls & forms', 'controls-numeric-error', 'Controls showing live NumberInput precision-loss validation error');
 
-    // Selectors tab + 4-edge MultiSelect placement + Hierarchical drill-down
+    // Selectors tab + single-step keyboard + MultiSelect 4-edge & clipping ancestor check
     await page.getByRole('tab', { name: 'Enterprise selectors' }).click();
     await page.waitForTimeout(60);
     await page.click('#sc-fac');
@@ -261,39 +396,43 @@ async function main() {
     await msBtn.click();
     await page.waitForTimeout(60);
     const msPop = page.locator('.ui-cb-pop').first();
-    await scan('multiselect-open', '1440x900');
-    const msRes = await captureMeasured(page, 'term-multiselect-open-1440x900.png', null, 1440, 900, 'Enterprise selectors', 'multiselect-open', 'MultiSelect popup verified inside all 4 viewport edges', msPop);
-    summary.checks.multiselectAllEdgesInViewport = msRes.popupInViewport;
+    await scan(page, 'multiselect-open', '1440x900');
+    const msRes = await captureMeasured(page, 'final-multiselect-open-1440x900.png', null, 1440, 900, 'Enterprise selectors', 'multiselect-open', 'MultiSelect popup verified inside all 4 edges & clipping ancestors', msPop);
+    summary.checks.multiselectAllEdgesInViewport = msRes.popupRes.ok;
+
+    // Repositioning check after scroll + viewport resize
+    await page.evaluate(() => window.scrollBy(0, 120));
+    await page.waitForTimeout(60);
+    const msAfterScroll = await measurePopupBounds(msPop, 1440, 900);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(80);
+    const msAfterResize = await measurePopupBounds(msPop, 1280, 720);
+    summary.checks.popupRepositionAfterScrollResize = msAfterScroll.ok && msAfterResize.ok;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(60);
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: /FAC-KTM1/ }).first().click();
     summary.checks.hierarchicalNavWorked = await page.getByRole('button', { name: /Up/ }).isVisible();
-    await captureMeasured(page, 'term-hierarchy-1440x900.png', showcase, 1440, 900, 'Enterprise selectors', 'hierarchy', 'Hierarchical location progressive drill-down');
+    await captureMeasured(page, 'final-hierarchy-1440x900.png', showcase, 1440, 900, 'Enterprise selectors', 'hierarchy', 'Hierarchical location progressive drill-down');
 
-    // Warehouse & overlays tab + Redaction + Tab/Shift+Tab containment + Nested Escape
+    // Warehouse & overlays tab + restricted KPI presence+redaction
     await page.getByRole('tab', { name: 'Warehouse & overlays' }).click();
     await page.waitForTimeout(60);
-    await scan('warehouse-tab', '1440x900');
-    const whRes = await captureMeasured(page, 'term-warehouse-1440x900.png', showcase, 1440, 900, 'Warehouse & overlays', 'warehouse-tab', 'Warehouse foundations & KPI restricted redaction', null, true);
-    summary.checks.restrictedKpiRedacted = !whRes.restrictedLeaked;
+    await scan(page, 'warehouse-tab', '1440x900');
+    const whRes = await captureMeasured(page, 'final-warehouse-1440x900.png', showcase, 1440, 900, 'Warehouse & overlays', 'warehouse-tab', 'Warehouse foundations & KPI restricted presence+redaction', null, true);
+    summary.checks.restrictedKpiPresentAndRedacted = whRes.restrictedRes.ok;
 
-    const assertTabContained = async (roleName) => {
-      await page.keyboard.press('Tab');
-      const fwdIn = await page.evaluate((r) => Boolean(document.activeElement?.closest(`[role="${r}"]`)), roleName);
-      await page.keyboard.press('Shift+Tab');
-      const revIn = await page.evaluate((r) => Boolean(document.activeElement?.closest(`[role="${r}"]`)), roleName);
-      return fwdIn && revIn;
-    };
-
-    // Modal + nested selector
+    // Modal Tab/Shift+Tab wrap (last <-> first) + nested Escape
     await page.getByRole('button', { name: 'Open dialog' }).click();
     await page.waitForTimeout(80);
-    summary.checks.modalTabFocusContained = await assertTabContained('dialog');
+    const modalWrap = await measureTabWrap(page, 'dialog');
+    summary.checks.modalTabWrapComplete = modalWrap.ok;
     await page.click('#modal-country-sel');
     await page.waitForTimeout(50);
     summary.checks.nestedChildOpenBeforeEscape = await page.locator('#modal-country-sel-list').isVisible();
-    await scan('nested-selector-dialog', '1440x900');
-    await captureMeasured(page, 'term-nested-dialog-1440x900.png', null, 1440, 900, null, 'nested-dialog', 'Searchable selector nested inside Radix Dialog');
+    await scan(page, 'nested-selector-dialog', '1440x900');
+    await captureMeasured(page, 'final-nested-dialog-1440x900.png', null, 1440, 900, null, 'nested-dialog', 'Searchable selector nested inside Radix Dialog');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(60);
     summary.checks.nestedFirstEscapeClosesChildOnly = (await page.locator('#modal-country-sel-list').count()) === 0 && await page.getByRole('dialog').isVisible();
@@ -303,23 +442,34 @@ async function main() {
     summary.checks.nestedSecondEscapeClosesParent = (await page.getByRole('dialog').count()) === 0;
     summary.checks.modalEscapeFocusRestoredToTrigger = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'Open dialog');
 
-    // Drawer focus containment & capture
+    // Drawer Tab/Shift+Tab wrap + focus restoration + capture
     await page.getByRole('button', { name: 'Open drawer' }).click();
     await page.waitForTimeout(60);
-    summary.checks.drawerTabFocusContained = await assertTabContained('dialog');
-    await captureMeasured(page, 'term-drawer-1440x900.png', null, 1440, 900, null, 'drawer-open', 'Radix slide-over Drawer');
+    const drawerWrap = await measureTabWrap(page, 'dialog');
+    summary.checks.drawerTabWrapComplete = drawerWrap.ok;
+    await captureMeasured(page, 'final-drawer-1440x900.png', null, 1440, 900, null, 'drawer-open', 'Radix slide-over Drawer');
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(60);
+    summary.checks.drawerFocusRestoredToTrigger = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'Open drawer');
 
-    // ConfirmationDialog focus containment & capture
+    // ConfirmationDialog Tab/Shift+Tab wrap + focus restoration + capture
     await page.getByRole('button', { name: 'Confirm destructive action' }).click();
     await page.waitForTimeout(60);
-    summary.checks.confirmTabFocusContained = await assertTabContained('alertdialog');
-    await captureMeasured(page, 'term-confirm-1440x900.png', null, 1440, 900, null, 'confirm-open', 'Radix AlertDialog destructive confirmation');
+    const confirmWrap = await measureTabWrap(page, 'alertdialog');
+    summary.checks.confirmTabWrapComplete = confirmWrap.ok;
+    await captureMeasured(page, 'final-confirm-1440x900.png', null, 1440, 900, null, 'confirm-open', 'Radix AlertDialog destructive confirmation');
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(60);
+    summary.checks.confirmFocusRestoredToTrigger = await page.evaluate(() => document.activeElement?.textContent?.trim() === 'Confirm destructive action');
 
     await ctx.close();
 
-    // Fresh browser context per accepted device profile (with collectors attached!)
+    // Fresh browser context for ALL 8 accepted device profiles
+    const popupTargetVps = new Set(['1440x900', '768x1024', '390x844', '360x640']);
+    const axeTargetVps = new Set(['768x1024', '390x844', '360x640']);
+    let allEmulationsOk = true;
+    let allPopupVpsOk = true;
+
     for (const dp of DEVICE_PROFILES) {
       const dCtx = await browser.newContext({
         viewport: { width: dp.width, height: dp.height },
@@ -331,17 +481,47 @@ async function main() {
       const dPage = await dCtx.newPage();
       attachCollectors(dPage, baseUrl, summary);
       await dPage.goto(`${baseUrl}/__dev/design-system`, { waitUntil: 'networkidle' });
+      const em = await measureDeviceEmulation(dPage);
+      const emMatch = em.innerWidth === dp.width && em.innerHeight === dp.height && em.devicePixelRatio === dp.dpr && em.reducedMotion === true && (dp.hasTouch ? em.maxTouchPoints > 0 : em.maxTouchPoints === 0);
+      if (!emMatch) allEmulationsOk = false;
+      summary.deviceMeasurements.push({ profile: dp.id, expected: dp, actual: em, matched: emMatch });
+
+      if (popupTargetVps.has(dp.id)) {
+        await dPage.getByRole('tab', { name: 'Enterprise selectors' }).click();
+        await dPage.waitForTimeout(50);
+        const cbTrig = dPage.locator('#sc-fac');
+        await cbTrig.scrollIntoViewIfNeeded();
+        await cbTrig.click();
+        await dPage.waitForTimeout(50);
+        const cbRes = await measurePopupBounds(dPage.locator('.ui-cb-pop').first(), dp.width, dp.height);
+        summary.popupPlacementChecks.push({ vp: dp.id, control: 'combobox', ...cbRes });
+        if (!cbRes.ok) allPopupVpsOk = false;
+        await dPage.keyboard.press('Escape');
+
+        const mTrig = dPage.getByRole('button', { name: 'Selected clients' });
+        await mTrig.scrollIntoViewIfNeeded();
+        await mTrig.click();
+        await dPage.waitForTimeout(50);
+        const mRes = await measurePopupBounds(dPage.locator('.ui-cb-pop').first(), dp.width, dp.height);
+        summary.popupPlacementChecks.push({ vp: dp.id, control: 'multiselect', ...mRes });
+        if (!mRes.ok) allPopupVpsOk = false;
+        if (axeTargetVps.has(dp.id)) await scan(dPage, `multiselect-open-${dp.id}`, dp.id);
+        await dPage.keyboard.press('Escape');
+      }
+
       await dPage.getByRole('tab', { name: 'Warehouse & overlays' }).click();
       await dPage.waitForTimeout(60);
       const ov = await dPage.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
       if (ov.sw > ov.iw + 1) summary.overflows.push({ vp: dp.id, ...ov });
       if (dp.id === '360x640') {
         const dShow = dPage.locator('section[aria-label="Interactive component showcase"]');
-        await captureMeasured(dPage, 'term-warehouse-handheld-360x640.png', dShow, dp.width, dp.height, 'Warehouse & overlays', 'handheld-dpr2', 'Warehouse showcase on fresh 360×640 DPR=2 touch context', null, true);
+        await captureMeasured(dPage, 'final-warehouse-handheld-360x640.png', dShow, dp.width, dp.height, 'Warehouse & overlays', 'handheld-dpr2', 'Warehouse showcase on fresh 360×640 DPR=2 touch context', null, true);
       }
-      summary.deviceProfilesVerified += 1;
       await dCtx.close();
     }
+
+    summary.checks.all8DeviceEmulationsMatched = summary.deviceMeasurements.length === 8 && allEmulationsOk;
+    summary.checks.selectorPlacementAcrossViewports = allPopupVpsOk;
   } finally {
     await browser.close();
     viteProc.kill();
@@ -353,7 +533,7 @@ async function main() {
 
   fs.writeFileSync(path.join(EVIDENCE_DIR, 'verification-summary.json'), JSON.stringify(summary, null, 2));
   fs.writeFileSync(path.join(EVIDENCE_DIR, 'manifest.json'), JSON.stringify({
-    phase: '7.7.6-terminal',
+    phase: '7.7.6-final',
     implementationSha: implSha,
     generatedAt: new Date().toISOString(),
     syntheticDataOnly: true,
@@ -361,11 +541,12 @@ async function main() {
     totalScreenshots: shots.length,
     screenshots: shots,
   }, null, 2));
-  fs.writeFileSync(path.join(EVIDENCE_DIR, 'README.md'), `# Phase 7.7.6 Terminal — Verified Visual Evidence Package
+  fs.writeFileSync(path.join(EVIDENCE_DIR, 'README.md'), `# Phase 7.7.6 Final — Verified Visual Evidence Package
 
 - **Implementation SHA:** \`${implSha}\`
-- **Fresh Device Profiles Verified:** \`${summary.deviceProfilesVerified}/8\`
+- **Fresh Device Profiles Verified:** \`${summary.deviceMeasurements.filter((d) => d.matched).length}/8\`
 - **A11y Scans (WCAG 2.2 AA):** \`${summary.a11yScans}\`, Violations: \`${summary.a11yFailures.length}\`
+- **Live NumberInput Error Shown:** \`${summary.numericErrorMessageVisible}\`
 
 | Screenshot | Requested | Decoded | DPR | Mode | Valid | Bytes |
 | --- | --- | --- | ---: | --- | --- | ---: |
@@ -374,7 +555,7 @@ ${shots.map((s) => `| ![${s.caption}](${s.file}) | \`${s.requestedViewport}\` | 
 
   console.log(JSON.stringify(summary, null, 2));
   const okChecks = Object.values(summary.checks).every(Boolean);
-  if (!bundleCheck.devExcluded || !summary.fontsLoaded.inter || !summary.fontsLoaded.devanagari || summary.externalRequests.length || summary.consoleErrors.length || summary.overflows.length || summary.a11yFailures.length || !okChecks || summary.deviceProfilesVerified !== 8) {
+  if (!bundleCheck.devExcluded || !summary.fontsLoaded.inter || !summary.fontsLoaded.devanagari || summary.externalRequests.length || summary.consoleErrors.length || summary.overflows.length || summary.a11yFailures.length || !okChecks) {
     process.exit(1);
   }
 }

@@ -151,8 +151,15 @@ function parseExactDecimal(input: string | number): ExactDecimal | null {
     intVal *= 10n ** BigInt(-scale);
     scale = 0;
   }
+  const fracDigits = Math.max(0, rawScale);
+  // Normalize insignificant trailing decimal zeros so integral values like "9007199254740993.0"
+  // collapse to scale === 0 for exact safe-integer enforcement.
+  while (scale > 0 && intVal % 10n === 0n) {
+    intVal /= 10n;
+    scale -= 1;
+  }
   if (neg && intVal !== 0n) intVal = -intVal;
-  return { intVal, scale, fracDigits: Math.max(0, rawScale) };
+  return { intVal, scale, fracDigits };
 }
 
 function alignPair(a: ExactDecimal, b: ExactDecimal): [bigint, bigint, number] {
@@ -214,6 +221,15 @@ export function validateNumberInput(
   }
   const num = Number(raw);
   if (!Number.isFinite(num)) return { valid: false, numericValue: null, error: 'Must be a finite number' };
+  // P776-T01-R01: verify exact IEEE-754 round-trip before returning numericValue
+  const canonical = parseExactDecimal(String(num));
+  if (!canonical) {
+    return { valid: false, numericValue: null, error: 'Precision lost during numeric conversion' };
+  }
+  const [rawAligned, numAligned] = alignPair(parsed, canonical);
+  if (rawAligned !== numAligned) {
+    return { valid: false, numericValue: null, error: 'Precision lost during numeric conversion' };
+  }
   return { valid: true, numericValue: num };
 }
 

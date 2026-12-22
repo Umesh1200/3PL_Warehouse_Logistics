@@ -55,6 +55,8 @@ const ShowcaseInner: React.FC = () => {
   const [asyncVal, setAsyncVal] = useState('');
   const [modalCountry, setModalCountry] = useState('NP-NPR');
   const [page, setPage] = useState(1);
+  const [qtyRaw, setQtyRaw] = useState('120');
+  const [qtyError, setQtyError] = useState<string | undefined>(undefined);
 
   const asyncLoader = useCallback(async (q: string, _signal: AbortSignal): Promise<SelectOption[]> => {
     const n = q.trim().toLowerCase();
@@ -114,8 +116,17 @@ const ShowcaseInner: React.FC = () => {
               <FormField label="Item code" required error="Item code must be at least 3 characters">
                 <TextInput invalid defaultValue="AB" />
               </FormField>
-              <FormField label="Quantity">
-                <NumberInput defaultValue="120" min={0} />
+              <FormField label="Quantity" error={qtyError}>
+                <NumberInput
+                  id="sc-qty"
+                  value={qtyRaw}
+                  min={0}
+                  step={0.01}
+                  onValueChange={(_val, raw, meta) => {
+                    setQtyRaw(raw);
+                    setQtyError(meta && !meta.valid ? meta.error : undefined);
+                  }}
+                />
               </FormField>
               <FormField label="Password">
                 <PasswordInput defaultValue="SyntheticDemoOnly" />

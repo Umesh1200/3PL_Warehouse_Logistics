@@ -572,7 +572,7 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       const newBtn = await screen.findByTestId('action-create');
       fireEvent.click(newBtn);
 
-      expect(screen.getByText('New Test Entity')).toBeDefined();
+      expect(await screen.findByText('New Test Entity')).toBeDefined();
 
       fireEvent.change(screen.getByLabelText(/Unique Code/i), { target: { value: 'NEW_CODE' } });
       fireEvent.change(screen.getByLabelText(/Display Name/i), { target: { value: 'New Test Name' } });
@@ -783,8 +783,8 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
       const newBtn = await screen.findByTestId('action-create');
       fireEvent.click(newBtn);
 
-      fireEvent.change(screen.getByLabelText(/Unique Code/i), { target: { value: 'UNK-01' } });
-      fireEvent.change(screen.getByLabelText(/Display Name/i), { target: { value: 'Unknown Item' } });
+      fireEvent.change(await screen.findByLabelText(/Unique Code/i), { target: { value: 'UNK-01' } });
+      fireEvent.change(await screen.findByLabelText(/Display Name/i), { target: { value: 'Unknown Item' } });
       fireEvent.click(screen.getByTestId('submit-form-btn'));
 
       await waitFor(() => {
