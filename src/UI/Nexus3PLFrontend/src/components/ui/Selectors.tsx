@@ -543,12 +543,17 @@ export const AsyncCombobox: React.FC<AsyncComboboxProps> = ({
     debounceRef.current = setTimeout(() => { void executeQuery(q); }, debounceMs);
   }, [debounceMs, executeQuery, invalidateInFlight]);
 
+  const handleSelect = useCallback((nextVal: string) => {
+    selectedCacheRef.current = nextVal ? (options.find((o) => o.value === nextVal) || selectedCacheRef.current) : null;
+    onChangeRef.current(nextVal);
+  }, [options]);
+
   return (
     <Combobox
       id={id}
       label={label}
       value={value}
-      onChange={onChange}
+      onChange={handleSelect}
       options={options}
       selectedOptionOverride={selectedCacheRef.current}
       placeholder={placeholder}
@@ -579,6 +584,20 @@ export const HierarchicalLocationSelect: React.FC<{
   'aria-describedby': ariaDescribedBy, 'aria-invalid': ariaInvalid, 'aria-required': ariaRequired,
 }) => {
   const [prefix, setPrefix] = useState<string[]>([]);
+
+  // Reset invalid hierarchy prefix & stale selection when locations dataset changes (P776-T03)
+  useEffect(() => {
+    if (prefix.length > 0) {
+      const stillValid = locations.some((loc) => {
+        const segs = loc.segments && loc.segments.length ? loc.segments : [loc.zone, loc.path];
+        return prefix.every((p, i) => segs[i] === p);
+      });
+      if (!stillValid) setPrefix([]);
+    }
+    if (value && !locations.some((l) => l.value === value)) {
+      onChange('');
+    }
+  }, [locations, value, prefix, onChange]);
 
   const nodesAtPrefix = useMemo(() => {
     const childBranches = new Set<string>();

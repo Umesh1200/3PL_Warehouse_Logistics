@@ -118,10 +118,57 @@ export interface NumberValidationResult {
   error?: string;
 }
 
+const MAX_DECIMAL_DIGITS = 40;
+const MAX_DECIMAL_SCALE = 30;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+interface ExactDecimal {
+  intVal: bigint;
+  scale: number;
+  fracDigits: number;
+}
+
+function parseExactDecimal(input: string | number): ExactDecimal | null {
+  const s = String(input).trim();
+  const m = s.match(/^([+-])?(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
+  if (!m) return null;
+  const neg = m[1] === '-';
+  const intPart = m[2];
+  const fracPart = m[3] || '';
+  const exp = m[4] ? Number(m[4]) : 0;
+  if (!Number.isInteger(exp) || Math.abs(exp) > MAX_DECIMAL_SCALE) return null;
+
+  const digits = `${intPart}${fracPart}`.replace(/^0+/, '') || '0';
+  if (digits.length > MAX_DECIMAL_DIGITS) return null;
+
+  const rawScale = fracPart.length - exp;
+  if (Math.abs(rawScale) > MAX_DECIMAL_SCALE) return null;
+
+  let intVal = BigInt(digits);
+  let scale = rawScale;
+  if (scale < 0) {
+    intVal *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  if (neg && intVal !== 0n) intVal = -intVal;
+  return { intVal, scale, fracDigits: Math.max(0, rawScale) };
+}
+
+function alignPair(a: ExactDecimal, b: ExactDecimal): [bigint, bigint, number] {
+  const scale = Math.max(a.scale, b.scale);
+  const av = a.intVal * 10n ** BigInt(scale - a.scale);
+  const bv = b.intVal * 10n ** BigInt(scale - b.scale);
+  return [av, bv, scale];
+}
+
 /**
- * Exact decimal-safe validator (P776-R04): avoids IEEE-754 drift (e.g. 0.3 % 0.1),
- * rejects excess precision, out-of-range, non-finite, and step violations without
- * silently rounding or converting empty string to 0.
+ * Exact BigInt decimal validator (P776-T01):
+ * - Performs ALL range, precision, and step checks in exact integer-scaled BigInt math
+ *   BEFORE converting to JavaScript Number.
+ * - Rejects unsafe integers (> MAX_SAFE_INTEGER), excessive exponent/scale,
+ *   scientific-notation drift, and silent rounding/truncation.
+ * - Supports standard decimal strings and scientific notation constraints.
  */
 export function validateNumberInput(
   raw: string,
@@ -131,35 +178,42 @@ export function validateNumberInput(
   if (raw === '-' || raw.endsWith('.')) return { valid: false, numericValue: null, error: 'Incomplete number' };
   if (!/^-?\d+(\.\d+)?$/.test(raw)) return { valid: false, numericValue: null, error: 'Invalid number' };
 
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return { valid: false, numericValue: null, error: 'Must be a finite number' };
+  const parsed = parseExactDecimal(raw);
+  if (!parsed) return { valid: false, numericValue: null, error: 'Unsupported numeric precision or range' };
 
-  const decPart = raw.includes('.') ? raw.split('.')[1] : '';
-  if (opts.precision !== undefined && decPart.length > opts.precision) {
+  if (opts.precision !== undefined && parsed.fracDigits > opts.precision) {
     return { valid: false, numericValue: null, error: `Maximum ${opts.precision} decimal places` };
   }
-  if (opts.min !== undefined && num < Number(opts.min)) {
-    return { valid: false, numericValue: null, error: `Minimum value is ${opts.min}` };
+  if (opts.min !== undefined) {
+    const minDec = parseExactDecimal(opts.min);
+    if (!minDec) return { valid: false, numericValue: null, error: 'Invalid minimum constraint' };
+    const [a, b] = alignPair(parsed, minDec);
+    if (a < b) return { valid: false, numericValue: null, error: `Minimum value is ${opts.min}` };
   }
-  if (opts.max !== undefined && num > Number(opts.max)) {
-    return { valid: false, numericValue: null, error: `Maximum value is ${opts.max}` };
+  if (opts.max !== undefined) {
+    const maxDec = parseExactDecimal(opts.max);
+    if (!maxDec) return { valid: false, numericValue: null, error: 'Invalid maximum constraint' };
+    const [a, b] = alignPair(parsed, maxDec);
+    if (a > b) return { valid: false, numericValue: null, error: `Maximum value is ${opts.max}` };
   }
   if (opts.step !== undefined) {
-    const stepStr = String(opts.step);
-    const stepNum = Number(opts.step);
-    if (Number.isFinite(stepNum) && stepNum > 0) {
-      const base = opts.min !== undefined ? Number(opts.min) : 0;
-      const stepDec = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
-      const baseStr = String(base);
-      const baseDec = baseStr.includes('.') ? baseStr.split('.')[1].length : 0;
-      const scale = Math.pow(10, Math.max(decPart.length, stepDec, baseDec));
-      const scaledDiff = Math.round((num - base) * scale);
-      const scaledStep = Math.round(stepNum * scale);
-      if (scaledStep > 0 && scaledDiff % scaledStep !== 0) {
-        return { valid: false, numericValue: null, error: `Value must be a multiple of ${opts.step}` };
-      }
+    const stepDec = parseExactDecimal(opts.step);
+    if (!stepDec || stepDec.intVal <= 0n) return { valid: false, numericValue: null, error: 'Invalid step constraint' };
+    const baseDec = opts.min !== undefined ? parseExactDecimal(opts.min) : parseExactDecimal('0');
+    if (!baseDec) return { valid: false, numericValue: null, error: 'Invalid step base constraint' };
+    const maxScale = Math.max(parsed.scale, baseDec.scale, stepDec.scale);
+    const numScaled = parsed.intVal * 10n ** BigInt(maxScale - parsed.scale);
+    const baseScaled = baseDec.intVal * 10n ** BigInt(maxScale - baseDec.scale);
+    const stepScaled = stepDec.intVal * 10n ** BigInt(maxScale - stepDec.scale);
+    if ((numScaled - baseScaled) % stepScaled !== 0n) {
+      return { valid: false, numericValue: null, error: `Value must be a multiple of ${opts.step}` };
     }
   }
+  if (parsed.scale === 0 && (parsed.intVal > MAX_SAFE_BIGINT || parsed.intVal < MIN_SAFE_BIGINT)) {
+    return { valid: false, numericValue: null, error: 'Exceeds safe integer range' };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return { valid: false, numericValue: null, error: 'Must be a finite number' };
   return { valid: true, numericValue: num };
 }
 
