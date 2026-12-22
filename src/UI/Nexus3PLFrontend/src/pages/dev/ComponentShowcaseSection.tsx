@@ -1,12 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
-  Accordion, Alert, Avatar, BarcodeInput, Breadcrumb, Button, ButtonGroup, Card, Checkbox,
-  ClientSelector, Combobox, ConfirmationDialog, CountryCurrencySelector, CurrencyAmount,
+  Accordion, Alert, AsyncCombobox, Avatar, BarcodeInput, Breadcrumb, Button, ButtonGroup, Card, Checkbox,
+  ClientSelector, ConfirmationDialog, CountryCurrencySelector, CurrencyAmount,
   Divider, Drawer, DropdownMenu, EmptyState, ErrorState, EvidenceBadge, FacilitySelector,
   FormField, HierarchicalLocationSelect, KpiValue, LoadingState, LocalizedDate, Modal,
   MultiSelect, NumberInput, PageHeader, Pagination, PasswordInput, Popover, QuantityUom,
   RadioGroup, SearchInput, Section, SegmentedControl, Select, Skeleton, Spinner, StatusBadge,
-  Switch, Tabs, Textarea, TextInput, ToastProvider, useToast,
+  Switch, Tabs, Textarea, TextInput, ToastProvider, useToast, type SelectOption,
 } from '../../components/ui';
 
 const FACILITIES = [
@@ -22,9 +22,15 @@ const CLIENTS = [
 ];
 
 const LOCATIONS = [
-  { value: 'LOC-KTM-C1', path: 'FAC-KTM1 → Cold-Chain → A01 → R02 → L1 → B01', zone: 'Cold Storage (-18°C)' },
-  { value: 'LOC-KTM-D2', path: 'FAC-KTM1 → Dry → A04 → R01 → L2 → B05', zone: 'Ambient Dry' },
-  { value: 'LOC-ORD-A1', path: 'FAC-ORD1 → Pharma → A02 → R03 → L1 → B02', zone: 'Controlled 2–8°C' },
+  { value: 'LOC-KTM-C1', path: 'FAC-KTM1 → Cold-Chain → A01 → R02 → L1 → B01', zone: 'Cold Storage', segments: ['FAC-KTM1', 'Cold-Chain', 'A01', 'R02', 'L1', 'B01'] },
+  { value: 'LOC-KTM-D2', path: 'FAC-KTM1 → Dry → A04 → R01 → L2 → B05', zone: 'Ambient Dry', segments: ['FAC-KTM1', 'Dry', 'A04', 'R01', 'L2', 'B05'] },
+  { value: 'LOC-ORD-A1', path: 'FAC-ORD1 → Pharma → A02 → R03 → L1 → B02', zone: 'Cold Storage', segments: ['FAC-ORD1', 'Pharma', 'A02', 'R03', 'L1', 'B02'] },
+];
+
+const ASYNC_CATALOG: SelectOption[] = [
+  { value: 'SKU-GEL-01', label: 'APX-GELATO-VANILLA-1L-COLDCHAIN-RESERVE', sublabel: 'Cold Storage · EA' },
+  { value: 'SKU-TEA-02', label: 'HSE-TEA-ILAM-ORTHODOX-250G', sublabel: 'Ambient Dry · CS' },
+  { value: 'SKU-OIL-03', label: 'APX-PREM-OLIVE-OIL-500ML', sublabel: 'Ambient Dry · EA' },
 ];
 
 const COUNTRIES = [
@@ -45,7 +51,15 @@ const ShowcaseInner: React.FC = () => {
   const [multi, setMulti] = useState<string[]>(['CLI-HSE', 'CLI-APX']);
   const [loc, setLoc] = useState('LOC-KTM-C1');
   const [country, setCountry] = useState('NP-NPR');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [asyncVal, setAsyncVal] = useState('');
+  const [modalCountry, setModalCountry] = useState('NP-NPR');
   const [page, setPage] = useState(1);
+
+  const asyncLoader = useCallback(async (q: string, _signal: AbortSignal): Promise<SelectOption[]> => {
+    const n = q.trim().toLowerCase();
+    return n ? ASYNC_CATALOG.filter((o) => `${o.value} ${o.label}`.toLowerCase().includes(n)) : ASYNC_CATALOG;
+  }, []);
   const [modalOpen, setModalOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -159,8 +173,21 @@ const ShowcaseInner: React.FC = () => {
             <FormField label="Country / Currency (English & नेपाली)">
               <CountryCurrencySelector id="sc-country" value={country} onChange={setCountry} options={COUNTRIES} />
             </FormField>
-            <FormField label="Non-searchable Select">
-              <Select label="Status filter" value="ALL" onChange={() => {}} options={[{ value: 'ALL', label: 'All statuses' }, { value: 'EXP', label: 'Expiring soon' }]} />
+            <FormField label="Non-searchable Select (typeahead enabled)">
+              <Select
+                id="sc-status"
+                label="Status filter"
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  { value: 'ALL', label: 'All statuses' },
+                  { value: 'EXP', label: 'Expiring soon' },
+                  { value: 'QUAR', label: 'Quarantine' },
+                ]}
+              />
+            </FormField>
+            <FormField label="Async server-filtered SKU lookup">
+              <AsyncCombobox id="sc-async" label="SKU lookup" value={asyncVal} onChange={setAsyncVal} loader={asyncLoader} scopeKey={fac} clearable />
             </FormField>
           </div>
         </Section>
@@ -186,11 +213,14 @@ const ShowcaseInner: React.FC = () => {
                 />
               </FormField>
               <Card>
-                <KpiValue label="Cost-to-serve" value="NPR 18.40" sublabel="Per handled unit" evidence="estimated" />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <KpiValue label="Cost-to-serve" value="NPR 18.40" sublabel="Per handled unit" evidence="estimated" />
+                  <KpiValue label="Executive margin" value="NPR 999,999.00" sublabel="Redacted" evidence="restricted" />
+                </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
                   <QuantityUom value={200} uom="EA" />
                   <CurrencyAmount amount={-1240.5} currency="USD" />
-                  <LocalizedDate iso="2026-12-21" bikramSambat="२०८३ पौष ०६" timezone="Asia/Kathmandu" />
+                  <LocalizedDate iso="2026-12-21T14:30:00Z" bikramSambat="२०८३ पौष ०६" timezone="Asia/Kathmandu" />
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
                   <EvidenceBadge kind="live" />
@@ -221,8 +251,13 @@ const ShowcaseInner: React.FC = () => {
         </div>
       )}
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Create country record" subtitle="Keyboard Escape closes and restores focus" footer={<><Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button><Button variant="primary" onClick={() => { setModalOpen(false); toast.push('Saved'); }}>Save</Button></>}>
-        <FormField id="modal-country-name" label="Country name" required><TextInput id="modal-country-name" defaultValue="Nepal" /></FormField>
+      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Create country record" subtitle="Keyboard Escape closes topmost overlay and restores focus" footer={<><Button variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button><Button variant="primary" onClick={() => { setModalOpen(false); toast.push('Saved'); }}>Save</Button></>}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <FormField id="modal-country-name" label="Country name" required><TextInput id="modal-country-name" defaultValue="Nepal" /></FormField>
+          <FormField label="Nested country / currency selector">
+            <CountryCurrencySelector id="modal-country-sel" value={modalCountry} onChange={setModalCountry} options={COUNTRIES} />
+          </FormField>
+        </div>
       </Modal>
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} title="Inventory lot details" footer={<Button variant="secondary" onClick={() => setDrawerOpen(false)}>Close</Button>}>
         <p className="ui-hint">Slide-over drawer using production elevation and Escape dismissal.</p>

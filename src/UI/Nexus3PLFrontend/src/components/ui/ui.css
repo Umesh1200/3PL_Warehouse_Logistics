@@ -139,15 +139,27 @@
 .ui-menu-item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: none; background: transparent; border-radius: var(--ds-primitive-radius-xs); font-size: var(--ds-type-secondary-size); color: var(--ds-text-primary); cursor: pointer; text-align: left; }
 .ui-menu-item:hover:not(:disabled) { background: var(--ds-bg-surface-hover); }
 
-/* === Enterprise Selectors / Comboboxes === */
+/* === Enterprise Selectors / Comboboxes (ZERO nested interactive elements) === */
 .ui-cb { position: relative; width: 100%; }
-.ui-cb-btn { width: 100%; min-height: var(--ds-input-height); padding: 3px 30px 3px 10px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; border: 1px solid var(--ds-border-actionable); border-radius: var(--ds-input-radius); background: var(--ds-bg-surface); color: var(--ds-text-primary); font-family: var(--ds-font-sans); font-size: var(--ds-type-body-size); text-align: left; cursor: pointer; }
+.ui-cb-control { position: relative; display: flex; align-items: center; width: 100%; }
+.ui-cb-btn { width: 100%; min-height: var(--ds-input-height); padding: 3px 30px 3px 10px; display: flex; align-items: center; gap: 4px; border: 1px solid var(--ds-border-actionable); border-radius: var(--ds-input-radius); background: var(--ds-bg-surface); color: var(--ds-text-primary); font-family: var(--ds-font-sans); font-size: var(--ds-type-body-size); text-align: left; cursor: pointer; }
+.ui-cb-btn.has-clear { padding-right: 52px; }
 .ui-cb-btn:focus-visible { outline: var(--ds-focus-ring-width) solid var(--ds-focus-ring-color); outline-offset: var(--ds-focus-ring-offset); }
 .ui-cb-btn:disabled { background: var(--ds-bg-surface-muted); color: var(--ds-text-disabled); cursor: not-allowed; }
+.ui-cb-val-txt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-cb-clear-btn { position: absolute; right: 26px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--ds-text-secondary); border-radius: var(--ds-primitive-radius-xs); cursor: pointer; }
+.ui-cb-clear-btn:hover { background: var(--ds-bg-surface-hover); color: var(--ds-text-primary); }
+.ui-cb-clear-btn:focus-visible { outline: var(--ds-focus-ring-width) solid var(--ds-focus-ring-color); outline-offset: 1px; }
 .ui-cb-caret { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--ds-text-secondary); pointer-events: none; display: inline-flex; }
-.ui-cb-ph { color: var(--ds-text-secondary); }
-.ui-cb-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: var(--ds-primitive-radius-xs); background: var(--ds-brand-primary-soft); color: var(--ds-brand-primary-ink); font-size: var(--ds-type-badge-size); font-weight: var(--ds-primitive-weight-medium); }
-.ui-cb-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0 2px; font-size: 12px; line-height: 1; }
+.ui-cb-ph { color: var(--ds-text-secondary); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-ms-shell { display: flex; flex-direction: column; gap: 4px; }
+.ui-ms-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.ui-hier-zones { display: flex; flex-wrap: wrap; gap: 4px; }
+.ui-hier-zones .ui-seg-btn.is-on { background: var(--ds-brand-primary-soft); color: var(--ds-brand-primary-ink); }
+.ui-pop-portal { position: static; z-index: 1100; }
+.ui-cb-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: var(--ds-primitive-radius-xs); background: var(--ds-brand-primary-soft); color: var(--ds-brand-primary-ink); font-size: var(--ds-type-badge-size); font-weight: var(--ds-primitive-weight-medium); }
+.ui-cb-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 2px; }
+.ui-cb-chip-x:focus-visible { outline: 2px solid var(--ds-focus-ring-color); }
 .ui-cb-pop { position: absolute; left: 0; right: 0; top: calc(100% + 4px); background: var(--ds-bg-surface-elevated); border: 1px solid var(--ds-border-default); border-radius: var(--ds-radius-control); box-shadow: var(--ds-shadow-dropdown); z-index: 950; overflow: hidden; }
 .ui-cb-pop.is-up { top: auto; bottom: calc(100% + 4px); }
 .ui-cb-search { padding: 6px; border-bottom: 1px solid var(--ds-border-subtle); }

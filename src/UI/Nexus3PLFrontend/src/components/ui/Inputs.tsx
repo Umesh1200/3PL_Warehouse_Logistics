@@ -29,13 +29,27 @@ export interface FormFieldProps {
 export const FormField: React.FC<FormFieldProps> = ({ id, label, required, hint, error, children }) => {
   const autoId = useId();
   const fieldId = id || autoId;
-  const control = React.isValidElement<{ id?: string; 'aria-describedby'?: string }>(children)
-    ? React.cloneElement(children, {
-        id: children.props.id || fieldId,
-        ...(error ? { 'aria-describedby': `${fieldId}-err` } : hint ? { 'aria-describedby': `${fieldId}-hint` } : {}),
-      })
+  const descId = error ? `${fieldId}-err` : hint ? `${fieldId}-hint` : undefined;
+  let resolvedId = fieldId;
+
+  const control = React.isValidElement<{
+    id?: string;
+    'aria-describedby'?: string;
+    'aria-invalid'?: boolean | 'true' | 'false';
+    'aria-required'?: boolean | 'true' | 'false';
+  }>(children)
+    ? (() => {
+        resolvedId = children.props.id || fieldId;
+        const mergedDesc = [children.props['aria-describedby'], descId].filter(Boolean).join(' ') || undefined;
+        return React.cloneElement(children, {
+          id: resolvedId,
+          'aria-describedby': mergedDesc,
+          'aria-invalid': error ? true : children.props['aria-invalid'],
+          'aria-required': required ? true : children.props['aria-required'],
+        });
+      })()
     : children;
-  const resolvedId = React.isValidElement<{ id?: string }>(children) && children.props.id ? children.props.id : fieldId;
+
   return (
     <div className="ui-field">
       <FieldLabel htmlFor={resolvedId} required={required}>{label}</FieldLabel>
@@ -53,8 +67,8 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
   ({ invalid, className = '', ...rest }, ref) => (
     <input
       ref={ref}
-      aria-invalid={invalid || undefined}
-      className={`ui-input ${invalid ? 'is-invalid' : ''} ${className}`.trim()}
+      aria-invalid={invalid || rest['aria-invalid'] || undefined}
+      className={`ui-input ${invalid || rest['aria-invalid'] === true ? 'is-invalid' : ''} ${className}`.trim()}
       {...rest}
     />
   ),
@@ -69,8 +83,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ invalid, className = '', ...rest }, ref) => (
     <textarea
       ref={ref}
-      aria-invalid={invalid || undefined}
-      className={`ui-textarea ${invalid ? 'is-invalid' : ''} ${className}`.trim()}
+      aria-invalid={invalid || rest['aria-invalid'] || undefined}
+      className={`ui-textarea ${invalid || rest['aria-invalid'] === true ? 'is-invalid' : ''} ${className}`.trim()}
       {...rest}
     />
   ),
@@ -98,10 +112,56 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
 );
 SearchInput.displayName = 'SearchInput';
 
-export const NumberInput = forwardRef<HTMLInputElement, Omit<TextInputProps, 'type'>>(
-  ({ className = '', ...rest }, ref) => (
-    <TextInput ref={ref} type="number" inputMode="decimal" className={`ds-tabular ${className}`.trim()} {...rest} />
-  ),
+export interface NumberInputProps extends Omit<TextInputProps, 'type' | 'onChange' | 'value'> {
+  value?: string | number | null;
+  onValueChange?: (val: number | null, raw: string) => void;
+  onChange?: React.ChangeEventHandler<HTMLInputElement>;
+  precision?: number;
+}
+
+/**
+ * Safe decimal input: preserves intermediate states ("12.", "-", ""),
+ * validates precision/min/max without silent rounding or converting empty to 0.
+ */
+export const NumberInput = forwardRef<HTMLInputElement, NumberInputProps>(
+  ({ className = '', value, defaultValue, onValueChange, onChange, precision, min, max, invalid, ...rest }, ref) => {
+    const [internal, setInternal] = useState<string>(defaultValue !== undefined ? String(defaultValue) : '');
+    const isControlled = value !== undefined;
+    const display = isControlled ? (value === null ? '' : String(value)) : internal;
+
+    const handleChange: React.ChangeEventHandler<HTMLInputElement> = (e) => {
+      const raw = e.target.value;
+      if (raw !== '' && raw !== '-' && !/^-?\d*(\.\d*)?$/.test(raw)) return;
+      if (!isControlled) setInternal(raw);
+      onChange?.(e);
+      if (onValueChange) {
+        if (raw === '' || raw === '-' || raw.endsWith('.')) {
+          onValueChange(null, raw);
+        } else {
+          const parsed = Number(raw);
+          onValueChange(Number.isFinite(parsed) ? parsed : null, raw);
+        }
+      }
+    };
+
+    const parsed = display !== '' && display !== '-' ? Number(display) : NaN;
+    const outOfRange = Number.isFinite(parsed) && ((min !== undefined && parsed < Number(min)) || (max !== undefined && parsed > Number(max)));
+    const badPrecision = precision !== undefined && display.includes('.') && display.split('.')[1].length > precision;
+    const isInvalid = Boolean(invalid || outOfRange || badPrecision);
+
+    return (
+      <TextInput
+        ref={ref}
+        type="text"
+        inputMode="decimal"
+        value={display}
+        invalid={isInvalid}
+        onChange={handleChange}
+        className={`ds-tabular ${className}`.trim()}
+        {...rest}
+      />
+    );
+  },
 );
 NumberInput.displayName = 'NumberInput';
 
