@@ -1,6 +1,7 @@
 import React from 'react';
 import { FacilityBottleneckAnalysisDto, DockYardOperationalStatusDto } from '../../types/controlTower';
 import { AppIcon } from '../common/AppIcon';
+import { Badge, Button } from '../ui';
 
 export interface BottlenecksCardProps {
   bottlenecks: FacilityBottleneckAnalysisDto | null;
@@ -29,43 +30,42 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
     return null;
   }
 
-  // If both are done loading and both failed with no data, show a combined retry banner
   if (!loadingBottlenecks && !loadingDockYard && !bottlenecks && !dockYard) {
     if (bottlenecksError || dockYardError) {
       return (
-        <div className="bottlenecks-card" role="region" aria-label="Operational Flow Diagnostics Error" style={{ borderColor: 'var(--status-danger-border)', background: 'var(--status-danger-bg)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+        <div className="bottlenecks-card is-error" role="region" aria-label="Operational Flow Diagnostics Error">
+          <div className="ct-inline-error-row">
             <div>
-              <h4 style={{ color: 'var(--status-danger-text)', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <h4 className="ct-inline-error-title">
                 <AppIcon name="AlertTriangle" size="xs" color="danger" />
-                Auxiliary Telemetry Unavailable
+                <span>Auxiliary Telemetry Unavailable</span>
               </h4>
-              <p style={{ color: 'var(--status-danger-text)', margin: 0, fontSize: '13px' }}>
+              <p className="ct-inline-error-desc">
                 {bottlenecksError || dockYardError}
               </p>
             </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="ct-inline-actions">
               {onRetryBottlenecks && onRetryDockYard ? (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => {
                     onRetryBottlenecks();
                     onRetryDockYard();
                   }}
-                  style={{ fontSize: '12px', padding: '6px 12px' }}
                   aria-label="Retry All Auxiliary Diagnostics"
+                  leftIcon={<AppIcon name="RefreshCw" size="xs" />}
                 >
-                  <AppIcon name="RefreshCw" size="xs" /> Retry All Diagnostics
-                </button>
+                  Retry All Auxiliary Diagnostics
+                </Button>
               ) : onRetryBottlenecks ? (
-                <button type="button" className="btn btn-secondary" onClick={onRetryBottlenecks} style={{ fontSize: '12px', padding: '6px 12px' }}>
-                  <AppIcon name="RefreshCw" size="xs" /> Retry Bottlenecks
-                </button>
+                <Button variant="secondary" size="sm" onClick={onRetryBottlenecks} leftIcon={<AppIcon name="RefreshCw" size="xs" />}>
+                  Retry Bottlenecks
+                </Button>
               ) : onRetryDockYard ? (
-                <button type="button" className="btn btn-secondary" onClick={onRetryDockYard} style={{ fontSize: '12px', padding: '6px 12px' }}>
-                  <AppIcon name="RefreshCw" size="xs" /> Retry Yard
-                </button>
+                <Button variant="secondary" size="sm" onClick={onRetryDockYard} leftIcon={<AppIcon name="RefreshCw" size="xs" />}>
+                  Retry Yard
+                </Button>
               ) : null}
             </div>
           </div>
@@ -75,7 +75,6 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
     return null;
   }
 
-  // If both are initial loading
   if (loadingBottlenecks && loadingDockYard && !bottlenecks && !dockYard) {
     return (
       <div className="bottlenecks-card" data-testid="bottlenecks-card" aria-label="Loading Bottleneck Diagnostics">
@@ -92,33 +91,72 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
     );
   }
 
-  const stages = bottlenecks ? [
-    { label: 'Receiving Inflow', data: bottlenecks.receivingCongestion },
-    { label: 'Picking Backlog', data: bottlenecks.pickingBacklog },
-    { label: 'Packing Buffer', data: bottlenecks.packingDelays },
-    { label: 'Dispatch Staging', data: bottlenecks.dispatchDelays },
-  ] : [];
+  const stages = bottlenecks
+    ? [
+        { num: 1, label: 'Receiving Inflow', data: bottlenecks.receivingCongestion },
+        { num: 2, label: 'Picking Backlog', data: bottlenecks.pickingBacklog },
+        { num: 3, label: 'Packing Buffer', data: bottlenecks.packingDelays },
+        { num: 4, label: 'Dispatch Staging', data: bottlenecks.dispatchDelays },
+      ]
+    : [];
+
+  const allStagesUnverified =
+    stages.length > 0 && stages.every((st) => st.data?.hasOperationalEvidence === false);
+  const noHealthEvidence =
+    Boolean(bottlenecks) &&
+    (allStagesUnverified ||
+      (bottlenecks!.hasCompleteStageEvidence === false && (bottlenecks!.verifiedStageCount ?? 0) === 0));
+  const partialHealthEvidence =
+    Boolean(bottlenecks) && !noHealthEvidence && bottlenecks!.hasCompleteStageEvidence === false;
+
+  const renderHealthBadge = () => {
+    if (!bottlenecks) return null;
+    if (noHealthEvidence) {
+      return (
+        <span data-testid="facility-health-unavailable">
+          <Badge tone="warning" dot>
+            Health Unavailable
+          </Badge>
+        </span>
+      );
+    }
+    if (partialHealthEvidence) {
+      return (
+        <Badge tone="warning" dot>
+          Facility Health: {bottlenecks.overallHealthScore}/100 (Partial)
+        </Badge>
+      );
+    }
+    const tone =
+      bottlenecks.overallHealthScore >= 90
+        ? 'success'
+        : bottlenecks.overallHealthScore >= 70
+          ? 'warning'
+          : 'danger';
+    return (
+      <Badge tone={tone} dot>
+        Facility Health: {bottlenecks.overallHealthScore}/100
+      </Badge>
+    );
+  };
+
+  const dockUnavailable = dockYard?.hasSnapshotEvidence === false;
 
   return (
-    <div className="bottlenecks-card" role="region" aria-label="Operational Flow Diagnostics" data-testid="bottlenecks-card">
+    <section className="bottlenecks-card" aria-label="Operational Flow Diagnostics" data-testid="bottlenecks-card">
       <div className="bottlenecks-header">
-        <h3 className="bottlenecks-title">
-          <AppIcon name="Activity" size="sm" color="primary" />
-          <span>Flow Velocity & Bottleneck Diagnostics</span>
+        <div className="bottlenecks-title-wrap">
+          <h3 className="bottlenecks-title">
+            <AppIcon name="Activity" size="sm" color="primary" />
+            <span>Flow Velocity &amp; Bottleneck Diagnostics</span>
+          </h3>
           {bottlenecks?.facilityLocalDate && (
-            <span className="badge badge-info" style={{ fontSize: '11px', marginLeft: '6px' }}>
+            <Badge tone="neutral">
               {bottlenecks.facilityLocalDate} ({bottlenecks.facilityTimezone || 'UTC'})
-            </span>
+            </Badge>
           )}
-        </h3>
-        {bottlenecks && (
-          <span
-            className={`badge ${bottlenecks.overallHealthScore >= 90 ? 'badge-success' : bottlenecks.overallHealthScore >= 70 ? 'badge-warning' : 'badge-danger'}`}
-            style={{ fontSize: '12px' }}
-          >
-            Facility Health: {bottlenecks.overallHealthScore}/100
-          </span>
-        )}
+        </div>
+        {renderHealthBadge()}
       </div>
 
       {loadingBottlenecks && (
@@ -133,40 +171,40 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
       )}
 
       {bottlenecksError && !loadingBottlenecks && (
-        <div style={{ padding: '12px', background: '#fef2f2', border: '1px dashed #fca5a5', borderRadius: 'var(--radius-sm)', marginBottom: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ fontSize: '12.5px', color: '#991b1b' }}>
-            Bottleneck diagnostics error: {bottlenecksError}
-          </span>
+        <div className="ct-stage-error">
+          <span>Bottleneck diagnostics error: {bottlenecksError}</span>
           {onRetryBottlenecks && (
-            <button type="button" className="btn btn-secondary" onClick={onRetryBottlenecks} style={{ fontSize: '11.5px', padding: '4px 10px' }}>
+            <Button variant="secondary" size="sm" onClick={onRetryBottlenecks}>
               Retry
-            </button>
+            </Button>
           )}
         </div>
       )}
 
       {bottlenecks && !loadingBottlenecks && (
         <div className="bottlenecks-stages-grid">
-          {stages.map((st, idx) => {
+          {stages.map((st) => {
             const sev = st.data?.severity || 'Normal';
             const unverified = st.data?.hasOperationalEvidence === false;
             const isEstimated = !unverified && st.data?.availabilityStatus === 'Estimated';
+            const pillState = unverified ? 'Unverified' : sev;
             return (
-              <div key={idx} className={`stage-pill ${sev}`} title={st.data?.summaryMessage || ''}>
-                <span className="stage-name">{st.label}</span>
+              <div key={st.num} className={`stage-pill ${pillState}`} title={st.data?.summaryMessage || ''}>
+                <div className="stage-head">
+                  <span className="stage-index">{st.num}</span>
+                  <span className="stage-name">{st.label}</span>
+                </div>
                 <div className="stage-status-row">
                   <span className="stage-status-label">
-                    {sev}{unverified ? ' (No Snapshot)' : isEstimated ? ' (Estimated)' : ''}
+                    {unverified ? 'No data' : isEstimated ? `${sev} (Estimated)` : sev}
                   </span>
-                  <span className="stage-queue">
-                    Queue: <strong>{st.data?.queueDepth ?? 0}</strong>
+                  <span className="stage-queue ct-tabular">
+                    Queue: <strong>{unverified ? '—' : st.data?.queueDepth ?? 0}</strong>
                   </span>
                 </div>
                 {st.data && (st.data.metricValue > 0 || unverified) && (
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    {unverified
-                      ? st.data.summaryMessage
-                      : `${st.data.metricValue} ${st.data.metricUnit}`}
+                  <div className="stage-meta">
+                    {unverified ? st.data.summaryMessage : `${st.data.metricValue} ${st.data.metricUnit}`}
                   </div>
                 )}
               </div>
@@ -176,50 +214,44 @@ export const BottlenecksCard: React.FC<BottlenecksCardProps> = ({
       )}
 
       {loadingDockYard && (
-        <div style={{ paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="ct-dock-strip">
           <div className="skeleton-line" style={{ width: '70%' }} />
         </div>
       )}
 
       {dockYardError && !loadingDockYard && (
-        <div style={{ paddingTop: '10px', borderTop: '1px solid var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px', color: '#b91c1c' }}>
-          <span>Dock & Yard telemetry: {dockYardError}</span>
+        <div className="ct-dock-strip is-error">
+          <span>Dock &amp; Yard telemetry: {dockYardError}</span>
           {onRetryDockYard && (
-            <button type="button" className="btn btn-secondary" onClick={onRetryDockYard} style={{ fontSize: '11px', padding: '3px 8px' }}>
+            <Button variant="secondary" size="sm" onClick={onRetryDockYard}>
               Retry Yard
-            </button>
+            </Button>
           )}
         </div>
       )}
 
       {dockYard && !loadingDockYard && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            paddingTop: '12px',
-            borderTop: '1px solid var(--border-subtle)',
-            fontSize: '12.5px',
-            color: 'var(--text-muted)',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
+        <div className="ct-dock-strip ct-tabular">
           <span>
-            Trucks at Dock: <strong style={{ color: 'var(--text-main)' }}>{dockYard.trucksAtDockCount}</strong>
+            Trucks at Dock: <strong>{dockUnavailable ? '—' : dockYard.trucksAtDockCount}</strong>
           </span>
           <span>
-            Waiting in Yard: <strong style={{ color: 'var(--text-main)' }}>{dockYard.trucksWaitingInYardCount}</strong>
+            Waiting in Yard: <strong>{dockUnavailable ? '—' : dockYard.trucksWaitingInYardCount}</strong>
           </span>
           <span>
-            Yard Spots Occupied: <strong style={{ color: 'var(--text-main)' }}>{dockYard.occupiedYardSpotsCount} / {dockYard.totalYardSpotsCount} ({dockYard.yardOccupancyPercent}%)</strong>
+            Yard Spots Occupied:{' '}
+            <strong>
+              {dockUnavailable
+                ? '—'
+                : `${dockYard.occupiedYardSpotsCount} / ${dockYard.totalYardSpotsCount} (${dockYard.yardOccupancyPercent}%)`}
+            </strong>
           </span>
           <span>
-            Avg Turn Time: <strong style={{ color: 'var(--text-main)' }}>{dockYard.averageTotalTurnTimeMinutes}m</strong>
+            Avg Turn Time: <strong>{dockUnavailable ? '—' : `${dockYard.averageTotalTurnTimeMinutes}m`}</strong>
           </span>
+          {dockUnavailable && <Badge tone="neutral">No dock/yard snapshot</Badge>}
         </div>
       )}
-    </div>
+    </section>
   );
 };

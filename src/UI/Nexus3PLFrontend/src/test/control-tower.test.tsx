@@ -774,7 +774,7 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Projections Unavailable/i)).toBeDefined();
+      expect(screen.getAllByText(/Projections Unavailable/i).length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText(/SLA: No Orders/i)).toBeDefined();
     });
     expect(screen.queryByText(/Live Snapshot/i)).toBeNull();
@@ -861,5 +861,157 @@ describe('Enterprise Control Tower & Operational Telemetry Tests', () => {
       expect(screen.getByTestId('sla-missing-completion-badge').textContent).toContain('2 missing completion evidence');
     });
     expect(screen.queryByText(/SLA: No Orders/i)).toBeNull();
+  });
+
+  it('replaces literal 0 KPIs with em-dash and shows Health Unavailable when projections & stage evidence are missing (VQA-004)', async () => {
+    const unverifiedBottlenecks = {
+      ...mockBottlenecks,
+      overallHealthScore: 100,
+      hasCompleteStageEvidence: false,
+      verifiedStageCount: 0,
+      receivingCongestion: { ...mockBottlenecks.receivingCongestion, hasOperationalEvidence: false, queueDepth: 0, metricValue: 0, summaryMessage: 'No dock/yard snapshot' },
+      pickingBacklog: { ...mockBottlenecks.pickingBacklog, hasOperationalEvidence: false, queueDepth: 0, metricValue: 0, summaryMessage: 'No picking snapshot' },
+      packingDelays: { ...mockBottlenecks.packingDelays, hasOperationalEvidence: false, queueDepth: 0, metricValue: 0, summaryMessage: 'No packing snapshot' },
+      dispatchDelays: { ...mockBottlenecks.dispatchDelays, hasOperationalEvidence: false, queueDepth: 0, metricValue: 0, summaryMessage: 'No dispatch snapshot' },
+    };
+    const zeroSummary = {
+      ...mockSummary,
+      inboundPalletsReceivedToday: 0,
+      putawayCompletedToday: 0,
+      unitsPickedToday: 0,
+      cartonsPackedToday: 0,
+      ordersDispatchedToday: 0,
+      packagesDispatchedToday: 0,
+      unitsPerLaborHourToday: 0,
+      palletPositionOccupancyPercent: 0,
+      volumetricCubeFillPercent: 0,
+      hasProductivityEvidence: false,
+      hasCapacityEvidence: false,
+    };
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => executiveUser };
+      if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [mockFacility] };
+      if (url.includes('/api/v1/control-tower/summary')) return { ok: true, status: 200, json: async () => zeroSummary };
+      if (url.includes('/api/v1/control-tower/overview')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            facilityId: 'fac-chi-01',
+            asOfUtc: new Date().toISOString(),
+            summary: zeroSummary,
+            dockYardStatus: { ...mockDockYard, hasSnapshotEvidence: false },
+            bottlenecks: unverifiedBottlenecks,
+            freshnessMetadata: {
+              lastProjectionUpdateUtc: null,
+              freshnessStatus: 'Unavailable',
+              hasProjectionEvidence: false,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/v1/control-tower/bottlenecks')) return { ok: true, status: 200, json: async () => unverifiedBottlenecks };
+      if (url.includes('/api/v1/control-tower/dock-yard')) return { ok: true, status: 200, json: async () => ({ ...mockDockYard, hasSnapshotEvidence: false }) };
+      if (url.includes('/api/v1/putaway/tasks')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      if (url.includes('/api/v1/receiving/sessions')) return { ok: true, status: 200, json: async () => ({ items: [], totalCount: 0 }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    render(
+      <RouterProvider initialPath="/app/dashboard">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ct-projections-unavailable-banner')).toBeDefined();
+      expect(screen.getByTestId('facility-health-unavailable')).toBeDefined();
+    });
+
+    expect(screen.getByTestId('kpi-inbound-pallets').textContent).toContain('—');
+    expect(screen.getByTestId('kpi-pallet-occupancy').textContent).toContain('—');
+    expect(screen.getByTestId('kpi-pallet-occupancy').textContent).not.toContain('0%');
+    expect(screen.queryByText(/Facility Health: 100\/100/i)).toBeNull();
+    // VQA-010: DashboardPage header must not render a competing <h1>
+    expect(document.querySelectorAll('h1').length).toBe(0);
+  });
+
+  it('renders Hourly Physical Throughput SVG chart with interactive Table toggle and focusable scroll regions (VQA-013)', async () => {
+    const prodUser = {
+      ...executiveUser,
+      permissions: [...executiveUser.permissions, 'analytics:productivity:view'],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('/api/v1/auth/me')) return { ok: true, status: 200, json: async () => prodUser };
+      if (url.includes('/api/v1/facilities')) return { ok: true, status: 200, json: async () => [mockFacility] };
+      if (url.includes('/api/v1/control-tower/summary')) return { ok: true, status: 200, json: async () => mockSummary };
+      if (url.includes('/api/v1/control-tower/bottlenecks')) return { ok: true, status: 200, json: async () => mockBottlenecks };
+      if (url.includes('/api/v1/control-tower/dock-yard')) return { ok: true, status: 200, json: async () => mockDockYard };
+      if (url.includes('/api/v1/control-tower/hourly-pacing')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              facilityId: 'fac-chi-01',
+              hourTimestampUtc: '2026-12-24T05:00:00Z',
+              ordersReceivedCount: 10,
+              ordersAllocatedCount: 9,
+              linesPickedCount: 25,
+              unitsPickedCount: 120,
+              cartonsPackedCount: 14,
+              ordersDispatchedCount: 6,
+              packagesDispatchedCount: 12,
+              inboundPalletsReceivedCount: 2,
+              inboundPutawayCompletedCount: 2,
+              returnsInspectedCount: 0,
+              activeWorkerHeadcount: 4,
+              totalLaborHours: 4,
+              pickDurationHours: 3,
+              putawayDurationHours: 1,
+              unitsPerLaborHour: 30,
+              putawayPerLaborHour: 2,
+              averageCycleTimeHours: 1.4,
+              sameDayDispatchAdherencePercent: 95,
+              projectionVersion: 1,
+            },
+          ],
+        };
+      }
+      if (url.includes('/api/v1/putaway/tasks')) return { ok: true, status: 200, json: async () => ({ items: [mockPutawayTask], totalCount: 1 }) };
+      if (url.includes('/api/v1/receiving/sessions')) return { ok: true, status: 200, json: async () => ({ items: [mockReceivingSession], totalCount: 1 }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+
+    render(
+      <RouterProvider initialPath="/app/dashboard">
+        <AuthProvider>
+          <FacilityProvider>
+            <DashboardPage />
+          </FacilityProvider>
+        </AuthProvider>
+      </RouterProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ct-hourly-svg-chart')).toBeDefined();
+      expect(screen.getByTestId('ct-hourly-pacing-panel').textContent).toContain('120');
+    });
+
+    // VQA-013: queue table wrappers must be keyboard-focusable
+    const queueWraps = document.querySelectorAll('.queue-table-wrap');
+    expect(queueWraps.length).toBeGreaterThanOrEqual(2);
+    queueWraps.forEach((el) => expect(el.getAttribute('tabindex')).toBe('0'));
+
+    // Toggle to accessible Table view
+    fireEvent.click(screen.getByTestId('ct-hourly-view-table'));
+    const tableWrap = await screen.findByTestId('ct-hourly-table-wrap');
+    expect(tableWrap.getAttribute('tabindex')).toBe('0');
+    expect(tableWrap.querySelector('table')).not.toBeNull();
   });
 });

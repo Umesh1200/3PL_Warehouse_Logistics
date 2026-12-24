@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AppIcon } from '../common/AppIcon';
+import { Badge, Button } from '../ui';
 import { Link } from '../../context/RouterContext';
 import {
   HourlyThroughputPacingDto,
@@ -72,58 +73,66 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
   onClientChange,
   canOpenDecisions,
 }) => {
-  const maxUnitsInHour = hourlyPacing.reduce(
-    (max, h) => Math.max(max, h.unitsPickedCount, h.ordersDispatchedCount),
-    0,
+  const [hourlyView, setHourlyView] = useState<'chart' | 'table'>('chart');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const visibleBuckets = hourlyPacing.slice(-8);
+  const rawMaxUnits = visibleBuckets.reduce(
+    (max, h) => Math.max(max, h.unitsPickedCount),
+    0
   );
+  const chartMaxY = rawMaxUnits > 0 ? Math.ceil(rawMaxUnits / 10) * 10 : 10;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="control-tower-extended-panels">
+    <div className="ct-extended-stack" data-testid="control-tower-extended-panels">
       {canOpenDecisions && (
-        <div
-          className="bottlenecks-card"
-          role="region"
+        <section
+          className="bottlenecks-card ct-decisions-strip"
           aria-label="Decision Intelligence Shortcut"
           data-testid="ct-decisions-callout"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <AppIcon name="Compass" size="sm" color="primary" />
+          <div className="ct-decisions-copy">
+            <div className="ct-decisions-icon" aria-hidden="true">
+              <AppIcon name="Compass" size="sm" color="primary" />
+            </div>
             <div>
-              <strong style={{ fontSize: '14px' }}>Integrated Decision Intelligence &amp; Advisory Oversight</strong>
-              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+              <strong className="ct-decisions-title">Integrated Decision Intelligence &amp; Advisory Oversight</strong>
+              <p className="ct-decisions-desc">
                 Review prioritized cross-domain advisory recommendations, labor capacity extrapolations, and statistical carrier benchmarks.
-              </div>
+              </p>
             </div>
           </div>
-          <Link to="/app/analytics/decisions" className="btn btn-primary" data-testid="ct-open-decisions-link">
-            <AppIcon name="ChevronRight" size="xs" /> Open Decision Intelligence
+          <Link to="/app/analytics/decisions" className="ui-btn ui-btn-primary ct-decisions-cta" data-testid="ct-open-decisions-link">
+            <AppIcon name="ChevronRight" size="xs" color="inverse" /> Open Decision Intelligence
           </Link>
-        </div>
+        </section>
       )}
 
       {/* Order Fulfillment SLA Monitor */}
       {canViewSla && (
-        <section className="bottlenecks-card" role="region" aria-label="Order Fulfillment SLA Monitor" data-testid="ct-sla-panel">
-          <div className="bottlenecks-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
-            <h3 className="bottlenecks-title">
-              <AppIcon name="Clock" size="sm" color="primary" />
-              <span>Order Fulfillment SLA Monitor</span>
+        <section className="bottlenecks-card" aria-label="Order Fulfillment SLA Monitor" data-testid="ct-sla-panel">
+          <div className="bottlenecks-header">
+            <div className="bottlenecks-title-wrap">
+              <h3 className="bottlenecks-title">
+                <AppIcon name="Clock" size="sm" color="primary" />
+                <span>Order Fulfillment SLA Monitor</span>
+              </h3>
               {slaData?.facilityLocalDate && (
-                <span className="badge badge-info" style={{ fontSize: '11px', marginLeft: '6px' }}>
+                <Badge tone="neutral">
                   {slaData.facilityLocalDate} ({slaData.facilityTimezone || facilityTimezone || 'UTC'})
-                </span>
+                </Badge>
               )}
-            </h3>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            </div>
+
+            <div className="ct-panel-controls">
               {!isClientUser && clientOptions.length > 0 && (
-                <label style={{ fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <label className="ct-inline-select-label">
                   <span>Client SLA Scope:</span>
                   <select
                     aria-label="Filter SLA by client"
+                    className="ct-select"
                     value={selectedClientId}
                     onChange={(e) => onClientChange(e.target.value)}
-                    style={{ height: '30px', padding: '0 8px', borderRadius: '6px', border: '1px solid var(--border-subtle)' }}
                   >
                     <option value="">All Facility Clients</option>
                     {clientOptions.map((c) => (
@@ -134,39 +143,41 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                   </select>
                 </label>
               )}
+
               {slaData && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <div className="ct-badge-group">
                   {(slaData.totalEvaluatedOrdersCount === 0 || slaData.hasSlaOrders === false) &&
                   (slaData.missingCompletionEvidenceOrdersCount ?? 0) > 0 ? (
-                    <span className="badge badge-warning" data-testid="sla-insufficient-evidence-badge">
-                      SLA: Insufficient Evidence
+                    <span data-testid="sla-insufficient-evidence-badge">
+                      <Badge tone="warning" dot>SLA: Insufficient Evidence</Badge>
                     </span>
                   ) : slaData.hasSlaOrders === false || slaData.totalEvaluatedOrdersCount === 0 ? (
-                    <span className="badge badge-info">SLA: No Orders</span>
+                    <Badge tone="neutral" dot>SLA: No Orders</Badge>
                   ) : slaData.contractualEvaluatedOrdersCount !== undefined && slaData.contractualEvaluatedOrdersCount === 0 ? (
-                    <span className="badge badge-warning">Heuristic 24h Est: {slaData.slaAdherencePercent}%</span>
+                    <Badge tone="warning" dot>Heuristic 24h Est: {slaData.slaAdherencePercent}%</Badge>
                   ) : (
-                    <span
-                      className={`badge ${
-                        slaData.breachedCount > 0 ? 'badge-danger' : slaData.atRiskCount > 0 ? 'badge-warning' : 'badge-success'
-                      }`}
+                    <Badge
+                      tone={slaData.breachedCount > 0 ? 'danger' : slaData.atRiskCount > 0 ? 'warning' : 'success'}
+                      dot
                     >
                       SLA Adherence: {slaData.contractualSlaAdherencePercent ?? slaData.slaAdherencePercent}%
-                    </span>
+                    </Badge>
                   )}
                   {(slaData.missingCompletionEvidenceOrdersCount ?? 0) > 0 && (
-                    <span className="badge badge-warning" style={{ fontSize: '11px' }} data-testid="sla-missing-completion-badge">
-                      {slaData.missingCompletionEvidenceOrdersCount} missing completion evidence
+                    <span data-testid="sla-missing-completion-badge">
+                      <Badge tone="warning">
+                        {slaData.missingCompletionEvidenceOrdersCount} missing completion evidence
+                      </Badge>
                     </span>
                   )}
                   {(slaData.heuristicFallbackOrdersCount ?? 0) > 0 && (
-                    <span className="badge badge-warning" style={{ fontSize: '11px' }}>
+                    <Badge tone="warning">
                       {slaData.heuristicFallbackOrdersCount} heuristic (24h)
-                    </span>
+                    </Badge>
                   )}
                   {slaData.hasCompleteContractualSlaCohort === false && (slaData.contractualEvaluatedOrdersCount ?? 0) > 0 && (
-                    <span className="badge badge-info" style={{ fontSize: '11px' }} data-testid="sla-incomplete-cohort-badge">
-                      Incomplete Contractual Cohort
+                    <span data-testid="sla-incomplete-cohort-badge">
+                      <Badge tone="info">Incomplete Contractual Cohort</Badge>
                     </span>
                   )}
                 </div>
@@ -176,43 +187,41 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
 
           {loadingSla && <div className="skeleton-line" style={{ width: '65%' }} />}
           {slaError && !loadingSla && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', color: 'var(--status-danger-text)' }}>
+            <div className="ct-stage-error">
               <span>{slaError}</span>
-              <button type="button" className="btn btn-secondary" onClick={onRetrySla}>
+              <Button variant="secondary" size="sm" onClick={onRetrySla}>
                 Retry SLA
-              </button>
+              </Button>
             </div>
           )}
 
           {slaData && !loadingSla && !slaError && (
             <>
-              <div className="bottlenecks-stages-grid">
-                <div className="stage-pill Normal">
-                  <span className="stage-name">On Track / Approaching</span>
-                  <div className="stage-status-row">
+              <div className="ct-sla-strip ct-tabular">
+                <div className="ct-sla-cell">
+                  <span className="ct-sla-label">On track / approaching</span>
+                  <div className="ct-sla-value-row">
                     <strong>{slaData.onTrackCount + slaData.approachingDeadlineCount}</strong>
-                    <span>
-                      ({slaData.onTrackCount} track / {slaData.approachingDeadlineCount} approaching)
-                    </span>
+                    <span>{slaData.onTrackCount} track / {slaData.approachingDeadlineCount} approaching</span>
                   </div>
                 </div>
-                <div className={`stage-pill ${slaData.atRiskCount > 0 ? 'Warning' : 'Normal'}`}>
-                  <span className="stage-name">At Risk (&le; 60m)</span>
-                  <div className="stage-status-row">
+                <div className={`ct-sla-cell${slaData.atRiskCount > 0 ? ' is-warning' : ''}`}>
+                  <span className="ct-sla-label">At risk (&le; 60m)</span>
+                  <div className="ct-sla-value-row">
                     <strong>{slaData.atRiskCount}</strong>
                     <span>active orders</span>
                   </div>
                 </div>
-                <div className={`stage-pill ${slaData.breachedCount > 0 ? 'Critical' : 'Normal'}`}>
-                  <span className="stage-name">SLA Breached</span>
-                  <div className="stage-status-row">
+                <div className={`ct-sla-cell${slaData.breachedCount > 0 ? ' is-danger' : ''}`}>
+                  <span className="ct-sla-label">SLA breached</span>
+                  <div className="ct-sla-value-row">
                     <strong>{slaData.breachedCount}</strong>
                     <span>past cutoff</span>
                   </div>
                 </div>
-                <div className="stage-pill Normal">
-                  <span className="stage-name">Completed (Window)</span>
-                  <div className="stage-status-row">
+                <div className="ct-sla-cell">
+                  <span className="ct-sla-label">Completed (window)</span>
+                  <div className="ct-sla-value-row">
                     <strong>{slaData.completedWithinSlaCount} in</strong>
                     <span>/ {slaData.completedOutsideSlaCount} late</span>
                   </div>
@@ -220,34 +229,37 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
               </div>
 
               {(slaData.urgentOrders ?? []).length > 0 && (
-                <div style={{ marginTop: '12px', overflowX: 'auto' }}>
-                  <table className="analytics-table" style={{ width: '100%' }}>
+                <div
+                  className="ct-table-wrap"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Urgent SLA orders table"
+                >
+                  <table className="ct-table">
                     <thead>
                       <tr>
-                        <th>Order</th>
-                        <th>Customer</th>
-                        <th>Carrier / Service</th>
-                        <th>Status</th>
-                        <th>Remaining</th>
+                        <th scope="col">Order</th>
+                        <th scope="col">Customer</th>
+                        <th scope="col">Carrier / service</th>
+                        <th scope="col">Status</th>
+                        <th scope="col" className="is-num">Remaining</th>
                       </tr>
                     </thead>
                     <tbody>
                       {(slaData.urgentOrders ?? []).slice(0, 6).map((ord) => (
                         <tr key={ord.orderId}>
-                          <td><strong>{ord.orderNumber}</strong></td>
+                          <td><strong className="ct-mono">{ord.orderNumber}</strong></td>
                           <td>{ord.customerName}</td>
                           <td>{ord.carrierCode || 'Unassigned'} ({String(ord.serviceLevel)})</td>
                           <td>
-                            <span className={`badge ${String(ord.slaStatus) === 'Breached' ? 'badge-danger' : 'badge-warning'}`}>
-                              {String(ord.slaStatus)}
-                            </span>
-                            {ord.isHeuristicDeadline && (
-                              <span className="badge badge-info" style={{ fontSize: '10px', marginLeft: '4px' }}>
-                                Heuristic 24h
-                              </span>
-                            )}
+                            <div className="ct-badge-group">
+                              <Badge tone={String(ord.slaStatus) === 'Breached' ? 'danger' : 'warning'} dot>
+                                {String(ord.slaStatus)}
+                              </Badge>
+                              {ord.isHeuristicDeadline && <Badge tone="info">Heuristic 24h</Badge>}
+                            </div>
                           </td>
-                          <td>{ord.remainingMinutes} min</td>
+                          <td className="is-num ct-tabular">{ord.remainingMinutes} min</td>
                         </tr>
                       ))}
                     </tbody>
@@ -259,118 +271,230 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
         </section>
       )}
 
-      {/* Hourly Throughput Pacing */}
+      {/* Hourly Physical Throughput Pacing — SVG Chart + Accessible Table Toggle */}
       {canViewProductivity && facilityId && (
-        <section className="bottlenecks-card" role="region" aria-label="Hourly Throughput Pacing" data-testid="ct-hourly-pacing-panel">
+        <section className="bottlenecks-card" aria-label="Hourly Throughput Pacing" data-testid="ct-hourly-pacing-panel">
           <div className="bottlenecks-header">
-            <h3 className="bottlenecks-title">
-              <AppIcon name="BarChart3" size="sm" color="primary" />
-              <span>Hourly Throughput Pacing ({facilityTimezone || 'UTC'})</span>
-            </h3>
-            <span className="badge badge-info" style={{ fontSize: '11px' }}>
-              {hourlyPacing.length} active hour bucket(s)
-            </span>
+            <div className="bottlenecks-title-wrap">
+              <h3 className="bottlenecks-title">
+                <AppIcon name="BarChart3" size="sm" color="primary" />
+                <span>Hourly Physical Throughput ({facilityTimezone || 'UTC'})</span>
+              </h3>
+              <Badge tone="neutral">{hourlyPacing.length} active hour bucket(s)</Badge>
+            </div>
+            {visibleBuckets.length > 0 && (
+              <div className="ct-segmented" role="group" aria-label="Throughput view mode">
+                <button
+                  type="button"
+                  className={`ct-seg-btn${hourlyView === 'chart' ? ' is-active' : ''}`}
+                  aria-pressed={hourlyView === 'chart'}
+                  onClick={() => setHourlyView('chart')}
+                  data-testid="ct-hourly-view-chart"
+                >
+                  Chart
+                </button>
+                <button
+                  type="button"
+                  className={`ct-seg-btn${hourlyView === 'table' ? ' is-active' : ''}`}
+                  aria-pressed={hourlyView === 'table'}
+                  onClick={() => setHourlyView('table')}
+                  data-testid="ct-hourly-view-table"
+                >
+                  Table
+                </button>
+              </div>
+            )}
           </div>
 
           {loadingHourly && <div className="skeleton-line" style={{ width: '60%' }} />}
           {hourlyError && !loadingHourly && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--status-danger-text)' }}>
+            <div className="ct-stage-error">
               <span>{hourlyError}</span>
-              <button type="button" className="btn btn-secondary" onClick={onRetryHourly}>
+              <Button variant="secondary" size="sm" onClick={onRetryHourly}>
                 Retry Hourly Pacing
-              </button>
+              </Button>
             </div>
           )}
 
           {!loadingHourly && !hourlyError && hourlyPacing.length === 0 && (
-            <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+            <div className="ct-empty-inline">
               No hourly throughput snapshots recorded in the current facility business day window.
             </div>
           )}
 
-          {!loadingHourly && !hourlyError && hourlyPacing.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {!loadingHourly && !hourlyError && visibleBuckets.length > 0 && (
+            <>
               {hourlyPacing.some((b) => b.overlapsFractionalTimezoneBoundary) && (
-                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }} data-testid="ct-hourly-fractional-overlap-note">
+                <p className="ct-chart-note" data-testid="ct-hourly-fractional-overlap-note">
                   Note: Initial UTC hour bucket overlaps the fractional-offset facility local-day boundary.
+                </p>
+              )}
+
+              {hourlyView === 'chart' ? (
+                <div className="ct-chart-wrap" data-testid="ct-hourly-svg-chart">
+                  <svg
+                    viewBox="0 0 640 210"
+                    className="ct-svg-chart"
+                    role="img"
+                    aria-label={`Hourly physical throughput bar chart across ${visibleBuckets.length} hour buckets`}
+                  >
+                    {[0, 0.5, 1].map((frac) => {
+                      const y = 165 - frac * 130;
+                      const tickVal = Math.round(chartMaxY * frac);
+                      return (
+                        <g key={frac}>
+                          <line x1={48} y1={y} x2={624} y2={y} className="ct-chart-gridline" />
+                          <text x={40} y={y + 4} textAnchor="end" className="ct-chart-axis-text">
+                            {formatNumber(tickVal)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {visibleBuckets.map((bucket, idx) => {
+                      const slotW = (624 - 56) / Math.max(visibleBuckets.length, 1);
+                      const barW = Math.min(46, Math.max(18, slotW * 0.56));
+                      const cx = 56 + idx * slotW + slotW / 2;
+                      const barH = Math.max(4, (bucket.unitsPickedCount / chartMaxY) * 130);
+                      const y = 165 - barH;
+                      const isActive = hoveredIdx === idx;
+                      return (
+                        <g
+                          key={bucket.hourTimestampUtc}
+                          onMouseEnter={() => setHoveredIdx(idx)}
+                          onMouseLeave={() => setHoveredIdx(null)}
+                          onFocus={() => setHoveredIdx(idx)}
+                          onBlur={() => setHoveredIdx(null)}
+                          tabIndex={0}
+                          role="graphics-symbol"
+                          aria-label={`${formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}: ${bucket.unitsPickedCount} units picked, ${bucket.ordersDispatchedCount} dispatched`}
+                        >
+                          <rect
+                            x={cx - barW / 2}
+                            y={y}
+                            width={barW}
+                            height={barH}
+                            rx={4}
+                            className={`ct-chart-bar${isActive ? ' is-active' : ''}`}
+                          />
+                          <text x={cx} y={y - 6} textAnchor="middle" className="ct-chart-val-text">
+                            {formatNumber(bucket.unitsPickedCount)}
+                          </text>
+                          <text x={cx} y={185} textAnchor="middle" className="ct-chart-axis-text">
+                            {formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  <div className="ct-chart-legend ct-tabular">
+                    <span className="ct-legend-item">
+                      <span className="ct-legend-swatch" aria-hidden="true" />
+                      Units picked (physical throughput)
+                    </span>
+                    {hoveredIdx !== null && visibleBuckets[hoveredIdx] ? (
+                      <span className="ct-legend-detail">
+                        <strong>{formatFacilityHour(visibleBuckets[hoveredIdx].hourTimestampUtc, facilityTimezone)}</strong>:{' '}
+                        {formatNumber(visibleBuckets[hoveredIdx].unitsPickedCount)} units &middot;{' '}
+                        {visibleBuckets[hoveredIdx].ordersDispatchedCount} disp &middot;{' '}
+                        {visibleBuckets[hoveredIdx].isWorkforceTelemetryRedacted
+                          ? 'Restricted'
+                          : `${visibleBuckets[hoveredIdx].unitsPerLaborHour} UPH`}
+                      </span>
+                    ) : (
+                      <span className="ct-legend-detail">
+                        Latest: {formatNumber(visibleBuckets[visibleBuckets.length - 1].unitsPickedCount)} units &middot;{' '}
+                        {visibleBuckets[visibleBuckets.length - 1].ordersDispatchedCount} disp &middot;{' '}
+                        {visibleBuckets[visibleBuckets.length - 1].isWorkforceTelemetryRedacted
+                          ? 'Restricted'
+                          : `${visibleBuckets[visibleBuckets.length - 1].unitsPerLaborHour} UPH`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="ct-table-wrap"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Hourly throughput table"
+                  data-testid="ct-hourly-table-wrap"
+                >
+                  <table className="ct-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Hour</th>
+                        <th scope="col" className="is-num">Units picked</th>
+                        <th scope="col" className="is-num">Cartons packed</th>
+                        <th scope="col" className="is-num">Orders dispatched</th>
+                        <th scope="col" className="is-num">Labor velocity</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleBuckets.map((bucket) => (
+                        <tr key={bucket.hourTimestampUtc}>
+                          <td className="ct-mono">{formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}</td>
+                          <td className="is-num ct-tabular">{formatNumber(bucket.unitsPickedCount)}</td>
+                          <td className="is-num ct-tabular">{formatNumber(bucket.cartonsPackedCount)}</td>
+                          <td className="is-num ct-tabular">{formatNumber(bucket.ordersDispatchedCount)}</td>
+                          <td className="is-num ct-tabular">
+                            {bucket.isWorkforceTelemetryRedacted ? 'Restricted' : `${bucket.unitsPerLaborHour} UPH`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-              {hourlyPacing.slice(-8).map((bucket) => {
-                const widthPct = maxUnitsInHour > 0 ? Math.max(6, Math.round((bucket.unitsPickedCount / maxUnitsInHour) * 100)) : 6;
-                return (
-                  <div
-                    key={bucket.hourTimestampUtc}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '76px 1fr auto',
-                      alignItems: 'center',
-                      gap: '10px',
-                      fontSize: '12.5px',
-                    }}
-                  >
-                    <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                      {formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}
-                    </span>
-                    <div style={{ background: 'var(--bg-page)', borderRadius: '6px', height: '14px', overflow: 'hidden' }}>
-                      <div
-                        style={{
-                          width: `${widthPct}%`,
-                          height: '100%',
-                          background: 'var(--accent-primary)',
-                          borderRadius: '6px',
-                        }}
-                      />
-                    </div>
-                    <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                      <strong>{formatNumber(bucket.unitsPickedCount)}</strong> units &bull;{' '}
-                      <strong>{bucket.ordersDispatchedCount}</strong> disp &bull;{' '}
-                      <span>{bucket.isWorkforceTelemetryRedacted ? 'Restricted' : `${bucket.unitsPerLaborHour} UPH`}</span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+            </>
           )}
         </section>
       )}
 
       {/* Multi-Facility Network Comparison */}
       {canViewMultiFacility && (
-        <section className="bottlenecks-card" role="region" aria-label="Multi-Facility Network Comparison" data-testid="ct-multi-facility-panel">
+        <section className="bottlenecks-card" aria-label="Multi-Facility Network Comparison" data-testid="ct-multi-facility-panel">
           <div className="bottlenecks-header">
-            <h3 className="bottlenecks-title">
-              <AppIcon name="Warehouse" size="sm" color="primary" />
-              <span>Multi-Facility Network Comparison</span>
-            </h3>
+            <div className="bottlenecks-title-wrap">
+              <h3 className="bottlenecks-title">
+                <AppIcon name="Warehouse" size="sm" color="primary" />
+                <span>Multi-Facility Network Comparison</span>
+              </h3>
+            </div>
             {multiFacility && (
-              <span className="badge badge-info" style={{ fontSize: '11px' }}>
-                {multiFacility.facilities.length} Active Facility Nodes &bull; Network SDA {multiFacility.networkSameDayDispatchAdherencePercent}%
-              </span>
+              <Badge tone="neutral">
+                {multiFacility.facilities.length} Active Facility Nodes &middot; Network SDA {multiFacility.networkSameDayDispatchAdherencePercent}%
+              </Badge>
             )}
           </div>
 
           {loadingMultiFacility && <div className="skeleton-line" style={{ width: '75%' }} />}
           {multiFacilityError && !loadingMultiFacility && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--status-danger-text)' }}>
+            <div className="ct-stage-error">
               <span>{multiFacilityError}</span>
-              <button type="button" className="btn btn-secondary" onClick={onRetryMultiFacility}>
+              <Button variant="secondary" size="sm" onClick={onRetryMultiFacility}>
                 Retry Multi-Facility
-              </button>
+              </Button>
             </div>
           )}
 
           {multiFacility && !loadingMultiFacility && !multiFacilityError && (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="analytics-table" style={{ width: '100%' }}>
+            <div
+              className="ct-table-wrap"
+              tabIndex={0}
+              role="region"
+              aria-label="Multi-facility network comparison table"
+            >
+              <table className="ct-table">
                 <thead>
                   <tr>
-                    <th>Facility</th>
-                    <th>Country / Timezone</th>
-                    <th>Orders (Rcv / Disp)</th>
-                    <th>UPH</th>
-                    <th>SDA %</th>
-                    <th>Cube Fill %</th>
-                    <th>Bottlenecks / SLA Breaches</th>
+                    <th scope="col">Facility</th>
+                    <th scope="col">Country / timezone</th>
+                    <th scope="col" className="is-num">Orders (rcv / disp)</th>
+                    <th scope="col" className="is-num">UPH</th>
+                    <th scope="col" className="is-num">SDA %</th>
+                    <th scope="col" className="is-num">Cube fill %</th>
+                    <th scope="col">Bottlenecks / SLA breaches</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -380,18 +504,18 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
                         <strong>{fac.facilityCode}</strong> — {fac.facilityName}
                       </td>
                       <td>
-                        {fac.countryCode || '—'} &bull; {fac.facilityTimezone || 'UTC'} ({fac.facilityLocalDate || '—'})
+                        {fac.countryCode || '—'} &middot; {fac.facilityTimezone || 'UTC'} ({fac.facilityLocalDate || '—'})
                       </td>
-                      <td>
+                      <td className="is-num ct-tabular">
                         {formatNumber(fac.ordersReceivedToday)} / {formatNumber(fac.ordersDispatchedToday)}
                       </td>
-                      <td>{fac.unitsPerLaborHour}</td>
-                      <td>{fac.sameDayDispatchAdherencePercent}%</td>
-                      <td>{fac.volumetricCubeFillPercent}%</td>
+                      <td className="is-num ct-tabular">{fac.unitsPerLaborHour}</td>
+                      <td className="is-num ct-tabular">{fac.sameDayDispatchAdherencePercent}%</td>
+                      <td className="is-num ct-tabular">{fac.volumetricCubeFillPercent}%</td>
                       <td>
-                        <span className={`badge ${fac.activeBottlenecksCount > 0 || fac.criticalSlaBreachesCount > 0 ? 'badge-warning' : 'badge-success'}`}>
+                        <Badge tone={fac.activeBottlenecksCount > 0 || fac.criticalSlaBreachesCount > 0 ? 'warning' : 'success'} dot>
                           {fac.activeBottlenecksCount} bottlenecks / {fac.criticalSlaBreachesCount} breached
-                        </span>
+                        </Badge>
                       </td>
                     </tr>
                   ))}

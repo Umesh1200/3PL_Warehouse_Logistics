@@ -1,6 +1,7 @@
 import React from 'react';
 import { PutawayTaskDto, ReceivingSessionDto } from '../../types/inbound';
 import { AppIcon } from '../common/AppIcon';
+import { Badge } from '../ui';
 import { Link } from '../../context/RouterContext';
 
 export interface WorkQueuesSectionProps {
@@ -35,35 +36,35 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
   const getPutawayStatusBadge = (status: string) => {
     switch (status) {
       case 'Pending':
-        return <span className="badge badge-warning">Pending (Unassigned)</span>;
+        return <Badge tone="warning" dot>Pending (Unassigned)</Badge>;
       case 'Assigned':
-        return <span className="badge badge-info">Assigned</span>;
+        return <Badge tone="info" dot>Assigned</Badge>;
       case 'InTransit':
-        return <span className="badge badge-primary" style={{ backgroundColor: '#e0e7ff', color: '#3730a3' }}>In Transit</span>;
+        return <Badge tone="info" dot>In Transit</Badge>;
       case 'Completed':
-        return <span className="badge badge-success">Completed</span>;
+        return <Badge tone="success" dot>Completed</Badge>;
       case 'ExceptionHold':
       case 'Cancelled':
-        return <span className="badge badge-danger">{status}</span>;
+        return <Badge tone="danger" dot>{status}</Badge>;
       default:
-        return <span className="badge">{status}</span>;
+        return <Badge tone="neutral">{status}</Badge>;
     }
   };
 
   const getReceivingStatusBadge = (status: string) => {
     switch (status) {
       case 'Started':
-        return <span className="badge badge-info">Started</span>;
+        return <Badge tone="info" dot>Started</Badge>;
       case 'InProgress':
-        return <span className="badge badge-primary" style={{ backgroundColor: '#e0e7ff', color: '#3730a3' }}>In Progress</span>;
+        return <Badge tone="info" dot>In Progress</Badge>;
       case 'Completed':
-        return <span className="badge badge-success">Completed</span>;
+        return <Badge tone="success" dot>Completed</Badge>;
       case 'Flagged':
-        return <span className="badge badge-warning">Flagged</span>;
+        return <Badge tone="warning" dot>Flagged</Badge>;
       case 'Cancelled':
-        return <span className="badge badge-danger">Cancelled</span>;
+        return <Badge tone="danger" dot>Cancelled</Badge>;
       default:
-        return <span className="badge">{status}</span>;
+        return <Badge tone="neutral">{status}</Badge>;
     }
   };
 
@@ -76,9 +77,7 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
             <AppIcon name="PackageCheck" size="sm" color="primary" />
             <h3 className="queue-title">Directed Putaway Queue</h3>
             {!loadingPutaway && !putawayRestricted && (
-              <span className="badge badge-info" style={{ fontSize: '11px' }}>
-                {putawayTotalCount} active
-              </span>
+              <Badge tone="neutral">{putawayTotalCount} active</Badge>
             )}
           </div>
           {canExecutePutaway && (
@@ -94,40 +93,43 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
             <AppIcon name="Lock" size="md" color="muted" />
             <p><strong>Queue listing requires inbound:view authorization.</strong></p>
             {canExecutePutaway && (
-              <div style={{ marginTop: '12px' }}>
-                <Link
-                  to="/app/inbound/putaway"
-                  className="btn btn-primary"
-                  role="button"
-                  aria-label="Launch RF Putaway Scanner"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '8px 16px' }}
-                >
-                  <AppIcon name="PackageCheck" size="xs" color="inverse" />
-                  <span>Launch RF Putaway Scanner</span>
-                </Link>
-              </div>
+              <Link
+                to="/app/inbound/putaway"
+                className="ui-btn ui-btn-primary"
+                role="button"
+                aria-label="Launch RF Putaway Scanner"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}
+              >
+                <AppIcon name="PackageCheck" size="xs" color="inverse" />
+                <span>Launch RF Putaway Scanner</span>
+              </Link>
             )}
           </div>
         ) : putawayError ? (
-          <div className="queue-empty" style={{ color: 'var(--status-danger-text)' }}>
+          <div className="queue-empty is-error">
             <AppIcon name="AlertTriangle" size="md" color="danger" />
             <p>{putawayError}</p>
           </div>
         ) : loadingPutaway ? (
-          <div style={{ padding: '20px' }}>
-            <div className="skeleton-line" style={{ marginBottom: '10px' }} />
-            <div className="skeleton-line" style={{ marginBottom: '10px' }} />
+          <div className="queue-skeleton-pad">
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
             <div className="skeleton-line" />
           </div>
         ) : putawayTasks.length === 0 ? (
           <div className="queue-empty">
             <AppIcon name="CheckCircle2" size="lg" color="success" />
             <p><strong>Staging buffer is clear</strong></p>
-            <p style={{ fontSize: '12px' }}>All received pallets have been directed or assigned to racks.</p>
+            <p className="queue-empty-sub">All received pallets have been directed or assigned to racks.</p>
           </div>
         ) : (
-          <div className="queue-table-wrap">
-            <div style={{ padding: '6px 14px', fontSize: '12px', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+          <div
+            className="queue-table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label="Pending directed putaway tasks table"
+          >
+            <div className="queue-subhead">
               Showing top {putawayTasks.length} of {putawayTotalCount} active staging tasks
             </div>
             <table className="queue-table" aria-label="Pending Directed Putaway Tasks">
@@ -136,29 +138,27 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
                   <th scope="col">LPN</th>
                   <th scope="col">SKU / Item</th>
                   <th scope="col">Staging &rarr; Rack</th>
-                  <th scope="col" style={{ textAlign: 'center' }}>Qty</th>
-                  <th scope="col" style={{ textAlign: 'right' }}>Status</th>
+                  <th scope="col" className="is-num">Qty</th>
+                  <th scope="col" className="is-end">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {putawayTasks.slice(0, 5).map((t) => (
                   <tr key={t.id}>
                     <td>
-                      <code style={{ fontWeight: 700, color: 'var(--brand-primary)' }}>
+                      <code className="ct-lpn-code">
                         {t.lpnCode || t.id.substring(0, 8)}
                       </code>
                     </td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{t.sku}</div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{t.itemDescription}</div>
+                      <div className="ct-cell-strong">{t.sku}</div>
+                      <div className="ct-cell-sub">{t.itemDescription}</div>
                     </td>
-                    <td>
-                      <span style={{ fontSize: '12px' }}>
-                        {t.sourceLocationCode} &rarr; <strong>{t.suggestedLocationCode}</strong>
-                      </span>
+                    <td className="ct-cell-route">
+                      {t.sourceLocationCode} &rarr; <strong>{t.suggestedLocationCode}</strong>
                     </td>
-                    <td style={{ textAlign: 'center', fontWeight: 650 }}>{t.quantity}</td>
-                    <td style={{ textAlign: 'right' }}>{getPutawayStatusBadge(t.status)}</td>
+                    <td className="is-num ct-tabular">{t.quantity}</td>
+                    <td className="is-end">{getPutawayStatusBadge(t.status)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -174,9 +174,7 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
             <AppIcon name="ArrowDownToLine" size="sm" color="primary" />
             <h3 className="queue-title">Active Receiving Sessions</h3>
             {!loadingReceiving && !receivingRestricted && (
-              <span className="badge badge-info" style={{ fontSize: '11px' }}>
-                {receivingTotalCount} active
-              </span>
+              <Badge tone="neutral">{receivingTotalCount} active</Badge>
             )}
           </div>
           {canExecuteReceiving && (
@@ -192,71 +190,68 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
             <AppIcon name="Lock" size="md" color="muted" />
             <p><strong>Queue listing requires inbound:view authorization.</strong></p>
             {canExecuteReceiving && (
-              <div style={{ marginTop: '12px' }}>
-                <Link
-                  to="/app/inbound"
-                  className="btn btn-primary"
-                  role="button"
-                  aria-label="Open Inbound Receiving"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', padding: '8px 16px' }}
-                >
-                  <AppIcon name="ArrowDownToLine" size="xs" color="inverse" />
-                  <span>Open Inbound Receiving</span>
-                </Link>
-              </div>
+              <Link
+                to="/app/inbound"
+                className="ui-btn ui-btn-primary"
+                role="button"
+                aria-label="Open Inbound Receiving"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}
+              >
+                <AppIcon name="ArrowDownToLine" size="xs" color="inverse" />
+                <span>Open Inbound Receiving</span>
+              </Link>
             )}
           </div>
         ) : receivingError ? (
-          <div className="queue-empty" style={{ color: 'var(--status-danger-text)' }}>
+          <div className="queue-empty is-error">
             <AppIcon name="AlertTriangle" size="md" color="danger" />
             <p>{receivingError}</p>
           </div>
         ) : loadingReceiving ? (
-          <div style={{ padding: '20px' }}>
-            <div className="skeleton-line" style={{ marginBottom: '10px' }} />
-            <div className="skeleton-line" style={{ marginBottom: '10px' }} />
+          <div className="queue-skeleton-pad">
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
             <div className="skeleton-line" />
           </div>
         ) : receivingSessions.length === 0 ? (
           <div className="queue-empty">
-            <AppIcon name="Inbox" size="lg" color="muted" />
+            <AppIcon name="CheckCircle2" size="lg" color="success" />
             <p><strong>No active sessions at dock doors</strong></p>
-            <p style={{ fontSize: '12px' }}>All inbound trailers are cleared or awaiting dock check-in.</p>
+            <p className="queue-empty-sub">Create a new receiving check-in when an inbound trailer arrives.</p>
           </div>
         ) : (
-          <div className="queue-table-wrap">
-            <div style={{ padding: '6px 14px', fontSize: '12px', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+          <div
+            className="queue-table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label="Active inbound receiving sessions table"
+          >
+            <div className="queue-subhead">
               Showing top {receivingSessions.length} of {receivingTotalCount} active sessions
             </div>
-            <table className="queue-table" aria-label="Active Receiving Sessions">
+            <table className="queue-table" aria-label="Active Inbound Receiving Sessions">
               <thead>
                 <tr>
                   <th scope="col">Session #</th>
-                  <th scope="col">Dock Door</th>
-                  <th scope="col">Trailer / ASN</th>
-                  <th scope="col" style={{ textAlign: 'center' }}>Lines</th>
-                  <th scope="col" style={{ textAlign: 'right' }}>Status</th>
+                  <th scope="col">Dock / Trailer</th>
+                  <th scope="col" className="is-num">Lines</th>
+                  <th scope="col" className="is-end">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {receivingSessions.slice(0, 5).map((s) => (
                   <tr key={s.id}>
                     <td>
-                      <code style={{ fontWeight: 700, color: 'var(--brand-primary)' }}>
+                      <code className="ct-lpn-code">
                         {s.sessionNumber}
                       </code>
                     </td>
-                    <td>{s.doorNumber || 'Door --'}</td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{s.trailerNumber || 'N/A'}</div>
-                      {s.asnNumber && (
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>ASN: {s.asnNumber}</div>
-                      )}
+                      <div className="ct-cell-strong">{s.doorNumber || 'Unassigned Door'}</div>
+                      <div className="ct-cell-sub">{s.trailerNumber || 'No trailer ref'}</div>
                     </td>
-                    <td style={{ textAlign: 'center', fontWeight: 650 }}>
-                      {s.lines ? s.lines.length : 0}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>{getReceivingStatusBadge(s.status)}</td>
+                    <td className="is-num ct-tabular">{s.lines?.length ?? 0}</td>
+                    <td className="is-end">{getReceivingStatusBadge(s.status)}</td>
                   </tr>
                 ))}
               </tbody>

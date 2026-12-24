@@ -616,6 +616,7 @@ export const DashboardPage: React.FC = () => {
         isLoading={loadingMetrics}
         isRestricted={metricsRestricted}
         error={metricsError}
+        telemetryStatus={telemetryStatus}
         onRetry={handleRefresh}
       />
 

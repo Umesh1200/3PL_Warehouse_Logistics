@@ -1,6 +1,8 @@
 import React from 'react';
 import { ControlTowerSummaryDto } from '../../types/controlTower';
+import { TelemetryFreshnessStatus } from './ControlTowerHeader';
 import { AppIcon } from '../common/AppIcon';
+import { Badge, Button } from '../ui';
 import { formatNumber } from '../../utils/formatters';
 
 export interface KpiMetricsGridProps {
@@ -8,6 +10,7 @@ export interface KpiMetricsGridProps {
   isLoading: boolean;
   isRestricted: boolean;
   error: string | null;
+  telemetryStatus?: TelemetryFreshnessStatus;
   onRetry?: () => void;
 }
 
@@ -16,6 +19,7 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
   isLoading,
   isRestricted,
   error,
+  telemetryStatus,
   onRetry,
 }) => {
   if (isRestricted) {
@@ -33,14 +37,14 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
 
   if (error) {
     return (
-      <div className="kpi-permission-banner" role="region" aria-label="KPI Metrics Load Error" style={{ borderColor: 'var(--status-danger-border)', background: 'var(--status-danger-bg)' }}>
+      <div className="kpi-permission-banner is-error" role="region" aria-label="KPI Metrics Load Error">
         <AppIcon name="AlertTriangle" size="lg" color="danger" />
-        <h4 style={{ color: 'var(--status-danger-text)' }}>Failed to load warehouse metrics</h4>
-        <p style={{ color: 'var(--status-danger-text)' }}>{error}</p>
+        <h4>Failed to load warehouse metrics</h4>
+        <p>{error}</p>
         {onRetry && (
-          <button type="button" className="btn btn-secondary" onClick={onRetry} style={{ marginTop: '8px' }}>
-            <AppIcon name="RefreshCw" size="xs" /> Retry Metrics
-          </button>
+          <Button variant="secondary" size="sm" onClick={onRetry} leftIcon={<AppIcon name="RefreshCw" size="xs" />}>
+            Retry Metrics
+          </Button>
         )}
       </div>
     );
@@ -48,105 +52,116 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
 
   if (isLoading || !summary) {
     return (
-      <div className="kpi-grid" role="status" aria-label="Loading KPI Metrics">
+      <div className="ct-kpi-band" role="status" aria-label="Loading KPI Metrics">
         {[1, 2, 3, 4, 5, 6].map((i) => (
-          <div key={i} className="kpi-card">
-            <div className="kpi-card-header">
-              <div className="skeleton-line" style={{ width: '40%' }} />
-              <div className="skeleton-line" style={{ width: '36px', height: '36px', borderRadius: 'var(--radius-sm)' }} />
-            </div>
+          <div key={i} className="ct-kpi-cell">
+            <div className="skeleton-line" style={{ width: '58%', height: '12px' }} />
             <div className="skeleton-line skeleton-kpi" />
-            <div className="skeleton-line" style={{ width: '70%' }} />
+            <div className="skeleton-line" style={{ width: '74%', height: '12px' }} />
           </div>
         ))}
       </div>
     );
   }
 
+  const isProductivityUnavailable =
+    telemetryStatus === 'unavailable' || summary.hasProductivityEvidence === false;
+  const isCapacityUnavailable =
+    telemetryStatus === 'unavailable' || summary.hasCapacityEvidence === false;
+
   return (
-    <div className="kpi-grid" role="region" aria-label="Operational KPI Metrics">
+    <div className="ct-kpi-band" role="region" aria-label="Operational KPI Metrics">
       {/* 1. Inbound Pallets */}
-      <div className="kpi-card" data-testid="kpi-inbound-pallets">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Inbound Pallets</span>
-          <div className="kpi-icon-pill primary" aria-hidden="true">
-            <AppIcon name="ArrowDownToLine" size="sm" color="primary" />
-          </div>
-        </div>
+      <div className="ct-kpi-cell" data-testid="kpi-inbound-pallets">
+        <span className="kpi-label">Inbound Pallets</span>
         <div className="kpi-value-row">
-          <span className="kpi-value">{formatNumber(summary.inboundPalletsReceivedToday)}</span>
+          {isProductivityUnavailable ? (
+            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+          ) : (
+            <span className="kpi-value">{formatNumber(summary.inboundPalletsReceivedToday)}</span>
+          )}
           <span className="kpi-unit">pallets</span>
         </div>
         <p className="kpi-subtitle">
-          {summary.returnsInspectedToday > 0
-            ? `${summary.returnsInspectedToday} returns inspected today`
-            : 'Receiving docks active today'}
+          {isProductivityUnavailable
+            ? 'Snapshot unavailable'
+            : summary.returnsInspectedToday > 0
+              ? `${summary.returnsInspectedToday} returns inspected today`
+              : 'Receiving docks active today'}
         </p>
       </div>
 
       {/* 2. Putaway Completed */}
-      <div className="kpi-card" data-testid="kpi-putaway-completed">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Directed Putaway</span>
-          <div className="kpi-icon-pill success" aria-hidden="true">
-            <AppIcon name="PackageCheck" size="sm" color="success" />
-          </div>
-        </div>
+      <div className="ct-kpi-cell" data-testid="kpi-putaway-completed">
+        <span className="kpi-label">Directed Putaway</span>
         <div className="kpi-value-row">
-          <span className="kpi-value">{formatNumber(summary.putawayCompletedToday)}</span>
+          {isProductivityUnavailable ? (
+            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+          ) : (
+            <span className="kpi-value">{formatNumber(summary.putawayCompletedToday)}</span>
+          )}
           <span className="kpi-unit">tasks</span>
         </div>
-        <p className="kpi-subtitle">Completed and confirmed to primary racks</p>
+        <p className="kpi-subtitle">
+          {isProductivityUnavailable ? 'Snapshot unavailable' : 'Confirmed to primary racks'}
+        </p>
       </div>
 
       {/* 3. Units Picked & Cartons Packed */}
-      <div className="kpi-card" data-testid="kpi-units-picked">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Fulfillment Picking</span>
-          <div className="kpi-icon-pill info" aria-hidden="true">
-            <AppIcon name="Boxes" size="sm" color="info" />
-          </div>
-        </div>
+      <div className="ct-kpi-cell" data-testid="kpi-units-picked">
+        <span className="kpi-label">Fulfillment Picking</span>
         <div className="kpi-value-row">
-          <span className="kpi-value">{formatNumber(summary.unitsPickedToday)}</span>
+          {isProductivityUnavailable ? (
+            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+          ) : (
+            <span className="kpi-value">{formatNumber(summary.unitsPickedToday)}</span>
+          )}
           <span className="kpi-unit">units</span>
         </div>
         <p className="kpi-subtitle">
-          {formatNumber(summary.cartonsPackedToday)} cartons packed
+          {isProductivityUnavailable
+            ? 'Snapshot unavailable'
+            : `${formatNumber(summary.cartonsPackedToday)} cartons packed`}
         </p>
       </div>
 
       {/* 4. Outbound Orders Dispatched */}
-      <div className="kpi-card" data-testid="kpi-orders-dispatched">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Outbound Dispatch</span>
-          <div className="kpi-icon-pill primary" aria-hidden="true">
-            <AppIcon name="Truck" size="sm" color="primary" />
-          </div>
-        </div>
+      <div className="ct-kpi-cell" data-testid="kpi-orders-dispatched">
+        <span className="kpi-label">Outbound Dispatch</span>
         <div className="kpi-value-row">
-          <span className="kpi-value">{formatNumber(summary.ordersDispatchedToday)}</span>
+          {isProductivityUnavailable ? (
+            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+          ) : (
+            <span className="kpi-value">{formatNumber(summary.ordersDispatchedToday)}</span>
+          )}
           <span className="kpi-unit">orders</span>
         </div>
         <p className="kpi-subtitle">
-          {formatNumber(summary.packagesDispatchedToday)} packages carrier-manifested
+          {isProductivityUnavailable
+            ? 'Snapshot unavailable'
+            : `${formatNumber(summary.packagesDispatchedToday)} packages manifested`}
         </p>
       </div>
 
-      {/* 5. Productivity Velocity (P757-F01-R03: render Restricted instead of 0 UPH when workforce telemetry is redacted) */}
-      <div className="kpi-card" data-testid="kpi-labor-velocity">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Labor Velocity</span>
-          <div className="kpi-icon-pill success" aria-hidden="true">
-            <AppIcon name={summary.isWorkforceTelemetryRedacted ? 'Lock' : 'TrendingUp'} size="sm" color={summary.isWorkforceTelemetryRedacted ? 'info' : 'success'} />
-          </div>
-        </div>
+      {/* 5. Labor Velocity (Staff-only or Restricted for Clients; never 0 UPH when unavailable) */}
+      <div className="ct-kpi-cell" data-testid="kpi-labor-velocity">
+        <span className="kpi-label">Labor Velocity</span>
         {summary.isWorkforceTelemetryRedacted ? (
           <>
             <div className="kpi-value-row">
-              <span className="badge badge-info" data-testid="kpi-labor-restricted">Restricted</span>
+              <span data-testid="kpi-labor-restricted">
+                <Badge tone="info" dot>Restricted</Badge>
+              </span>
             </div>
             <p className="kpi-subtitle">Internal 3PL workforce telemetry is Staff-only</p>
+          </>
+        ) : isProductivityUnavailable ? (
+          <>
+            <div className="kpi-value-row">
+              <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+              <span className="kpi-unit">UPH</span>
+            </div>
+            <p className="kpi-subtitle">No projection recorded</p>
           </>
         ) : (
           <>
@@ -155,26 +170,27 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
               <span className="kpi-unit">UPH</span>
             </div>
             <p className="kpi-subtitle">
-              Avg cycle time: {summary.averageFulfillmentCycleTimeHours}h ({summary.sameDayDispatchAdherencePercent}% same-day)
+              Avg cycle: {summary.averageFulfillmentCycleTimeHours}h ({summary.sameDayDispatchAdherencePercent}% same-day)
             </p>
           </>
         )}
       </div>
 
-      {/* 6. Capacity & Cube Fill */}
-      <div className="kpi-card" data-testid="kpi-pallet-occupancy">
-        <div className="kpi-card-header">
-          <span className="kpi-label">Rack Utilization</span>
-          <div className="kpi-icon-pill warning" aria-hidden="true">
-            <AppIcon name="Warehouse" size="sm" color="warning" />
-          </div>
-        </div>
+      {/* 6. Rack Utilization */}
+      <div className="ct-kpi-cell" data-testid="kpi-pallet-occupancy">
+        <span className="kpi-label">Rack Utilization</span>
         <div className="kpi-value-row">
-          <span className="kpi-value">{summary.palletPositionOccupancyPercent}%</span>
-          <span className="kpi-unit">positions</span>
+          {isCapacityUnavailable ? (
+            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
+          ) : (
+            <span className="kpi-value">{summary.palletPositionOccupancyPercent}%</span>
+          )}
+          {!isCapacityUnavailable && <span className="kpi-unit">positions</span>}
         </div>
         <p className="kpi-subtitle">
-          Volumetric cube fill: {summary.volumetricCubeFillPercent}%
+          {isCapacityUnavailable
+            ? 'Snapshot missing'
+            : `Cube fill: ${summary.volumetricCubeFillPercent}%`}
         </p>
       </div>
     </div>

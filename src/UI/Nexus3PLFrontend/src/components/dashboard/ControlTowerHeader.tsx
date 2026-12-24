@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { FacilityDto, CurrentUserDto } from '../../types/auth';
 import { AppIcon } from '../common/AppIcon';
+import { Alert, Badge, Button } from '../ui';
 import { formatTime } from '../../utils/formatters';
 
 export type TelemetryFreshnessStatus = 'live' | 'partial' | 'unavailable' | 'refreshing' | 'stale' | 'error' | 'restricted';
@@ -49,143 +50,167 @@ export const ControlTowerHeader: React.FC<ControlTowerHeaderProps> = ({
     switch (telemetryStatus) {
       case 'refreshing':
         return (
-          <span className="badge badge-info" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <Badge tone="info">
             <AppIcon name="RefreshCw" size="xs" color="info" className="spinning" />
-            <span>Refreshing Snapshot...</span>
-          </span>
+            <span>Refreshing…</span>
+          </Badge>
         );
       case 'live':
         return (
-          <span className="badge badge-success" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-            <span className="live-pulse-dot" aria-hidden="true" />
-            <span>Live Snapshot</span>
-          </span>
+          <Badge tone="success" dot>
+            Live Snapshot
+          </Badge>
         );
       case 'partial':
         return (
-          <span className="badge badge-info" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <AppIcon name="Info" size="xs" color="info" />
-            <span>Partial Projections</span>
-          </span>
+          <Badge tone="info" dot>
+            Partial Projections
+          </Badge>
         );
       case 'unavailable':
         return (
-          <span className="badge badge-warning" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <AppIcon name="AlertTriangle" size="xs" color="warning" />
-            <span>Projections Unavailable</span>
-          </span>
+          <Badge tone="warning" dot>
+            Projections Unavailable
+          </Badge>
         );
       case 'stale':
         return (
-          <span className="badge badge-warning" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <AppIcon name="Clock" size="xs" color="warning" />
-            <span>Snapshot Stale (Sync Required)</span>
-          </span>
+          <Badge tone="warning" dot>
+            Snapshot Stale (Sync Required)
+          </Badge>
         );
       case 'error':
         return (
-          <span className="badge badge-danger" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <AppIcon name="AlertTriangle" size="xs" color="danger" />
-            <span>Telemetry Offline</span>
-          </span>
+          <Badge tone="danger" dot>
+            Telemetry Offline
+          </Badge>
         );
       case 'restricted':
         return (
-          <span className="badge badge-info" style={{ fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <AppIcon name="Lock" size="xs" color="info" />
-            <span>Operational Mode</span>
-          </span>
+          <Badge tone="neutral" dot>
+            Operational Mode
+          </Badge>
         );
     }
   };
 
   return (
-    <div className="control-tower-header" role="banner" aria-label="Control Tower Operational Telemetry">
-      <div className="ct-header-left">
-        <div className="ct-eyebrow">
-          <span>Warehouse Operations Telemetry</span>
-          {renderFreshnessBadge()}
-        </div>
-        <h1 className="ct-title">
-          Enterprise Control Tower
-        </h1>
-        {user && (
-          <h2 className="banner-title" style={{ fontSize: '15.5px', fontWeight: 600, color: '#e2e8f0', margin: '2px 0 6px 0' }}>
-            Welcome back, {user.firstName} {user.lastName}
-          </h2>
-        )}
-        <div className="ct-facility-meta">
-          <span>
-            Active Facility: <strong>{activeFacility ? `${activeFacility.facilityCode} — ${activeFacility.name}` : 'Default Hub'}</strong>
-          </span>
-          {activeFacility?.timezone && (
+    <div className="ct-header-stack">
+      <section className="control-tower-header" aria-label="Control Tower Operational Telemetry">
+        <div className="ct-header-left">
+          <div className="ct-title-row">
+            <h2 className="ct-title">Enterprise Control Tower</h2>
+            {renderFreshnessBadge()}
+            {user && (
+              <span className="ct-welcome">
+                Welcome back, {user.firstName} {user.lastName}
+              </span>
+            )}
+          </div>
+          <div className="ct-facility-meta">
             <span>
-              Timezone: <strong>{activeFacility.timezone}</strong>
-            </span>
-          )}
-          {user?.companyName && (
-            <span>
-              Tenant: <strong>{user.companyName}</strong>
-            </span>
-          )}
-          {backendAsOfUtc && (
-            <span style={{ color: '#cbd5e1' }}>
-              Backend As-Of:{' '}
+              Active Facility:{' '}
               <strong>
-                {formatTime(backendAsOfUtc, {
+                {activeFacility ? `${activeFacility.facilityCode} — ${activeFacility.name}` : 'Unassigned facility'}
+              </strong>
+            </span>
+            {activeFacility?.timezone && (
+              <>
+                <span className="ct-meta-sep" aria-hidden="true">&middot;</span>
+                <span>
+                  Timezone: <strong>{activeFacility.timezone}</strong>
+                </span>
+              </>
+            )}
+            {user?.companyName && (
+              <>
+                <span className="ct-meta-sep" aria-hidden="true">&middot;</span>
+                <span>
+                  Tenant: <strong>{user.companyName}</strong>
+                </span>
+              </>
+            )}
+            {backendAsOfUtc && (
+              <>
+                <span className="ct-meta-sep" aria-hidden="true">&middot;</span>
+                <span>
+                  Backend As-Of:{' '}
+                  <strong className="ct-tabular">
+                    {formatTime(backendAsOfUtc, {
+                      timeZone: activeFacility?.timezone,
+                      countryCode: activeFacility?.countryCode,
+                    })}
+                  </strong>
+                </span>
+              </>
+            )}
+            <span className="ct-meta-sep" aria-hidden="true">&middot;</span>
+            {lastSuccessfulSync ? (
+              <span className="ct-sync-ok ct-tabular">
+                Last Synchronized:{' '}
+                {formatTime(lastSuccessfulSync, {
                   timeZone: activeFacility?.timezone,
                   countryCode: activeFacility?.countryCode,
                 })}
-              </strong>
-            </span>
-          )}
-          {lastSuccessfulSync ? (
-            <span style={{ color: '#94a3b8', fontSize: '12px' }}>
-              Last Synchronized:{' '}
-              {formatTime(lastSuccessfulSync, {
-                timeZone: activeFacility?.timezone,
-                countryCode: activeFacility?.countryCode,
-              })}
-            </span>
-          ) : (
-            <span style={{ color: '#f87171', fontSize: '12px' }}>
-              Snapshot Not Synchronized
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="ct-header-right">
-        <div className="ct-clock-widget" aria-label="Current Operating Time">
-          <span className="ct-clock-label">OPERATING SHIFT CLOCK</span>
-          <span className="ct-clock-time">{currentTime || '--:--:--'}</span>
+              </span>
+            ) : (
+              <span className="ct-sync-missing">
+                Snapshot Not Synchronized
+              </span>
+            )}
+          </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            type="button"
-            className="ct-refresh-btn"
-            onClick={onToggleAutoRefresh}
-            title={autoRefresh ? 'Disable automatic polling' : 'Enable 60s automatic polling'}
-            aria-label={autoRefresh ? 'Disable 60s auto-refresh' : 'Enable 60s auto-refresh'}
-            style={{ fontSize: '12px' }}
-          >
-            <AppIcon name="Clock" size="xs" color="inverse" />
-            <span>Auto: {autoRefresh ? '60s' : 'Off'}</span>
-          </button>
+        <div className="ct-header-right">
+          <div className="ct-clock-widget" aria-label="Current Operating Time">
+            <span className="ct-clock-label">Shift clock</span>
+            <span className="ct-clock-time">{currentTime || '--:--:--'}</span>
+          </div>
 
-          <button
-            type="button"
-            className="ct-refresh-btn"
-            onClick={onRefresh}
-            disabled={isRefreshing}
-            aria-label="Refresh operational metrics"
-          >
-            <AppIcon name="RefreshCw" size="xs" color="inverse" className={isRefreshing ? 'spinning' : ''} />
-            <span>{isRefreshing ? 'Updating...' : 'Sync Now'}</span>
-          </button>
+          <div className="ct-header-actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="ct-refresh-btn"
+              onClick={onToggleAutoRefresh}
+              title={autoRefresh ? 'Disable automatic polling' : 'Enable 60s automatic polling'}
+              aria-label={autoRefresh ? 'Disable 60s auto-refresh' : 'Enable 60s auto-refresh'}
+              leftIcon={<AppIcon name="Clock" size="xs" />}
+            >
+              Auto: {autoRefresh ? '60s' : 'Off'}
+            </Button>
+
+            <Button
+              variant="primary"
+              size="sm"
+              className="ct-refresh-btn"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              aria-label="Refresh operational metrics"
+              leftIcon={<AppIcon name="RefreshCw" size="xs" color="inverse" className={isRefreshing ? 'spinning' : ''} />}
+            >
+              {isRefreshing ? 'Updating...' : 'Sync Now'}
+            </Button>
+          </div>
         </div>
-      </div>
+      </section>
+
+      {telemetryStatus === 'unavailable' && (
+        <div className="ct-unavailable-alert" data-testid="ct-projections-unavailable-banner">
+          <Alert tone="warning">
+            <div className="ct-alert-row">
+              <span>
+                <strong>Projections unavailable:</strong> No snapshot has been computed for{' '}
+                {activeFacility ? `${activeFacility.facilityCode}` : 'this facility'}. Unavailable KPI figures display{' '}
+                <strong>—</strong> rather than zero.
+              </span>
+              <Button variant="secondary" size="sm" onClick={onRefresh} disabled={isRefreshing}>
+                Retry sync
+              </Button>
+            </div>
+          </Alert>
+        </div>
+      )}
     </div>
   );
 };

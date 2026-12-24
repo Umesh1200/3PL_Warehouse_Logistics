@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { Link } from '../../context/RouterContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
 import { AppIcon, AppIconName } from '../common/AppIcon';
+import { Badge } from '../ui';
 
 interface LaunchpadItem {
   id: string;
@@ -185,11 +186,7 @@ export const LaunchpadGrid: React.FC = () => {
             <div className="launchpad-body">
               <div className="launchpad-card-title">
                 <span>{item.title}</span>
-                {item.badge && (
-                  <span className="badge badge-info" style={{ fontSize: '10.5px' }}>
-                    {item.badge}
-                  </span>
-                )}
+                {item.badge && <Badge tone="neutral">{item.badge}</Badge>}
               </div>
               <p className="launchpad-card-desc">{item.description}</p>
             </div>
