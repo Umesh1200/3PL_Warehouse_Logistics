@@ -17,6 +17,8 @@ import type {
   VaultedCredentialDto,
   VaultHealthStatusDto,
 } from '../../types/integrations';
+import '../../styles/billing.css';
+import '../../styles/admin-mdm.css';
 
 type ActiveTab = 'connections' | 'credentials' | 'mappings' | 'outbox' | 'connectors';
 
@@ -428,18 +430,20 @@ export const IntegrationHubAdminPage: React.FC = () => {
         'integrations:outbox:replay',
       ]}
     >
-      <div className="outbound-page-container" data-testid="integration-hub-admin">
-        <div className="page-header-row" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
-          <div>
-            <h1 style={{ margin: 0 }}>Integration Hub, Credential Vault &amp; Outbox DLQ</h1>
-            <p className="text-muted" style={{ margin: '4px 0 0' }}>
-              Manage integration connections, D4 KMS vaulted credentials with zero-downtime rotation, external code mappings, and outbox/DLQ replay.
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => void loadConnectionsAndVault()} disabled={loading || busy}>
-              Refresh
-            </button>
+      <div className="outbound-page-container billing-workbench integration-hub-page" data-testid="integration-hub-admin">
+        <div className="billing-card">
+          <div className="billing-card-header" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 className="billing-card-title">Integration Hub, Credential Vault &amp; Outbox DLQ</h2>
+              <p className="billing-card-subtitle">
+                Manage integration connections, D4 KMS vaulted credentials with zero-downtime rotation, external code mappings, and outbox/DLQ replay.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button type="button" className="btn btn-secondary" onClick={() => void loadConnectionsAndVault()} disabled={loading || busy}>
+                Refresh
+              </button>
+            </div>
           </div>
         </div>
 
@@ -459,20 +463,20 @@ export const IntegrationHubAdminPage: React.FC = () => {
           </div>
         )}
 
-        <div role="tablist" aria-label="Integration Hub Sections" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px' }}>
-          <button type="button" role="tab" aria-selected={tab === 'connections'} className={`btn ${tab === 'connections' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('connections')} data-testid="tab-connections">
+        <div className="billing-tabs" role="tablist" aria-label="Integration Hub Sections">
+          <button type="button" role="tab" aria-selected={tab === 'connections'} className={`billing-tab-btn ${tab === 'connections' ? 'active' : ''}`} onClick={() => setTab('connections')} data-testid="tab-connections">
             Connections ({connections.length})
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'credentials'} className={`btn ${tab === 'credentials' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('credentials')} data-testid="tab-credentials">
+          <button type="button" role="tab" aria-selected={tab === 'credentials'} className={`billing-tab-btn ${tab === 'credentials' ? 'active' : ''}`} onClick={() => setTab('credentials')} data-testid="tab-credentials">
             Credential Vault ({credentials.length})
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'mappings'} className={`btn ${tab === 'mappings' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('mappings')} data-testid="tab-mappings">
+          <button type="button" role="tab" aria-selected={tab === 'mappings'} className={`billing-tab-btn ${tab === 'mappings' ? 'active' : ''}`} onClick={() => setTab('mappings')} data-testid="tab-mappings">
             Code Mappings ({mappings.length})
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'outbox'} className={`btn ${tab === 'outbox' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('outbox')} data-testid="tab-outbox">
+          <button type="button" role="tab" aria-selected={tab === 'outbox'} className={`billing-tab-btn ${tab === 'outbox' ? 'active' : ''}`} onClick={() => setTab('outbox')} data-testid="tab-outbox">
             Outbox &amp; DLQ ({outboxMetrics?.deadLetteredCount ?? 0} DLQ)
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'connectors'} className={`btn ${tab === 'connectors' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('connectors')} data-testid="tab-connectors">
+          <button type="button" role="tab" aria-selected={tab === 'connectors'} className={`billing-tab-btn ${tab === 'connectors' ? 'active' : ''}`} onClick={() => setTab('connectors')} data-testid="tab-connectors">
             Connectors ({connectorCatalog.length})
           </button>
         </div>
@@ -486,7 +490,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
             <p className="text-muted" style={{ margin: '0 0 12px' }}>
               Registered provider contracts with explicit D2/D5 production approval gates. Production submissions fail closed unless live partner/statutory gates are enabled.
             </p>
-            <div style={{ overflowX: 'auto' }}>
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="External connectors table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -564,7 +568,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
             ) : connections.length === 0 ? (
               <div className="empty-inline-state">No integration connections configured for this scope.</div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Integration connections table">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -741,7 +745,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
               <div className="empty-inline-state">Select an integration connection to inspect its vaulted credentials.</div>
             ) : (
               <>
-                <div style={{ overflowX: 'auto', marginBottom: '20px' }}>
+                <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Vaulted credentials table" style={{ marginBottom: '20px' }}>
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -830,7 +834,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
                 </div>
 
                 <h3>Immutable Secret Access Audit Trail</h3>
-                <div style={{ overflowX: 'auto' }}>
+                <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Secret access audit trail table">
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -891,7 +895,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
             {!selectedConnection ? (
               <div className="empty-inline-state">Select a connection to manage its external code mappings.</div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="External code mappings table">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -1012,7 +1016,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
               )}
             </div>
 
-            <div style={{ overflowX: 'auto' }}>
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Outbox and DLQ events table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -1219,7 +1223,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
         </Modal>
 
         <Modal isOpen={Boolean(auditModalEvent)} onClose={closeAuditModal} title={`Outbox Processing History — ${auditModalEvent?.eventKey || ''}`}>
-          <div style={{ overflowX: 'auto' }}>
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Outbox audit trail table">
             <table className="data-table">
               <thead>
                 <tr>

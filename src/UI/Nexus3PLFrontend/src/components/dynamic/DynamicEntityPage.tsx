@@ -9,6 +9,8 @@ import { AppIcon } from '../common/AppIcon';
 import { apiClient, ApiError } from '../../services/apiClient';
 import { AuthContext } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
+import { sanitizeDisplayCopy } from '../../utils/mdmFormatters';
+import '../../styles/admin-mdm.css';
 
 export interface DynamicEntityPageProps {
   entityName: string;
@@ -835,7 +837,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
             )}
             <div>
               <h2 className="card-title">{schema.pluralTitle}</h2>
-              {schema.description && <p className="card-subtitle">{schema.description}</p>}
+              {schema.description && <p className="card-subtitle">{sanitizeDisplayCopy(schema.description)}</p>}
             </div>
           </div>
 
@@ -944,7 +946,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
               ? `Edit ${schema.title}`
               : `New ${schema.title}`
         }
-        subtitle={schema.description}
+        subtitle={sanitizeDisplayCopy(schema.description)}
         icon={schema.icon}
         maxWidth="760px"
       >
@@ -989,6 +991,7 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
           errorMessage={formError}
           fieldErrors={formFieldErrors}
           mode={editingItem ? 'edit' : 'create'}
+          readOnlyMode={isReadOnlyForm}
           scopeDefaults={scopeDefaults}
         />
       </Modal>
@@ -1059,37 +1062,6 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         <EffectivePolicyInspector schema={schema} onClose={() => setIsEffectiveModalOpen(false)} />
       </Modal>
 
-      <style>{`
-        .dynamic-entity-page { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-        .entity-header-card { margin-bottom: 4px; }
-        .card-header-flex { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-        .header-title-wrap { display: flex; align-items: center; gap: 12px; }
-        .entity-icon-pill {
-          display: flex; align-items: center; justify-content: center;
-          width: 40px; height: 40px; border-radius: var(--radius-sm);
-          background: var(--brand-primary-light); border: 1px solid #dbeafe; flex-shrink: 0;
-        }
-        .scope-selector-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-        .scope-select-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
-        .loading-schema-card, .error-schema-card {
-          display: flex; flex-direction: column; align-items: center; justify-content: center;
-          gap: 12px; padding: 48px; text-align: center;
-        }
-        .alert-notice {
-          display: flex; align-items: center; gap: 12px; padding: 12px 18px;
-          border-radius: var(--radius-sm); font-size: 13.5px; font-weight: 500;
-        }
-        .alert-success { background: var(--status-success-bg); border: 1px solid var(--status-success-border); color: var(--status-success-text); }
-        .alert-danger { background: var(--status-danger-bg); border: 1px solid var(--status-danger-border); color: var(--status-danger-text); }
-        .alert-dismiss-btn { color: inherit; opacity: 0.7; }
-        .conflict-banner {
-          display: flex; align-items: center; justify-content: space-between; gap: 12px;
-          padding: 12px 14px; margin-bottom: 14px;
-          background: var(--status-warning-bg); border: 1px solid var(--status-warning-border);
-          color: var(--status-warning-text); border-radius: var(--radius-sm); font-size: 13px; flex-wrap: wrap;
-        }
-        .deactivate-confirm-body { font-size: 14px; line-height: 1.5; color: var(--text-main); }
-      `}</style>
     </div>
   );
 };

@@ -4,6 +4,7 @@ import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter } from '../../context/RouterContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
+import '../../styles/admin-mdm.css';
 
 export interface MetadataAdminPageProps {
   entityName: string;

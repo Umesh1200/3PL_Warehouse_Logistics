@@ -527,7 +527,7 @@ describe('Metadata-Driven UI Architecture & Component Verification', () => {
           />
         </AuthContext.Provider>
       );
-      expect(screen.getByText('+ Add Test Item')).toBeDefined();
+      expect(screen.getByText('Add Test Item')).toBeDefined();
     });
   });
 

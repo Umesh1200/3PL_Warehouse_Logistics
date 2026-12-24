@@ -98,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleNav, onOpenCommandPalett
             type="button"
             className="n3-cmd-trigger"
             onClick={onOpenCommandPalette}
-            aria-label="Open command palette (Ctrl+K)"
+            aria-label="Search routes… Ctrl K"
             data-testid="command-palette-trigger"
           >
             <Search size={14} aria-hidden="true" />
@@ -122,13 +122,13 @@ export const Header: React.FC<HeaderProps> = ({ onToggleNav, onOpenCommandPalett
                 id: 'identity',
                 label: `${fullName}${user?.email ? ` · ${user.email}` : ''}`,
                 disabled: true,
-                onSelect: () => {},
+                onSelect: () => { },
               },
               {
                 id: 'role',
                 label: `Role: ${primaryRole}`,
                 disabled: true,
-                onSelect: () => {},
+                onSelect: () => { },
               },
               {
                 id: 'signout',

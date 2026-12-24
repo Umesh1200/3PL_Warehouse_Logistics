@@ -443,13 +443,13 @@ export const FleetAndDispatchPolicyAdminPage: React.FC = () => {
         <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
 
         <div className="billing-tabs" role="tablist" aria-label="Fleet and dispatch policy sections">
-          <button type="button" role="tab" aria-selected={activeTab === 'drivers'} className={`billing-tab ${activeTab === 'drivers' ? 'active' : ''}`} onClick={() => setActiveTab('drivers')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'drivers'} className={`billing-tab-btn ${activeTab === 'drivers' ? 'active' : ''}`} onClick={() => setActiveTab('drivers')}>
             Driver Profiles ({drivers.length})
           </button>
-          <button type="button" role="tab" aria-selected={activeTab === 'vehicles'} className={`billing-tab ${activeTab === 'vehicles' ? 'active' : ''}`} onClick={() => setActiveTab('vehicles')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'vehicles'} className={`billing-tab-btn ${activeTab === 'vehicles' ? 'active' : ''}`} onClick={() => setActiveTab('vehicles')}>
             Vehicle Fleet ({vehicles.length})
           </button>
-          <button type="button" role="tab" aria-selected={activeTab === 'policies'} className={`billing-tab ${activeTab === 'policies' ? 'active' : ''}`} onClick={() => setActiveTab('policies')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'policies'} className={`billing-tab-btn ${activeTab === 'policies' ? 'active' : ''}`} onClick={() => setActiveTab('policies')}>
             Dispatch Policies &amp; VCTS ({policies.length})
           </button>
         </div>
@@ -467,7 +467,7 @@ export const FleetAndDispatchPolicyAdminPage: React.FC = () => {
             {drivers.length === 0 ? (
               <div className="billing-empty">{loading ? 'Loading drivers...' : 'No driver profiles found.'}</div>
             ) : (
-              <div className="billing-table-wrap">
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Driver profiles table">
                 <table className="billing-table">
                   <thead>
                     <tr>
@@ -560,7 +560,7 @@ export const FleetAndDispatchPolicyAdminPage: React.FC = () => {
             {vehicles.length === 0 ? (
               <div className="billing-empty">{loading ? 'Loading vehicles...' : 'No vehicles found.'}</div>
             ) : (
-              <div className="billing-table-wrap">
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Vehicle fleet table">
                 <table className="billing-table">
                   <thead>
                     <tr>
@@ -663,7 +663,7 @@ export const FleetAndDispatchPolicyAdminPage: React.FC = () => {
             {policies.length === 0 ? (
               <div className="billing-empty">{loading ? 'Loading dispatch policies...' : 'No dispatch policies found.'}</div>
             ) : (
-              <div className="billing-table-wrap">
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Dispatch policies table">
                 <table className="billing-table">
                   <thead>
                     <tr>

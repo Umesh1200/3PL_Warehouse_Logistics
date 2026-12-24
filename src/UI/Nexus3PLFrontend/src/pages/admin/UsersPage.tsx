@@ -3,6 +3,7 @@ import { adminApi } from '../../services/adminApi';
 import { UserDto, RoleDto, UserStatus, UserType, normalizeUserType, normalizeUserStatus } from '../../types/auth';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { useAuth } from '../../context/AuthContext';
+import '../../styles/admin-mdm.css';
 
 export const UsersPage: React.FC = () => {
   const { hasPermission } = useAuth();
@@ -68,6 +69,17 @@ export const UsersPage: React.FC = () => {
     setSelectedRoles([]);
     setModalError(null);
   };
+
+  useEffect(() => {
+    if (!editingUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSavingRoles) {
+        closeRoleModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingUser, isSavingRoles]);
 
   const handleToggleRole = (roleName: string) => {
     setSelectedRoles((prev) =>
@@ -150,7 +162,12 @@ export const UsersPage: React.FC = () => {
               Loading user accounts...
             </div>
           ) : (
-            <div className="table-responsive">
+            <div
+              className="table-responsive"
+              tabIndex={0}
+              role="region"
+              aria-label="Enterprise users directory table"
+            >
               <table className="data-table">
                 <thead>
                   <tr>
@@ -292,162 +309,6 @@ export const UsersPage: React.FC = () => {
           </div>
         )}
 
-        <style>{`
-          .users-page {
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
-          }
-          .card {
-            background: #ffffff;
-            border-radius: var(--radius-md);
-            border: 1px solid var(--border-subtle);
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-            padding: 24px;
-          }
-          .card-header {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            margin-bottom: 20px;
-          }
-          .card-title {
-            font-size: 18px;
-            font-weight: 750;
-            color: var(--text-main);
-            margin-bottom: 4px;
-          }
-          .card-subtitle {
-            font-size: 13.5px;
-            color: var(--text-muted);
-          }
-          .table-responsive {
-            overflow-x: auto;
-          }
-          .data-table {
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-            font-size: 13.5px;
-          }
-          .data-table th {
-            background: #f8fafc;
-            color: var(--text-muted);
-            font-weight: 700;
-            font-size: 11.5px;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            padding: 12px 14px;
-            border-bottom: 1px solid var(--border-subtle);
-          }
-          .data-table td {
-            padding: 14px;
-            border-bottom: 1px solid #f1f5f9;
-            color: var(--text-main);
-            vertical-align: middle;
-          }
-          .user-primary-cell {
-            display: flex;
-            flex-direction: column;
-          }
-          .user-full-name {
-            font-weight: 700;
-            color: var(--text-main);
-          }
-          .user-email {
-            font-size: 12.5px;
-            color: var(--text-muted);
-          }
-          .type-tag {
-            font-size: 12px;
-            font-weight: 600;
-            color: #334155;
-            background: #f1f5f9;
-            padding: 3px 8px;
-            border-radius: var(--radius-xs);
-          }
-          .roles-wrap {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 4px;
-          }
-          .badge-role {
-            background: #eef2ff;
-            color: #4338ca;
-            font-size: 11.5px;
-            font-weight: 650;
-            padding: 2px 7px;
-            border-radius: 4px;
-          }
-          .no-roles {
-            color: var(--text-muted);
-            font-style: italic;
-            font-size: 12px;
-          }
-          .btn-action {
-            background: #f8fafc;
-            border: 1px solid var(--border-actionable);
-            border-radius: var(--radius-xs);
-            padding: 5px 10px;
-            font-size: 12.5px;
-            font-weight: 600;
-            color: var(--text-main);
-            cursor: pointer;
-            transition: all var(--transition-fast);
-          }
-          .btn-action:hover {
-            background: var(--brand-primary-light);
-            border-color: var(--brand-primary);
-            color: var(--brand-primary);
-          }
-          .role-checkbox-group {
-            border: none;
-            padding: 0;
-            margin: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-          }
-          .role-checkbox-label {
-            display: flex;
-            align-items: flex-start;
-            gap: 12px;
-            padding: 10px 12px;
-            border: 1px solid var(--border-subtle);
-            border-radius: var(--radius-xs);
-            cursor: pointer;
-            transition: background var(--transition-fast);
-          }
-          .role-checkbox-label:hover {
-            background: #f8fafc;
-          }
-          .role-checkbox-label input {
-            margin-top: 3px;
-          }
-          .role-meta {
-            display: flex;
-            flex-direction: column;
-          }
-          .role-name {
-            font-weight: 700;
-            font-size: 13.5px;
-            color: var(--text-main);
-          }
-          .role-desc {
-            font-size: 12px;
-            color: var(--text-muted);
-          }
-          .sr-only {
-            position: absolute;
-            width: 1px;
-            height: 1px;
-            padding: 0;
-            margin: -1px;
-            overflow: hidden;
-            clip: rect(0, 0, 0, 0);
-            border: 0;
-          }
-        `}</style>
       </div>
     </PermissionGuard>
   );

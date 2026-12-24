@@ -1,12 +1,73 @@
 /* ============================================================================
-   MDM-3.6 Billing & Tax Workbench Styles
+   MDM-3.6 / Phase 7.7.9 Billing, Tax, Carrier & Fleet Workbench Styles
+   Aligned with Concept D / Phase 7.7.5 --ds-* design tokens.
    ============================================================================ */
 
 .billing-workbench {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--ds-space-4, 16px);
   min-width: 0;
+  color: var(--ds-text-primary, #0f172a);
+}
+
+/* Scoped Concept D buttons inside Billing / Admin Workbenches */
+.billing-workbench .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: var(--ds-radius-sm, 6px);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  border: 1px solid transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.billing-workbench .btn-primary {
+  background-color: var(--ds-accent-primary, #155eef);
+  border-color: var(--ds-accent-primary, #155eef);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.billing-workbench .btn-primary:hover:not(:disabled) {
+  background-color: var(--ds-accent-primary-hover, #124cc2);
+  border-color: var(--ds-accent-primary-hover, #124cc2);
+  box-shadow: none;
+}
+
+.billing-workbench .btn-secondary {
+  background-color: var(--ds-surface-primary, #ffffff);
+  border-color: var(--ds-border-strong, #cbd5e1);
+  color: var(--ds-text-primary, #0f172a);
+}
+
+.billing-workbench .btn-secondary:hover:not(:disabled) {
+  background-color: var(--ds-surface-subtle, #f8fafc);
+  border-color: var(--ds-accent-primary, #155eef);
+  color: var(--ds-accent-primary-text, #1d4ed8);
+}
+
+.billing-workbench .btn-outline {
+  background-color: transparent;
+  border-color: var(--ds-accent-primary, #155eef);
+  color: var(--ds-accent-primary-text, #1d4ed8);
+}
+
+.billing-workbench .btn-outline:hover:not(:disabled) {
+  background-color: var(--ds-accent-primary-soft, #eff6ff);
+}
+
+.billing-workbench .btn:focus-visible,
+.billing-tab:focus-visible,
+.billing-tab-btn:focus-visible {
+  outline: 2px solid var(--ds-accent-primary, #155eef);
+  outline-offset: 2px;
 }
 
 .billing-scope-bar {
@@ -15,11 +76,11 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
+  padding: 14px 16px;
+  background: var(--ds-surface-primary, #ffffff);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  border-radius: var(--ds-radius-md, 8px);
+  box-shadow: none;
 }
 
 .billing-scope-controls {
@@ -45,61 +106,69 @@
   align-items: center;
   gap: 8px;
   font-size: 0.85rem;
-  color: var(--text-muted);
+  color: var(--ds-text-muted, #64748b);
 }
 
+/* Concept D Tab Bar (VQA-002 / VQA-014) */
 .billing-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px;
+  background: var(--ds-surface-subtle, #f1f5f9);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  border-radius: var(--ds-radius-md, 8px);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
+.billing-tab,
 .billing-tab-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 40px;
   padding: 8px 14px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--ds-radius-sm, 6px);
   background: transparent;
-  color: var(--text-muted);
-  font-size: 0.875rem;
+  color: var(--ds-text-secondary, #475569);
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s ease;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
+.billing-tab:hover,
 .billing-tab-btn:hover {
-  background: var(--bg-app);
-  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ds-text-primary, #0f172a);
 }
 
+.billing-tab.active,
 .billing-tab-btn.active {
-  background: var(--brand-primary);
+  background: var(--ds-accent-primary, #155eef);
+  border-color: var(--ds-accent-primary, #155eef);
   color: #ffffff;
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 .billing-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--ds-space-4, 16px);
   min-width: 0;
 }
 
 .billing-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 16px;
-  box-shadow: var(--shadow-sm);
+  background: var(--ds-surface-primary, #ffffff);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  border-radius: var(--ds-radius-md, 8px);
+  padding: 16px 18px;
+  box-shadow: none;
   min-width: 0;
 }
 
@@ -112,17 +181,32 @@
   margin-bottom: 12px;
 }
 
+.billing-card-header > div:first-child {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.billing-card-header:last-child {
+  margin-bottom: 0;
+}
+
+.billing-table td code {
+  white-space: nowrap;
+}
+
 .billing-card-title {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--text-main);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ds-text-primary, #0f172a);
+  letter-spacing: -0.01em;
 }
 
 .billing-card-subtitle {
-  margin: 2px 0 0;
-  font-size: 0.825rem;
-  color: var(--text-muted);
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--ds-text-muted, #64748b);
+  line-height: 1.45;
 }
 
 .billing-toolbar {
@@ -137,39 +221,51 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .billing-table-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  border-radius: var(--ds-radius-sm, 6px);
+}
+
+.billing-table-wrap:focus-visible {
+  outline: 2px solid var(--ds-accent-primary, #155eef);
+  outline-offset: -2px;
 }
 
 .billing-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 13px;
 }
 
 .billing-table th,
 .billing-table td {
   padding: 10px 12px;
   text-align: left;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--ds-border-subtle, #f1f5f9);
   vertical-align: middle;
 }
 
 .billing-table th {
-  background: #f8fafc;
+  background: var(--ds-surface-subtle, #f8fafc);
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--ds-text-secondary, #475569);
+  border-bottom-color: var(--ds-border-subtle, #e2e8f0);
   white-space: nowrap;
 }
 
+.billing-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
 .billing-table tbody tr:hover {
-  background: #f8fafc;
+  background: var(--ds-surface-hover, #f8fafc);
 }
 
 .billing-num {
@@ -196,25 +292,23 @@
 }
 
 .billing-kpi-box {
-  background: #f8fafc;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 12px;
+  background: var(--ds-surface-subtle, #f8fafc);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  border-radius: var(--ds-radius-sm, 6px);
+  padding: 12px 14px;
 }
 
 .billing-kpi-label {
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--text-muted);
+  color: var(--ds-text-muted, #64748b);
 }
 
 .billing-kpi-value {
   margin-top: 4px;
   font-size: 1.15rem;
   font-weight: 700;
-  color: var(--text-main);
+  color: var(--ds-text-primary, #0f172a);
   font-variant-numeric: tabular-nums;
 }
 
@@ -223,41 +317,41 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
+  padding: 11px 14px;
+  border-radius: var(--ds-radius-sm, 6px);
+  font-size: 13px;
   border: 1px solid transparent;
 }
 
 .billing-alert-error {
-  background: var(--status-danger-bg);
-  color: var(--status-danger-text);
-  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg, #fef2f2);
+  color: var(--status-danger-text, #991b1b);
+  border-color: var(--status-danger-border, #fecaca);
 }
 
 .billing-alert-warning {
-  background: var(--status-warning-bg);
-  color: var(--status-warning-text);
-  border-color: var(--status-warning-border);
+  background: var(--status-warning-bg, #fffbeb);
+  color: var(--status-warning-text, #92400e);
+  border-color: var(--status-warning-border, #fde68a);
 }
 
 .billing-alert-success {
-  background: var(--status-success-bg);
-  color: var(--status-success-text);
-  border-color: var(--status-success-border);
+  background: var(--status-success-bg, #ecfdf5);
+  color: var(--status-success-text, #065f46);
+  border-color: var(--status-success-border, #a7f3d0);
 }
 
 .billing-alert-info {
-  background: var(--status-info-bg);
-  color: var(--status-info-text);
-  border-color: var(--status-info-border);
+  background: var(--status-info-bg, #eff6ff);
+  color: var(--status-info-text, #1d4ed8);
+  border-color: var(--status-info-border, #bfdbfe);
 }
 
 .billing-json-pre {
   background: #0f172a;
   color: #e2e8f0;
   padding: 12px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--ds-radius-sm, 6px);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.78rem;
   overflow-x: auto;
@@ -268,8 +362,8 @@
 .billing-empty {
   padding: 28px 16px;
   text-align: center;
-  color: var(--text-muted);
-  font-size: 0.9rem;
+  color: var(--ds-text-muted, #64748b);
+  font-size: 13.5px;
 }
 
 .billing-subtabs {
@@ -279,26 +373,27 @@
 }
 
 .billing-subtab-btn {
+  min-height: 36px;
   padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-actionable);
-  background: #ffffff;
-  color: var(--text-main);
-  font-size: 0.825rem;
+  border-radius: var(--ds-radius-sm, 6px);
+  border: 1px solid var(--ds-border-strong, #cbd5e1);
+  background: var(--ds-surface-primary, #ffffff);
+  color: var(--ds-text-primary, #0f172a);
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .billing-subtab-btn.active {
-  background: var(--brand-navy-900);
+  background: var(--ds-accent-primary, #155eef);
   color: #ffffff;
-  border-color: var(--brand-navy-900);
+  border-color: var(--ds-accent-primary, #155eef);
 }
 
 .billing-btn-sm {
   min-height: 32px;
-  padding: 4px 10px;
-  font-size: 0.8rem;
+  padding: 5px 10px;
+  font-size: 12.5px;
 }
 
 @media (max-width: 900px) {
@@ -307,7 +402,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .billing-grid-2,
   .billing-grid-3 {
     grid-template-columns: 1fr;
@@ -316,5 +411,12 @@
   .billing-scope-field {
     max-width: 100%;
     min-width: 100%;
+  }
+
+  .billing-tab,
+  .billing-tab-btn,
+  .billing-subtab-btn,
+  .billing-workbench .btn {
+    min-height: 44px;
   }
 }

@@ -11,6 +11,8 @@ import { AuthContext } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
 import { formatDate, formatDateTime, FormatterContext } from '../../utils/formatters';
 import { evaluateSchemaCondition } from '../../utils/schemaConditions';
+import { formatHierarchyPath, stripLeadingPlus } from '../../utils/mdmFormatters';
+import '../../styles/admin-mdm.css';
 
 export interface DynamicListProps {
   schema: EntitySchema;
@@ -153,6 +155,31 @@ export const DynamicList: React.FC<DynamicListProps> = ({
 
     if (rawVal === undefined || rawVal === null || rawVal === '') {
       return <span className="cell-muted">—</span>;
+    }
+
+    if (col.field === 'hierarchyPath' || col.field === 'materializedPath') {
+      const formatted = formatHierarchyPath(String(rawVal), item, items);
+      if (formatted.segments.length > 0) {
+        return (
+          <span className="hierarchy-path-trail" title={formatted.fullRaw} data-testid={`hierarchy-path-${col.field}`}>
+            {formatted.segments.map((seg, segIdx) => {
+              const isCurrent = segIdx === formatted.segments.length - 1;
+              return (
+                <React.Fragment key={`${seg}-${segIdx}`}>
+                  {segIdx > 0 && (
+                    <span className="hierarchy-path-sep" aria-hidden="true">
+                      ›
+                    </span>
+                  )}
+                  <span className={isCurrent ? 'hierarchy-path-seg hierarchy-path-seg-current' : 'hierarchy-path-seg'}>
+                    {seg}
+                  </span>
+                </React.Fragment>
+              );
+            })}
+          </span>
+        );
+      }
     }
 
     const format = col.format || fieldDef?.type || 'text';
@@ -301,7 +328,7 @@ export const DynamicList: React.FC<DynamicListProps> = ({
               data-testid={`action-${action.id}`}
             >
               {action.icon && <AppIcon name={action.icon} size="sm" />}
-              <span>{action.label}</span>
+              <span>{action.icon === 'Plus' ? stripLeadingPlus(action.label) : action.label}</span>
             </button>
           ))}
         </div>
@@ -344,7 +371,7 @@ export const DynamicList: React.FC<DynamicListProps> = ({
                 onClick={() => onAction(headerActions[0].id)}
               >
                 <AppIcon name={headerActions[0].icon || 'Plus'} size="sm" />
-                <span>{schema.views.list.emptyState.actionLabel}</span>
+                <span>{stripLeadingPlus(schema.views.list.emptyState.actionLabel)}</span>
               </button>
             )}
           </div>
@@ -352,7 +379,12 @@ export const DynamicList: React.FC<DynamicListProps> = ({
           <>
             {/* DESKTOP / TABLET TABLE VIEW */}
             {!isMobileViewport ? (
-            <div className="table-responsive desktop-table-view">
+            <div
+              className="table-responsive desktop-table-view"
+              tabIndex={0}
+              role="region"
+              aria-label={`${schema.pluralTitle} table`}
+            >
               <table className="enterprise-data-table" data-testid="entity-table">
                 <thead>
                   <tr>
@@ -539,7 +571,7 @@ export const DynamicList: React.FC<DynamicListProps> = ({
                 aria-label="Previous page"
               >
                 <AppIcon name="ChevronLeft" size="sm" />
-                <span>Prev</span>
+                <span>Previous</span>
               </button>
               <span className="page-indicator">
                 Page {page} of {totalPages}
@@ -559,309 +591,6 @@ export const DynamicList: React.FC<DynamicListProps> = ({
         )}
       </div>
 
-      <style>{`
-        .dynamic-list-container {
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
-          min-width: 0;
-        }
-        .sr-only {
-          position: absolute;
-          width: 1px;
-          height: 1px;
-          padding: 0;
-          margin: -1px;
-          overflow: hidden;
-          clip: rect(0, 0, 0, 0);
-          border: 0;
-        }
-        .list-toolbar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 16px 20px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .toolbar-left {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          flex: 1;
-          min-width: 220px;
-          flex-wrap: wrap;
-        }
-        .toolbar-right {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          flex-wrap: wrap;
-        }
-        .search-box {
-          position: relative;
-          display: flex;
-          align-items: center;
-          width: 100%;
-          max-width: 320px;
-          min-width: 180px;
-        }
-        .search-icon {
-          position: absolute;
-          left: 12px;
-          pointer-events: none;
-        }
-        .search-input {
-          width: 100%;
-          padding: 9px 34px;
-          border-radius: var(--radius-sm);
-          border: 1px solid var(--border-actionable);
-          font-family: inherit;
-          font-size: 13.5px;
-          color: var(--text-main);
-          background: #ffffff;
-          min-height: 40px;
-        }
-        .search-input:focus {
-          outline: none;
-          border-color: var(--brand-primary);
-          box-shadow: 0 0 0 3px rgba(82, 84, 230, 0.15);
-        }
-        .filter-select {
-          min-height: 40px;
-          padding: 8px 12px;
-          border-radius: var(--radius-sm);
-          border: 1px solid var(--border-actionable);
-          background: #ffffff;
-          color: var(--text-main);
-          font-size: 13px;
-        }
-        .clear-search-btn {
-          position: absolute;
-          right: 10px;
-          color: var(--text-muted);
-          padding: 2px;
-        }
-        .table-card {
-          padding: 0;
-          overflow: hidden;
-        }
-        .table-responsive {
-          width: 100%;
-          overflow-x: auto;
-        }
-        .enterprise-data-table {
-          width: 100%;
-          border-collapse: collapse;
-          text-align: left;
-          font-size: 13.5px;
-        }
-        .enterprise-data-table th {
-          background: #f8fafc;
-          padding: 12px 16px;
-          font-size: 11.5px;
-          font-weight: 700;
-          color: var(--text-muted);
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-          border-bottom: 1px solid var(--border-subtle);
-          user-select: none;
-        }
-        .th-sort-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          font: inherit;
-          text-transform: inherit;
-          letter-spacing: inherit;
-          color: inherit;
-          padding: 2px 4px;
-          border-radius: var(--radius-xs);
-          width: 100%;
-        }
-        .th-sort-btn.text-right { justify-content: flex-end; }
-        .th-sort-btn.text-center { justify-content: center; }
-        .th-sort-btn:hover { color: var(--brand-primary); }
-        .th-content { display: inline-flex; align-items: center; gap: 6px; }
-        .sort-icon-wrap { display: inline-flex; }
-        .enterprise-data-table td {
-          padding: 13px 16px;
-          border-bottom: 1px solid var(--border-subtle);
-          color: var(--text-main);
-          vertical-align: middle;
-        }
-        .enterprise-data-table tbody tr:hover { background: #fafbfc; }
-        .text-center { text-align: center; }
-        .text-right { text-align: right; }
-        .tabular-nums { font-variant-numeric: tabular-nums; }
-        .code-badge {
-          display: inline-block;
-          font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
-          font-weight: 700;
-          font-size: 12.5px;
-          padding: 2px 7px;
-          background: #f1f5f9;
-          border-radius: var(--radius-xs);
-          color: var(--brand-navy-900);
-          border: 1px solid #e2e8f0;
-        }
-        .currency-pill {
-          display: inline-block;
-          font-family: monospace;
-          font-weight: 700;
-          font-size: 12px;
-          padding: 2px 8px;
-          background: #eef2ff;
-          color: #4338ca;
-          border-radius: var(--radius-xs);
-        }
-        .cell-muted { color: var(--text-muted); }
-        .row-actions-group {
-          display: flex;
-          align-items: center;
-          justify-content: flex-end;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-        .btn-row-action {
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          padding: 6px 10px;
-          min-height: 32px;
-          border-radius: var(--radius-xs);
-          font-size: 12px;
-          font-weight: 600;
-          border: 1px solid transparent;
-        }
-        .btn-row-secondary { background: #ffffff; border-color: #cbd5e1; color: var(--text-main); }
-        .btn-row-secondary:hover { background: #f1f5f9; border-color: var(--brand-primary); }
-        .btn-row-outline { background: transparent; border-color: var(--brand-primary); color: var(--brand-primary); }
-        .btn-row-primary { background: var(--brand-primary); color: #ffffff; }
-        .btn-row-danger { background: #fffafa; border-color: #fca5a5; color: var(--status-danger-text); }
-        .btn-row-danger:hover { background: var(--status-danger-bg); border-color: var(--status-danger-border); }
-        .mobile-cards-view {
-          display: none;
-          flex-direction: column;
-          gap: 12px;
-          padding: 12px;
-        }
-        .mobile-entity-card {
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          padding: 14px;
-          background: #ffffff;
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-        }
-        .mobile-card-grid {
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-          margin: 0;
-        }
-        .mobile-card-row {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 12px;
-          border-bottom: 1px dashed #e2e8f0;
-          padding-bottom: 6px;
-        }
-        .mobile-card-label {
-          font-size: 12px;
-          font-weight: 650;
-          color: var(--text-muted);
-        }
-        .mobile-card-value {
-          margin: 0;
-          font-size: 13px;
-          text-align: right;
-          word-break: break-word;
-        }
-        .mobile-card-actions {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 8px;
-          justify-content: flex-end;
-        }
-        .table-loading-skeleton {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 12px;
-          padding: 48px 24px;
-          color: var(--text-muted);
-          font-size: 14px;
-        }
-        .spin-icon { animation: spin 1s linear infinite; }
-        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-        .empty-state-card {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          padding: 56px 24px;
-          text-align: center;
-        }
-        .empty-icon-wrap {
-          width: 64px;
-          height: 64px;
-          border-radius: var(--radius-full);
-          background: #f1f5f9;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          margin-bottom: 16px;
-        }
-        .empty-title { font-size: 17px; font-weight: 750; color: var(--text-main); margin-bottom: 6px; }
-        .empty-desc { font-size: 13.5px; color: var(--text-muted); max-width: 440px; margin-bottom: 20px; }
-        .table-pagination {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 14px 20px;
-          background: #f8fafc;
-          border-top: 1px solid var(--border-subtle);
-          font-size: 13px;
-          color: var(--text-muted);
-          flex-wrap: wrap;
-          gap: 12px;
-        }
-        .pagination-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-        .page-size-select {
-          padding: 5px 8px;
-          border-radius: var(--radius-xs);
-          border: 1px solid #cbd5e1;
-          background: #ffffff;
-          font-size: 12.5px;
-        }
-        .btn-page-nav {
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          padding: 5px 10px;
-          background: #ffffff;
-          border: 1px solid #cbd5e1;
-          border-radius: var(--radius-xs);
-          color: var(--text-main);
-          font-size: 12.5px;
-          font-weight: 600;
-        }
-        .btn-page-nav:disabled { opacity: 0.5; cursor: not-allowed; }
-        .page-indicator { font-weight: 600; }
-        @media (max-width: 900px) {
-          .col-priority-low { display: none; }
-        }
-        @media (max-width: 767px) {
-          .desktop-table-view { display: none; }
-          .mobile-cards-view { display: flex; }
-          .search-box { max-width: 100%; }
-          .table-pagination { flex-direction: column; align-items: stretch; text-align: center; }
-          .pagination-controls { justify-content: center; }
-        }
-      `}</style>
     </div>
   );
 };

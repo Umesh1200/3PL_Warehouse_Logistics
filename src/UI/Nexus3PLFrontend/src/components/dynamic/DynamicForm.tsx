@@ -17,6 +17,8 @@ import {
   resolveEffectiveTimeZone,
 } from '../../utils/formatters';
 import { CustomWidgetRenderer } from './CustomWidgetRegistry';
+import { stripLeadingPlus } from '../../utils/mdmFormatters';
+import '../../styles/admin-mdm.css';
 
 export interface DynamicFormProps {
   schema: EntitySchema;
@@ -28,6 +30,7 @@ export interface DynamicFormProps {
   errorMessage?: string | null;
   fieldErrors?: Record<string, string>;
   mode?: 'create' | 'edit';
+  readOnlyMode?: boolean;
   scopeDefaults?: Record<string, any>;
 }
 
@@ -147,8 +150,10 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
   errorMessage,
   fieldErrors,
   mode = 'create',
+  readOnlyMode = false,
   scopeDefaults = {},
 }) => {
+  const isReadOnlyForm = Boolean(schema.readOnlyCatalog || readOnlyMode);
   const auth = useContext(AuthContext);
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -840,7 +845,7 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
                 data-testid={`repeater-add-${field.name}`}
               >
                 <AppIcon name="Plus" size="xs" />
-                <span>{field.repeater?.addLabel || `+ Add ${field.label}`}</span>
+                <span>{stripLeadingPlus(field.repeater?.addLabel || `Add ${field.label}`)}</span>
               </button>
             )}
           </div>
@@ -1107,12 +1112,13 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
             className="btn btn-secondary"
             onClick={onCancel}
             disabled={isSubmitting}
+            data-testid="form-cancel-btn"
           >
             <AppIcon name="X" size="sm" />
-            <span>Cancel</span>
+            <span>{isReadOnlyForm ? 'Close' : 'Cancel'}</span>
           </button>
         )}
-        {!schema.readOnlyCatalog && (
+        {!isReadOnlyForm && (
           <button
             type="submit"
             className="btn btn-primary"
@@ -1130,109 +1136,6 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
           </button>
         )}
       </div>
-
-      <style>{`
-        .dynamic-form { display: flex; flex-direction: column; gap: 18px; }
-        .form-alert-error {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          padding: 12px 16px;
-          background: var(--status-danger-bg);
-          border: 1px solid var(--status-danger-border);
-          color: var(--status-danger-text);
-          border-radius: var(--radius-sm);
-          font-size: 13.5px;
-        }
-        .form-section {
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          padding: 16px 18px;
-          margin: 0;
-          background: #ffffff;
-        }
-        .section-legend {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 14px;
-          font-weight: 700;
-          color: var(--text-main);
-          padding: 0 6px;
-        }
-        .section-desc { font-size: 12.5px; color: var(--text-muted); margin: 4px 0 14px; }
-        .section-fields { display: grid; gap: 14px; }
-        .grid-1-col { grid-template-columns: 1fr; }
-        .grid-2-col { grid-template-columns: 1fr 1fr; }
-        .grid-3-col { grid-template-columns: repeat(3, 1fr); }
-        @media (max-width: 768px) {
-          .grid-3-col { grid-template-columns: 1fr 1fr; }
-        }
-        @media (max-width: 640px) {
-          .grid-2-col, .grid-3-col { grid-template-columns: 1fr; }
-        }
-        .form-field-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-        .col-span-full { grid-column: 1 / -1; }
-        .field-label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--text-main); }
-        .required-star { color: var(--status-danger-text); font-weight: 700; }
-        .form-input, .form-select, .form-textarea {
-          width: 100%;
-          padding: 9px 12px;
-          border-radius: var(--radius-sm);
-          border: 1px solid var(--border-actionable);
-          font-family: inherit;
-          font-size: 13.5px;
-          color: var(--text-main);
-          background: #ffffff;
-        }
-        .form-input:disabled, .form-select:disabled, .form-textarea:disabled {
-          background: #f1f5f9;
-          color: var(--text-muted);
-          cursor: not-allowed;
-          border-color: #cbd5e1;
-        }
-        .input-error { border-color: var(--status-danger-border) !important; background: #fffafa !important; }
-        .input-with-suffix { display: flex; align-items: center; gap: 8px; }
-        .unit-suffix { font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
-        .tabular-nums { font-variant-numeric: tabular-nums; }
-        .code-font { font-family: 'JetBrains Mono', 'SF Mono', Consolas, monospace; font-weight: 600; }
-        .currency-input { text-transform: uppercase; }
-        .field-helper { font-size: 11.5px; color: var(--text-muted); display: block; margin-top: 2px; }
-        .field-error-msg { font-size: 12px; font-weight: 600; color: var(--status-danger-text); }
-        .checkbox-label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; margin-top: 6px; }
-        .form-checkbox { width: 18px; height: 18px; cursor: pointer; }
-        .repeater-box { display: flex; flex-direction: column; gap: 10px; }
-        .repeater-item-card { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); padding: 12px; background: #fafbfc; }
-        .repeater-item-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-        .repeater-subgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-        @media (max-width: 640px) { .repeater-subgrid { grid-template-columns: 1fr; } }
-        .widget-box { display: flex; flex-direction: column; gap: 10px; }
-        .widget-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-        .widget-subtext { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; }
-        .widget-subgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-        @media (max-width: 640px) { .widget-subgrid { grid-template-columns: 1fr; } }
-        .widget-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-        .widget-actions-end { display: flex; justify-content: flex-end; }
-        .widget-divider { border-top: 1px dashed var(--border-subtle); margin: 4px 0; }
-        .widget-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
-        .widget-list-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: var(--radius-xs); font-size: 12.5px; }
-        .widget-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-        .widget-alert { padding: 8px 12px; border-radius: var(--radius-xs); font-size: 12.5px; }
-        .widget-alert-ok { background: var(--status-success-bg); color: var(--status-success-text); }
-        .widget-alert-err { background: var(--status-danger-bg); color: var(--status-danger-text); }
-        .form-sticky-footer {
-          position: sticky;
-          bottom: 0;
-          background: #ffffff;
-          display: flex;
-          align-items: center;
-          justify-content: flex-end;
-          gap: 12px;
-          padding: 14px 0 4px;
-          border-top: 1px solid var(--border-subtle);
-          z-index: 5;
-        }
-      `}</style>
     </form>
   );
 };

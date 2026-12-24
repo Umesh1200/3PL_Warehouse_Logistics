@@ -278,16 +278,16 @@ export const CarrierMasterAdminPage: React.FC = () => {
         <BillingAlert tone="success" message={success} onDismiss={() => setSuccess(null)} />
 
         <div className="billing-tabs" role="tablist" aria-label="Carrier master sections">
-          <button type="button" role="tab" aria-selected={activeTab === 'carriers'} className={`billing-tab ${activeTab === 'carriers' ? 'active' : ''}`} onClick={() => setActiveTab('carriers')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'carriers'} className={`billing-tab-btn ${activeTab === 'carriers' ? 'active' : ''}`} onClick={() => setActiveTab('carriers')}>
             Carriers &amp; Services ({carriers.length})
           </button>
-          <button type="button" role="tab" aria-selected={activeTab === 'zones'} className={`billing-tab ${activeTab === 'zones' ? 'active' : ''}`} onClick={() => setActiveTab('zones')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'zones'} className={`billing-tab-btn ${activeTab === 'zones' ? 'active' : ''}`} onClick={() => setActiveTab('zones')}>
             Shipping Zones &amp; Rules ({zones.length})
           </button>
-          <button type="button" role="tab" aria-selected={activeTab === 'agreements'} className={`billing-tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => setActiveTab('agreements')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'agreements'} className={`billing-tab-btn ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => setActiveTab('agreements')}>
             Carrier Rate Agreements ({agreements.length})
           </button>
-          <button type="button" role="tab" aria-selected={activeTab === 'quote'} className={`billing-tab ${activeTab === 'quote' ? 'active' : ''}`} onClick={() => setActiveTab('quote')}>
+          <button type="button" role="tab" aria-selected={activeTab === 'quote'} className={`billing-tab-btn ${activeTab === 'quote' ? 'active' : ''}`} onClick={() => setActiveTab('quote')}>
             Dynamic Quote &amp; Zone Resolution
           </button>
         </div>
@@ -306,7 +306,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
               {carriers.length === 0 ? (
                 <div className="billing-empty">{loading ? 'Loading carriers...' : 'No carriers found.'}</div>
               ) : (
-                <div className="billing-table-wrap">
+                <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Carriers table">
                   <table className="billing-table">
                     <thead>
                       <tr>
@@ -324,7 +324,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                       {carriers.map((c) => {
                         const st = normalizeEnumLabel(c.status);
                         return (
-                          <tr key={c.id} style={selectedCarrier?.id === c.id ? { background: '#eef2ff' } : undefined}>
+                          <tr key={c.id} style={selectedCarrier?.id === c.id ? { background: 'var(--ds-accent-primary-soft, #eff6ff)' } : undefined}>
                             <td><code>{c.carrierCode}</code></td>
                             <td>{c.name}</td>
                             <td>{normalizeEnumLabel(c.mode)}</td>
@@ -383,7 +383,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                 {selectedCarrier.services.length === 0 ? (
                   <div className="billing-empty">No carrier services configured.</div>
                 ) : (
-                  <div className="billing-table-wrap">
+                  <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Carrier services table">
                     <table className="billing-table">
                       <thead>
                         <tr>
@@ -429,7 +429,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
               {zones.length === 0 ? (
                 <div className="billing-empty">{loading ? 'Loading zones...' : 'No shipping zones configured.'}</div>
               ) : (
-                <div className="billing-table-wrap">
+                <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Shipping zones table">
                   <table className="billing-table">
                     <thead>
                       <tr>
@@ -445,7 +445,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                     </thead>
                     <tbody>
                       {zones.map((z) => (
-                        <tr key={z.id} style={selectedZone?.id === z.id ? { background: '#eef2ff' } : undefined}>
+                        <tr key={z.id} style={selectedZone?.id === z.id ? { background: 'var(--ds-accent-primary-soft, #eff6ff)' } : undefined}>
                           <td><code>{z.zoneCode}</code></td>
                           <td>{z.name}</td>
                           <td>{z.countryCode}</td>
@@ -482,7 +482,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                 {selectedZone.rules.length === 0 ? (
                   <div className="billing-empty">No geographic rules defined for this zone.</div>
                 ) : (
-                  <div className="billing-table-wrap">
+                  <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Zone rules table">
                     <table className="billing-table">
                       <thead>
                         <tr>
@@ -535,7 +535,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
               {agreements.length === 0 ? (
                 <div className="billing-empty">{loading ? 'Loading agreements...' : 'No carrier rate agreements found.'}</div>
               ) : (
-                <div className="billing-table-wrap">
+                <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Carrier rate agreements table">
                   <table className="billing-table">
                     <thead>
                       <tr>
@@ -633,7 +633,7 @@ export const CarrierMasterAdminPage: React.FC = () => {
                   <p style={{ fontSize: '0.875rem', marginBottom: 8 }}>
                     Resolved Zone: <strong>{quoteResult.resolvedZone ? `${quoteResult.resolvedZone.zoneCode} (${quoteResult.resolvedZone.zoneName})` : 'None matched'}</strong>
                   </p>
-                  <div className="billing-table-wrap">
+                  <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Resolved quotes table">
                     <table className="billing-table">
                       <thead>
                         <tr>

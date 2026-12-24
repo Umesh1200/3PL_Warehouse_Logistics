@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { adminApi } from '../../services/adminApi';
 import { RoleDto, AccessLevel, PermissionAssignmentDto, formatAccessLevel, normalizeAccessLevel } from '../../types/auth';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
+import '../../styles/admin-mdm.css';
+
+const COLLAPSED_PERM_LIMIT = 6;
 
 export const RolesPage: React.FC = () => {
   const [roles, setRoles] = useState<RoleDto[]>([]);
@@ -16,6 +19,8 @@ export const RolesPage: React.FC = () => {
   const [selectedAccessLevel, setSelectedAccessLevel] = useState<AccessLevel>(AccessLevel.Read);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [expandedRoleIds, setExpandedRoleIds] = useState<Record<string, boolean>>({});
+  const [permSearch, setPermSearch] = useState<string>('');
 
   const loadData = async () => {
     setIsLoading(true);
@@ -53,6 +58,7 @@ export const RolesPage: React.FC = () => {
     setSelectedPermissions(existingPermKeys);
     setPermissionLevels(initialLevels);
     setSelectedAccessLevel(AccessLevel.Read);
+    setPermSearch('');
     setModalError(null);
   };
 
@@ -60,7 +66,24 @@ export const RolesPage: React.FC = () => {
     setEditingRole(null);
     setSelectedPermissions([]);
     setPermissionLevels({});
+    setPermSearch('');
     setModalError(null);
+  };
+
+  useEffect(() => {
+    if (!editingRole) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSaving) {
+        closePermissionModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingRole, isSaving]);
+
+  const toggleRoleExpanded = (roleId: string | number) => {
+    const key = String(roleId);
+    setExpandedRoleIds((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const togglePermission = (perm: string) => {
@@ -146,7 +169,12 @@ export const RolesPage: React.FC = () => {
               Loading security roles catalog...
             </div>
           ) : (
-            <div className="table-responsive">
+            <div
+              className="table-responsive"
+              tabIndex={0}
+              role="region"
+              aria-label="Roles and access control table"
+            >
               <table className="data-table">
                 <thead>
                   <tr>
@@ -181,18 +209,41 @@ export const RolesPage: React.FC = () => {
                           <td>
                             <div className="perms-chip-wrap">
                               {role.permissions && role.permissions.length > 0 ? (
-                                role.permissions.map((p: any, idx) => {
-                                  const permKey = typeof p === 'string' ? p : p.permissionKey;
-                                  const accessLabel =
-                                    typeof p === 'object' && p.accessLevel
-                                      ? ` (${formatAccessLevel(p.accessLevel)})`
-                                      : '';
+                                (() => {
+                                  const isExpanded = Boolean(expandedRoleIds[String(role.id)]);
+                                  const totalPerms = role.permissions.length;
+                                  const visiblePerms = isExpanded
+                                    ? role.permissions
+                                    : role.permissions.slice(0, COLLAPSED_PERM_LIMIT);
+                                  const hiddenCount = totalPerms - visiblePerms.length;
                                   return (
-                                    <span key={`${permKey}-${idx}`} className="perm-chip">
-                                      {permKey}{accessLabel}
-                                    </span>
+                                    <>
+                                      {visiblePerms.map((p: any, idx) => {
+                                        const permKey = typeof p === 'string' ? p : p.permissionKey;
+                                        const accessLabel =
+                                          typeof p === 'object' && p.accessLevel
+                                            ? ` (${formatAccessLevel(p.accessLevel)})`
+                                            : '';
+                                        return (
+                                          <span key={`${permKey}-${idx}`} className="perm-chip">
+                                            {permKey}{accessLabel}
+                                          </span>
+                                        );
+                                      })}
+                                      {totalPerms > COLLAPSED_PERM_LIMIT && (
+                                        <button
+                                          type="button"
+                                          className="perm-expand-btn"
+                                          aria-expanded={isExpanded}
+                                          onClick={() => toggleRoleExpanded(role.id)}
+                                          data-testid={`toggle-perms-${role.id}`}
+                                        >
+                                          {isExpanded ? 'Show less' : `+${hiddenCount} more`}
+                                        </button>
+                                      )}
+                                    </>
                                   );
-                                })
+                                })()
                               ) : (
                                 <span className="no-perms">No explicit grants</span>
                               )}
@@ -261,8 +312,22 @@ export const RolesPage: React.FC = () => {
                   </select>
                 </div>
 
+                <div className="perm-modal-search-row">
+                  <input
+                    type="search"
+                    className="perm-modal-search"
+                    placeholder="Filter permissions..."
+                    aria-label="Filter permissions"
+                    value={permSearch}
+                    onChange={(e) => setPermSearch(e.target.value)}
+                    data-testid="role-perm-search"
+                  />
+                </div>
+
                 <div className="perms-grid">
-                  {allPermissions.map((perm) => {
+                  {allPermissions
+                    .filter((perm) => !permSearch.trim() || perm.toLowerCase().includes(permSearch.trim().toLowerCase()))
+                    .map((perm) => {
                     const isChecked = selectedPermissions.includes(perm);
                     const currentLevel = normalizeAccessLevel(permissionLevels[perm] ?? selectedAccessLevel);
                     return (
@@ -320,118 +385,6 @@ export const RolesPage: React.FC = () => {
           </div>
         )}
 
-        <style>{`
-          .roles-page {
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
-          }
-          .role-title {
-            font-weight: 750;
-            color: var(--text-main);
-            font-size: 14px;
-          }
-          .role-desc-text {
-            color: var(--text-muted);
-            font-size: 13px;
-          }
-          .perms-chip-wrap {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 4px;
-            max-width: 480px;
-          }
-          .perm-chip {
-            background: #f1f5f9;
-            color: #334155;
-            font-size: 11px;
-            font-weight: 600;
-            padding: 2px 6px;
-            border-radius: 3px;
-            font-family: monospace;
-          }
-          .no-perms {
-            color: var(--text-muted);
-            font-style: italic;
-            font-size: 12px;
-          }
-          .modal-card-wide {
-            max-width: 680px;
-          }
-          .modal-scrollable {
-            max-height: 440px;
-            overflow-y: auto;
-          }
-          .access-level-picker {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 16px;
-            background: #f8fafc;
-            padding: 10px 14px;
-            border-radius: var(--radius-xs);
-          }
-          .access-level-picker label {
-            font-size: 12.5px;
-            font-weight: 650;
-            color: var(--text-main);
-          }
-          .access-select {
-            height: 34px;
-            padding: 4px 10px;
-            width: 140px;
-          }
-          .perms-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-            gap: 8px;
-          }
-          .perm-card-check {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            padding: 8px 10px;
-            border: 1px solid var(--border-subtle);
-            border-radius: var(--radius-xs);
-            cursor: pointer;
-            transition: all var(--transition-fast);
-          }
-          .perm-card-label {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            flex: 1;
-            margin: 0;
-          }
-          .perm-level-inline {
-            display: flex;
-            align-items: center;
-          }
-          .access-level-mini-select {
-            height: 26px;
-            padding: 2px 6px;
-            font-size: 11.5px;
-            width: auto;
-            border-radius: 4px;
-            border: 1px solid var(--border-subtle);
-            background: #fff;
-          }
-          .perm-card-check:hover {
-            background: #f8fafc;
-          }
-          .perm-card-check.selected {
-            background: #eeefff;
-            border-color: var(--brand-primary);
-          }
-          .perm-key-text {
-            font-size: 12px;
-            font-weight: 600;
-            color: var(--text-main);
-            font-family: monospace;
-          }
-        `}</style>
       </div>
     </PermissionGuard>
   );

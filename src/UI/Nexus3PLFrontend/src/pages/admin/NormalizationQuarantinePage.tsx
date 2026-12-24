@@ -10,6 +10,7 @@ import {
   PagedNormalizationQuarantineResponse,
   fetchNormalizationQuarantine,
 } from '../../services/normalizationService';
+import '../../styles/admin-mdm.css';
 
 const QUARANTINE_PERMISSIONS = [
   'global:normalization:view',
@@ -210,7 +211,12 @@ export const NormalizationQuarantinePage: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="table-responsive">
+              <div
+                className="table-responsive"
+                tabIndex={0}
+                role="region"
+                aria-label="Country normalization diagnostics table"
+              >
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -337,32 +343,6 @@ export const NormalizationQuarantinePage: React.FC = () => {
           )}
         </div>
 
-        <style>{`
-          .quarantine-page { display: flex; flex-direction: column; gap: 16px; min-width: 0; max-width: 100%; }
-          .quarantine-kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; }
-          .kpi-card { background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-          .kpi-label { font-size: 12px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
-          .kpi-value { font-size: 24px; font-weight: 700; }
-          .kpi-warn { color: #b45309; }
-          .kpi-ok { color: #15803d; }
-          .kpi-scope { font-size: 15px; font-weight: 600; color: var(--text-main); word-break: break-word; }
-          .quarantine-filters { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border-subtle); background: #f8fafc; }
-          .quarantine-filters .form-field { flex: 1 1 180px; min-width: 0; max-width: 100%; }
-          .quarantine-search-field { flex: 2 1 200px; min-width: 0; max-width: 100%; }
-          .table-responsive { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-          .entity-cell { display: flex; flex-direction: column; gap: 2px; }
-          .entity-type-label { font-weight: 600; color: var(--text-main); }
-          .entity-meta { font-size: 12px; color: var(--text-muted); }
-          .raw-value-chip { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
-          .badge-warning { background: #fef3c7; color: #92400e; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-          .flag-list { display: flex; flex-wrap: wrap; gap: 4px; }
-          .flag-pill { background: #e0e7ff; color: #3730a3; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
-          .reason-cell { max-width: 320px; font-size: 13px; color: var(--text-main); }
-          .error-banner { margin: 16px; padding: 12px 16px; border-radius: var(--radius-sm); background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
-          .quarantine-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border-subtle); }
-          .pagination-meta { font-size: 13px; color: var(--text-muted); }
-          .pagination-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-        `}</style>
       </div>
     </PermissionGuard>
   );

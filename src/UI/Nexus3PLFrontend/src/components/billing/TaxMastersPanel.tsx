@@ -539,7 +539,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
           {jurisdictions.length === 0 ? (
             <div className="billing-empty">{loading ? 'Loading tax jurisdictions...' : 'No tax jurisdictions found.'}</div>
           ) : (
-            <div className="billing-table-wrap">
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Tax jurisdictions table">
               <table className="billing-table">
                 <thead>
                   <tr>
@@ -619,7 +619,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
           {rules.length === 0 ? (
             <div className="billing-empty">{loading ? 'Loading tax rate rules...' : 'No tax rate rules found.'}</div>
           ) : (
-            <div className="billing-table-wrap">
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Tax rate rules table">
               <table className="billing-table">
                 <thead>
                   <tr>
@@ -699,7 +699,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
           {profiles.length === 0 ? (
             <div className="billing-empty">{loading ? 'Loading client tax profiles...' : 'No client tax profiles found for current scope.'}</div>
           ) : (
-            <div className="billing-table-wrap">
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Client tax profiles table">
               <table className="billing-table">
                 <thead>
                   <tr>
