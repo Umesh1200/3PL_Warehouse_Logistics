@@ -1,14 +1,12 @@
 {
-  "phase": "7.7.7",
-  "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31",
-  "executedAt": "2026-12-22T14:44:39.971Z",
+  "phase": "7.7.7-remediation",
+  "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab",
+  "executedAt": "2026-12-24T04:07:10.063Z",
   "verificationMode": "isolated-synthetic-api-fixture",
-  "liveBackendNote": "Local WebApi (127.0.0.1:5000) was offline during this run; live backend acceptance requires running stack.",
+  "liveBackendNote": "Local Docker/PostgreSQL/Redis/WebApi were offline during this run; live backend acceptance runs via GitHub Actions.",
   "bundleCheck": {
-    "devExcluded": false,
-    "leaked": [
-      "assets\\index-Dr8i8k2F.js"
-    ]
+    "devExcluded": true,
+    "leaked": []
   },
   "measuredShell": {
     "sidebarExpandedWidth": 240,
@@ -21,9 +19,14 @@
   "vqa016SchemaRequestsAcross3Routes": 2,
   "activeCurrentCountPutaway": 1,
   "overflows": [],
-  "a11yScans": 4,
+  "a11yScans": 6,
   "a11yFailures": [],
   "checks": {
+    "loginDesktopClean": true,
+    "loginPasswordToggleWorked": true,
+    "loginInvalidFeedbackShown": true,
+    "loginUnavailableBannerShown": true,
+    "loginMobileNoOverflow": true,
     "expandedSidebar240px": true,
     "collapsedRail64px": true,
     "header52px": true,
@@ -34,6 +37,7 @@
     "profileMenuOpened": true,
     "restrictedRoleHidesAdminEverywhere": true,
     "putawaySingleActiveNavItem": true,
+    "mobileDrawerTabContained": true,
     "vqa016InitialLoadedAndWarmCached": true,
     "zeroOverflowsAll8Viewports": true
   }

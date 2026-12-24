@@ -115,7 +115,7 @@ describe('VS-F01-R01: Authoritative Readiness & Recoverable Login State', () => 
 
     // User submits login while backend restarts (503)
     fireEvent.change(screen.getByLabelText(/Work Email/i), { target: { value: 'admin@3pllogistics.com' } });
-    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 'Admin123!' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'Admin123!' } });
     fireEvent.click(screen.getByRole('button', { name: /Sign In to Platform/i }));
 
     // Banner and transient startup error both appear
@@ -146,11 +146,11 @@ describe('P761-F06: Development Login Shortcuts & Auth Error Handling', () => {
 
     fireEvent.click(screen.getByTestId('dev-login-superadmin'));
     expect((screen.getByLabelText(/Work Email/i) as HTMLInputElement).value).toBe('admin@3pllogistics.com');
-    expect((screen.getByLabelText(/Password/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).value).toBe('');
 
     fireEvent.click(screen.getByTestId('dev-login-clientadmin'));
     expect((screen.getByLabelText(/Work Email/i) as HTMLInputElement).value).toBe('client.admin@apexretail.com');
-    expect((screen.getByLabelText(/Password/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/^Password$/i) as HTMLInputElement).value).toBe('');
   });
 
   it('distinguishes HTTP 401 invalid credentials from API unavailability and keeps the form usable', async () => {
@@ -163,7 +163,7 @@ describe('P761-F06: Development Login Shortcuts & Auth Error Handling', () => {
     renderLogin(loginMock, { enableReadinessProbe: false });
 
     fireEvent.change(screen.getByLabelText(/Work Email/i), { target: { value: 'admin@3pllogistics.com' } });
-    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 'WrongPass!' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'WrongPass!' } });
     fireEvent.click(screen.getByRole('button', { name: /Sign In to Platform/i }));
 
     const alert = await screen.findByRole('alert');

@@ -1,10 +1,10 @@
 {
-  "phase": "7.7.7",
-  "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31",
-  "generatedAt": "2026-12-22T14:45:58.467Z",
+  "phase": "7.7.7-remediation",
+  "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab",
+  "generatedAt": "2026-12-24T04:08:40.606Z",
   "syntheticDataOnly": true,
   "digestAlgorithm": "sha256-full-64hex",
-  "totalScreenshots": 11,
+  "totalScreenshots": 14,
   "screenshots": [
     {
       "file": "screenshots/shell-login-desktop-1440x900.png",
@@ -15,10 +15,52 @@
       "devicePixelRatio": 1,
       "captureMode": "viewport",
       "state": "login-desktop",
-      "caption": "Login desktop (1440×900)",
-      "bytes": 59947,
-      "sha256": "55fd9373b01ea4965ff8af4fd2b4475f70f6af22754b36c5414724aa5ef4bdf3",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "caption": "Concept D split login desktop (1440×900)",
+      "bytes": 87005,
+      "sha256": "df3b689ddb1a0f3a4fa03ba9b2e2629c41beaa815464eeeeeb7743f4c9bed280",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
+    },
+    {
+      "file": "screenshots/shell-login-invalid-1440x900.png",
+      "fileName": "shell-login-invalid-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "login-invalid",
+      "caption": "Concept D login HTTP 401 invalid credentials",
+      "bytes": 90013,
+      "sha256": "b9c78484e6750ea6de7bb1e95fe74db275d9292bc8b9ad9f696b85a2f02b3bd6",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
+    },
+    {
+      "file": "screenshots/shell-login-unavailable-1440x900.png",
+      "fileName": "shell-login-unavailable-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "login-unavailable",
+      "caption": "Concept D login API initializing / retry state",
+      "bytes": 101207,
+      "sha256": "7d398a5ff082e116448fa2cffa75fdc46c8186661c58116ff2e818e47508b60d",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
+    },
+    {
+      "file": "screenshots/shell-login-mobile-390x844.png",
+      "fileName": "shell-login-mobile-390x844.png",
+      "requestedViewport": "390x844",
+      "decodedWidth": 780,
+      "decodedHeight": 1688,
+      "devicePixelRatio": 2,
+      "captureMode": "viewport",
+      "state": "login-mobile",
+      "caption": "Concept D login mobile (390×844 DPR=2)",
+      "bytes": 128499,
+      "sha256": "7fc08e9bc6318fa5bf21949d806ad24a06f7d6591e1a10d4d6ea43656f62b789",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-expanded-superadmin-1440x900.png",
@@ -30,9 +72,9 @@
       "captureMode": "viewport",
       "state": "expanded-superadmin",
       "caption": "Concept D expanded 240px sidebar & 52px header",
-      "bytes": 227210,
-      "sha256": "3c9b32a0fe9aebe656459c96f6d1c70974e8b28985586f2580a8e446b202e1c8",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 226692,
+      "sha256": "9970561c5182a9b5062528f5673bb2b31621fa921414be599d266b43341f08f5",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-facility-selector-1440x900.png",
@@ -44,9 +86,9 @@
       "captureMode": "viewport",
       "state": "facility-open",
       "caption": "Searchable FacilitySelector open in topbar",
-      "bytes": 231167,
-      "sha256": "2fa9c0ef1a34570e45ddb14408b717cd3835bdc5a6ebe94774247310704d3a2a",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 223445,
+      "sha256": "eb45e2fd54de02728597cdf119a9cd38b6f78da2ba18a3ee6f31f1b1c907f146",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-nav-search-1440x900.png",
@@ -58,9 +100,9 @@
       "captureMode": "viewport",
       "state": "nav-search",
       "caption": "Sidebar navigation search filtering",
-      "bytes": 197791,
-      "sha256": "1ecbe8ca78a322ef916ac9379a5a9d815087129682952ea00cae8e53e4fb6886",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 192348,
+      "sha256": "2c0a4bf6a91dc777ba70b705d5b4aaae4cf4c23d0e900bb6dc5b309b29c48644",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-collapsed-rail-1440x900.png",
@@ -72,9 +114,9 @@
       "captureMode": "viewport",
       "state": "collapsed-rail",
       "caption": "Collapsed 64px icon navigation rail",
-      "bytes": 186527,
-      "sha256": "b963c3da2a3be12d518265f2ac07075af8a3bf7d8b47e081ca8d886b0a4e1431",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 182413,
+      "sha256": "ffb2e72fccaf28c343d4a1eb367a9f9edc3d663e002f8fc7494bfebb7fb4022e",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-command-palette-1440x900.png",
@@ -86,9 +128,9 @@
       "captureMode": "viewport",
       "state": "command-palette",
       "caption": "Ctrl+K CommandPalette filtered",
-      "bytes": 199401,
-      "sha256": "b67d4ac2797afd0cc366a1eeabb9ba5e67652866d6585152a52e886bbdbfa2ca",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 198577,
+      "sha256": "c00f3a6e982799f1b2e8ff2df6f523d3e9bbdb5447378dbfc6f33811282f55f3",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-profile-menu-1440x900.png",
@@ -100,9 +142,9 @@
       "captureMode": "viewport",
       "state": "profile-menu",
       "caption": "User profile DropdownMenu open",
-      "bytes": 129254,
-      "sha256": "810457d8bb0780a3f6d44e357a607362d31d3b2ebcde7e4ef94df404b7cfb990",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 128467,
+      "sha256": "125458c39fd0cbebd9243770702ca508352c6f931c9ccb3dbfea16abd67629ac",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-restricted-client-1440x900.png",
@@ -114,9 +156,9 @@
       "captureMode": "viewport",
       "state": "restricted-client",
       "caption": "ClientAdmin restricted navigation (Countries & admin hidden everywhere)",
-      "bytes": 98975,
-      "sha256": "97842d379d88f228e2003631dbb0e75fe5bba2ae1c77d8d27b75dad242506480",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 98459,
+      "sha256": "30e4fc4a2218b23ea3f03c699c19ae1c7656edee8d84658cde6be78984c30d23",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-tablet-768x1024.png",
@@ -128,9 +170,9 @@
       "captureMode": "viewport",
       "state": "tablet",
       "caption": "Tablet shell layout (768×1024 DPR=2)",
-      "bytes": 300564,
-      "sha256": "daa9de54d15c9a61daee5a1590741c25ea22d0aefca12aff6dd55b44d6d0ce1f",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 315380,
+      "sha256": "ce6470fbc5c6cc2039c50982222be8bef1035e5e0ad6f9b3a3ec03e4a05476b8",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-mobile-drawer-390x844.png",
@@ -142,9 +184,9 @@
       "captureMode": "viewport",
       "state": "mobile-drawer",
       "caption": "Mobile navigation drawer open (390×844 DPR=2)",
-      "bytes": 162124,
-      "sha256": "3300f1a9950cb06ad3212ab017604e7ccdd0468fd0b5d145017290dfbb3952cf",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 162360,
+      "sha256": "ba6ee5b38407b0d708b403d6c1817929cd6eefc241aa170a5f28d02c76d50e2c",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     },
     {
       "file": "screenshots/shell-handheld-360x640.png",
@@ -156,9 +198,9 @@
       "captureMode": "viewport",
       "state": "handheld",
       "caption": "Warehouse handheld shell (360×640 DPR=2)",
-      "bytes": 186342,
-      "sha256": "9d15defcfe1e16239b2784101be8927754a1117f44706510c6cae2197e26a5b0",
-      "implementationSha": "ba229cb48209b5cc3deb079a03507ccb962a3d31"
+      "bytes": 186743,
+      "sha256": "9616fab3b292845c90cab6c5657592fa87c827fe3d1ee4d7adb7b4fa6648ed43",
+      "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab"
     }
   ]
 }

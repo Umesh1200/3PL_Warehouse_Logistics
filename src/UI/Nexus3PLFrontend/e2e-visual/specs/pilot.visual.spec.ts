@@ -81,7 +81,7 @@ async function authenticateInMemory(browser: Browser, persona: 'superadmin' | 'c
   try {
     await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded', timeout: 25000 });
     await page.getByLabel(/Work Email/i).fill(email);
-    await page.getByLabel(/Password/i).fill(password);
+    await page.getByLabel('Password', { exact: true }).fill(password);
 
     const loginRespPromise = page.waitForResponse(
       (r) => r.url().includes('/api/v1/auth/login') && r.request().method() === 'POST',
