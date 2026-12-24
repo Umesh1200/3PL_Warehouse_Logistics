@@ -161,7 +161,7 @@ export const SlottingAnalysisCompatibilityTab: React.FC<SlottingAnalysisCompatib
         <>
           <div className="analytics-panel" style={{ marginBottom: 16 }}>
             <h3 style={{ marginTop: 0 }}>SKU Suitability &amp; Classification Provenance ({matrix.skuProfiles.length} SKUs)</h3>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Slotting Analysis Compatibility data table">
               <table className="analytics-table" data-testid="slotting-sku-profiles-table">
                 <thead>
                   <tr>

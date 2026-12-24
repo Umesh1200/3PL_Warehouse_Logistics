@@ -223,7 +223,7 @@ export const SpaceUtilizationCapacityTab: React.FC<SpaceUtilizationCapacityTabPr
                   color: z.overCapacityLocationsCount > 0 ? '#dc2626' : z.cubeUtilizationPercent >= 85 ? '#d97706' : '#0284c7',
                 }))}
               />
-              <div className="analytics-table-wrap" style={{ marginTop: 12 }}>
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Space Utilization Capacity data table" style={{ marginTop: 12 }}>
                 <table className="analytics-table" data-testid="space-zones-table">
                   <thead>
                     <tr>
@@ -270,7 +270,7 @@ export const SpaceUtilizationCapacityTab: React.FC<SpaceUtilizationCapacityTabPr
                   No over-capacity locations detected for {asOfDateUtc} UTC.
                 </div>
               ) : (
-                <div className="analytics-table-wrap" style={{ marginBottom: 12 }}>
+                <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Space Utilization Capacity data table 2" style={{ marginBottom: 12 }}>
                   <table className="analytics-table" data-testid="over-capacity-alerts-table">
                     <thead>
                       <tr>
@@ -298,7 +298,7 @@ export const SpaceUtilizationCapacityTab: React.FC<SpaceUtilizationCapacityTabPr
               {history.length === 0 ? (
                 <p style={{ fontSize: 13, color: '#64748b' }}>No historical snapshot series available.</p>
               ) : (
-                <div className="analytics-table-wrap">
+                <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Space Utilization Capacity data table 3">
                   <table className="analytics-table" data-testid="space-history-table">
                     <thead>
                       <tr>
@@ -335,7 +335,7 @@ export const SpaceUtilizationCapacityTab: React.FC<SpaceUtilizationCapacityTabPr
               </h3>
               <span style={{ fontSize: 12, color: '#64748b' }}>{displayedLocations.length} location(s)</span>
             </div>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Space Utilization Capacity data table 4">
               <table className="analytics-table" data-testid="space-locations-table">
                 <thead>
                   <tr>

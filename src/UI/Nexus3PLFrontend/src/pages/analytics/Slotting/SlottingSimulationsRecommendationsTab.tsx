@@ -490,7 +490,7 @@ export const SlottingSimulationsRecommendationsTab: React.FC<SlottingSimulations
             {filteredRecs.length === 0 ? (
               <p style={{ fontSize: 13, color: '#64748b' }}>No recommendations match the current filter.</p>
             ) : (
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Slotting Simulations Recommendations data table">
                 <table className="analytics-table" data-testid="slotting-recommendations-table">
                   <thead>
                     <tr>

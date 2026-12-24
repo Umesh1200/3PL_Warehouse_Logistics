@@ -319,7 +319,7 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Labor Costs Standards data table">
                     <table className="analytics-table">
                       <thead>
                         <tr>
@@ -365,7 +365,7 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
                       <h3>Department Labor Cost Breakdown</h3>
                     </div>
                   </div>
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Labor Costs Standards data table 2">
                     <table className="analytics-table">
                       <thead>
                         <tr>
@@ -500,7 +500,7 @@ export const LaborCostsStandardsTab: React.FC<LaborCostsStandardsTabProps> = ({
               testId="workforce-standards-empty"
             />
           ) : (
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Labor Costs Standards data table 3">
               <table className="analytics-table">
                 <thead>
                   <tr>

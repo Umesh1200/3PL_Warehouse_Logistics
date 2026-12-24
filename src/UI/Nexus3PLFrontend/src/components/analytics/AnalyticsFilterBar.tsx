@@ -21,6 +21,7 @@ export interface AnalyticsFilterBarProps {
   showWindowFilter?: boolean;
   onRefresh: () => void;
   isRefreshing?: boolean;
+  refreshButtonTestId?: string;
   extraActions?: React.ReactNode;
 }
 
@@ -43,6 +44,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
   showWindowFilter = false,
   onRefresh,
   isRefreshing = false,
+  refreshButtonTestId = 'analytics-refresh-btn',
   extraActions,
 }) => (
   <div className="analytics-filter-bar" data-testid="analytics-filter-bar">
@@ -119,7 +121,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
         className="btn btn-secondary"
         onClick={onRefresh}
         disabled={isRefreshing}
-        data-testid="analytics-refresh-btn"
+        data-testid={refreshButtonTestId}
       >
         <AppIcon name="RefreshCw" size={14} /> {isRefreshing ? 'Refreshing…' : 'Refresh View'}
       </button>

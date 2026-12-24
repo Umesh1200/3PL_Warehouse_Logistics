@@ -70,7 +70,7 @@ export const RevenueReconciliationCoverageTab: React.FC<RevenueReconciliationCov
         <strong>Error loading reconciliation:</strong> {error}
         <button
           type="button"
-          className="btn-secondary"
+          className="btn btn-secondary"
           style={{ marginLeft: '1rem' }}
           onClick={() => setRetryCount((c) => c + 1)}
           data-testid="prof-recon-retry"
@@ -92,7 +92,7 @@ export const RevenueReconciliationCoverageTab: React.FC<RevenueReconciliationCov
             No billing invoices, credit notes, or billable activities found in this period.
           </div>
         ) : (
-          <div className="analytics-table-wrapper">
+          <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Revenue Reconciliation Coverage data table">
             <table className="analytics-table" data-testid="prof-reconciliation-table">
               <thead>
                 <tr>
@@ -149,7 +149,7 @@ export const RevenueReconciliationCoverageTab: React.FC<RevenueReconciliationCov
 
       <div className="analytics-card" style={{ marginBottom: '1.25rem' }}>
         <h2 className="analytics-card-title">Valuation Evidence &amp; Coverage Matrix</h2>
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Revenue Reconciliation Coverage data table 2">
           <table className="analytics-table" data-testid="prof-coverage-matrix-table">
             <thead>
               <tr>

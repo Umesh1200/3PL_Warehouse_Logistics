@@ -95,7 +95,7 @@ export const PercentileRangeChartSvg: React.FC<PercentileRangeChartProps> = ({
           Not available — no valid transit-time observations recorded{observationWindow ? ` for ${observationWindow}` : ''}.
         </div>
       ) : viewMode === 'table' ? (
-        <div className="analytics-table-wrap">
+        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Percentile Range Chart data table">
           <table className="analytics-table">
             <thead>
               <tr>

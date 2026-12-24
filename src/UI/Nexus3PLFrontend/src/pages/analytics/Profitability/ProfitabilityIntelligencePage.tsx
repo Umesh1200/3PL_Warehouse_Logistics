@@ -100,10 +100,10 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="profitability-intelligence-page">
-        <div className="analytics-page-header">
-          <div>
-            <h1>Profitability &amp; Cost-to-Serve Analytics</h1>
-            <p className="analytics-page-subtitle">
+        <div className="analytics-header-row">
+          <div className="analytics-title-group">
+            <h2>Profitability &amp; Cost-to-Serve Analytics</h2>
+            <p>
               Multi-country Operational Contribution, tax-excluded commercial revenue reconciliation, verified shared-cost
               allocation conservation, and client/service contribution rankings.
             </p>
@@ -125,16 +125,7 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
           onObservationWindowChange={(w) => setWindowCode(w)}
           showWindowFilter={true}
           onRefresh={() => setRefreshTick((t) => t + 1)}
-          extraActions={
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setRefreshTick((t) => t + 1)}
-              data-testid="prof-refresh-btn"
-            >
-              Refresh Data
-            </button>
-          }
+          refreshButtonTestId="prof-refresh-btn"
         />
 
         <div className="analytics-tabs" role="tablist" aria-label="Profitability Analytics Sections">
@@ -142,7 +133,7 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={activeTab === 'overview'}
-            className={`analytics-tab ${activeTab === 'overview' ? 'active' : ''}`}
+            className={`analytics-tab-btn ${activeTab === 'overview' ? 'active' : ''}`}
             onClick={() => setActiveTab('overview')}
             data-testid="prof-tab-overview"
           >
@@ -152,7 +143,7 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={activeTab === 'clients'}
-            className={`analytics-tab ${activeTab === 'clients' ? 'active' : ''}`}
+            className={`analytics-tab-btn ${activeTab === 'clients' ? 'active' : ''}`}
             onClick={() => setActiveTab('clients')}
             data-testid="prof-tab-clients"
           >
@@ -162,7 +153,7 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={activeTab === 'cost-to-serve'}
-            className={`analytics-tab ${activeTab === 'cost-to-serve' ? 'active' : ''}`}
+            className={`analytics-tab-btn ${activeTab === 'cost-to-serve' ? 'active' : ''}`}
             onClick={() => setActiveTab('cost-to-serve')}
             data-testid="prof-tab-cts"
           >
@@ -172,7 +163,7 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={activeTab === 'reconciliation'}
-            className={`analytics-tab ${activeTab === 'reconciliation' ? 'active' : ''}`}
+            className={`analytics-tab-btn ${activeTab === 'reconciliation' ? 'active' : ''}`}
             onClick={() => setActiveTab('reconciliation')}
             data-testid="prof-tab-reconciliation"
           >

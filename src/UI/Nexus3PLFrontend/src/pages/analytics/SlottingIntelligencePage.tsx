@@ -112,10 +112,10 @@ export const SlottingIntelligencePage: React.FC = () => {
   return (
     <PermissionGuard requiredPermissions={['analytics:warehouse-heatmap:view', 'analytics:slotting:view']}>
       <div className="analytics-page" data-testid="slotting-intelligence-page">
-        <div className="analytics-header-row" style={{ marginBottom: 14 }}>
-          <div>
-            <h1 style={{ margin: 0, fontSize: 22 }}>Space Utilization, Slotting Optimization &amp; Product Affinity</h1>
-            <p style={{ margin: '4px 0 0', fontSize: 13, color: '#64748b' }}>
+        <div className="analytics-header-row">
+          <div className="analytics-title-group">
+            <h2>Space Utilization, Slotting Optimization &amp; Product Affinity</h2>
+            <p>
               Deterministic capacity snapshots, 2D geometric floor packing, multi-country advisory relocation simulations, and frequentist BY-FDR market-basket affinity clustering.
             </p>
           </div>

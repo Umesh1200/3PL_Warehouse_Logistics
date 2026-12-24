@@ -260,7 +260,7 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
             {hotspots.length === 0 ? (
               <div className="analytics-panel-subtitle">No congestion, over-capacity, or dead-stock hotspots detected.</div>
             ) : (
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Inventory Health Heatmap data table">
                 <table className="analytics-table">
                   <thead>
                     <tr>
@@ -299,7 +299,7 @@ export const InventoryHealthHeatmapTab: React.FC<Props> = ({
                 )}
               </div>
             </div>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Inventory Health Heatmap data table 2">
               <table className="analytics-table">
                 <thead>
                   <tr>

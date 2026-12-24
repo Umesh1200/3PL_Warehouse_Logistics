@@ -293,7 +293,7 @@ export const WorkforceOverviewTab: React.FC<WorkforceOverviewTabProps> = ({
                 <p className="analytics-panel-subtitle">Select a department to inspect worker-level productivity and task execution logs.</p>
               </div>
             </div>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Workforce Overview data table">
               <table className="analytics-table">
                 <thead>
                   <tr>

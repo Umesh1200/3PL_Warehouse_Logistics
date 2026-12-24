@@ -159,7 +159,7 @@ export const TransportationOverviewTab: React.FC<TransportationOverviewTabProps>
         {canRecalculate && !isClientUser && (
           <button
             type="button"
-            className="btn-secondary"
+            className="btn btn-secondary"
             onClick={handleRecalculate}
             disabled={recalcBusy}
             data-testid="transport-recalculate-btn"
@@ -280,7 +280,7 @@ export const TransportationOverviewTab: React.FC<TransportationOverviewTabProps>
               </p>
             </div>
           </div>
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Transportation Overview data table">
             <table className="analytics-table">
               <thead>
                 <tr>
@@ -318,7 +318,7 @@ export const TransportationOverviewTab: React.FC<TransportationOverviewTabProps>
               <p className="analytics-panel-subtitle">Click a carrier to inspect detailed scorecard, percentiles, and exceptions</p>
             </div>
           </div>
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Transportation Overview data table 2">
             <table className="analytics-table">
               <thead>
                 <tr>

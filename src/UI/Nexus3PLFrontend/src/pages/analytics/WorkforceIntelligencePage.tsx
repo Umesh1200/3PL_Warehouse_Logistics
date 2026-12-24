@@ -106,7 +106,7 @@ export const WorkforceIntelligencePage: React.FC = () => {
       <div className="analytics-page" data-testid="workforce-intelligence-page">
         <div className="analytics-header-row">
           <div className="analytics-title-group">
-            <h1>Workforce Intelligence</h1>
+            <h2>Workforce Intelligence</h2>
             <p className="analytics-panel-subtitle">
               {isSelfViewOnly
                 ? 'Personal productivity, task execution variance, and time utilization (self-scoped).'
@@ -165,7 +165,7 @@ export const WorkforceIntelligencePage: React.FC = () => {
               onClick={() => setRefreshTick((n) => n + 1)}
               data-testid="workforce-refresh-btn"
             >
-              Refresh Data
+              Refresh View
             </button>
           </div>
         </div>

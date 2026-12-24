@@ -463,7 +463,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
                 Basis: {summary.criteriaUsed} ({selectedCriteriaMeta?.kind === 'Physical' ? 'Physical volume/frequency' : 'Currency-partitioned consumption value'}) • Window: {observationWindow}
               </div>
             </div>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Abc Classification data table">
               <table className="analytics-table">
                 <thead>
                   <tr>
@@ -539,7 +539,7 @@ export const AbcClassificationTab: React.FC<Props> = ({
                 </div>
               ) : (
                 migration.migrations.length > 0 && (
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Abc Classification data table 2">
                     <table className="analytics-table">
                       <thead>
                         <tr>

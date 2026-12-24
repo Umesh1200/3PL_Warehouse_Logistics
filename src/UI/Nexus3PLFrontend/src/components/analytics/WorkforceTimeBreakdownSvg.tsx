@@ -37,7 +37,7 @@ export const WorkforceTimeBreakdownSvg: React.FC<WorkforceTimeBreakdownSvgProps>
       ? [{ key: 'unobserved', label: 'Unobserved / Missing', mins: unobservedMinutes ?? 0, color: '#cbd5e1' }]
       : []),
     ...(hasAuthoritativeSchedule && (overtimeMinutes ?? 0) > 0
-      ? [{ key: 'overtime', label: 'Overtime', mins: overtimeMinutes ?? 0, color: '#7c3aed' }]
+      ? [{ key: 'overtime', label: 'Overtime', mins: overtimeMinutes ?? 0, color: '#0f766e' }]
       : []),
   ];
 

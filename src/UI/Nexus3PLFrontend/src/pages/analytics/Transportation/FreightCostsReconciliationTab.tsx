@@ -274,7 +274,7 @@ export const FreightCostsReconciliationTab: React.FC<FreightCostsReconciliationT
                 </p>
               </div>
             </div>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Freight Costs Reconciliation data table">
               <table className="analytics-table">
                 <thead>
                   <tr>

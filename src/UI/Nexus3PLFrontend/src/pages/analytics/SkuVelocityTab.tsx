@@ -223,7 +223,7 @@ export const SkuVelocityTab: React.FC<Props> = ({
           <div className="analytics-panel-header">
             <h3>SKU Velocity Details (Click a SKU for 30/90/180/365d Comparison)</h3>
           </div>
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Sku Velocity data table">
             <table className="analytics-table">
               <thead>
                 <tr>
@@ -304,7 +304,7 @@ export const SkuVelocityTab: React.FC<Props> = ({
               )}
             </div>
           </div>
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Sku Velocity data table 2">
             <table className="analytics-table">
               <thead>
                 <tr>

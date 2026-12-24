@@ -742,7 +742,7 @@ export const DecisionIntelligencePage: React.FC = () => {
             {carrierAdvice && !loadingCarriers && !carrierError && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <AnalyticsMethodologyNotice title="Carrier Ranking Disclosure" methodology={carrierAdvice.basis} />
-                <div style={{ overflowX: 'auto' }}>
+                <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Decision labor recommendations table">
                   <table className="analytics-table" style={{ width: '100%' }}>
                     <thead>
                       <tr>
@@ -788,7 +788,7 @@ export const DecisionIntelligencePage: React.FC = () => {
               methodology="Consolidated Decision Intelligence never mixes monetary currencies across partitions, never infers unranked carrier scorecards below SampleSize >= 30, and strips internal 3PL financial, workforce, and slotting insights from unauthorized or client-scoped callers."
             />
             {overview && (
-              <div style={{ overflowX: 'auto', marginTop: '12px' }}>
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Decision carrier recommendations table" style={{ marginTop: '12px' }}>
                 <table className="analytics-table" style={{ width: '100%' }}>
                   <thead>
                     <tr>

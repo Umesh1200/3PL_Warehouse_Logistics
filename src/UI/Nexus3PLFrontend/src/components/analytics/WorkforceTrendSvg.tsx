@@ -147,7 +147,7 @@ export const WorkforceTrendSvg: React.FC<WorkforceTrendSvgProps> = ({
           </div>
         </div>
       ) : (
-        <div className="analytics-table-wrap">
+        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Workforce Trend data table">
           <table className="analytics-table">
             <thead>
               <tr>

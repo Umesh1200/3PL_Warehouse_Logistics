@@ -50,7 +50,7 @@ export const HorizontalBarChart: React.FC<HorizontalBarChartProps> = ({
       {items.length === 0 ? (
         <div className="analytics-panel-subtitle">{emptyMessage}</div>
       ) : showTable ? (
-        <div className="analytics-table-wrap">
+        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Horizontal Bar Chart data table">
           <table className="analytics-table">
             <thead>
               <tr>

@@ -72,7 +72,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
         <strong>Error loading client profitability:</strong> {error}
         <button
           type="button"
-          className="btn-secondary"
+          className="btn btn-secondary"
           style={{ marginLeft: '1rem' }}
           onClick={() => setRetryCount((c) => c + 1)}
           data-testid="prof-clients-retry"
@@ -105,7 +105,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
             <h2 className="analytics-card-title">
               Client Contribution Ranking — {group.currencyCode} ({group.clientCount} client{group.clientCount === 1 ? '' : 's'})
             </h2>
-            <div className="analytics-table-wrapper">
+            <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Client Service Profitability data table">
               <table className="analytics-table" data-testid={`prof-clients-table-${group.currencyCode}`}>
                 <thead>
                   <tr>
@@ -154,7 +154,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
                       <td>
                         <button
                           type="button"
-                          className="btn-secondary"
+                          className="btn btn-secondary"
                           onClick={() => onSelectClientFilter(c.clientId)}
                           data-testid={`prof-drilldown-${c.clientCode}`}
                         >
@@ -176,7 +176,7 @@ export const ClientServiceProfitabilityTab: React.FC<ClientServiceProfitabilityT
         {data.serviceBreakdowns.length === 0 ? (
           <div className="analytics-empty">No invoiced service category lines found for this period.</div>
         ) : (
-          <div className="analytics-table-wrapper">
+          <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Client Service Profitability data table 2">
             <table className="analytics-table" data-testid="prof-services-table">
               <thead>
                 <tr>

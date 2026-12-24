@@ -210,7 +210,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
       value: h.totalUnits,
       displayValue: `${formatNumber(h.totalUnits)} units (${h.percentageOfTotalUnits.toFixed(1)}%)`,
       percent: h.percentageOfTotalUnits,
-      color: h.holdingStatus === 'Available' ? '#16a34a' : h.holdingStatus === 'Quarantined' || h.holdingStatus === 'Damaged' ? '#dc2626' : '#5254e6',
+      color: h.holdingStatus === 'Available' ? '#16a34a' : h.holdingStatus === 'Quarantined' || h.holdingStatus === 'Damaged' ? '#dc2626' : '#155eef',
     }));
 
   return (
@@ -370,7 +370,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
               <div className="analytics-panel-header">
                 <h3>Dead Stock Analysis ({deadStock.totalDeadStockSkus} SKUs)</h3>
               </div>
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Inventory Aging data table">
                 <table className="analytics-table">
                   <thead>
                     <tr>
@@ -408,7 +408,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
               <div className="analytics-panel-header">
                 <h3>Aging Snapshot Records (Click any SKU for Lot Drill-Down)</h3>
               </div>
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Inventory Aging data table 2">
                 <table className="analytics-table">
                   <thead>
                     <tr>
@@ -451,7 +451,7 @@ export const InventoryAgingTab: React.FC<Props> = ({
                   Close
                 </button>
               </div>
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Inventory Aging data table 3">
                 <table className="analytics-table">
                   <thead>
                     <tr>

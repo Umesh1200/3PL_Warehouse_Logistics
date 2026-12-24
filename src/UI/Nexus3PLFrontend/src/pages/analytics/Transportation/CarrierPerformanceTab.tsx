@@ -136,7 +136,7 @@ export const CarrierPerformanceTab: React.FC<CarrierPerformanceTabProps> = ({
           </div>
         </div>
 
-        <div className="analytics-table-wrap">
+        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Carrier Performance data table">
           <table className="analytics-table">
             <thead>
               <tr>

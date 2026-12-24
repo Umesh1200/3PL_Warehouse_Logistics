@@ -211,7 +211,7 @@ export const WorkerProductivityTasksTab: React.FC<WorkerProductivityTasksTabProp
               testId="workforce-roster-empty"
             />
           ) : (
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Worker Productivity Tasks data table">
               <table className="analytics-table">
                 <thead>
                   <tr>
@@ -337,7 +337,7 @@ export const WorkerProductivityTasksTab: React.FC<WorkerProductivityTasksTabProp
             {filteredLogs.length === 0 ? (
               <p className="analytics-panel-subtitle">No task execution logs match the active filter.</p>
             ) : (
-              <div className="analytics-table-wrap">
+              <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Worker Productivity Tasks data table 2">
                 <table className="analytics-table">
                   <thead>
                     <tr>

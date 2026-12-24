@@ -195,7 +195,7 @@ export const TransitExceptionsTab: React.FC<TransitExceptionsTabProps> = ({
                   No delivery exceptions recorded for {exceptions.carrierCode} in this window.
                 </p>
               ) : (
-                <div className="analytics-table-wrap">
+                <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Transit Exceptions data table">
                   <table className="analytics-table">
                     <thead>
                       <tr>
@@ -232,7 +232,7 @@ export const TransitExceptionsTab: React.FC<TransitExceptionsTabProps> = ({
                   No claims-eligible exception shipments in this facility.
                 </p>
               ) : (
-                <div className="analytics-table-wrap">
+                <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Transit Exceptions data table 2">
                   <table className="analytics-table">
                     <thead>
                       <tr>

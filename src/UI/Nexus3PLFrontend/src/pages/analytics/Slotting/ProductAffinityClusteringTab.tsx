@@ -236,7 +236,7 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
               selectedClusterId={selectedCluster?.id}
               onSelectCluster={setSelectedCluster}
             />
-            <div className="analytics-table-wrap" style={{ marginTop: 12 }}>
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Product Affinity Clustering data table" style={{ marginTop: 12 }}>
               <table className="analytics-table" data-testid="affinity-clusters-table">
                 <thead>
                   <tr>
@@ -321,7 +321,7 @@ export const ProductAffinityClusteringTab: React.FC<ProductAffinityClusteringTab
           <p style={{ fontSize: 13, color: '#64748b' }}>No product affinity pairs match the current scope and filter criteria.</p>
         ) : (
           <>
-            <div className="analytics-table-wrap">
+            <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Product Affinity Clustering data table 2">
               <table className="analytics-table" data-testid="affinity-pairs-table">
                 <thead>
                   <tr>

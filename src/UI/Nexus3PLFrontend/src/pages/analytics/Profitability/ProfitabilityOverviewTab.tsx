@@ -107,7 +107,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
         <strong>Error loading profitability overview:</strong> {error}
         <button
           type="button"
-          className="btn-secondary"
+          className="btn btn-secondary"
           style={{ marginLeft: '1rem' }}
           onClick={() => setRetryCount((c) => c + 1)}
           data-testid="prof-overview-retry"
@@ -166,7 +166,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
           {canRecalculate && !clientId && (
             <button
               type="button"
-              className="btn-primary"
+              className="btn btn-primary"
               disabled={recalcBusy || !facilityId}
               onClick={handleRecalculate}
               data-testid="prof-recalculate-btn"
@@ -260,7 +260,7 @@ export const ProfitabilityOverviewTab: React.FC<ProfitabilityOverviewTabProps> =
             No authoritative commercial billing or cost records found in the selected facility and date window.
           </div>
         ) : (
-          <div className="analytics-table-wrapper">
+          <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Profitability Overview data table">
             <table className="analytics-table" data-testid="prof-currency-partitions-table">
               <thead>
                 <tr>

@@ -70,7 +70,7 @@ export const CostToServeDriversTab: React.FC<CostToServeDriversTabProps> = ({
         <strong>Error loading cost-to-serve drivers:</strong> {error}
         <button
           type="button"
-          className="btn-secondary"
+          className="btn btn-secondary"
           style={{ marginLeft: '1rem' }}
           onClick={() => setRetryCount((c) => c + 1)}
           data-testid="prof-cts-retry"
@@ -87,7 +87,7 @@ export const CostToServeDriversTab: React.FC<CostToServeDriversTabProps> = ({
     <div className="analytics-tab-content" data-testid="prof-cts-tab">
       <div className="analytics-card" style={{ marginBottom: '1.25rem' }}>
         <h2 className="analytics-card-title">Cost-to-Serve Activity Components (Direct vs Allocated vs Estimated vs Unavailable)</h2>
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Cost To Serve Drivers data table">
           <table className="analytics-table" data-testid="prof-cost-components-table">
             <thead>
               <tr>
@@ -154,7 +154,7 @@ export const CostToServeDriversTab: React.FC<CostToServeDriversTabProps> = ({
               </div>
 
               {pool.clientAllocations.length > 0 && (
-                <div className="analytics-table-wrapper">
+                <div className="analytics-table-wrapper" tabIndex={0} role="region" aria-label="Cost To Serve Drivers data table 2">
                   <table className="analytics-table">
                     <thead>
                       <tr>

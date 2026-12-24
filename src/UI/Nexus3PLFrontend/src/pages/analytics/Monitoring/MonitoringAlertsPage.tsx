@@ -962,7 +962,7 @@ export const MonitoringAlertsPage: React.FC = () => {
                       {overview.facilityBreakdown.length === 0 ? (
                         <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No facility alert breakdown available.</p>
                       ) : (
-                        <div className="analytics-table-wrap">
+                        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table">
                           <table className="analytics-table">
                             <thead>
                               <tr>
@@ -990,7 +990,7 @@ export const MonitoringAlertsPage: React.FC = () => {
                       {overview.clientBreakdown.length === 0 ? (
                         <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>No client alert breakdown available.</p>
                       ) : (
-                        <div className="analytics-table-wrap">
+                        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table 2">
                           <table className="analytics-table">
                             <thead>
                               <tr>
@@ -1101,7 +1101,7 @@ export const MonitoringAlertsPage: React.FC = () => {
               )}
               {!alertsLoading && !alertsError && alertsPage && alertsPage.items.length > 0 && (
                 <div className="analytics-panel">
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table 3">
                     <table className="analytics-table" data-testid="monitoring-alerts-table">
                       <thead>
                         <tr>
@@ -1215,7 +1215,7 @@ export const MonitoringAlertsPage: React.FC = () => {
               )}
               {!rulesLoading && !rulesError && rules.length > 0 && (
                 <div className="analytics-panel">
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table 4">
                     <table className="analytics-table" data-testid="monitoring-rules-table">
                       <thead>
                         <tr>
@@ -1348,7 +1348,7 @@ export const MonitoringAlertsPage: React.FC = () => {
               )}
               {!evalLoading && !evalError && evalPage && evalPage.items.length > 0 && (
                 <div className="analytics-panel">
-                  <div className="analytics-table-wrap">
+                  <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table 5">
                     <table className="analytics-table" data-testid="monitoring-evaluations-table">
                       <thead>
                         <tr>
@@ -1464,7 +1464,7 @@ export const MonitoringAlertsPage: React.FC = () => {
                 {alertDetail.transitions && alertDetail.transitions.length > 0 && (
                   <div className="analytics-panel" style={{ padding: '10px' }} data-testid="alert-transition-history">
                     <h4 style={{ margin: '0 0 8px', fontSize: '0.85rem' }}>Immutable Lifecycle Transition History ({alertDetail.transitions.length})</h4>
-                    <div className="analytics-table-wrap">
+                    <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Monitoring Alerts data table 6">
                       <table className="analytics-table">
                         <thead>
                           <tr>

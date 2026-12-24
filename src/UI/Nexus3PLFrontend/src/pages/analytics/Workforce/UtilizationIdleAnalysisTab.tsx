@@ -302,7 +302,7 @@ export const UtilizationIdleAnalysisTab: React.FC<UtilizationIdleAnalysisTabProp
         {idleIntervals.length === 0 ? (
           <p className="analytics-panel-subtitle">No idle or break intervals recorded for this worker in the selected window.</p>
         ) : (
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Utilization Idle Analysis data table">
             <table className="analytics-table">
               <thead>
                 <tr>

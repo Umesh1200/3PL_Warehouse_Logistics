@@ -129,10 +129,10 @@ export const TransportationIntelligencePage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="transportation-intelligence-page">
-        <div className="analytics-page-header">
-          <div>
-            <h1>Transportation &amp; Carrier Intelligence</h1>
-            <p className="analytics-page-subtitle">
+        <div className="analytics-header-row">
+          <div className="analytics-title-group">
+            <h2>Transportation &amp; Carrier Intelligence</h2>
+            <p>
               Multi-country carrier SLA compliance, empirical transit-time percentiles, delivery exceptions, and native-currency freight reconciliation.
             </p>
           </div>
@@ -154,16 +154,7 @@ export const TransportationIntelligencePage: React.FC = () => {
           onObservationWindowChange={(w) => setWindowCode(w)}
           showWindowFilter={true}
           onRefresh={() => setRefreshTick((t) => t + 1)}
-          extraActions={
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setRefreshTick((t) => t + 1)}
-              data-testid="transport-refresh-btn"
-            >
-              Refresh Data
-            </button>
-          }
+          refreshButtonTestId="transport-refresh-btn"
         />
 
         {/* Enterprise Tab Navigation */}
@@ -173,7 +164,7 @@ export const TransportationIntelligencePage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={activeTab === 'overview'}
-              className={`analytics-tab ${activeTab === 'overview' ? 'active' : ''}`}
+              className={`analytics-tab-btn ${activeTab === 'overview' ? 'active' : ''}`}
               onClick={() => setActiveTab('overview')}
               data-testid="transport-tab-overview"
             >
@@ -185,7 +176,7 @@ export const TransportationIntelligencePage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={activeTab === 'carriers'}
-              className={`analytics-tab ${activeTab === 'carriers' ? 'active' : ''}`}
+              className={`analytics-tab-btn ${activeTab === 'carriers' ? 'active' : ''}`}
               onClick={() => setActiveTab('carriers')}
               data-testid="transport-tab-carriers"
             >
@@ -197,7 +188,7 @@ export const TransportationIntelligencePage: React.FC = () => {
               type="button"
               role="tab"
               aria-selected={activeTab === 'transit'}
-              className={`analytics-tab ${activeTab === 'transit' ? 'active' : ''}`}
+              className={`analytics-tab-btn ${activeTab === 'transit' ? 'active' : ''}`}
               onClick={() => setActiveTab('transit')}
               data-testid="transport-tab-transit"
             >
@@ -208,7 +199,7 @@ export const TransportationIntelligencePage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={activeTab === 'freight'}
-            className={`analytics-tab ${activeTab === 'freight' ? 'active' : ''}`}
+            className={`analytics-tab-btn ${activeTab === 'freight' ? 'active' : ''}`}
             onClick={() => setActiveTab('freight')}
             data-testid="transport-tab-freight"
           >

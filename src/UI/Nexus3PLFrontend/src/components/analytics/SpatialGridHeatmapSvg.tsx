@@ -185,7 +185,7 @@ export const SpatialGridHeatmapSvg: React.FC<SpatialGridHeatmapSvgProps> = ({
               </span>
             </div>
           )}
-          <div className="analytics-table-wrap">
+          <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Spatial Grid Heatmap data table">
             <table className="analytics-table">
               <thead>
                 <tr>

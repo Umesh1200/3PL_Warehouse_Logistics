@@ -1,6 +1,6 @@
 # Phase 7.7 — Enterprise UI/UX Modernization Roadmap
 
-- **Current Stage:** **Phase 7.7.12 — Billing & Finance (COMPLETE — HOLD AT ACCEPTANCE GATE)**
+- **Current Stage:** **Phase 7.7.13 — Analytics & Decision Intelligence (COMPLETE — HOLD AT ACCEPTANCE GATE)**
 - **Accepted Discovery Baseline:** `2353366bebb27399b625cbcca32e7736778f80c2` (`7.7.0` & `7.7.1` formally accepted)
 - **Accepted Visual QA Audit Baseline:** `f767b8f95242aeced53cac0cecd3c4aea5ca0768` (`7.7.3`: `64×8=512`, `20` distinct `VQA-*`, `2.3/5`)
 - **Constraint:** Preserve the exact approved sequence below. Developer must approve Concept D (or hybrid) before `7.7.5`. Zero backend/DB/API changes planned.
@@ -23,8 +23,8 @@
 | **7.7.9** | Master data and administration | **ACCEPTED & CLOSED** (`3da77a1` + `b5908c8` `.first()` fix; Visual QA `51533407843` SUCCESS; CI `51537928601` 3/3 GREEN) |
 | **7.7.10** | Warehouse and inventory operations | **ACCEPTED & CLOSED** (`b5908c8`; CI `51537928601` 3/3 GREEN incl. `21/21` live E2E; `242/242` Vitest; `8/8` WCAG 2.2 AA PASS) |
 | **7.7.11** | Outbound and transportation | **ACCEPTED & CLOSED** (`7dfc0c1`; CI `51541383528` 3/3 GREEN incl. `21/21` live E2E; `244/244` Vitest; `8/8` WCAG 2.2 AA PASS) |
-| **7.7.12** | Billing and finance | **COMPLETE — HOLD AT ACCEPTANCE GATE** (`VQA-020`, `VQA-013`, `VQA-010`, Concept D selected-row & form control polish; `36/36` files / `246/246` Vitest PASS; `phase-7-7-12` evidence `8/8` WCAG 2.2 AA PASS) |
-| **7.7.13** | Analytics and decision intelligence | NOT STARTED |
+| **7.7.12** | Billing and finance | **COMPLETE — PENDING CI RE-RUN** (`c9c80bc`; CI `51544604954` 2/3 GREEN, 20/21 live E2E; `mdm36-live-billing.spec.ts:433` `level: 4 → 3` fixed) |
+| **7.7.13** | Analytics and decision intelligence | **COMPLETE — HOLD AT ACCEPTANCE GATE** (`VQA-002`, `VQA-009`, `VQA-010`, `VQA-013`, `VQA-014` fixed; `50` focusable tables; `37/37` files / `248/248` Vitest PASS; `phase-7-7-13` evidence `9/9` WCAG 2.2 AA PASS) |
 | **7.7.14** | Responsive and handheld optimization | NOT STARTED |
 | **7.7.15** | Accessibility and performance | NOT STARTED |
 | **7.7.16** | Consolidated automated visual QA | NOT STARTED |

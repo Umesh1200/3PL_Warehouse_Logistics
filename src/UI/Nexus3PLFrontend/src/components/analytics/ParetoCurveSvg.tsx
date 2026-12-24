@@ -12,7 +12,7 @@ export interface ParetoCurveSvgProps {
 }
 
 const CLASS_COLORS: Record<string, string> = {
-  ClassA: '#5254e6',
+  ClassA: '#155eef',
   ClassB: '#0284c7',
   ClassC: '#94a3b8',
 };
@@ -72,7 +72,7 @@ export const ParetoCurveSvg: React.FC<ParetoCurveSvgProps> = ({
       {topSkus.length === 0 ? (
         <div className="analytics-panel-subtitle">No ranked SKUs available to render Pareto curve.</div>
       ) : showTable ? (
-        <div className="analytics-table-wrap">
+        <div className="analytics-table-wrap" tabIndex={0} role="region" aria-label="Pareto Curve data table">
           <table className="analytics-table">
             <thead>
               <tr>
@@ -104,8 +104,8 @@ export const ParetoCurveSvg: React.FC<ParetoCurveSvgProps> = ({
             aria-label={`ABC Pareto curve showing cumulative contribution across top ${topSkus.length} SKUs`}
           >
             {/* Threshold guide lines */}
-            <line x1={padL} y1={yPct(classAThresholdPercent)} x2={width - padR} y2={yPct(classAThresholdPercent)} stroke="#5254e6" strokeDasharray="4 4" strokeWidth={1} opacity={0.65} />
-            <text x={width - padR + 4} y={yPct(classAThresholdPercent) + 3} fontSize="10" fill="#5254e6">
+            <line x1={padL} y1={yPct(classAThresholdPercent)} x2={width - padR} y2={yPct(classAThresholdPercent)} stroke="#155eef" strokeDasharray="4 4" strokeWidth={1} opacity={0.65} />
+            <text x={width - padR + 4} y={yPct(classAThresholdPercent) + 3} fontSize="10" fill="#155eef">
               {classAThresholdPercent}%
             </text>
             <line x1={padL} y1={yPct(classBThresholdPercent)} x2={width - padR} y2={yPct(classBThresholdPercent)} stroke="#0284c7" strokeDasharray="4 4" strokeWidth={1} opacity={0.65} />
