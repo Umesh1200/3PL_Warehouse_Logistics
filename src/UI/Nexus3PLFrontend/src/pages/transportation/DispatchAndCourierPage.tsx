@@ -31,13 +31,17 @@ import { DriverAssignModal } from '../../components/outbound/DriverAssignModal';
 import { TrackingTimelineModal } from '../../components/outbound/TrackingTimelineModal';
 import { ProofOfDeliveryModal } from '../../components/outbound/ProofOfDeliveryModal';
 import {
+  DriverNavigationPanel,
+  NavPositionUpdate,
+} from '../../components/outbound/DriverNavigationPanel';
+import {
   DeliveryExceptionActionModal,
   ExceptionModalMode,
 } from '../../components/outbound/DeliveryExceptionActionModal';
 import { AppIcon } from '../../components/common/AppIcon';
 import '../../styles/outbound.css';
 
-type DispatchTab = 'board' | 'exceptions' | 'courier';
+type DispatchTab = 'board' | 'exceptions' | 'courier' | 'navigation';
 
 export const DispatchAndCourierPage: React.FC = () => {
   const { user, hasPermission, isSuperAdmin, isLoading: isAuthLoading } = useAuth();
@@ -97,6 +101,10 @@ export const DispatchAndCourierPage: React.FC = () => {
   const [manualShipmentId, setManualShipmentId] = useState('');
   const [acknowledgingId, setAcknowledgingId] = useState<string | null>(null);
   const [syncingShipmentId, setSyncingShipmentId] = useState<string | null>(null);
+
+  // Route Navigation State
+  const [navShipment, setNavShipment] = useState<DispatchBoardShipmentDto | null>(null);
+  const [latestNavPosition, setLatestNavPosition] = useState<NavPositionUpdate | null>(null);
 
   // Modals
   const [assignModalShipment, setAssignModalShipment] = useState<DispatchBoardShipmentDto | null>(null);
@@ -361,6 +369,18 @@ export const DispatchAndCourierPage: React.FC = () => {
               Courier Handheld
             </button>
           )}
+          {hasAnyAccess && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'navigation'}
+              className={`btn ${activeTab === 'navigation' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setActiveTab('navigation')}
+              data-testid="tab-route-navigation"
+            >
+              Route Navigation
+            </button>
+          )}
         </div>
       </div>
 
@@ -579,6 +599,17 @@ export const DispatchAndCourierPage: React.FC = () => {
                         data-testid={`sync-tracking-btn-${s.shipmentId}`}
                       >
                         {syncingShipmentId === s.shipmentId ? 'Syncing...' : 'Sync Tracking'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => {
+                          setNavShipment(s);
+                          setActiveTab('navigation');
+                        }}
+                        data-testid={`open-route-nav-btn-${s.shipmentId}`}
+                      >
+                        Route Map
                       </button>
                     </div>
                   )}
@@ -934,6 +965,17 @@ export const DispatchAndCourierPage: React.FC = () => {
                       <div className="rf-header-badges">
                         <ShipmentCustodyBadge status={s.custodyStatus} />
                         <TrackingMilestoneBadge status={s.deliveryStatus} />
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          onClick={() => {
+                            setNavShipment(s);
+                            setActiveTab('navigation');
+                          }}
+                          data-testid={`open-route-nav-btn-${s.shipmentId}`}
+                        >
+                          Route Map
+                        </button>
                       </div>
                     </div>
 
@@ -1123,6 +1165,28 @@ export const DispatchAndCourierPage: React.FC = () => {
       )}
 
       {/* =================================================================== */}
+      {/* TAB 4: ROUTE NAVIGATION (Lazy-loaded Offline Nepal MapNav)          */}
+      {/* =================================================================== */}
+      {activeTab === 'navigation' && hasAnyAccess && (
+        <DriverNavigationPanel
+          facility={activeFacility}
+          shipment={navShipment}
+          availableShipments={
+            courierShipments.length > 0 ? courierShipments : boardShipments
+          }
+          onSelectShipment={setNavShipment}
+          onPositionUpdate={setLatestNavPosition}
+          onQuickPod={(pkg) =>
+            setPodTarget({
+              packageId: pkg.packageId,
+              packageNumber: pkg.packageNumber,
+            })
+          }
+          canExecuteDelivery={canExecuteDelivery}
+        />
+      )}
+
+      {/* =================================================================== */}
       {/* MODALS                                                              */}
       {/* =================================================================== */}
       <DriverAssignModal
@@ -1154,6 +1218,8 @@ export const DispatchAndCourierPage: React.FC = () => {
         canExecuteDelivery={canExecuteDelivery}
         canManageRuns={canManageRuns}
         isDriver={isDriver}
+        initialLatitude={latestNavPosition?.lat ?? null}
+        initialLongitude={latestNavPosition?.lng ?? null}
         onClose={() => setPodTarget(null)}
         onCompleted={loadTabData}
         onFeedback={setFeedback}

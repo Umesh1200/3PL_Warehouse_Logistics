@@ -17,6 +17,8 @@ export interface ProofOfDeliveryModalProps {
   canExecuteDelivery: boolean;
   canManageRuns: boolean;
   isDriver: boolean;
+  initialLatitude?: number | null;
+  initialLongitude?: number | null;
   onClose: () => void;
   onCompleted: () => Promise<void> | void;
   onFeedback: (fb: { type: 'success' | 'warning' | 'error'; message: string }) => void;
@@ -30,6 +32,8 @@ export const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
   canExecuteDelivery,
   canManageRuns,
   isDriver,
+  initialLatitude,
+  initialLongitude,
   onClose,
   onCompleted,
   onFeedback,
@@ -72,8 +76,16 @@ export const ProofOfDeliveryModal: React.FC<ProofOfDeliveryModalProps> = ({
     setSupersedeReason('');
     setSignatureFile(null);
     setPhotoFile(null);
-    setLatitude('');
-    setLongitude('');
+    setLatitude(
+      typeof initialLatitude === 'number' && Number.isFinite(initialLatitude)
+        ? initialLatitude.toFixed(6)
+        : ''
+    );
+    setLongitude(
+      typeof initialLongitude === 'number' && Number.isFinite(initialLongitude)
+        ? initialLongitude.toFixed(6)
+        : ''
+    );
     setEvidenceSource(
       isDriver ? PodEvidenceSource.DriverHandheld : PodEvidenceSource.ManualVerification
     );
