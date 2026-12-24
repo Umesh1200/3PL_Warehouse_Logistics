@@ -839,6 +839,22 @@
   }
 }
 
+@media (max-width: 640px) {
+  .analytics-filter-field select,
+  .analytics-filter-field input,
+  .analytics-form-field input,
+  .analytics-form-field select,
+  .analytics-page select {
+    font-size: 16px;
+  }
+}
+
+.analytics-table-wrap,
+.analytics-table-wrapper {
+  max-width: 100%;
+  scrollbar-width: thin;
+}
+
 @media (max-width: 480px) {
   .analytics-kpi-grid {
     grid-template-columns: 1fr;

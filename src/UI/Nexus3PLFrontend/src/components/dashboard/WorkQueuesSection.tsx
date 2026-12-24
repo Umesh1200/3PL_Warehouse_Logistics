@@ -178,7 +178,7 @@ export const WorkQueuesSection: React.FC<WorkQueuesSectionProps> = ({
             )}
           </div>
           {canExecuteReceiving && (
-            <Link to="/app/inbound" className="queue-action-link" aria-label="Go to Inbound Receiving">
+            <Link to="/app/inbound" className="queue-action-link" aria-label="Receiving Hub — go to Inbound Receiving">
               <span>Receiving Hub</span>
               <AppIcon name="ChevronRight" size="xs" color="primary" />
             </Link>

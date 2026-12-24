@@ -37,8 +37,18 @@ button {
   transition: all var(--transition-fast);
 }
 
-button:focus-visible, input:focus-visible, select:focus-visible {
-  outline: 2px solid var(--brand-primary);
+a, button, input, select, textarea {
+  touch-action: manipulation;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="tab"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--ds-accent-primary, #155eef);
   outline-offset: 2px;
 }
 
@@ -60,14 +70,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .btn-primary {
-  background-color: var(--brand-primary);
-  color: var(--text-inverse);
-  box-shadow: 0 2px 4px rgba(82, 84, 230, 0.25);
+  background-color: var(--ds-accent-primary, #155eef);
+  color: var(--text-inverse, #ffffff);
+  box-shadow: none;
 }
 
 .btn-primary:hover {
-  background-color: var(--brand-primary-hover);
-  box-shadow: 0 4px 10px rgba(82, 84, 230, 0.35);
+  background-color: var(--ds-accent-primary-hover, #124cc2);
+  box-shadow: none;
 }
 
 .btn-secondary {
@@ -78,17 +88,17 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .btn-secondary:hover {
   background-color: #f8fafc;
-  border-color: var(--brand-primary);
+  border-color: var(--ds-accent-primary, #155eef);
 }
 
 .btn-outline {
   background-color: transparent;
-  color: var(--brand-primary);
-  border: 1.5px solid var(--brand-primary);
+  color: var(--ds-accent-primary-text, #1d4ed8);
+  border: 1px solid var(--ds-accent-primary, #155eef);
 }
 
 .btn-outline:hover {
-  background-color: var(--brand-primary-light);
+  background-color: var(--ds-accent-primary-soft, #eff6ff);
 }
 
 .btn-danger {
@@ -162,6 +172,14 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 @media (max-width: 640px) {
   .container {
-    padding: 0 16px;
+    padding: 0 12px;
+  }
+  .card {
+    padding: 14px;
+  }
+  .modal-card,
+  [role="dialog"] {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 24px);
   }
 }

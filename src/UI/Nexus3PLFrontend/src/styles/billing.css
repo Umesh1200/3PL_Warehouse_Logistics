@@ -556,3 +556,16 @@
     min-height: 44px;
   }
 }
+
+@media (max-width: 640px) {
+  .billing-workbench .form-input,
+  .billing-workbench .form-select,
+  .billing-workbench .form-textarea {
+    font-size: 16px;
+  }
+}
+
+.billing-table-wrap {
+  max-width: 100%;
+  scrollbar-width: thin;
+}

@@ -1301,6 +1301,31 @@
 }
 
 @media (max-width: 640px) {
+  .receiving-page-container .ops-page-header,
+  .putaway-page-container .ops-page-header,
+  .stock-page-container .ops-page-header {
+    padding: 10px 12px;
+  }
+  .receiving-page-container .form-input,
+  .receiving-page-container .form-select,
+  .putaway-page-container .form-input,
+  .putaway-page-container .form-select,
+  .stock-page-container .form-input {
+    font-size: 16px;
+  }
+  .receiving-page-container .modal-card,
+  .putaway-page-container .modal-card {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+  .putaway-page-container .rf-action-bar .btn,
+  .receiving-page-container .scanner-actions .btn {
+    width: 100%;
+    min-height: 48px;
+    justify-content: center;
+  }
   .receiving-page-container .scanner-grid-primary,
   .receiving-page-container .scanner-grid-secondary,
   .receiving-page-container .scanner-grid-tertiary,
@@ -1319,4 +1344,15 @@
   .ops-kpi-cell {
     padding: 12px 14px;
   }
+}
+
+@media (max-width: 480px) {
+  .ops-page-subtitle {
+    display: none;
+  }
+}
+
+.ops-table-scroll {
+  max-width: 100%;
+  scrollbar-width: thin;
 }

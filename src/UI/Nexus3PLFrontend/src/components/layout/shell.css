@@ -663,7 +663,17 @@
   white-space: nowrap;
 }
 
-/* === Responsive Breakpoints === */
+/* === Responsive Breakpoints (Phase 7.7.14 Tablet & Handheld Ergonomics) === */
+@media (min-width: 769px) and (max-width: 1080px) {
+  .n3-sidebar:not(.is-collapsed) {
+    width: 212px;
+    min-width: 212px;
+  }
+  .n3-content {
+    padding: 16px 16px 24px;
+  }
+}
+
 @media (max-width: 1024px) {
   .n3-tenant-chip,
   .n3-fac-meta,
@@ -678,6 +688,11 @@
   }
   .n3-avatar-mobile-only {
     display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
   }
   .n3-sidebar {
     position: fixed;
@@ -698,24 +713,49 @@
   }
   .n3-sidebar-close {
     display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  .n3-nav-link,
+  .n3-nav-group-btn {
+    min-height: 44px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    touch-action: manipulation;
   }
   .n3-collapse-btn {
     display: none;
   }
   .n3-mobile-toggle {
     display: inline-flex;
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
   }
   .n3-desktop-collapse {
     display: none;
   }
   .n3-header {
+    height: 56px;
+    min-height: 56px;
     padding: 0 10px;
     gap: 6px;
   }
+  .n3-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
   .n3-fac-slot {
-    max-width: 170px;
+    max-width: 240px;
+  }
+  .n3-fac-slot .ui-cb-trig {
+    height: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
   }
   .n3-cmd-label,
   .n3-user-meta {
@@ -723,21 +763,45 @@
   }
   .n3-cmd-trigger {
     padding: 0 8px;
-    min-width: 36px;
+    min-width: 44px;
+    min-height: 44px;
     justify-content: center;
+    touch-action: manipulation;
+  }
+  .n3-page-head {
+    margin-bottom: 10px;
+    gap: 1px;
+  }
+  .n3-breadcrumb {
+    font-size: 11px;
+  }
+  .n3-page-title {
+    font-size: 18px;
+    line-height: 1.25;
   }
   .n3-content {
-    padding: 14px 12px 24px;
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
   }
 }
 
 @media (max-width: 420px) {
   .n3-header {
     gap: 4px;
-    padding: 0 8px;
+    padding: 0 6px;
+  }
+  .n3-header-left {
+    gap: 4px;
+  }
+  .n3-header-right {
+    gap: 2px;
   }
   .n3-fac-slot {
-    max-width: 175px;
+    flex: 1 1 auto;
+    max-width: none;
+    min-width: 0;
+  }
+  .n3-content {
+    padding: 10px 10px calc(20px + env(safe-area-inset-bottom, 0px));
   }
 }
 

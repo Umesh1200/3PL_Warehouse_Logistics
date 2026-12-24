@@ -1240,4 +1240,16 @@
   .dynamic-form .widget-subgrid {
     grid-template-columns: 1fr;
   }
+  .dynamic-form input,
+  .dynamic-form select,
+  .dynamic-form textarea,
+  .dynamic-list-container input,
+  .dynamic-list-container select {
+    font-size: 16px;
+  }
+}
+
+.dynamic-table-wrap {
+  max-width: 100%;
+  scrollbar-width: thin;
 }

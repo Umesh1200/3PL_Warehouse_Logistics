@@ -174,7 +174,7 @@ export const ControlTowerHeader: React.FC<ControlTowerHeaderProps> = ({
               className="ct-refresh-btn"
               onClick={onToggleAutoRefresh}
               title={autoRefresh ? 'Disable automatic polling' : 'Enable 60s automatic polling'}
-              aria-label={autoRefresh ? 'Disable 60s auto-refresh' : 'Enable 60s auto-refresh'}
+              aria-label={autoRefresh ? 'Auto: 60s — disable 60s auto-refresh' : 'Auto: Off — enable 60s auto-refresh'}
               leftIcon={<AppIcon name="Clock" size="xs" />}
             >
               Auto: {autoRefresh ? '60s' : 'Off'}
@@ -186,7 +186,7 @@ export const ControlTowerHeader: React.FC<ControlTowerHeaderProps> = ({
               className="ct-refresh-btn"
               onClick={onRefresh}
               disabled={isRefreshing}
-              aria-label="Refresh operational metrics"
+              aria-label={isRefreshing ? 'Updating... — refresh operational metrics' : 'Sync Now — refresh operational metrics'}
               leftIcon={<AppIcon name="RefreshCw" size="xs" color="inverse" className={isRefreshing ? 'spinning' : ''} />}
             >
               {isRefreshing ? 'Updating...' : 'Sync Now'}

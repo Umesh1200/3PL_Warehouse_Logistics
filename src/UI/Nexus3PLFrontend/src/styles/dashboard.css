@@ -1089,6 +1089,15 @@
     width: 100%;
     justify-content: space-between;
   }
+  .control-tower-header .btn,
+  .ct-header-right .btn,
+  .ct-refresh-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ct-kpi-cell {
+    padding: 10px 12px;
+  }
   .ct-kpi-band {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
