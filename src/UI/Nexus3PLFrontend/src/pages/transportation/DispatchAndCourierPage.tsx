@@ -416,7 +416,7 @@ export const DispatchAndCourierPage: React.FC = () => {
       {/* =================================================================== */}
       {activeTab === 'board' && canViewBoard && (
         <div className="outbound-form-stack" data-testid="dispatch-board-panel">
-          <div className="outbound-card shipping-queue-filters">
+          <div className="outbound-card dispatch-filter-bar">
             <select
               aria-label="Filter by shipment status"
               value={statusFilter}
@@ -703,7 +703,7 @@ export const DispatchAndCourierPage: React.FC = () => {
       {/* =================================================================== */}
       {activeTab === 'exceptions' && canViewBoard && (
         <div className="outbound-form-stack" data-testid="exceptions-panel">
-          <div className="outbound-card shipping-queue-filters">
+          <div className="outbound-card dispatch-filter-bar">
             <select
               aria-label="Filter by exception status"
               value={excStatusFilter}
@@ -1358,7 +1358,7 @@ export const DispatchAndCourierPage: React.FC = () => {
           {packageShares.length === 0 ? (
             <div className="billing-empty">No public tracking shares generated for this package.</div>
           ) : (
-            <div className="billing-table-wrap">
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Public tracking shares table">
               <table className="billing-table">
                 <thead>
                   <tr>

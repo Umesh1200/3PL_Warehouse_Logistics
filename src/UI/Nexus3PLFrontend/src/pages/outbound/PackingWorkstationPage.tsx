@@ -493,7 +493,7 @@ export const PackingWorkstationPage: React.FC = () => {
             ) : (
               <>
                 <p className="table-scroll-hint">Swipe horizontally to inspect carton dimensions &amp; tracking &rarr;</p>
-                <div className="outbound-table-scroll">
+                <div className="outbound-table-scroll" tabIndex={0} role="region" aria-label="Cartons awaiting carrier labeling table">
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -617,7 +617,7 @@ export const PackingWorkstationPage: React.FC = () => {
             ) : (
               <>
                 <p className="table-scroll-hint">Swipe horizontally to inspect session columns &rarr;</p>
-                <div className="outbound-table-scroll">
+                <div className="outbound-table-scroll" tabIndex={0} role="region" aria-label="Packing sessions table">
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -714,7 +714,7 @@ export const PackingWorkstationPage: React.FC = () => {
                 <section className="card packing-section-card" data-testid="session-order-lines">
                   <h3>Order Line Pack Progress</h3>
                   <p className="table-scroll-hint">Swipe horizontally to inspect line counts &rarr;</p>
-                  <div className="outbound-table-scroll">
+                  <div className="outbound-table-scroll" tabIndex={0} role="region" aria-label="Order line pack progress table">
                     <table className="data-table">
                       <thead>
                         <tr>

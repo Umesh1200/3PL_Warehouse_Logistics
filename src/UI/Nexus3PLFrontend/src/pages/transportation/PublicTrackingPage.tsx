@@ -61,7 +61,7 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
             {data.milestones.length === 0 ? (
               <div className="billing-empty">No carrier milestones recorded yet.</div>
             ) : (
-              <div className="billing-table-wrap">
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Shipment tracking milestones table">
                 <table className="billing-table">
                   <thead>
                     <tr>

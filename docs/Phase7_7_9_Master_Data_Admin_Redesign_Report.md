@@ -3,7 +3,9 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Prior Baseline:** `a68c39338443b460a732775fbeb0ef22f95bb6b4` (Phase 7.7.8 **ACCEPTED & CLOSED** — CI run `51525250241` **3/3 GREEN**)
-- **Status:** **COMPLETE — HOLD AT PHASE 7.7.9 ACCEPTANCE GATE**
+- **Accepted Commit SHA:** `3da77a15eb4934ffe3615c72ed78cee3db63fd2e` (E2E strict-mode `.first()` follow-up in `b5908c8`)
+- **CI Verification:** Visual QA **`51533407843`** **SUCCESS**; PostgreSQL verification **`51537928601`** **3/3 GREEN** (`21/21` live E2E)
+- **Status:** **ACCEPTED & CLOSED**
 - **Evidence Package:** `docs/visual-evidence/phase-7-7-9/` (`8` curated PNGs + `manifest.json` with full SHA-256 digests)
 
 ---

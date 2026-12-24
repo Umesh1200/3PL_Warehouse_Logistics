@@ -781,7 +781,7 @@ export const ShipmentConsolidationPage: React.FC = () => {
                     No cartons consolidated yet. Select eligible labeled cartons below to build this shipment.
                   </div>
                 ) : (
-                  <div className="outbound-table-scroll">
+                  <div className="outbound-table-scroll" tabIndex={0} role="region" aria-label="Consolidated shipment packages table">
                     <table className="data-table data-table-compact" data-testid="consolidated-packages-table">
                       <thead>
                         <tr>

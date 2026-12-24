@@ -297,7 +297,7 @@ export const CarrierLabelPanel: React.FC<CarrierLabelPanelProps> = ({
       {rates.length > 0 && (
         <div className="rate-quotes-wrap" data-testid="rate-quotes-list">
           <p className="table-scroll-hint">Swipe horizontally to compare carrier rates and service days &rarr;</p>
-          <div className="outbound-table-scroll">
+          <div className="outbound-table-scroll" tabIndex={0} role="region" aria-label="Carrier rate quotes table">
             <table className="data-table">
               <thead>
                 <tr>

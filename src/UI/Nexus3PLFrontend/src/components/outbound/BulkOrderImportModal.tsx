@@ -536,7 +536,7 @@ export const BulkOrderImportModal: React.FC<BulkOrderImportModalProps> = ({
               Parsed Preview ({previewRows.length} order{previewRows.length === 1 ? '' : 's'},{' '}
               {validRows.length} valid)
             </h4>
-            <div className="outbound-table-wrap">
+            <div className="outbound-table-wrap" tabIndex={0} role="region" aria-label="Import validation preview table">
               <table className="outbound-table">
                 <thead>
                   <tr>
@@ -600,7 +600,7 @@ export const BulkOrderImportModal: React.FC<BulkOrderImportModalProps> = ({
               <span>Duplicates: {batchResult.duplicateRows}</span>
               <span>Failed: {batchResult.failedRows}</span>
             </div>
-            <div className="outbound-table-wrap">
+            <div className="outbound-table-wrap" tabIndex={0} role="region" aria-label="Import batch results table">
               <table className="outbound-table">
                 <thead>
                   <tr>

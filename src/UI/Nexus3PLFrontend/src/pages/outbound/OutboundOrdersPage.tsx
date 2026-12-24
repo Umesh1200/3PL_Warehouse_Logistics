@@ -58,6 +58,25 @@ export const OutboundOrdersPage: React.FC = () => {
   const [priorityFilter, setPriorityFilter] = useState<string>('');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    return window.matchMedia('(min-width: 901px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 901px)');
+    const onChange = (e: MediaQueryListEvent) => setShowAdvancedFilters(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const activeSecondaryFilterCount = [
+    typeFilter !== 'all',
+    priorityFilter.trim() !== '',
+    fromDate !== '',
+    toDate !== '',
+  ].filter(Boolean).length;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -194,116 +213,139 @@ export const OutboundOrdersPage: React.FC = () => {
 
       {canView ? (
         <>
-          <div className="card outbound-filters-card">
-            <div className="form-field">
-              <label htmlFor="orders-search">Search Order / Ref / Customer</label>
-              <input
-                id="orders-search"
-                type="search"
-                value={searchTerm}
-                onChange={(e) => {
-                  setSearchTerm(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="SO-..., EXT-..., customer"
-              />
+          <div className="card outbound-filters-panel">
+            <div className="outbound-filters-primary-row">
+              <div className="form-field">
+                <label htmlFor="orders-search">Search Order / Ref</label>
+                <input
+                  id="orders-search"
+                  type="search"
+                  value={searchTerm}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="SO-..., EXT-..., customer"
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="orders-status-filter">Status</label>
+                <select
+                  id="orders-status-filter"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="all">All Statuses</option>
+                  {Object.values(OutboundOrderStatus).map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="outbound-filters-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  aria-expanded={showAdvancedFilters}
+                  onClick={() => setShowAdvancedFilters((prev) => !prev)}
+                  data-testid="toggle-order-filters-btn"
+                >
+                  <AppIcon name="SlidersHorizontal" size="sm" />
+                  <span>{showAdvancedFilters ? 'Hide Filters' : 'More Filters'}</span>
+                  {activeSecondaryFilterCount > 0 && (
+                    <span className="filter-count-pill" data-testid="active-secondary-filter-count">
+                      {activeSecondaryFilterCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setStatusFilter('all');
+                    setTypeFilter('all');
+                    setPriorityFilter('');
+                    setFromDate('');
+                    setToDate('');
+                    setPage(1);
+                  }}
+                >
+                  Reset Filters
+                </button>
+              </div>
             </div>
 
-            <div className="form-field">
-              <label htmlFor="orders-status-filter">Status</label>
-              <select
-                id="orders-status-filter"
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(1);
-                }}
-              >
-                <option value="all">All Statuses</option>
-                {Object.values(OutboundOrderStatus).map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {showAdvancedFilters && (
+              <div className="outbound-filters-secondary-row" data-testid="orders-secondary-filters">
+                <div className="form-field">
+                  <label htmlFor="orders-type-filter">Order Type</label>
+                  <select
+                    id="orders-type-filter"
+                    value={typeFilter}
+                    onChange={(e) => {
+                      setTypeFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="all">All Types</option>
+                    {Object.values(OutboundOrderType).map((ot) => (
+                      <option key={ot} value={ot}>
+                        {formatOrderTypeLabel(ot)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="form-field">
-              <label htmlFor="orders-type-filter">Order Type</label>
-              <select
-                id="orders-type-filter"
-                value={typeFilter}
-                onChange={(e) => {
-                  setTypeFilter(e.target.value);
-                  setPage(1);
-                }}
-              >
-                <option value="all">All Types</option>
-                {Object.values(OutboundOrderType).map((ot) => (
-                  <option key={ot} value={ot}>
-                    {formatOrderTypeLabel(ot)}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="form-field">
+                  <label htmlFor="orders-priority-filter">Priority</label>
+                  <input
+                    id="orders-priority-filter"
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={priorityFilter}
+                    onChange={(e) => {
+                      setPriorityFilter(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Any"
+                  />
+                </div>
 
-            <div className="form-field">
-              <label htmlFor="orders-priority-filter">Priority</label>
-              <input
-                id="orders-priority-filter"
-                type="number"
-                min={1}
-                max={10}
-                value={priorityFilter}
-                onChange={(e) => {
-                  setPriorityFilter(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="Any"
-              />
-            </div>
+                <div className="form-field">
+                  <label htmlFor="orders-from-date">From Date</label>
+                  <input
+                    id="orders-from-date"
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => {
+                      setFromDate(e.target.value);
+                      setPage(1);
+                    }}
+                  />
+                </div>
 
-            <div className="form-field">
-              <label htmlFor="orders-from-date">From Date</label>
-              <input
-                id="orders-from-date"
-                type="date"
-                value={fromDate}
-                onChange={(e) => {
-                  setFromDate(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </div>
-
-            <div className="form-field">
-              <label htmlFor="orders-to-date">To Date</label>
-              <input
-                id="orders-to-date"
-                type="date"
-                value={toDate}
-                onChange={(e) => {
-                  setToDate(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </div>
-
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => {
-                setSearchTerm('');
-                setStatusFilter('all');
-                setTypeFilter('all');
-                setPriorityFilter('');
-                setFromDate('');
-                setToDate('');
-                setPage(1);
-              }}
-            >
-              Reset Filters
-            </button>
+                <div className="form-field">
+                  <label htmlFor="orders-to-date">To Date</label>
+                  <input
+                    id="orders-to-date"
+                    type="date"
+                    value={toDate}
+                    onChange={(e) => {
+                      setToDate(e.target.value);
+                      setPage(1);
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {error && (

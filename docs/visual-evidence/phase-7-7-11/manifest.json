@@ -1,0 +1,110 @@
+{
+  "phase": "7.7.11",
+  "generatedAt": "2026-12-24T08:00:49.504Z",
+  "screenshots": [
+    {
+      "file": "screenshots/ops04-orders-1440x900.png",
+      "route": "/app/outbound/orders",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 144701,
+      "sha256": "3f9013442770e270aef557146c2f177dd62169722ab38e1928977e901c686328",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops04-orders-768x1024.png",
+      "route": "/app/outbound/orders",
+      "viewport": "768x1024",
+      "actualDimensions": "768x1024",
+      "bytes": 80980,
+      "sha256": "757c55ece7db42817ea923c07bcfd795978c3fb6cfc0f9a78663a01a36aa94d9",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops04-orders-360x640.png",
+      "route": "/app/outbound/orders",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 40120,
+      "sha256": "ff0daf9da5e5923c7c5f98445614375506dab5aace6ea98ecaacf0fe01173b67",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops05-waves-1440x900.png",
+      "route": "/app/outbound/waves",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 115753,
+      "sha256": "e5ad4ec67907af1713b3eb070f167403372e312921f23e3b8342ee258ed176be",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops06-picking-1440x900.png",
+      "route": "/app/outbound/picking",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 115417,
+      "sha256": "651196adbdf4159ac46724a68a26be74efa6b98f4f5b92d1f0f8e92fe4860afc",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops07-packing-1440x900.png",
+      "route": "/app/outbound/packing",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 114206,
+      "sha256": "8d219a02c10a7bc740504aec4f055b96e01b8a40a5b1db94f9d6c2c71ae6f772",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops08-consolidation-1440x900.png",
+      "route": "/app/outbound/shipping",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 161993,
+      "sha256": "7c1955142fd3906d4a78bb08a634369d1f75192af0b1910669f6e1a8d25490ec",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops09-dispatch-1440x900.png",
+      "route": "/app/transportation/dispatch",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 144558,
+      "sha256": "664a29f86472e3d438f1d85f71042917597873ef15e92e9cbb9e9efec7f12843",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    }
+  ]
+}
