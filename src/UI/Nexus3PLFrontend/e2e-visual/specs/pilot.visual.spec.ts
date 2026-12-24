@@ -779,8 +779,11 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
 
     console.log(`[VISUAL QA COMPLETE] primaryRoutes=${cov.uniquePrimaryRoutesTested}/${cov.selectedRoutesCount} (${cov.selectedRouteCoveragePercent}%) primaryCombos=${cov.completedPrimaryCombinations}/${cov.plannedGlobalCombinations} (${cov.selectedCombinationCoveragePercent}%, missing=${cov.missingCombinations}, dups=${cov.duplicateCombinations}) captures=${summary.capturesTotal} passed=${summary.capturesPassed} failed=${summary.capturesFailed} restricted=${summary.capturesRestricted} interactions=${interactionsPassed}/${interactionsTested} (failed=${interactionsFailed}) recordings=${recordingsCaptured} comparisons=${comparisonsRun} a11yScanned=${a11yScanned}/${summary.capturesTotal} groups=${groupedIssues.length} report=${reportPath}`);
 
-    if (MODE === 'strict' && (summary.capturesFailed > 0 || interactionsFailed > 0 || findingsBySeverity.P0 > 0 || findingsBySeverity.P1 > 0)) {
-      throw new Error(`Strict Visual QA gate failed: failed=${summary.capturesFailed}, interactionsFailed=${interactionsFailed}, P0=${findingsBySeverity.P0}, P1=${findingsBySeverity.P1}`);
+    if (interactionsFailed > 0) {
+      throw new Error(`Mandatory Visual QA interaction failed: interactionsFailed=${interactionsFailed}`);
+    }
+    if (MODE === 'strict' && (summary.capturesFailed > 0 || findingsBySeverity.P0 > 0 || findingsBySeverity.P1 > 0)) {
+      throw new Error(`Strict Visual QA gate failed: failed=${summary.capturesFailed}, P0=${findingsBySeverity.P0}, P1=${findingsBySeverity.P1}`);
     }
   });
 });

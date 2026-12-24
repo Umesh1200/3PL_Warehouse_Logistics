@@ -582,6 +582,10 @@
   flex-shrink: 0;
 }
 
+.n3-avatar-mobile-only {
+  display: none;
+}
+
 .n3-user-meta {
   display: flex;
   flex-direction: column;
@@ -672,6 +676,9 @@
   .n3-profile-menu-desktop {
     display: none;
   }
+  .n3-avatar-mobile-only {
+    display: inline-flex;
+  }
   .n3-sidebar {
     position: fixed;
     top: 0;
@@ -725,8 +732,12 @@
 }
 
 @media (max-width: 420px) {
+  .n3-header {
+    gap: 4px;
+    padding: 0 8px;
+  }
   .n3-fac-slot {
-    max-width: 145px;
+    max-width: 175px;
   }
 }
 

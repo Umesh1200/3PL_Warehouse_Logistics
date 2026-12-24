@@ -134,15 +134,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSearchQuery('');
   }, [user?.userId]);
 
-  // Escape key listener to close mobile sidebar drawer
+  // Escape dismissal + Tab / Shift+Tab focus containment inside open mobile drawer
   useEffect(() => {
-    if (!isOpen || !onClose) return;
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && onClose) {
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && isMobileViewport && asideRef.current) {
+        const sel =
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+        const focusables = Array.from(asideRef.current.querySelectorAll<HTMLElement>(sel)).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        });
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !asideRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !asideRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, isMobileViewport]);
 
   const sections: NavSection[] = useMemo(
     () => buildNavigationSections(registryEntries),

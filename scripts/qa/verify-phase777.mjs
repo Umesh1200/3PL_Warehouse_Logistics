@@ -1,7 +1,9 @@
 /**
- * Phase 7.7.7 Automated Shell, Navigation & Auth Verification + Evidence Publisher.
- * Runs against the real Vite frontend with clearly-labeled isolated synthetic API fixtures
- * (when local PostgreSQL/Redis/WebApi is offline; never claimed as live backend acceptance).
+ * Phase 7.7.7 Consolidated Shell, Navigation & Concept D Login Verifier + Evidence Publisher.
+ * - Exports live-DOM measurement & validation helpers reused verbatim by verify-phase777-selftest.mjs.
+ * - Strictly fails (exit 1) if ANY check fails, bundle leaks dev/prototype code, axe finds violations,
+ *   or horizontal overflow occurs at any of the 8 accepted device profiles.
+ * - Clearly distinguishes isolated synthetic API fixture mode from live backend acceptance.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,6 +38,105 @@ const DEVICE_PROFILES = [
   { id: '360x640', width: 360, height: 640, dpr: 2, hasTouch: true, isMobile: true },
 ];
 
+// ---------------------------------------------------------------------------
+// Exported pure & live-DOM helpers (reused verbatim by verify-phase777-selftest.mjs)
+// ---------------------------------------------------------------------------
+
+export function checkBundleExclusion(distDir = DIST) {
+  const leaked = [];
+  if (!fs.existsSync(distDir)) {
+    return { devExcluded: false, leaked: ['<dist-missing>'] };
+  }
+  const needles = ['ComponentShowcaseSection', '__dev/design-system', 'dev-login-shortcuts'];
+  const walk = (d) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.js') || ent.name.endsWith('.html')) {
+        const txt = fs.readFileSync(full, 'utf8');
+        if (needles.some((n) => txt.includes(n))) {
+          leaked.push(path.relative(distDir, full));
+        }
+      }
+    }
+  };
+  walk(distDir);
+  return { devExcluded: leaked.length === 0, leaked };
+}
+
+export function validateShellMetrics({ sidebarExpandedWidth, sidebarCollapsedWidth, headerHeight, nativeSelectCount }) {
+  if (Math.abs(sidebarExpandedWidth - 240) > 2) {
+    return { ok: false, reason: 'sidebar-expanded-width-mismatch', sidebarExpandedWidth };
+  }
+  if (sidebarCollapsedWidth !== null && Math.abs(sidebarCollapsedWidth - 64) > 2) {
+    return { ok: false, reason: 'sidebar-collapsed-width-mismatch', sidebarCollapsedWidth };
+  }
+  if (Math.abs(headerHeight - 52) > 2) {
+    return { ok: false, reason: 'header-height-mismatch', headerHeight };
+  }
+  if (nativeSelectCount !== 0) {
+    return { ok: false, reason: 'native-select-present-in-header', nativeSelectCount };
+  }
+  return { ok: true };
+}
+
+export function validateVqa016Cache(initialRequests, totalRequestsAfterNav) {
+  const incremental = totalRequestsAfterNav - initialRequests;
+  if (initialRequests < 1) {
+    return { ok: false, reason: 'vqa016-missing-initial-fetch', initialRequests, incremental };
+  }
+  if (incremental !== 0) {
+    return { ok: false, reason: 'vqa016-unexpected-refetch', initialRequests, incremental };
+  }
+  return { ok: true, initialRequests, incremental };
+}
+
+export async function measureShellGeometry(page) {
+  return await page.evaluate(() => ({
+    sbW: document.querySelector('.n3-sidebar')?.getBoundingClientRect().width || 0,
+    hdH: document.querySelector('.n3-header')?.getBoundingClientRect().height || 0,
+    nativeSelects: document.querySelectorAll('.n3-header select').length,
+  }));
+}
+
+export async function measureActiveNavLinks(page, expectedHref) {
+  const activeLinks = await page
+    .locator('aside a[aria-current="page"]')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+  const ok = activeLinks.length === 1 && (!expectedHref || activeLinks[0] === expectedHref);
+  return { ok, count: activeLinks.length, activeLinks };
+}
+
+export async function measureDrawerTabContainment(page) {
+  const focusInfo = await page.evaluate(() => {
+    const aside = document.querySelector('aside.n3-sidebar');
+    if (!aside) return { count: 0 };
+    const sel =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const els = Array.from(aside.querySelectorAll(sel)).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+    });
+    els.forEach((el, i) => el.setAttribute('data-qa-didx', String(i)));
+    return { count: els.length };
+  });
+  if (focusInfo.count < 2) return { ok: false, count: focusInfo.count };
+  const lastIdx = focusInfo.count - 1;
+  await page.locator(`aside.n3-sidebar [data-qa-didx="${lastIdx}"]`).focus();
+  await page.keyboard.press('Tab');
+  const wrapFwd = await page.evaluate(() => {
+    const a = document.activeElement;
+    return Boolean(a && a.closest('aside.n3-sidebar') && a.getAttribute('data-qa-didx') === '0');
+  });
+  await page.locator('aside.n3-sidebar [data-qa-didx="0"]').focus();
+  await page.keyboard.press('Shift+Tab');
+  const wrapRev = await page.evaluate((li) => {
+    const a = document.activeElement;
+    return Boolean(a && a.closest('aside.n3-sidebar') && a.getAttribute('data-qa-didx') === String(li));
+  }, lastIdx);
+  return { ok: wrapFwd && wrapRev, count: focusInfo.count, wrapFwd, wrapRev };
+}
+
 function optimizeAndSize(filePath) {
   const py = `from PIL import Image; im=Image.open(${JSON.stringify(filePath)}); im.save(${JSON.stringify(filePath)}, optimize=True); im2=Image.open(${JSON.stringify(filePath)}); print(f"{im2.width}x{im2.height}")`;
   const [w, h] = execSync(`python -c ${JSON.stringify(py)}`, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().split('x').map(Number);
@@ -52,24 +153,6 @@ function startViteDev(port = 4193) {
     proc.stdout.on('data', (c) => { if (c.toString().includes(String(port))) { clearTimeout(timer); resolve(proc); } });
     proc.on('error', (err) => { clearTimeout(timer); reject(err); });
   });
-}
-
-function checkBundle() {
-  const leaked = [];
-  const walk = (d) => {
-    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
-      const full = path.join(d, ent.name);
-      if (ent.isDirectory()) walk(full);
-      else if (ent.name.endsWith('.js') || ent.name.endsWith('.html')) {
-        const txt = fs.readFileSync(full, 'utf8');
-        if (txt.includes('ComponentShowcaseSection') || txt.includes('__dev/design-system') || txt.includes('dev-login-shortcuts')) {
-          leaked.push(path.relative(DIST, full));
-        }
-      }
-    }
-  };
-  walk(DIST);
-  return { devExcluded: leaked.length === 0, leaked };
 }
 
 const SYNTHETIC_FACILITIES = [
@@ -103,22 +186,30 @@ const CLIENT_PROFILE = {
 
 const POPULATED_REGISTRY_FIXTURE = [
   {
-    name: 'CountryProfile',
+    entityName: 'CountryProfile',
     title: 'Country Profile',
     pluralTitle: 'Countries & Jurisdictions',
     module: 'Global & Platform',
+    moduleOrder: 1,
+    displayOrder: 1,
+    version: '1.0.0',
     route: '/app/admin/countries',
     icon: 'Compass',
-    permissions: { view: 'global:reference:view' },
+    readOnlyCatalog: false,
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false, hasEffectiveInspector: false, authorizedActions: [] },
   },
   {
-    name: 'RogueUnknown',
+    entityName: 'RogueUnknown',
     title: 'Rogue Unknown',
     pluralTitle: 'Rogue Unknown Routes',
     module: 'Global & Platform',
+    moduleOrder: 1,
+    displayOrder: 2,
+    version: '1.0.0',
     route: '/app/admin/rogue-unknown',
     icon: 'Boxes',
-    permissions: { view: 'none' },
+    readOnlyCatalog: false,
+    capabilities: { canView: true, canCreate: false, canEdit: false, canDelete: false, hasEffectiveInspector: false, authorizedActions: [] },
   },
 ];
 
@@ -152,10 +243,35 @@ async function seedAuthStorage(page, token = 'synthetic-phase777-tok') {
   }, token);
 }
 
+function writeOfflineGallery(shots, summary) {
+  const cards = shots
+    .map(
+      (s) => `<figure style="margin:0;border:1px solid #e4e7ec;border-radius:8px;overflow:hidden;background:#fff">
+        <a href="${s.file}"><img src="${s.file}" alt="${s.caption}" style="width:100%;height:auto;display:block;border-bottom:1px solid #e4e7ec" /></a>
+        <figcaption style="padding:10px 12px;font-size:12.5px;color:#344054">
+          <strong style="display:block;color:#101828;margin-bottom:2px">${s.caption}</strong>
+          <code>${s.requestedViewport}</code> · decoded <code>${s.decodedWidth}×${s.decodedHeight}</code> · DPR ${s.devicePixelRatio} · ${s.bytes.toLocaleString()} B
+        </figcaption>
+      </figure>`,
+    )
+    .join('\n');
+
+  fs.writeFileSync(
+    path.join(EVIDENCE_DIR, 'gallery.html'),
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phase 7.7.7 — Visual Evidence Gallery</title></head>
+<body style="margin:0;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#f5f7fa;color:#101828">
+<h1 style="margin:0 0 6px;font-size:22px">Phase 7.7.7 — Concept D Shell, Navigation &amp; Login Gallery</h1>
+<p style="margin:0 0 18px;font-size:13px;color:#475467">Implementation SHA: <code>${summary.implementationSha}</code> · Mode: <code>${summary.verificationMode}</code> · Axe violations: <strong>${summary.a11yFailures.length}</strong> · Overflows: <strong>${summary.overflows.length}</strong> · Bundle dev-excluded: <strong>${summary.bundleCheck.devExcluded}</strong></p>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:16px">${cards}</div>
+</body></html>`,
+  );
+}
+
 async function main() {
   const implSha = getSha();
   fs.mkdirSync(SHOT_DIR, { recursive: true });
-  const bundleCheck = checkBundle();
+  const bundleCheck = checkBundleExclusion();
   const viteProc = await startViteDev(4193);
   const baseUrl = 'http://127.0.0.1:4193';
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
@@ -163,11 +279,11 @@ async function main() {
   const counters = { schemaRequests: 0 };
   const shots = [];
   const summary = {
-    phase: '7.7.7',
+    phase: '7.7.7-remediation',
     implementationSha: implSha,
     executedAt: new Date().toISOString(),
     verificationMode: 'isolated-synthetic-api-fixture',
-    liveBackendNote: 'Local WebApi (127.0.0.1:5000) was offline during this run; live backend acceptance requires running stack.',
+    liveBackendNote: 'Local Docker/PostgreSQL/Redis/WebApi were offline during this run; live backend acceptance runs via GitHub Actions.',
     bundleCheck,
     measuredShell: { sidebarExpandedWidth: 0, sidebarCollapsedWidth: 0, headerHeight: 0, nativeSelectCount: -1 },
     vqa016SchemaRequestsInitial: 0,
@@ -178,6 +294,11 @@ async function main() {
     a11yScans: 0,
     a11yFailures: [],
     checks: {
+      loginDesktopClean: false,
+      loginPasswordToggleWorked: false,
+      loginInvalidFeedbackShown: false,
+      loginUnavailableBannerShown: false,
+      loginMobileNoOverflow: false,
       expandedSidebar240px: false,
       collapsedRail64px: false,
       header52px: false,
@@ -188,6 +309,7 @@ async function main() {
       profileMenuOpened: false,
       restrictedRoleHidesAdminEverywhere: false,
       putawaySingleActiveNavItem: false,
+      mobileDrawerTabContained: false,
       vqa016InitialLoadedAndWarmCached: false,
       zeroOverflowsAll8Viewports: false,
     },
@@ -223,30 +345,73 @@ async function main() {
   };
 
   try {
-    // 1. Login desktop + mobile + API unavailable
+    // 1A. Redesigned Concept D Login — desktop + password toggle + HTTP 401 invalid credentials
     const loginCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const loginPage = await loginCtx.newPage();
-    await loginPage.route('**/api/v1/health/ready', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ready' }) }));
+    await loginPage.route('**/api/v1/health/ready', (r) =>
+      r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ready' }) }),
+    );
+    await loginPage.route('**/api/v1/auth/login', (r) =>
+      r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ detail: 'Invalid email or password.' }) }),
+    );
     await loginPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
     await scan(loginPage, 'login-desktop', '1440x900');
-    await snap(loginPage, 'shell-login-desktop-1440x900.png', 1440, 900, 'login-desktop', 'Login desktop (1440×900)');
+    await snap(loginPage, 'shell-login-desktop-1440x900.png', 1440, 900, 'login-desktop', 'Concept D split login desktop (1440×900)');
+    summary.checks.loginDesktopClean = await loginPage.locator('.n3-login-brand').isVisible();
+
+    // Password visibility toggle
+    await loginPage.fill('#login-email', 'ops.supervisor@example.invalid');
+    await loginPage.fill('#login-password', 'SyntheticOnly1!');
+    const beforeType = await loginPage.locator('#login-password').getAttribute('type');
+    await loginPage.getByRole('button', { name: 'Show password' }).click();
+    const afterShowType = await loginPage.locator('#login-password').getAttribute('type');
+    await loginPage.getByRole('button', { name: 'Hide password' }).click();
+    const afterHideType = await loginPage.locator('#login-password').getAttribute('type');
+    summary.checks.loginPasswordToggleWorked = beforeType === 'password' && afterShowType === 'text' && afterHideType === 'password';
+
+    // Invalid credentials HTTP 401 feedback
+    await loginPage.click('button[type="submit"]');
+    await loginPage.getByRole('alert').waitFor({ state: 'visible', timeout: 8000 });
+    summary.checks.loginInvalidFeedbackShown = (await loginPage.getByRole('alert').textContent())?.includes('Invalid email or password') ?? false;
+    await scan(loginPage, 'login-invalid', '1440x900');
+    await snap(loginPage, 'shell-login-invalid-1440x900.png', 1440, 900, 'login-invalid', 'Concept D login HTTP 401 invalid credentials');
     await loginCtx.close();
+
+    // 1B. API Unavailable / Initializing (HTTP 503) state
+    const downCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const downPage = await downCtx.newPage();
+    await downPage.route('**/api/v1/health/ready', (r) =>
+      r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ status: 'unavailable' }) }),
+    );
+    await downPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    await downPage.getByTestId('backend-initializing-banner').waitFor({ state: 'visible', timeout: 8000 });
+    summary.checks.loginUnavailableBannerShown = await downPage.getByTestId('backend-initializing-banner').isVisible();
+    await snap(downPage, 'shell-login-unavailable-1440x900.png', 1440, 900, 'login-unavailable', 'Concept D login API initializing / retry state');
+    await downCtx.close();
+
+    // 1C. Mobile login (390×844 DPR=2)
+    const mobLoginCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
+    const mobLoginPage = await mobLoginCtx.newPage();
+    await mobLoginPage.route('**/api/v1/health/ready', (r) =>
+      r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ready' }) }),
+    );
+    await mobLoginPage.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+    const mobLoginOv = await mobLoginPage.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+    summary.checks.loginMobileNoOverflow = mobLoginOv.sw <= mobLoginOv.iw + 1;
+    if (!summary.checks.loginMobileNoOverflow) summary.overflows.push({ vp: 'login-390x844', ...mobLoginOv });
+    await scan(mobLoginPage, 'login-mobile-390x844', '390x844');
+    await snap(mobLoginPage, 'shell-login-mobile-390x844.png', 390, 844, 'login-mobile', 'Concept D login mobile (390×844 DPR=2)');
+    await mobLoginCtx.close();
 
     // 2. SuperAdmin desktop shell
     const saCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await saCtx.newPage();
-    page.on('pageerror', (e) => console.error('SA_PAGEERROR:', e.message, e.stack));
-    page.on('console', (m) => { if (m.type() === 'error') console.error('SA_CONSOLE_ERR:', m.text()); });
     await seedAuthStorage(page);
     await attachSyntheticApi(page, SUPERADMIN_PROFILE, counters);
     await page.goto(`${baseUrl}/app/dashboard`, { waitUntil: 'networkidle' });
     await page.waitForTimeout(300);
 
-    const dims = await page.evaluate(() => ({
-      sbW: document.querySelector('.n3-sidebar')?.getBoundingClientRect().width || 0,
-      hdH: document.querySelector('.n3-header')?.getBoundingClientRect().height || 0,
-      nativeSelects: document.querySelectorAll('.n3-header select').length,
-    }));
+    const dims = await measureShellGeometry(page);
     summary.measuredShell.sidebarExpandedWidth = dims.sbW;
     summary.measuredShell.headerHeight = dims.hdH;
     summary.measuredShell.nativeSelectCount = dims.nativeSelects;
@@ -281,16 +446,16 @@ async function main() {
     await page.click('[data-testid="sidebar-collapse-toggle"]');
     await page.waitForTimeout(220);
 
-    // Capture initial populated schema registry request count (VQA-016)
+    // VQA-016 initial request count
     const initialSchemaCount = counters.schemaRequests;
     summary.vqa016SchemaRequestsInitial = initialSchemaCount;
 
     // P777-F04: Verify /app/inbound/putaway activates EXACTLY ONE aria-current="page" nav item
     await page.locator('aside a[href="/app/inbound/putaway"]').click();
     await page.waitForTimeout(150);
-    const activeLinks = await page.locator('aside a[aria-current="page"]').evaluateAll((els) => els.map((e) => e.getAttribute('href')));
-    summary.activeCurrentCountPutaway = activeLinks.length;
-    summary.checks.putawaySingleActiveNavItem = activeLinks.length === 1 && activeLinks[0] === '/app/inbound/putaway';
+    const putawayActive = await measureActiveNavLinks(page, '/app/inbound/putaway');
+    summary.activeCurrentCountPutaway = putawayActive.count;
+    summary.checks.putawaySingleActiveNavItem = putawayActive.ok;
     await page.locator('aside a.n3-nav-link[href="/app/dashboard"]').click();
     await page.waitForTimeout(150);
 
@@ -305,13 +470,14 @@ async function main() {
     await page.waitForTimeout(200);
     summary.checks.commandPaletteOpenedAndNavigated = page.url().includes('/app/inventory');
 
-    // Third route transition to verify VQA-016 warm-cache (0 incremental requests!)
+    // Third route transition to verify VQA-016 warm-cache (0 incremental requests)
     await page.locator('.n3-nav-group-btn', { hasText: 'Billing & finance' }).click();
     await page.locator('.n3-nav-link', { hasText: 'Billing & Invoicing' }).click();
     await page.waitForTimeout(200);
     summary.vqa016SchemaRequestsAcross3Routes = counters.schemaRequests;
-    summary.vqa016SchemaRequestsIncremental = counters.schemaRequests - initialSchemaCount;
-    summary.checks.vqa016InitialLoadedAndWarmCached = initialSchemaCount >= 1 && summary.vqa016SchemaRequestsIncremental === 0;
+    const vqaCheck = validateVqa016Cache(initialSchemaCount, counters.schemaRequests);
+    summary.vqa016SchemaRequestsIncremental = vqaCheck.incremental;
+    summary.checks.vqa016InitialLoadedAndWarmCached = vqaCheck.ok;
 
     // User profile dropdown menu
     await page.getByRole('button', { name: /Aarav Shrestha/ }).click();
@@ -343,7 +509,7 @@ async function main() {
     await snap(clPage, 'shell-restricted-client-1440x900.png', 1440, 900, 'restricted-client', 'ClientAdmin restricted navigation (Countries & admin hidden everywhere)');
     await clCtx.close();
 
-    // 4. All 8 device profiles overflow check + tablet/mobile/handheld captures
+    // 4. All 8 device profiles overflow check + tablet/mobile drawer Tab-trap/handheld captures
     for (const dp of DEVICE_PROFILES) {
       const dCtx = await browser.newContext({
         viewport: { width: dp.width, height: dp.height },
@@ -362,7 +528,9 @@ async function main() {
         await snap(dPage, 'shell-tablet-768x1024.png', dp.width, dp.height, 'tablet', 'Tablet shell layout (768×1024 DPR=2)');
       } else if (dp.id === '390x844') {
         await dPage.click('[data-testid="mobile-nav-toggle"]');
-        await dPage.waitForTimeout(180);
+        await dPage.waitForTimeout(200);
+        const trapRes = await measureDrawerTabContainment(dPage);
+        summary.checks.mobileDrawerTabContained = trapRes.ok;
         await scan(dPage, 'mobile-drawer-390x844', '390x844');
         await snap(dPage, 'shell-mobile-drawer-390x844.png', dp.width, dp.height, 'mobile-drawer', 'Mobile navigation drawer open (390×844 DPR=2)');
       } else if (dp.id === '360x640') {
@@ -377,38 +545,52 @@ async function main() {
   }
 
   fs.writeFileSync(path.join(EVIDENCE_DIR, 'verification-summary.json'), JSON.stringify(summary, null, 2));
-  fs.writeFileSync(path.join(EVIDENCE_DIR, 'manifest.json'), JSON.stringify({
-    phase: '7.7.7',
-    implementationSha: implSha,
-    generatedAt: new Date().toISOString(),
-    syntheticDataOnly: true,
-    digestAlgorithm: 'sha256-full-64hex',
-    totalScreenshots: shots.length,
-    screenshots: shots,
-  }, null, 2));
-  fs.writeFileSync(path.join(EVIDENCE_DIR, 'README.md'), `# Phase 7.7.7 — Concept D Application Shell & Navigation Evidence
+  fs.writeFileSync(
+    path.join(EVIDENCE_DIR, 'manifest.json'),
+    JSON.stringify(
+      {
+        phase: '7.7.7-remediation',
+        implementationSha: implSha,
+        generatedAt: new Date().toISOString(),
+        syntheticDataOnly: true,
+        digestAlgorithm: 'sha256-full-64hex',
+        totalScreenshots: shots.length,
+        screenshots: shots,
+      },
+      null,
+      2,
+    ),
+  );
+  writeOfflineGallery(shots, summary);
+  fs.writeFileSync(
+    path.join(EVIDENCE_DIR, 'README.md'),
+    `# Phase 7.7.7 Remediation — Concept D Shell, Navigation & Login Evidence
 
 - **Implementation SHA:** \`${implSha}\`
-- **Verification Mode:** Isolated synthetic API fixture (local WebApi \`127.0.0.1:5000\` offline)
+- **Verification Mode:** Isolated synthetic API fixture (local Docker/PostgreSQL/Redis/WebApi offline)
 - **Measured Expanded Sidebar:** \`${summary.measuredShell.sidebarExpandedWidth}px\`
 - **Measured Collapsed Rail:** \`${summary.measuredShell.sidebarCollapsedWidth}px\`
 - **Measured Topbar Height:** \`${summary.measuredShell.headerHeight}px\`
-- **VQA-016 \`GET /api/v1/schemas\` across 3 routes:** \`${summary.vqa016SchemaRequestsAcross3Routes}\`
-- **Overflows (8 viewports):** \`${summary.overflows.length}\`
+- **Native Header \`<select>\`:** \`${summary.measuredShell.nativeSelectCount}\`
+- **VQA-016 \`GET /api/v1/schemas\`:** initial \`${summary.vqa016SchemaRequestsInitial}\`, incremental \`${summary.vqa016SchemaRequestsIncremental}\`
+- **Production Bundle Dev/Prototype Excluded:** \`${summary.bundleCheck.devExcluded}\`
+- **Overflows (8 viewports + mobile login):** \`${summary.overflows.length}\`
 - **A11y Scans (WCAG 2.2 AA):** \`${summary.a11yScans}\`, Violations: \`${summary.a11yFailures.length}\`
+- **Offline Gallery:** [gallery.html](gallery.html)
 
 | Screenshot | Requested | Decoded | DPR | Bytes |
 | --- | --- | --- | ---: | ---: |
 ${shots.map((s) => `| ![${s.caption}](${s.file}) | \`${s.requestedViewport}\` | \`${s.decodedWidth}x${s.decodedHeight}\` | ${s.devicePixelRatio} | ${s.bytes.toLocaleString()} |`).join('\n')}
-`);
+`,
+  );
 
   console.log(JSON.stringify(summary, null, 2));
   const okChecks = Object.values(summary.checks).every(Boolean);
-  const allowUserDiff = process.argv.includes('--allow-user-login-diff');
-  const bundleOk = allowUserDiff ? true : bundleCheck.devExcluded;
-  if (!okChecks || !bundleOk || summary.overflows.length > 0 || summary.a11yFailures.length > 0) {
+  if (!okChecks || !bundleCheck.devExcluded || summary.overflows.length > 0 || summary.a11yFailures.length > 0) {
     process.exit(1);
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+  main().catch((e) => { console.error(e); process.exit(1); });
+}

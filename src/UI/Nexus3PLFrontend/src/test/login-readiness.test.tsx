@@ -171,4 +171,53 @@ describe('P761-F06: Development Login Shortcuts & Auth Error Handling', () => {
     expect(screen.queryByTestId('backend-initializing-banner')).toBeNull();
     expect((screen.getByRole('button', { name: /Sign In to Platform/i }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it('toggles password visibility accessibly without losing focus or input value', () => {
+    renderLogin(vi.fn(), { enableReadinessProbe: false });
+
+    const pwInput = screen.getByLabelText(/^Password$/i) as HTMLInputElement;
+    fireEvent.change(pwInput, { target: { value: 'SecretValue!' } });
+    expect(pwInput.type).toBe('password');
+
+    const toggleBtn = screen.getByRole('button', { name: /Show password/i });
+    fireEvent.click(toggleBtn);
+    expect(pwInput.type).toBe('text');
+    expect(pwInput.value).toBe('SecretValue!');
+
+    const hideBtn = screen.getByRole('button', { name: /Hide password/i });
+    fireEvent.click(hideBtn);
+    expect(pwInput.type).toBe('password');
+  });
+
+  it('blocks empty submission with alert and supports keyboard form submit with loading state', async () => {
+    let resolveLogin: () => void = () => {};
+    const loginMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLogin = resolve;
+        }),
+    );
+
+    renderLogin(loginMock, { enableReadinessProbe: false });
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Platform/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/enter both your work email and password/i);
+    expect(loginMock).not.toHaveBeenCalled();
+
+    const emailInput = screen.getByLabelText(/Work Email/i);
+    const pwInput = screen.getByLabelText(/^Password$/i);
+    fireEvent.change(emailInput, { target: { value: 'ops@example.com' } });
+    fireEvent.change(pwInput, { target: { value: 'ValidPass1!' } });
+    fireEvent.submit(pwInput.closest('form')!);
+
+    const busyBtn = await screen.findByRole('button', { name: /Authenticating/i });
+    expect((busyBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(loginMock).toHaveBeenCalledWith({ email: 'ops@example.com', password: 'ValidPass1!' });
+
+    resolveLogin();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Sign In to Platform/i })).toBeDefined();
+    });
+  });
 });

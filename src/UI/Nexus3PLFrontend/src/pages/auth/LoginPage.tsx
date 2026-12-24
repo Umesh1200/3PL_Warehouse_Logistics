@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
+import { AlertCircle, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter, Link } from '../../context/RouterContext';
-import logoFull from '../../assets/logo-full.svg';
-import { DEV_LOGIN_ACCOUNTS } from '../../config/devLoginAccounts';
+import logoMark from '../../assets/logo-mark.svg';
+import { DEV_LOGIN_ACCOUNTS, isDevQuickFillEnabled } from '../../config/devLoginAccounts';
+import { Button, PasswordInput, TextInput } from '../../components/ui';
+import './login.css';
 
 interface LoginPageProps {
   /** Override automatic dev-mode readiness probe (used in unit tests). */
@@ -22,7 +25,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [errorIsTransientStartup, setErrorIsTransientStartup] = useState(false);
+  const [, setErrorIsTransientStartup] = useState(false);
   const [backendStatus, setBackendStatus] = useState<'ready' | 'initializing'>('ready');
   const [retryCount, setRetryCount] = useState(0);
 
@@ -30,7 +33,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const isDevMode = Boolean(import.meta.env.DEV);
   const isExpired = queryParams.get('expired') === 'true';
   const redirectTarget = queryParams.get('redirect') || '/app/dashboard';
-  const showDevQuickFill = import.meta.env.DEV;
+  const showDevQuickFill = isDevQuickFillEnabled();
   const shouldProbeReadiness =
     enableReadinessProbe !== undefined
       ? enableReadinessProbe
@@ -148,62 +151,115 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   };
 
   return (
-    <div className="login-viewport">
-      <div className="login-card-container">
-        <div className="login-card">
-          <div className="login-header">
-            <Link to="/" className="brand-link" aria-label="Return to Nexus3PL homepage">
-              <img src={logoFull} alt="Nexus3PL Logo" className="login-logo" />
+    <div className="n3-login-shell">
+      <aside className="n3-login-brand" aria-label="Nexus3PL Platform Overview">
+        <Link to="/" className="n3-login-mark" aria-label="Return to Nexus3PL homepage">
+          <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
+          <div className="n3-login-mark-text">
+            <span className="n3-login-mark-name">
+              Nexus<span className="n3-login-mark-accent">3PL</span>
+            </span>
+            <span className="n3-login-mark-sub">Enterprise WMS &amp; Logistics</span>
+          </div>
+        </Link>
+
+        <div className="n3-login-copy">
+          <h2>Precision control across facilities, tenants, and carriers.</h2>
+          <p>
+            Unified inbound receiving, inventory governance, outbound fulfillment, dispatch, and
+            multi-country financial intelligence.
+          </p>
+        </div>
+
+        <div className="n3-login-meta">
+          <span>Multi-facility</span>
+          <span aria-hidden="true">·</span>
+          <span>Multi-tenant</span>
+          <span aria-hidden="true">·</span>
+          <span>Role-scoped access</span>
+        </div>
+      </aside>
+
+      <main className="n3-login-main">
+        <div className="n3-login-card">
+          <div className="n3-login-header">
+            <Link to="/" className="n3-login-mobile-brand" aria-label="Return to Nexus3PL homepage">
+              <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
+              <div className="n3-login-mark-text">
+                <span className="n3-login-mobile-brand-name">
+                  Nexus<span className="n3-login-mobile-brand-accent">3PL</span>
+                </span>
+                <span className="n3-login-mobile-brand-sub">Enterprise WMS &amp; Logistics</span>
+              </div>
             </Link>
-            <h1 className="login-title">Operations Portal Sign In</h1>
-            <p className="login-subtitle">
+            <h1 className="n3-login-title">Operations Portal Sign In</h1>
+            <p className="n3-login-subtitle">
               Authorized access to multi-tenant warehouse, transportation, and administrative workflows.
             </p>
           </div>
 
-          {backendStatus === 'initializing' && (
-            <div
-              className="alert-notice alert-warning"
-              role="status"
-              data-testid="backend-initializing-banner"
-            >
-              <div>
-                <strong>{isDevMode ? 'Backend Initializing:' : 'Service Initializing:'}</strong>{' '}
-                {isDevMode
-                  ? 'Starting local PostgreSQL/Redis, applying pending migrations, and seeding data.'
-                  : 'The platform is completing startup.'}{' '}
-                Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}...
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ marginTop: '0.5rem' }}
-                onClick={() => void checkBackendReadiness()}
-              >
-                Retry Now
-              </button>
+          {(backendStatus === 'initializing' || isExpired || errorMessage) && (
+            <div className="n3-login-alerts">
+              {backendStatus === 'initializing' && (
+                <div
+                  className="n3-login-alert is-warning"
+                  role="status"
+                  data-testid="backend-initializing-banner"
+                >
+                  <AlertTriangle size={16} className="n3-login-alert-ico" aria-hidden="true" />
+                  <div className="n3-login-alert-body">
+                    <div>
+                      <strong>{isDevMode ? 'Backend initializing:' : 'Service initializing:'}</strong>{' '}
+                      {isDevMode
+                        ? 'Starting local PostgreSQL/Redis, applying pending migrations, and seeding data.'
+                        : 'The platform is completing startup.'}{' '}
+                      Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}…
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="n3-login-retry"
+                      onClick={() => void checkBackendReadiness()}
+                    >
+                      Retry Now
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {isExpired && (
+                <div className="n3-login-alert is-warning" role="alert">
+                  <AlertTriangle size={16} className="n3-login-alert-ico" aria-hidden="true" />
+                  <div className="n3-login-alert-body">
+                    <div>
+                      <strong>Session expired:</strong> Your security token has expired. Please sign in again.
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {errorMessage && (
+                <div className="n3-login-alert is-danger" role="alert">
+                  <AlertCircle size={16} className="n3-login-alert-ico" aria-hidden="true" />
+                  <div className="n3-login-alert-body">
+                    <div>
+                      <strong>Sign in failed:</strong> {errorMessage}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {isExpired && (
-            <div className="alert-notice alert-warning" role="alert">
-              <strong>Session Expired:</strong> Your security token has expired. Please sign in again.
-            </div>
-          )}
-
-          {errorMessage && (
-            <div className="alert-notice alert-danger" role="alert">
-              <strong>Sign In Failed:</strong> {errorMessage}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="login-form" noValidate>
-            <div className="form-group">
-              <label htmlFor="login-email">Work Email</label>
-              <input
+          <form onSubmit={handleSubmit} className="n3-login-form" noValidate>
+            <div className="n3-login-field">
+              <label htmlFor="login-email" className="n3-login-label">
+                Work Email
+              </label>
+              <TextInput
                 id="login-email"
                 type="email"
-                className="form-control"
                 placeholder="name@company.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -213,13 +269,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               />
             </div>
 
-            <div className="form-group">
-              <label htmlFor="login-password">Password</label>
-              <input
+            <div className="n3-login-field">
+              <label htmlFor="login-password" className="n3-login-label">
+                Password
+              </label>
+              <PasswordInput
                 ref={passwordInputRef}
                 id="login-password"
-                type="password"
-                className="form-control"
                 placeholder="Enter your security password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -229,32 +285,33 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               />
             </div>
 
-            <button
+            <Button
               type="submit"
-              className="btn btn-primary btn-block"
+              variant="primary"
+              className="n3-login-submit"
               disabled={isSubmitting}
               aria-busy={isSubmitting}
             >
-              {isSubmitting ? 'Authenticating...' : 'Sign In to Platform'}
-            </button>
+              {isSubmitting ? 'Authenticating…' : 'Sign In to Platform'}
+            </Button>
           </form>
 
-          {/* Development-only email quick-fill (dead-code-eliminated from production builds) */}
+          {/* Static import.meta.env.DEV guard guarantees Vite dead-code-eliminates dev shortcuts from production dist/ */}
           {import.meta.env.DEV && showDevQuickFill && (
-            <div className="sandbox-panel" data-testid="dev-login-shortcuts">
-              <div className="sandbox-header">
-                <span className="sandbox-badge">DEV ACCOUNT SHORTCUTS</span>
-                <span className="sandbox-note">
+            <div className="n3-login-dev" data-testid="dev-login-shortcuts">
+              <div className="n3-login-dev-head">
+                <span className="n3-login-dev-badge">Dev account shortcuts</span>
+                <p className="n3-login-dev-note">
                   Populates seeded dev email only. Passwords are never embedded in the frontend; obtain local dev
                   passwords from <code>DbInitializer.cs</code>.
-                </span>
+                </p>
               </div>
-              <div className="sandbox-buttons">
+              <div className="n3-login-dev-list">
                 {DEV_LOGIN_ACCOUNTS.map((account) => (
                   <button
                     key={account.id}
                     type="button"
-                    className="btn-sandbox"
+                    className="n3-login-dev-btn"
                     data-testid={`dev-login-${account.id}`}
                     onClick={() => fillDevAccountEmail(account.email)}
                   >
@@ -265,174 +322,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           )}
 
-          <div className="login-footer">
-            <Link to="/" className="back-link">
-              &larr; Back to Public Tracking & Platform Overview
+          <div className="n3-login-footer">
+            <Link to="/" className="n3-login-back">
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>Back to Public Tracking &amp; Platform Overview</span>
             </Link>
           </div>
         </div>
-      </div>
-
-      <style>{`
-        .login-viewport {
-          min-height: 100vh;
-          background: #f5f5f9;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          padding: 24px 16px;
-          box-sizing: border-box;
-        }
-        .login-card-container {
-          width: 100%;
-          max-width: 460px;
-        }
-        .login-card {
-          background: #ffffff;
-          border-radius: var(--radius-lg);
-          border: 1px solid var(--border-subtle);
-          box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
-          padding: 36px 32px;
-          box-sizing: border-box;
-        }
-        .login-header {
-          text-align: center;
-          margin-bottom: 24px;
-        }
-        .login-logo {
-          height: 38px;
-          width: auto;
-          margin-bottom: 18px;
-        }
-        .login-title {
-          font-size: 22px;
-          font-weight: 750;
-          color: var(--text-main);
-          margin-bottom: 8px;
-        }
-        .login-subtitle {
-          font-size: 13.5px;
-          color: var(--text-muted);
-          line-height: 1.5;
-        }
-        .alert-notice {
-          padding: 12px 14px;
-          border-radius: var(--radius-xs);
-          font-size: 13.5px;
-          line-height: 1.45;
-          margin-bottom: 20px;
-        }
-        .alert-warning {
-          background: var(--status-warning-bg);
-          color: var(--status-warning-text);
-          border-left: 4px solid var(--status-warning-text);
-        }
-        .alert-danger {
-          background: var(--status-danger-bg);
-          color: var(--status-danger-text);
-          border-left: 4px solid var(--status-danger-text);
-        }
-        .login-form {
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-        }
-        .form-group {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          text-align: left;
-        }
-        .form-group label {
-          font-size: 13px;
-          font-weight: 650;
-          color: var(--text-main);
-        }
-        .form-control {
-          height: 42px;
-          padding: 8px 12px;
-          font-size: 14px;
-          border: 1px solid var(--border-actionable);
-          border-radius: var(--radius-xs);
-          background: #ffffff;
-          color: var(--text-main);
-          transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-          box-sizing: border-box;
-        }
-        .form-control:focus {
-          outline: none;
-          border-color: var(--border-focus);
-          box-shadow: 0 0 0 3px rgba(82, 84, 230, 0.15);
-        }
-        .btn-block {
-          width: 100%;
-          height: 44px;
-          font-size: 15px;
-          font-weight: 650;
-          margin-top: 6px;
-        }
-        .sandbox-panel {
-          margin-top: 24px;
-          padding-top: 18px;
-          border-top: 1px solid var(--border-subtle);
-        }
-        .sandbox-header {
-          display: flex;
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 4px;
-          margin-bottom: 10px;
-        }
-        .sandbox-badge {
-          font-size: 11px;
-          font-weight: 750;
-          letter-spacing: 0.05em;
-          color: var(--brand-primary);
-          background: var(--brand-primary-light);
-          padding: 2px 8px;
-          border-radius: var(--radius-xs);
-        }
-        .sandbox-note {
-          font-size: 12px;
-          color: var(--text-muted);
-        }
-        .sandbox-buttons {
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-        }
-        .btn-sandbox {
-          background: #f8fafc;
-          border: 1px solid var(--border-subtle);
-          color: var(--text-main);
-          padding: 7px 10px;
-          border-radius: var(--radius-xs);
-          font-size: 12.5px;
-          font-weight: 600;
-          text-align: left;
-          cursor: pointer;
-          transition: background var(--transition-fast), border-color var(--transition-fast);
-        }
-        .btn-sandbox:hover {
-          background: #eeefff;
-          border-color: var(--brand-primary);
-          color: var(--brand-primary);
-        }
-        .login-footer {
-          margin-top: 22px;
-          text-align: center;
-        }
-        .back-link {
-          font-size: 13px;
-          color: var(--text-muted);
-          text-decoration: none;
-          transition: color var(--transition-fast);
-        }
-        .back-link:hover {
-          color: var(--brand-primary);
-          text-decoration: underline;
-        }
-      `}</style>
+      </main>
     </div>
   );
 };

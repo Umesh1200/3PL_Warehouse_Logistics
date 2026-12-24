@@ -149,7 +149,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleNav, onOpenCommandPalett
           <LogOut size={16} />
         </button>
 
-        <span className="n3-avatar" aria-hidden="true" title={fullName}>
+        <span className="n3-avatar n3-avatar-mobile-only" aria-hidden="true" title={fullName}>
           {initials}
         </span>
       </div>
