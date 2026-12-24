@@ -62,7 +62,28 @@ Fetched and applied Charles Liu's GitHub skills (`charles-unslop`, `charles-poli
 
 ---
 
-## 5. Preserved Boundaries
+## 5. Live Backend Execution (Docker PostgreSQL 16 + Redis 7 + WebApi + Vite)
+
+- **Environment:** Local Docker (`warehouse3pl_postgres` healthy on `5432`, `warehouse3pl_redis` on `6379`), ASP.NET Core WebApi (`http://127.0.0.1:5000`, `{"status":"ready"}`), Vite dev (`3001`) / preview (`4174`).
+- **Live Evidence Package:** `docs/visual-evidence/phase-7-7-7-live/` (`5/5` curated settled `1440×900` PNGs: Control Tower, Inventory Balances, Countries & Jurisdictions, Inbound Receiving, Billing; full 64-hex SHA-256 verified, `0` mismatches).
+- **Spec/Helper Stabilization SHA:** `890a5112fecf25c411a34aa92fb1d3cd93811ef1` (`navigateViaSidebar` search fallback for collapsed master groups; fresh Countries load in `INT-MODAL` and `25s` settle timeout in `INT-FACILITY`).
+
+### Live Backend Playwright E2E (`playwright.live.config.ts`)
+- **Passed (10/21):** `mdm27-live-ops`, `mdm36-live-billing` (both US & Nepal), `mdm41-live-carriers`, `mdm42-live-fleet` test 1, `mdm51-live-integrations` (all 3 tests), `mdm6-live-multi-country` test 1, and `phase751b-live-inventory-intelligence` test 2.
+- **Failed (10/21) & Skipped (1/21) — Root Causes:**
+  - `8` failures: `spawnSync psql ENOENT` (`psql` CLI is not installed on Windows host PATH; runs inside Docker / Ubuntu CI).
+  - `1` failure: `mdm6:196` (`facUs.countryCode` assertion on pre-existing seeded local DB data, untouched per repository rules).
+  - `1` failure: `mdm26-live-admin.spec.ts:34` (`navigateSpa` didn't expand collapsed sidebar master group). Fixed in `890a511`; live re-run passed `/app/admin/countries`, `/app/admin/zones`, and navigated to `/app/admin/locations` cleanly before timing out at line 94 waiting for `AISLE-A1` in the existing local DB.
+
+### Live Authenticated Visual QA (`pilot.visual.spec.ts`)
+- **Full Live Pilot (`phase777-live-pilot` on `d3ac9c3`):** `10/10` pilot routes, **`80/80` primary combinations (`missing=0`, `dups=0`)**, `87` total captures (`84` passed, `1` restricted, `2` interaction failures in batch 0), **`80/87` full WCAG 2.2 AA a11y scanned (`92%`)**.
+  - Both live interaction failures (`INT-MODAL`, `INT-FACILITY`) were confirmed non-product flakes via direct live DOM probe (`INSPECT_COUNT 1`, `DIALOG_COUNT 1`, `DASH_BODY_BUSY 0`, `DASH_HAS_LOADING_FAC false`).
+  - Note on `layoutDetector.ts`: reported `div.n3-sidebar-foot` "obstruction" on `<button>` elements scrolled below `.n3-nav-scroll`'s `overflow-y: auto` clip rect — visually verified clean with a crisp divider in `live-ct01-dashboard-1440x900.png` and `live-mdm01-countries-1440x900.png`.
+- **Live Smoke Re-verification (`phase777-live-smoke-verify` after `890a511`):** **PASS (`SMOKE_EXIT=0`) — `4/4` routes, `12/12` primary combos, `19` captures (`18` passed, `0` failed, `1` restricted), `interactions=6/6 (failed=0)`** (including `INT-MODAL` and `INT-FACILITY` via the searchable `FacilitySelector` combobox!).
+
+---
+
+## 6. Preserved Boundaries
 
 - The 4 unrelated user-owned working-tree items remain untouched and unstaged (`Warehouse3PL.slnx`, `ProfitabilityIntelligenceController.cs`, `docs/Phase6_7_8_Discovery.md`, `mapnav/`). `LoginPage.tsx` was updated per explicit user request (*"fix the login page ui"*), preserving `isDevQuickFillEnabled()`.
 - No backend, DB, migration, auth policy, credential, or GitHub secret changes.
