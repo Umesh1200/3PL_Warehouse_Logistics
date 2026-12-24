@@ -19,9 +19,19 @@ export async function navigateViaSidebar(page: Page, href: string, groupTitle?: 
     await expandNavGroup(page, groupTitle);
   }
   const link = page.locator(`aside a[href="${href}"]`).first();
+  if (!(await link.isVisible())) {
+    const search = page.getByTestId('sidebar-nav-search');
+    if (await search.isVisible()) {
+      await search.fill(href);
+    }
+  }
   await expect(link).toBeVisible({ timeout: 15000 });
   await link.click();
   await page.waitForURL(`**${href}**`, { timeout: 15000 });
+  const search = page.getByTestId('sidebar-nav-search');
+  if ((await search.count()) > 0 && (await search.inputValue()) === href) {
+    await search.fill('');
+  }
 }
 
 export async function openFacilitySelector(page: Page) {

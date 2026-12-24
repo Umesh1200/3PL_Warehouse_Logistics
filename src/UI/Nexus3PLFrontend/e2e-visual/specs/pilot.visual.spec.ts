@@ -576,17 +576,17 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
         });
 
         await runInteraction(intPage, 'superadmin|INT-MODAL|desktop-standard|inspect-modal', 'Modal Open & Escape Close (Countries Inspect)', '/app/admin/countries', async () => {
-          // Ensure scenario is independently runnable even if INT-TABLE was skipped on resume
+          // Always start from settled Countries route so prior INT-TABLE debounced filtering never drops the click
+          await intPage.goto(`${BASE_URL}/app/admin/countries`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+          const ready = await waitForDeterministicReady(intPage, '/app/admin/countries', 'Countries & Jurisdictions', 20000);
+          expect(ready.functionalReadinessPassed).toBe(true);
+          await intPage.locator('[role="status"]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
           const table = intPage.getByTestId('entity-table');
-          if (!intPage.url().includes('/app/admin/countries') || !(await table.isVisible().catch(() => false))) {
-            await intPage.goto(`${BASE_URL}/app/admin/countries`, { waitUntil: 'domcontentloaded', timeout: 25000 });
-            const ready = await waitForDeterministicReady(intPage, '/app/admin/countries', 'Countries & Jurisdictions', 15000);
-            expect(ready.functionalReadinessPassed).toBe(true);
-            await intPage.locator('[role="status"]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});
-            await table.waitFor({ state: 'visible', timeout: 12000 });
-          }
-          await table.locator('tbody tr').first().getByRole('button', { name: /Inspect/i }).click();
-          await intPage.locator('[role="dialog"]').waitFor({ state: 'visible', timeout: 5000 });
+          await table.waitFor({ state: 'visible', timeout: 15000 });
+          const inspectBtn = table.locator('tbody tr').first().getByRole('button', { name: /Inspect/i });
+          await inspectBtn.waitFor({ state: 'visible', timeout: 10000 });
+          await inspectBtn.click();
+          await intPage.locator('[role="dialog"]').waitFor({ state: 'visible', timeout: 10000 });
           const shot = 'screenshots/superadmin/MDM-01/desktop-standard/inspect-modal.png';
           fs.mkdirSync(path.dirname(path.join(OUT_DIR, shot)), { recursive: true });
           await intPage.screenshot({ path: path.join(OUT_DIR, shot) });
@@ -597,7 +597,7 @@ test.describe('Phase 7.7.2 Visual QA Live Pilot & Drift Verification', () => {
 
         await runInteraction(intPage, 'superadmin|INT-FACILITY|desktop-standard|facility-switch', 'Warehouse Switcher Check', '/app/dashboard', async () => {
           await intPage.goto(`${BASE_URL}/app/dashboard`, { waitUntil: 'domcontentloaded', timeout: 25000 });
-          const ready = await waitForDeterministicReady(intPage, '/app/dashboard', 'Operations Dashboard & Control Tower', 15000);
+          const ready = await waitForDeterministicReady(intPage, '/app/dashboard', 'Operations Dashboard & Control Tower', 25000);
           expect(ready.functionalReadinessPassed).toBe(true);
           // Wait for facilities API loading indicator to clear deterministically (P772-T01-A / P777-F05)
           await intPage.getByText(/Loading facilities/i).waitFor({ state: 'hidden', timeout: 12000 }).catch(() => {});

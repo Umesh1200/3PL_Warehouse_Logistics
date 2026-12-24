@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { selectFacilityByQuery } from './helpers/shellNav';
+import { navigateViaSidebar, selectFacilityByQuery } from './helpers/shellNav';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -30,10 +30,7 @@ async function loginLiveUser(page: Page, email: string, password: string) {
 }
 
 async function navigateSpa(page: Page, routePath: string) {
-  const link = page.locator(`aside a[href="${routePath}"]`).first();
-  await link.waitFor({ state: 'visible', timeout: 15000 });
-  await link.click();
-  await page.waitForURL(`**${routePath}`, { timeout: 15000 });
+  await navigateViaSidebar(page, routePath);
 }
 
 test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E (R04)', () => {
