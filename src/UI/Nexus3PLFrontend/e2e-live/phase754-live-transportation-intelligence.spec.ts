@@ -1,5 +1,5 @@
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
-import { selectFacilityByQuery } from './helpers/shellNav';
+import { navigateViaSidebar, selectFacilityByQuery } from './helpers/shellNav';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
@@ -277,7 +277,7 @@ test.describe('Phase 7.5.4 Live Backend Transportation & Carrier Intelligence E2
     // SCENARIOS 1–13, 15, 16, 20, 21: SuperAdmin multi-country live browser flow
     // -------------------------------------------------------------------------
     await loginUi(page, ADMIN_EMAIL, ADMIN_PASSWORD);
-    await page.locator('a[href="/app/analytics/transportation"]').first().click();
+    await navigateViaSidebar(page, '/app/analytics/transportation', 'Intelligence & analytics');
     await expect(page.getByTestId('transportation-intelligence-page')).toBeVisible({ timeout: 20000 });
 
     // Switch to Nepal (NP / NPR)
