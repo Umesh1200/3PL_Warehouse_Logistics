@@ -1,6 +1,6 @@
 # Phase 7.7 — Enterprise UI/UX Modernization Roadmap
 
-- **Current Stage:** **Phase 7.7.16 — Consolidated Automated Visual QA (COMPLETE — HOLD AT ACCEPTANCE GATE)**
+- **Current Stage:** **Phase 7.7.17 — Manual UX Acceptance (COMPLETE — HOLD AT HUMAN UX ACCEPTANCE GATE)**
 - **Accepted Discovery Baseline:** `2353366bebb27399b625cbcca32e7736778f80c2` (`7.7.0` & `7.7.1` formally accepted)
 - **Accepted Visual QA Audit Baseline:** `f767b8f95242aeced53cac0cecd3c4aea5ca0768` (`7.7.3`: `64×8=512`, `20` distinct `VQA-*`, `2.3/5`)
 - **Constraint:** Preserve the exact approved sequence below. Developer must approve Concept D (or hybrid) before `7.7.5`. Zero backend/DB/API changes planned.
@@ -27,8 +27,8 @@
 | **7.7.13** | Analytics and decision intelligence | **ACCEPTED & CLOSED** (`16e055b`; CI `51553001862` 3/3 GREEN incl. `21/21` live E2E; UI de-clutter pass removed duplicate headers/pills/banners & balanced KPI grids; `37/37` files / `248/248` Vitest; `9/9` WCAG 2.2 AA PASS) |
 | **7.7.14** | Responsive and handheld optimization | **ACCEPTED & CLOSED** (`0a3711e`; CI `51562400994` 3/3 GREEN incl. `MDM-2.6 Live Backend Playwright E2E`; Visual QA `51562400957` SUCCESS) |
 | **7.7.15** | Accessibility and performance | **ACCEPTED & CLOSED** (`64cb20a`; CI `51564769381` SUCCESS + Visual QA `51564769418` SUCCESS) |
-| **7.7.16** | Consolidated automated visual QA | **COMPLETE — HOLD AT ACCEPTANCE GATE** (`full-audit-phase7716-v2`: `64/64` routes, **`512/512` primary combos PASSED**, `0` P0, `0` P1, **`0` WCAG 2.2 AA axe violations**, `3` P2, `19` P3, `6/6` interactions, `1` `.webm`, `24` curated candidate PNGs; `PUB-03` 404 JSON fixed, `layoutDetector.ts` scroll-clipping + self-test `#15`, `scope-client-select` & touch-target fixes) |
-| **7.7.17** | Manual UX acceptance | NOT STARTED |
+| **7.7.16** | Consolidated automated visual QA | **ACCEPTED & CLOSED** (`f94e9e1`; CI `51584341913` 3/3 GREEN + Visual QA `51584342000` SUCCESS) |
+| **7.7.17** | Manual UX acceptance | **COMPLETE — HOLD AT HUMAN UX ACCEPTANCE GATE** (last 3 P2s eliminated via `CT-01` `select.ct-select` mobile fix verified `390×844`/`360×640` `axe=0`; `288` cumulative / `42` Batch 8 `incomplete` axe checks triaged; multi-device inspection complete; **persona, HID scanner, screen-reader & golden-baseline sign-offs marked `PENDING HUMAN SIGN-OFF`**) |
 | **7.7.18** | Formal closure and merge readiness | NOT STARTED |
 
 ---

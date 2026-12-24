@@ -528,14 +528,20 @@
 .ct-inline-select-label {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ds-text-secondary);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ct-select {
   min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 4px 10px;
   border-radius: var(--ds-radius-control);
   border: 1px solid var(--ds-border-actionable);
@@ -1112,6 +1118,10 @@
   }
   .launchpad-grid {
     grid-template-columns: 1fr;
+  }
+  .ct-inline-select-label,
+  .ct-select {
+    width: 100%;
   }
 }
 

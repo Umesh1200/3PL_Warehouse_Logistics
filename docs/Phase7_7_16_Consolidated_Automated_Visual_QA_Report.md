@@ -5,7 +5,7 @@
 - **Prior Baseline:** `64cb20a6deab417e9eb1f55172b15d5d616f5b76` (Phase 7.7.15 **ACCEPTED & CLOSED** — CI **`51564769381`** **SUCCESS** + Visual QA **`51564769418`** **SUCCESS**)
 - **Run ID:** `full-audit-phase7716-v2` *(following initial discovery run `full-audit-phase7716` + targeted Option A remediation)*
 - **Baseline Status:** **`candidate-pending-human-approval`** *(NOT promoted to golden baselines until Phase 7.7.17 manual UX acceptance & Phase 7.7.18 formal closure)*
-- **Status:** **COMPLETE — HOLD AT PHASE 7.7.16 ACCEPTANCE GATE**
+- **Status:** **ACCEPTED & CLOSED** (`f94e9e1`; CI **`51584341913`** **3/3 GREEN** + Visual QA **`51584342000`** **SUCCESS**)
 - **Evidence Package:** `docs/visual-evidence/phase-7-7-16/` (`24` curated PNGs, sanitized `summary.json`, `manifest.json`, `README.md`)
 
 ---
@@ -65,6 +65,9 @@
 
 ---
 
-## 5. Next Step / Acceptance Gate
+## 5. Formal Acceptance Closure
 
-HOLD at the **Phase 7.7.16 Acceptance Gate**. All `24` curated PNGs carry **`candidate-pending-human-approval`** status. Upon approval and green CI, proceed to **Phase 7.7.17 — Manual UX Acceptance**.
+- **CI Verification (`f94e9e1`):**
+  - `Phase 7.3 PostgreSQL verification` run **`51584341913`**: **3/3 GREEN** (`.NET Unit & Security Regression Tests`, `rollback-retry`, `MDM-2.6 Live Backend Playwright E2E`).
+  - `Automated Visual QA (Phase 7.7.2)` run **`51584342000`**: **SUCCESS**.
+- **Phase 7.7.16 is ACCEPTED & CLOSED.** Execution proceeded to **Phase 7.7.17 — Manual UX Acceptance**. All `24` curated PNGs remain `candidate-pending-human-approval` pending human sign-off for promotion in Phase 7.7.18.
