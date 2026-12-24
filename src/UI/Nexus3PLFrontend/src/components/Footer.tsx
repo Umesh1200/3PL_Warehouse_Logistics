@@ -93,6 +93,9 @@ export const Footer: React.FC = () => {
           gap: 10px;
         }
         .footer-list a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 28px;
           color: #e2e8f0;
           font-size: 13.5px;
           text-decoration: none;

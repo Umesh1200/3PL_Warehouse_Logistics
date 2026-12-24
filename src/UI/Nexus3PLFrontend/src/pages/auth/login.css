@@ -425,6 +425,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 36px;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.4;

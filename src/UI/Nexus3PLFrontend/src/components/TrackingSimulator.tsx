@@ -307,6 +307,7 @@ export const TrackingSimulator: React.FC = () => {
           font-weight: 600;
         }
         .preset-btn {
+          min-height: 32px;
           color: var(--brand-primary);
           font-weight: 600;
           background: var(--brand-primary-light);

@@ -103,7 +103,19 @@ export const dispatchFleetOpsApi = {
     const resp = await fetch(`/api/v1/public-tracking/${encodeURIComponent(token)}`);
     if (!resp.ok) {
       const text = await resp.text();
-      throw new Error(text || `Tracking link unavailable (HTTP ${resp.status}).`);
+      let parsed: { status?: number; title?: string; detail?: string } | null = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as { status?: number; title?: string; detail?: string };
+        } catch {
+          parsed = null;
+        }
+      }
+      if (resp.status === 404 || resp.status === 410 || parsed?.status === 404) {
+        throw new Error('This tracking link is invalid, expired, or has been revoked. Please verify the link with your logistics provider.');
+      }
+      const message = parsed?.detail || parsed?.title || `Tracking link unavailable (HTTP ${resp.status}).`;
+      throw new Error(message);
     }
     return (await resp.json()) as PublicTrackingViewDto;
   },

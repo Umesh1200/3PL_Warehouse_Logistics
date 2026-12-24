@@ -3,7 +3,7 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Prior Baseline:** `0a3711e684573581aa86fc7df0db78a07d407caf` (Phase 7.7.14 **ACCEPTED & CLOSED** — CI run **`51562400994`** **3/3 GREEN** + Visual QA **`51562400957`** **SUCCESS**)
-- **Status:** **COMPLETE — HOLD AT PHASE 7.7.15 ACCEPTANCE GATE**
+- **Status:** **ACCEPTED & CLOSED** (`64cb20a`; CI **`51564769381`** **GREEN** + Visual QA **`51564769418`** **SUCCESS**)
 - **Evidence Package:** `docs/visual-evidence/phase-7-7-15/` (`8` curated PNGs + `README.md` + `manifest.json` with full SHA-256 digests)
 
 ---
@@ -74,6 +74,9 @@
 
 ---
 
-## 4. Next Step / Acceptance Gate
+## 4. Formal Acceptance Closure
 
-HOLD at the **Phase 7.7.15 Acceptance Gate**. Upon approval and green CI, proceed to **Phase 7.7.16 — Consolidated Automated Visual QA**.
+- **CI Verification (`64cb20a`):**
+  - `Phase 7.3 PostgreSQL verification` run **`51564769381`**: **SUCCESS**.
+  - `Automated Visual QA (Phase 7.7.2)` run **`51564769418`**: **SUCCESS**.
+- **Phase 7.7.15 is ACCEPTED & CLOSED.** Execution proceeded to **Phase 7.7.16 — Consolidated Automated Visual QA**.

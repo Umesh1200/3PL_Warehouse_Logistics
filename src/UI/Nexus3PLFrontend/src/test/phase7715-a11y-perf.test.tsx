@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { render, screen, waitFor } from '@testing-library/react';
 import { App } from '../App';
+import { RouterProvider } from '../context/RouterContext';
 import { PublicTrackingPage } from '../pages/transportation/PublicTrackingPage';
+import { dispatchFleetOpsApi } from '../services/fleetApi';
 import { tokenManager } from '../services/apiClient';
 import { UserType, UserStatus } from '../types/auth';
 
@@ -137,7 +139,11 @@ describe('Phase 7.7.15: Accessibility & Performance', () => {
       }),
     );
 
-    const { container } = render(<PublicTrackingPage token="TRK-DEMO-001" />);
+    const { container } = render(
+      <RouterProvider initialPath="/track/TRK-DEMO-001">
+        <PublicTrackingPage token="TRK-DEMO-001" />
+      </RouterProvider>,
+    );
 
     const mainEl = container.querySelector('main#main-content');
     expect(mainEl).toBeTruthy();
@@ -148,5 +154,23 @@ describe('Phase 7.7.15: Accessibility & Performance', () => {
     });
     expect(container.querySelectorAll('h1').length).toBe(1);
     expect(container.querySelector('h4')).toBeNull();
+  });
+
+  it('maps raw RFC 9110 ProblemDetails 404 JSON in resolvePublicTracking to a user-friendly message (VQA-005)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 404,
+      text: async () =>
+        JSON.stringify({
+          type: 'https://tools.ietf.org/html/rfc9110#section-15.5.5',
+          title: 'Not Found',
+          status: 404,
+          traceId: '00-deadbeef',
+        }),
+    } as Response);
+
+    await expect(dispatchFleetOpsApi.resolvePublicTracking('nonexistent-token')).rejects.toThrow(
+      /invalid, expired, or has been revoked/i,
+    );
   });
 });

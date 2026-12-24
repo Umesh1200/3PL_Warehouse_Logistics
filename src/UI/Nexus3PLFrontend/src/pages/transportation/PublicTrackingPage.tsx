@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from '../../context/RouterContext';
 import { dispatchFleetOpsApi } from '../../services/fleetApi';
 import { PublicTrackingViewDto } from '../../types/fleet';
 import { formatUtcDateTime } from '../../utils/billingFormatters';
@@ -48,6 +49,11 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
             {error}
           </div>
         )}
+        <div style={{ marginTop: '1rem' }}>
+          <Link to="/" className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center' }}>
+            Back to Nexus3PL Home
+          </Link>
+        </div>
         {data && (
           <div>
             <div className="billing-grid-2" style={{ marginBottom: '1rem' }}>

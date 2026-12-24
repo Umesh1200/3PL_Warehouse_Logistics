@@ -577,4 +577,26 @@ test.describe('Phase 7.7.2 Expanded Visual QA Self-Tests (P772-F01–F07)', () =
     expect(info.touch).toBeGreaterThan(0);
     expect(info.reduced).toBe(true);
   });
+
+  test('layout: ignores buttons clipped outside overflow-y scroll containers while still catching real P1 overlaps', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.setContent(`
+      <aside style="position:fixed;top:0;left:0;width:240px;height:300px;display:flex;flex-direction:column;">
+        <div style="flex:1;min-height:0;overflow-y:auto;">
+          <div style="height:260px;">Top filler</div>
+          <button id="scrolled-out" style="width:200px;height:40px;margin-top:80px;">Hidden Below Scroll</button>
+        </div>
+        <div style="flex-shrink:0;height:44px;background:#101828;">
+          <button id="footer-btn" style="width:40px;height:36px;">Toggle</button>
+        </div>
+      </aside>
+      <main style="margin-left:260px;position:relative;height:200px;">
+        <button id="real-a" style="position:absolute;left:20px;top:20px;width:100px;height:36px;">Real A</button>
+        <button id="real-b" style="position:absolute;left:60px;top:28px;width:100px;height:36px;">Real B</button>
+      </main>
+    `);
+    const issues = await runLayoutInspection(page, { routeId: 'ST-SCROLL', route: '/st-scroll', persona: 'public', viewport: desktop, state: 'default' });
+    expect(issues.some((i) => (i.selector ?? '').includes('scrolled-out'))).toBe(false);
+    expect(issues.some((i) => (i.selector ?? '').includes('real-a') && (i.selector ?? '').includes('real-b') && i.severity === 'P1')).toBe(true);
+  });
 });

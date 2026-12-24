@@ -85,6 +85,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onSignInClick }) => {
           gap: 28px;
         }
         .nav-link {
+          display: inline-flex;
+          align-items: center;
+          min-height: 36px;
           color: var(--text-muted);
           font-weight: 550;
           font-size: 13.5px;

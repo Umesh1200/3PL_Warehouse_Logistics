@@ -458,6 +458,7 @@ export const DispatchAndCourierPage: React.FC = () => {
                 checked={openExcOnlyBoard}
                 onChange={(e) => setOpenExcOnlyBoard(e.target.checked)}
                 data-testid="board-open-exc-toggle"
+                style={{ width: 24, height: 24, minWidth: 24, minHeight: 24 }}
               />
               Open Exceptions Only
             </label>
