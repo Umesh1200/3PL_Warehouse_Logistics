@@ -13,6 +13,7 @@ import {
   GeneratePutawayTasksRequest,
   GetPutawayTasksQuery,
 } from '../../types/inbound';
+import '../../styles/warehouse-ops.css';
 
 export const PutawayPage: React.FC = () => {
   const { activeFacility } = useFacility();
@@ -325,18 +326,20 @@ export const PutawayPage: React.FC = () => {
 
   return (
     <div className="putaway-page-container" role="region" aria-label="Directed Putaway Operations">
-      <div className="page-header">
-        <div className="page-header-text">
-          <div className="header-icon-title">
-            <AppIcon name="ArrowDownRight" size="lg" color="primary" />
-            <h1 className="page-title">Directed Putaway &amp; Storage Relocation</h1>
+      <div className="ops-page-header">
+        <div className="ops-page-header-text">
+          <div className="ops-header-icon-title">
+            <span className="ops-header-icon-pill" aria-hidden="true">
+              <AppIcon name="ArrowDownRight" size="md" color="primary" />
+            </span>
+            <h2 className="ops-page-title">Directed Putaway &amp; Storage Relocation</h2>
           </div>
-          <p className="page-subtitle">
+          <p className="ops-page-subtitle">
             RF Dual-Scan Verification &bull; {activeFacility ? `${activeFacility.name} (${activeFacility.facilityCode})` : 'No Facility'}
           </p>
         </div>
 
-        <div className="header-actions">
+        <div className="ops-header-actions">
           {canManage && (
             <button
               type="button"
@@ -346,7 +349,7 @@ export const PutawayPage: React.FC = () => {
               data-testid="generate-tasks-btn"
             >
               <AppIcon name="Sparkles" size="sm" />
-              <span>{isGenerating ? 'Generating Tasks...' : '⚡ Generate Directed Tasks'}</span>
+              <span>{isGenerating ? 'Generating Tasks...' : 'Generate Directed Tasks'}</span>
             </button>
           )}
         </div>
@@ -383,11 +386,13 @@ export const PutawayPage: React.FC = () => {
       )}
 
       {/* VIEW SELECTOR TABS */}
-      <div className="tab-bar">
+      <div className="ops-tab-bar" role="tablist" aria-label="Putaway workspace views">
         {canViewQueue && (
           <button
             type="button"
-            className={`tab-btn ${activeTab === 'queue' ? 'active' : ''}`}
+            role="tab"
+            aria-selected={activeTab === 'queue'}
+            className={`ops-tab-btn ${activeTab === 'queue' ? 'active' : ''}`}
             onClick={() => setActiveTab('queue')}
             data-testid="tab-queue"
           >
@@ -398,7 +403,9 @@ export const PutawayPage: React.FC = () => {
         {canExecute && (
           <button
             type="button"
-            className={`tab-btn ${activeTab === 'rf' ? 'active' : ''}`}
+            role="tab"
+            aria-selected={activeTab === 'rf'}
+            className={`ops-tab-btn ${activeTab === 'rf' ? 'active' : ''}`}
             onClick={() => setActiveTab('rf')}
             data-testid="tab-rf"
           >
@@ -440,7 +447,7 @@ export const PutawayPage: React.FC = () => {
                 data-testid="generate-tasks-btn-manage-workstation"
               >
                 <AppIcon name="Sparkles" size="md" />
-                <span>{isGenerating ? 'Generating Tasks...' : '⚡ Generate Directed Tasks'}</span>
+                <span>{isGenerating ? 'Generating Tasks...' : 'Generate Directed Tasks'}</span>
               </button>
             </div>
 
@@ -470,18 +477,43 @@ export const PutawayPage: React.FC = () => {
         <div className="queue-view" data-testid="putaway-queue-view">
           <div className="filter-bar card">
             <div className="filter-group flex-2">
-              <input
-                type="text"
-                className="form-input search-input"
-                placeholder="Search SKU, LPN, Bin..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                data-testid="search-tasks-input"
-              />
+              <label htmlFor="putaway-search-input" className="sr-only">
+                Search putaway tasks
+              </label>
+              <div className="ops-search-wrap">
+                <span className="ops-search-icon" aria-hidden="true">
+                  <AppIcon name="Search" size="sm" color="muted" />
+                </span>
+                <input
+                  id="putaway-search-input"
+                  type="text"
+                  className="form-input search-input"
+                  placeholder="Search SKU, LPN, Bin..."
+                  aria-label="Search putaway tasks"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  data-testid="search-tasks-input"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    className="ops-search-clear"
+                    onClick={() => setSearchTerm('')}
+                    aria-label="Clear search"
+                  >
+                    <AppIcon name="X" size="xs" />
+                  </button>
+                )}
+              </div>
             </div>
             <div className="filter-group flex-1">
+              <label htmlFor="putaway-status-filter" className="sr-only">
+                Filter putaway tasks by status
+              </label>
               <select
+                id="putaway-status-filter"
                 className="form-select status-select"
+                aria-label="Filter putaway tasks by status"
                 value={taskFilter}
                 onChange={(e) => setTaskFilter(e.target.value)}
                 data-testid="status-filter-tasks"
@@ -503,14 +535,19 @@ export const PutawayPage: React.FC = () => {
                 <span>Loading putaway tasks...</span>
               </div>
             ) : (
-              <div className="table-responsive">
+              <div
+                className="table-responsive"
+                tabIndex={0}
+                role="region"
+                aria-label="Putaway tasks table"
+              >
                 <table className="enterprise-table" data-testid="putaway-tasks-table">
                   <thead>
                     <tr>
                       <th>Priority</th>
                       <th>LPN</th>
                       <th>SKU</th>
-                      <th>Quantity</th>
+                      <th className="num-col">Quantity</th>
                       <th>Source Lane</th>
                       <th>Suggested Bin</th>
                       <th>Status</th>
@@ -530,7 +567,7 @@ export const PutawayPage: React.FC = () => {
                           <td>{getPriorityBadge(task.priority)}</td>
                           <td className="code-font fw-600">{task.lpnCode || '—'}</td>
                           <td className="fw-600">{task.sku}</td>
-                          <td className="fw-700">{task.quantity}</td>
+                          <td className="num-col fw-700">{task.quantity}</td>
                           <td className="code-font">{task.sourceLocationCode}</td>
                           <td className="code-font highlight-bin">{task.suggestedLocationCode}</td>
                           <td>{getStatusBadge(task.status)}</td>
@@ -736,7 +773,7 @@ export const PutawayPage: React.FC = () => {
                       data-testid="confirm-putaway-btn"
                     >
                       <AppIcon name="CheckCircle2" size="md" />
-                      <span>{isConfirming ? 'Relocating Stock...' : '✓ Confirm Dual-Scan & Putaway'}</span>
+                      <span>{isConfirming ? 'Relocating Stock...' : 'Confirm Dual-Scan & Putaway'}</span>
                     </button>
                     <button
                       type="button"
@@ -835,787 +872,6 @@ export const PutawayPage: React.FC = () => {
         </div>
       )}
 
-      <style>{`
-        .putaway-page-container {
-          display: flex;
-          flex-direction: column;
-          gap: 20px;
-          max-width: 100%;
-          box-sizing: border-box;
-        }
-        .page-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 16px;
-          flex-wrap: wrap;
-        }
-        .page-header-text {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .header-icon-title {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .page-title {
-          font-size: 22px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .page-subtitle {
-          font-size: 13px;
-          color: var(--text-muted);
-          margin: 0;
-        }
-        .alert-banner {
-          padding: 12px 16px;
-          border-radius: var(--radius-md);
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          font-size: 14px;
-          font-weight: 500;
-          gap: 12px;
-        }
-        .alert-content {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .alert-banner.success {
-          background: #e6f4ea;
-          color: #137333;
-          border: 1px solid #ceead6;
-        }
-        .alert-banner.error {
-          background: #fce8e6;
-          color: #c5221f;
-          border: 1px solid #fad2cf;
-        }
-        .alert-close {
-          background: none;
-          border: none;
-          padding: 6px;
-          cursor: pointer;
-          color: inherit;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          min-width: 32px;
-          min-height: 32px;
-          border-radius: 4px;
-        }
-        .card {
-          background: #ffffff;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-md);
-          padding: 20px;
-          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-        }
-        .tab-bar {
-          display: flex;
-          gap: 10px;
-          border-bottom: 2px solid var(--border-subtle);
-          padding-bottom: 8px;
-          flex-wrap: wrap;
-        }
-        .tab-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          background: none;
-          border: none;
-          padding: 8px 16px;
-          font-size: 14px;
-          font-weight: 600;
-          color: var(--text-muted);
-          cursor: pointer;
-          border-radius: var(--radius-sm);
-          min-height: 40px;
-          transition: all 0.15s ease;
-        }
-        .tab-btn:hover {
-          background: #f1f5f9;
-          color: var(--text-main);
-        }
-        .tab-btn.active {
-          background: #e8f0fe;
-          color: #1a73e8;
-          font-weight: 700;
-        }
-        /* MANAGE-ONLY WORKSTATION */
-        .putaway-management-workstation {
-          border: 2px solid #3b82f6;
-          background: #f8fafc;
-          padding: 24px;
-        }
-        .manage-workstation-header {
-          display: flex;
-          align-items: flex-start;
-          gap: 16px;
-          margin-bottom: 20px;
-        }
-        .manage-icon-badge {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 48px;
-          height: 48px;
-          background: #eff6ff;
-          border-radius: 10px;
-          border: 1px solid #bfdbfe;
-        }
-        .manage-workstation-title {
-          font-size: 18px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0 0 4px 0;
-        }
-        .manage-workstation-desc {
-          font-size: 14px;
-          color: var(--text-muted);
-          margin: 0;
-          line-height: 1.5;
-        }
-        .manage-workstation-body {
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
-        }
-        .manage-action-card {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          background: #ffffff;
-          padding: 20px;
-          border-radius: var(--radius-md);
-          border: 1px solid var(--border-subtle);
-          gap: 16px;
-          flex-wrap: wrap;
-        }
-        .manage-action-info {
-          flex: 1;
-          min-width: 240px;
-        }
-        .manage-box-title {
-          font-size: 15px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0 0 6px 0;
-        }
-        .manage-box-desc {
-          font-size: 13px;
-          color: var(--text-muted);
-          margin: 0;
-          line-height: 1.4;
-        }
-        .manage-perm-note {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          color: var(--text-muted);
-          padding: 10px 14px;
-          background: #f1f5f9;
-          border-radius: var(--radius-sm);
-        }
-        /* AUTHORIZATION REQUIRED CARD */
-        .authorization-required-card {
-          text-align: center;
-          padding: 40px 20px;
-          margin: 20px 0;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 12px;
-        }
-        .auth-card-title {
-          font-size: 18px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .auth-card-desc {
-          font-size: 14px;
-          color: var(--text-muted);
-          max-width: 480px;
-          line-height: 1.5;
-          margin: 0;
-        }
-        /* QUEUE VIEW & FILTER */
-        .filter-bar {
-          display: flex;
-          gap: 12px;
-          padding: 14px;
-          margin-bottom: 16px;
-          flex-wrap: wrap;
-        }
-        .filter-group {
-          display: flex;
-          flex-direction: column;
-        }
-        .search-input, .status-select {
-          min-height: 44px;
-        }
-        .flex-1 { flex: 1; min-width: 140px; }
-        .flex-2 { flex: 2; min-width: 220px; }
-        .table-loading {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 10px;
-          padding: 32px;
-          color: var(--text-muted);
-        }
-        .table-responsive {
-          width: 100%;
-          overflow-x: auto;
-          -webkit-overflow-scrolling: touch;
-        }
-        .enterprise-table {
-          width: 100%;
-          border-collapse: collapse;
-          font-size: 13px;
-        }
-        .enterprise-table th {
-          text-align: left;
-          padding: 10px 12px;
-          background: #f8fafc;
-          border-bottom: 2px solid var(--border-subtle);
-          color: var(--text-muted);
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          white-space: nowrap;
-        }
-        .enterprise-table td {
-          padding: 10px 12px;
-          border-bottom: 1px solid var(--border-subtle);
-          vertical-align: middle;
-        }
-        .code-font { font-family: var(--font-mono, monospace); }
-        .fw-600 { font-weight: 600; }
-        .fw-700 { font-weight: 700; }
-        .text-muted { color: var(--text-muted); }
-        .highlight-bin {
-          color: #047857;
-          font-weight: 700;
-        }
-        .empty-row {
-          text-align: center;
-          padding: 32px;
-          color: var(--text-muted);
-        }
-        /* RF DIRECTED WORKSTATION CARD */
-        .rf-task-container {
-          max-width: 760px;
-          margin: 0 auto;
-          width: 100%;
-          box-sizing: border-box;
-        }
-        .rf-task-card {
-          border: 2px solid #2563eb;
-          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
-          padding: 24px;
-        }
-        .rf-task-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: flex-start;
-          border-bottom: 1px solid var(--border-subtle);
-          padding-bottom: 16px;
-          margin-bottom: 16px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .rf-task-label {
-          font-size: 11px;
-          font-weight: 700;
-          color: #2563eb;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-        }
-        .rf-task-sku {
-          font-size: 24px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 4px 0 2px 0;
-        }
-        .rf-task-desc {
-          font-size: 14px;
-          color: var(--text-muted);
-        }
-        .rf-badges {
-          display: flex;
-          gap: 8px;
-          align-items: center;
-        }
-        /* HIGH CONTRAST ROUTING DISPLAY */
-        .rf-routing-display {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          background: #f8fafc;
-          border: 1px solid var(--border-subtle);
-          padding: 16px;
-          border-radius: var(--radius-md);
-          margin-bottom: 18px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .routing-step {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-          flex: 1;
-          min-width: 160px;
-        }
-        .source-step {
-          padding: 8px 12px;
-          background: #f1f5f9;
-          border-radius: var(--radius-sm);
-        }
-        .destination-step {
-          padding: 8px 12px;
-          background: #ecfdf5;
-          border: 2px solid #10b981;
-          border-radius: var(--radius-sm);
-        }
-        .step-label {
-          display: flex;
-          align-items: center;
-          gap: 5px;
-          font-size: 11px;
-          font-weight: 700;
-          color: var(--text-muted);
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-        }
-        .destination-step .step-label {
-          color: #047857;
-        }
-        .step-val {
-          font-size: 20px;
-          font-weight: 700;
-          color: var(--text-main);
-        }
-        .destination-step .step-val {
-          color: #065f46;
-        }
-        .step-sub {
-          font-size: 12px;
-          color: var(--text-muted);
-        }
-        .barcode-hint {
-          color: #047857;
-          font-size: 12px;
-        }
-        .routing-arrow {
-          font-size: 28px;
-          font-weight: 700;
-          color: #64748b;
-          padding: 0 4px;
-        }
-        .rf-metrics-row {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-          gap: 12px;
-          margin-bottom: 20px;
-          padding: 14px;
-          background: #f8fafc;
-          border-radius: var(--radius-sm);
-          border: 1px solid var(--border-subtle);
-        }
-        .metric-cell {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-        }
-        .meta-label {
-          font-size: 11px;
-          text-transform: uppercase;
-          color: var(--text-muted);
-          letter-spacing: 0.5px;
-        }
-        .meta-val {
-          font-size: 15px;
-          color: var(--text-main);
-        }
-        /* DUAL-SCAN FORM */
-        .rf-scan-form {
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
-        }
-        .scan-section-header {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-        }
-        .section-title {
-          font-size: 16px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .section-subtitle {
-          font-size: 13px;
-          color: var(--text-muted);
-          margin: 0;
-        }
-        .scan-inputs-grid {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 16px;
-        }
-        .scan-step-box {
-          background: #ffffff;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          padding: 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-        }
-        .target-step-box {
-          border: 2px solid #10b981;
-          background: #f0fdf4;
-        }
-        .step-badge-row {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .scan-step-number {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          padding: 2px 8px;
-          border-radius: 12px;
-          background: #2563eb;
-          color: #ffffff;
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-        }
-        .target-step-badge {
-          background: #059669;
-        }
-        .scan-step-title {
-          font-size: 13px;
-          font-weight: 600;
-          color: var(--text-main);
-        }
-        /* BARCODE INPUTS: >= 52px height, 18px monospace font */
-        .scan-input {
-          min-height: 52px;
-          font-size: 18px;
-          font-family: var(--font-mono, monospace);
-          font-weight: 600;
-          letter-spacing: 0.5px;
-          padding: 10px 14px;
-          border: 2px solid #cbd5e1;
-          border-radius: var(--radius-sm);
-          background: #ffffff;
-          color: var(--text-main);
-          box-sizing: border-box;
-          width: 100%;
-          transition: border-color 0.15s ease, box-shadow 0.15s ease;
-        }
-        .scan-input:focus {
-          border-color: #2563eb;
-          box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
-          outline: none;
-        }
-        .target-bin-input:focus {
-          border-color: #059669;
-          box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.2);
-        }
-        .input-hint {
-          font-size: 12px;
-          color: var(--text-muted);
-        }
-        .checkbox-row {
-          margin: 4px 0;
-        }
-        .checkbox-label {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          cursor: pointer;
-          user-select: none;
-        }
-        .rf-form-actions {
-          display: flex;
-          gap: 12px;
-          margin-top: 8px;
-          flex-wrap: wrap;
-        }
-        .btn-action-lg {
-          min-height: 48px;
-          padding: 10px 20px;
-          font-size: 15px;
-          font-weight: 600;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          cursor: pointer;
-        }
-        .btn-action-md {
-          min-height: 44px;
-          padding: 8px 16px;
-          font-size: 14px;
-          font-weight: 600;
-        }
-        .empty-rf-card {
-          text-align: center;
-          padding: 48px 24px;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 12px;
-        }
-        .empty-icon-wrapper {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 60px;
-          height: 60px;
-          border-radius: 50%;
-          background: #e6f4ea;
-        }
-        .empty-title {
-          font-size: 20px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .empty-desc {
-          font-size: 14px;
-          color: var(--text-muted);
-          margin: 0 0 12px 0;
-        }
-        .rf-error-card {
-          text-align: center;
-          padding: 48px 24px;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 12px;
-          border: 2px solid #ef4444;
-          background: #fef2f2;
-        }
-        .error-icon-wrapper {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 60px;
-          height: 60px;
-          border-radius: 50%;
-          background: #fee2e2;
-        }
-        .error-title {
-          font-size: 20px;
-          font-weight: 700;
-          color: #b91c1c;
-          margin: 0;
-        }
-        .error-desc {
-          font-size: 14px;
-          color: #7f1d1d;
-          margin: 0 0 12px 0;
-          max-width: 480px;
-        }
-        .loading-card {
-          text-align: center;
-          padding: 48px;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 16px;
-          font-size: 15px;
-          color: var(--text-muted);
-        }
-        .spin-icon {
-          animation: spin 1s linear infinite;
-        }
-        @keyframes spin {
-          100% { transform: rotate(360deg); }
-        }
-        /* PRIORITY PILLS */
-        .priority-pill {
-          display: inline-block;
-          padding: 3px 8px;
-          border-radius: 12px;
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-        }
-        .priority-pill.expedite { background: #fce8e6; color: #c5221f; }
-        .priority-pill.high { background: #fef7e0; color: #b06000; }
-        .priority-pill.normal { background: #e8f0fe; color: #1a73e8; }
-        /* STATUS BADGES */
-        .status-badge {
-          display: inline-block;
-          padding: 3px 8px;
-          border-radius: 12px;
-          font-size: 11px;
-          font-weight: 600;
-          text-transform: uppercase;
-        }
-        .badge-started { background: #e8f0fe; color: #1a73e8; }
-        .badge-inprogress { background: #fef7e0; color: #b06000; }
-        .badge-completed { background: #e6f4ea; color: #137333; }
-        .badge-flagged { background: #fce8e6; color: #c5221f; }
-        .badge-cancelled { background: #f1f3f4; color: #5f6368; }
-        /* ACCESSIBLE MODALS */
-        .modal-overlay {
-          position: fixed;
-          inset: 0;
-          background: rgba(15, 23, 42, 0.6);
-          backdrop-filter: blur(2px);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          z-index: 1000;
-          padding: 16px;
-          box-sizing: border-box;
-        }
-        .modal-card {
-          background: #ffffff;
-          border-radius: var(--radius-md);
-          width: 100%;
-          max-width: 500px;
-          max-height: calc(100vh - 40px);
-          overflow-y: auto;
-          box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2);
-          border: 1px solid var(--border-subtle);
-          display: flex;
-          flex-direction: column;
-        }
-        .modal-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: 16px 20px;
-          border-bottom: 1px solid var(--border-subtle);
-          background: #fafbfc;
-        }
-        .modal-title-group {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .modal-title {
-          font-size: 16px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .modal-close-btn {
-          background: none;
-          border: none;
-          padding: 6px;
-          cursor: pointer;
-          color: var(--text-muted);
-          min-width: 36px;
-          min-height: 36px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          border-radius: 4px;
-        }
-        .modal-close-btn:hover {
-          background: #f1f5f9;
-          color: var(--text-main);
-        }
-        .modal-body {
-          padding: 20px;
-          display: flex;
-          flex-direction: column;
-          gap: 14px;
-        }
-        .form-group {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .form-label {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--text-main);
-        }
-        .scan-select-input {
-          min-height: 44px;
-          padding: 8px 12px;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          font-size: 14px;
-        }
-        .modal-actions {
-          display: flex;
-          justify-content: flex-end;
-          gap: 12px;
-          padding: 16px 20px;
-          border-top: 1px solid var(--border-subtle);
-          background: #fafbfc;
-        }
-        .btn-generate-manage {
-          white-space: normal;
-          text-align: center;
-          min-height: 48px;
-        }
-        @media (max-width: 768px) {
-          .scan-inputs-grid {
-            grid-template-columns: 1fr;
-          }
-          .rf-routing-display {
-            flex-direction: column;
-            align-items: stretch;
-          }
-          .routing-arrow {
-            text-align: center;
-            transform: rotate(90deg);
-          }
-          .rf-form-actions {
-            flex-direction: column;
-          }
-          .manage-action-card {
-            flex-direction: column;
-            align-items: stretch;
-            padding: 16px;
-          }
-          .btn-generate-manage {
-            width: 100%;
-          }
-        }
-        @media (max-width: 480px) {
-          .putaway-management-workstation {
-            padding: 12px;
-          }
-          .manage-action-card {
-            padding: 12px;
-            width: 100%;
-            box-sizing: border-box;
-          }
-          .manage-action-info {
-            min-width: 0;
-            width: 100%;
-          }
-          .btn-generate-manage {
-            width: 100%;
-            padding: 10px 12px;
-            font-size: 14px;
-            box-sizing: border-box;
-          }
-        }
-      `}</style>
     </div>
   );
 };

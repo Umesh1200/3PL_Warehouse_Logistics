@@ -1,0 +1,110 @@
+{
+  "phase": "7.7.10",
+  "generatedAt": "2026-12-24T07:37:25.658Z",
+  "screenshots": [
+    {
+      "file": "screenshots/ops01-receiving-list-1440x900.png",
+      "route": "/app/inbound/receiving",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 118522,
+      "sha256": "00ca0e32cccf8b69200d5155fcd01a78086f2a5fb8d36286926f6457123ccee8",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops01-receiving-scanner-1440x900.png",
+      "route": "/app/inbound/receiving",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x1314",
+      "bytes": 215712,
+      "sha256": "b96e1056c6321d6e4ec6e0f8c05621619c1198e1ce0b3e242f89b82b2b82fd8e",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops01-receiving-360x640.png",
+      "route": "/app/inbound/receiving",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 38617,
+      "sha256": "d6baad0cde414e19663c2c4313ef62c27d3a9687402d324682e73ad6185c68b1",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops02-putaway-queue-1440x900.png",
+      "route": "/app/inbound/putaway",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 121271,
+      "sha256": "6130b9ef03199dbf6b470e8619df23dc1295e38235cc3d61f63d46282e67ebe8",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops02-putaway-rf-390x844.png",
+      "route": "/app/inbound/putaway",
+      "viewport": "390x844",
+      "actualDimensions": "390x1497",
+      "bytes": 102709,
+      "sha256": "e8de02faae3d710a3fe51516e45083e766df7db51962af0d0f550dec4c0931f9",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops03-stock-1440x900.png",
+      "route": "/app/inventory/stock",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 142863,
+      "sha256": "33229ee24a63c07e69d16f3228c24f7aad54952f0e024a97661536bedb000bee",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops03-stock-768x1024.png",
+      "route": "/app/inventory/stock",
+      "viewport": "768x1024",
+      "actualDimensions": "768x1024",
+      "bytes": 84888,
+      "sha256": "b5c91bb5529ebccdfdbf98eb94b19f894c6a37605f71718418bd36886d023568",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/ops03-stock-360x640.png",
+      "route": "/app/inventory/stock",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 48430,
+      "sha256": "a0baf41b6b4c6e8aa44b8bcaf3cc4ae13966fc74054d77bbcebc557456e1a291",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    }
+  ]
+}

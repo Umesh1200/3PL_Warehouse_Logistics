@@ -14,6 +14,7 @@ import {
   ScanReceiptLineRequest,
   RecordReceivingDiscrepancyRequest,
 } from '../../types/inbound';
+import '../../styles/warehouse-ops.css';
 
 export const ReceivingPage: React.FC = () => {
   const { activeFacility } = useFacility();
@@ -449,26 +450,30 @@ export const ReceivingPage: React.FC = () => {
   return (
     <div className="receiving-page-container" role="region" aria-label="Goods Receiving Management">
       {/* 1. SESSION OVERVIEW HEADER */}
-      <div className="page-header">
-        <div className="page-header-text">
-          <div className="header-icon-title">
-            <AppIcon name="ArrowDownToLine" size="lg" color="primary" />
-            <h1 className="page-title">Inbound Goods Receiving</h1>
+      <div className="ops-page-header">
+        <div className="ops-page-header-text">
+          <div className="ops-header-icon-title">
+            <span className="ops-header-icon-pill" aria-hidden="true">
+              <AppIcon name="ArrowDownToLine" size="md" color="primary" />
+            </span>
+            <h2 className="ops-page-title">Inbound Goods Receiving</h2>
           </div>
-          <p className="page-subtitle">
+          <p className="ops-page-subtitle">
             Facility Floor Ingestion &bull; {activeFacility ? `${activeFacility.name} (${activeFacility.facilityCode})` : 'No Facility Selected'}
           </p>
         </div>
         {canReceive && !selectedSessionId && (
-          <button
-            type="button"
-            className="btn btn-primary btn-action-lg"
-            onClick={() => setShowStartModal(true)}
-            data-testid="start-session-btn"
-          >
-            <AppIcon name="Plus" size="sm" />
-            <span>Start Receiving Session</span>
-          </button>
+          <div className="ops-header-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-action-lg"
+              onClick={() => setShowStartModal(true)}
+              data-testid="start-session-btn"
+            >
+              <AppIcon name="Plus" size="sm" />
+              <span>Start Receiving Session</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -778,7 +783,7 @@ export const ReceivingPage: React.FC = () => {
                       data-testid="submit-line-btn"
                     >
                       <AppIcon name="PackageCheck" size="md" />
-                      <span>{isScanning ? 'Adding Line...' : '+ Scan & Ingest Line'}</span>
+                      <span>{isScanning ? 'Adding Line...' : 'Scan & Ingest Line'}</span>
                     </button>
                     <button
                       type="button"
@@ -803,7 +808,12 @@ export const ReceivingPage: React.FC = () => {
               </div>
               <span className="table-sub-count">Auto-staged in transient receiving dock buffers</span>
             </div>
-            <div className="table-responsive">
+            <div
+              className="table-responsive"
+              tabIndex={0}
+              role="region"
+              aria-label="Received inventory lines table"
+            >
               <table className="enterprise-table" data-testid="received-lines-table">
                 <thead>
                   <tr>
@@ -811,7 +821,7 @@ export const ReceivingPage: React.FC = () => {
                     <th>SKU</th>
                     <th>Description</th>
                     <th>Condition</th>
-                    <th>Quantity</th>
+                    <th className="num-col">Quantity</th>
                     <th>Lot Number</th>
                     <th>Staging Location</th>
                     <th>Scanned At</th>
@@ -831,7 +841,7 @@ export const ReceivingPage: React.FC = () => {
                         <td className="fw-600">{line.sku}</td>
                         <td className="text-muted">{line.itemDescription || '—'}</td>
                         <td>{getConditionBadge(line.condition)}</td>
-                        <td className="fw-700">{line.quantityReceived}</td>
+                        <td className="num-col fw-700">{line.quantityReceived}</td>
                         <td className="code-font">{line.lotNumber || '—'}</td>
                         <td className="code-font highlight-staging">{line.stagingLocationCode || 'Auto Staging'}</td>
                         <td className="text-muted">
@@ -854,7 +864,12 @@ export const ReceivingPage: React.FC = () => {
                   </div>
                   <span className="table-sub-count">Holds prevent session closure until resolved</span>
                 </div>
-                <div className="table-responsive">
+                <div
+                  className="table-responsive"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Recorded discrepancies table"
+                >
                   <table className="enterprise-table" data-testid="discrepancies-table">
                     <thead>
                       <tr>
@@ -956,7 +971,7 @@ export const ReceivingPage: React.FC = () => {
                     data-testid="complete-session-action-btn"
                   >
                     <AppIcon name="CheckCircle2" size="md" />
-                    <span>{isCompleting ? 'Finalizing Session...' : '✓ Complete Receiving Session'}</span>
+                    <span>{isCompleting ? 'Finalizing Session...' : 'Complete Receiving Session'}</span>
                   </button>
                 </div>
               )}
@@ -967,18 +982,43 @@ export const ReceivingPage: React.FC = () => {
         <div className="sessions-list-view">
           <div className="filter-bar card">
             <div className="filter-group flex-2">
-              <input
-                type="text"
-                className="form-input search-input"
-                placeholder="Search session #, trailer, door, ASN..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                data-testid="search-sessions-input"
-              />
+              <label htmlFor="receiving-search-input" className="sr-only">
+                Search receiving sessions
+              </label>
+              <div className="ops-search-wrap">
+                <span className="ops-search-icon" aria-hidden="true">
+                  <AppIcon name="Search" size="sm" color="muted" />
+                </span>
+                <input
+                  id="receiving-search-input"
+                  type="text"
+                  className="form-input search-input"
+                  placeholder="Search session #, trailer, door, ASN..."
+                  aria-label="Search receiving sessions"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  data-testid="search-sessions-input"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    className="ops-search-clear"
+                    onClick={() => setSearchTerm('')}
+                    aria-label="Clear search"
+                  >
+                    <AppIcon name="X" size="xs" />
+                  </button>
+                )}
+              </div>
             </div>
             <div className="filter-group flex-1">
+              <label htmlFor="receiving-status-filter" className="sr-only">
+                Filter receiving sessions by status
+              </label>
               <select
+                id="receiving-status-filter"
                 className="form-select status-select"
+                aria-label="Filter receiving sessions by status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
                 data-testid="status-filter-select"
@@ -1000,7 +1040,12 @@ export const ReceivingPage: React.FC = () => {
                 <span>Loading receiving sessions...</span>
               </div>
             ) : (
-              <div className="table-responsive">
+              <div
+                className="table-responsive"
+                tabIndex={0}
+                role="region"
+                aria-label="Receiving sessions table"
+              >
                 <table className="enterprise-table" data-testid="sessions-table">
                   <thead>
                     <tr>
@@ -1010,7 +1055,7 @@ export const ReceivingPage: React.FC = () => {
                       <th>ASN / PO</th>
                       <th>Status</th>
                       <th>Started At</th>
-                      <th>Lines</th>
+                      <th className="num-col">Lines</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -1032,7 +1077,7 @@ export const ReceivingPage: React.FC = () => {
                           <td className="text-muted">
                             {formatDate(s.startedAtUtc, { timeZone: activeFacility?.timezone, countryCode: activeFacility?.countryCode })}
                           </td>
-                          <td className="fw-600">{s.lines?.length || 0}</td>
+                          <td className="num-col fw-600">{s.lines?.length || 0}</td>
                           <td>
                             <button
                               type="button"
@@ -1337,594 +1382,6 @@ export const ReceivingPage: React.FC = () => {
         </div>
       )}
 
-      <style>{`
-        .receiving-page-container {
-          display: flex;
-          flex-direction: column;
-          gap: 20px;
-          max-width: 100%;
-          box-sizing: border-box;
-        }
-        .page-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 16px;
-          flex-wrap: wrap;
-        }
-        .page-header-text {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .header-icon-title {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .page-title {
-          font-size: 22px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .page-subtitle {
-          font-size: 13px;
-          color: var(--text-muted);
-          margin: 0;
-        }
-        .alert-banner {
-          padding: 12px 16px;
-          border-radius: var(--radius-md);
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          font-size: 14px;
-          font-weight: 500;
-          gap: 12px;
-        }
-        .alert-content {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .alert-banner.success {
-          background: #e6f4ea;
-          color: #137333;
-          border: 1px solid #ceead6;
-        }
-        .alert-banner.error {
-          background: #fce8e6;
-          color: #c5221f;
-          border: 1px solid #fad2cf;
-        }
-        .alert-close {
-          background: none;
-          border: none;
-          padding: 6px;
-          cursor: pointer;
-          color: inherit;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          min-width: 32px;
-          min-height: 32px;
-          border-radius: 4px;
-        }
-        .alert-close:hover {
-          background: rgba(0, 0, 0, 0.05);
-        }
-        .card {
-          background: #ffffff;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-md);
-          padding: 20px;
-          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-        }
-        .card-title {
-          font-size: 16px;
-          font-weight: 600;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .detail-top-nav {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          margin-bottom: 16px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .btn-nav-back {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          min-height: 40px;
-          padding: 8px 14px;
-        }
-        .session-id-tag {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .session-number-label {
-          font-family: var(--font-mono, monospace);
-          font-weight: 700;
-          font-size: 16px;
-          color: var(--text-main);
-        }
-        .summary-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-          gap: 16px;
-        }
-        .summary-col {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .summary-label {
-          display: flex;
-          align-items: center;
-          gap: 5px;
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          color: var(--text-muted);
-          font-weight: 600;
-        }
-        .summary-val {
-          font-size: 14px;
-          font-weight: 600;
-          color: var(--text-main);
-        }
-        .supervisor-warning-banner {
-          margin-top: 16px;
-          padding: 12px 16px;
-          background: #fff8e1;
-          color: #b78103;
-          border-left: 4px solid #f9ab00;
-          border-radius: 4px;
-          font-size: 13px;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .warning-content {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          flex: 1;
-        }
-        /* INTAKE WORKSTATION STYLES */
-        .scanner-card {
-          margin-top: 16px;
-          border: 2px solid #2563eb;
-          background: #fcfdfe;
-        }
-        .scanner-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          border-bottom: 1px solid var(--border-subtle);
-          padding-bottom: 12px;
-          margin-bottom: 16px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .scanner-title-group {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .scanner-subtitle {
-          font-size: 12px;
-          color: var(--text-muted);
-          margin: 2px 0 0 0;
-        }
-        .scanner-station-pill {
-          display: inline-block;
-          background: #eff6ff;
-          color: #1d4ed8;
-          border: 1px solid #bfdbfe;
-          font-size: 11px;
-          font-weight: 700;
-          letter-spacing: 0.5px;
-          padding: 4px 10px;
-          border-radius: 12px;
-        }
-        .scanner-form {
-          display: flex;
-          flex-direction: column;
-          gap: 16px;
-        }
-        .scanner-section {
-          background: #ffffff;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          padding: 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-        }
-        .section-label-bar {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 12px;
-          font-weight: 700;
-          color: var(--text-muted);
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-        }
-        .section-step-num {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          width: 20px;
-          height: 20px;
-          border-radius: 50%;
-          background: #2563eb;
-          color: #ffffff;
-          font-size: 11px;
-          font-weight: 700;
-        }
-        .scanner-grid-primary {
-          display: flex;
-          gap: 16px;
-          flex-wrap: wrap;
-        }
-        .scanner-grid-secondary {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-          gap: 14px;
-        }
-        .scanner-grid-tertiary {
-          display: flex;
-          gap: 14px;
-          flex-wrap: wrap;
-        }
-        .flex-1 { flex: 1; min-width: 140px; }
-        .flex-2 { flex: 2; min-width: 220px; }
-        .form-group {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .form-label {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--text-main);
-        }
-        /* SCANNER INPUTS: >= 52px height, ~18px monospace readable font */
-        .scan-barcode-input {
-          min-height: 52px;
-          font-size: 18px;
-          font-family: var(--font-mono, monospace);
-          font-weight: 600;
-          letter-spacing: 0.5px;
-          padding: 10px 14px;
-          border: 2px solid #cbd5e1;
-          border-radius: var(--radius-sm);
-          background: #ffffff;
-          color: var(--text-main);
-          box-sizing: border-box;
-          width: 100%;
-          transition: border-color 0.15s ease, box-shadow 0.15s ease;
-        }
-        .scan-barcode-input:focus {
-          border-color: #2563eb;
-          box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
-          outline: none;
-        }
-        .scan-qty-input {
-          text-align: center;
-          font-size: 20px;
-          font-weight: 700;
-        }
-        .scan-secondary-input, .scan-select-input {
-          min-height: 44px;
-          padding: 8px 12px;
-          border: 1px solid var(--border-subtle);
-          border-radius: var(--radius-sm);
-          font-size: 14px;
-          box-sizing: border-box;
-          width: 100%;
-        }
-        .input-helper-text {
-          font-size: 11px;
-          color: var(--text-muted);
-          margin-top: 2px;
-        }
-        .scanner-actions-bar {
-          display: flex;
-          gap: 12px;
-          margin-top: 4px;
-          flex-wrap: wrap;
-        }
-        .btn-action-lg {
-          min-height: 48px;
-          padding: 10px 20px;
-          font-size: 15px;
-          font-weight: 600;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          cursor: pointer;
-        }
-        .btn-action-md {
-          min-height: 44px;
-          padding: 8px 16px;
-          font-size: 14px;
-          font-weight: 600;
-        }
-        .btn-open-session {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          min-height: 36px;
-        }
-        /* LINES & DISCREPANCIES TABLE */
-        .lines-table-card {
-          margin-top: 16px;
-        }
-        .table-header-row {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          margin-bottom: 12px;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-        .table-header-title {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .table-sub-count {
-          font-size: 12px;
-          color: var(--text-muted);
-        }
-        .table-responsive {
-          width: 100%;
-          overflow-x: auto;
-          -webkit-overflow-scrolling: touch;
-        }
-        .enterprise-table {
-          width: 100%;
-          border-collapse: collapse;
-          font-size: 13px;
-        }
-        .enterprise-table th {
-          text-align: left;
-          padding: 10px 12px;
-          background: #f8fafc;
-          border-bottom: 2px solid var(--border-subtle);
-          color: var(--text-muted);
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          white-space: nowrap;
-        }
-        .enterprise-table td {
-          padding: 10px 12px;
-          border-bottom: 1px solid var(--border-subtle);
-          vertical-align: middle;
-        }
-        .code-font {
-          font-family: var(--font-mono, monospace);
-        }
-        .fw-600 { font-weight: 600; }
-        .fw-700 { font-weight: 700; }
-        .text-muted { color: var(--text-muted); }
-        .text-danger { color: #c5221f; }
-        .highlight-staging {
-          color: #0284c7;
-          font-weight: 600;
-        }
-        .empty-row {
-          text-align: center;
-          padding: 32px 16px;
-          color: var(--text-muted);
-          font-style: italic;
-        }
-        .discrepancies-table-section {
-          margin-top: 24px;
-          padding-top: 16px;
-          border-top: 1px solid var(--border-subtle);
-        }
-        .supervisor-action-buttons {
-          display: flex;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-        .complete-action-bar {
-          margin-top: 20px;
-          padding-top: 16px;
-          border-top: 1px solid var(--border-subtle);
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 16px;
-          flex-wrap: wrap;
-        }
-        .action-hint {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          color: var(--text-muted);
-        }
-        /* SESSIONS LIST FILTER BAR */
-        .filter-bar {
-          display: flex;
-          gap: 12px;
-          padding: 14px;
-          flex-wrap: wrap;
-        }
-        .filter-group {
-          display: flex;
-          flex-direction: column;
-        }
-        .search-input {
-          min-height: 44px;
-        }
-        .status-select {
-          min-height: 44px;
-        }
-        .table-loading {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 10px;
-          padding: 32px;
-          color: var(--text-muted);
-        }
-        .spin-icon {
-          animation: spin 1s linear infinite;
-        }
-        @keyframes spin {
-          100% { transform: rotate(360deg); }
-        }
-        /* BADGES */
-        .status-badge {
-          display: inline-block;
-          padding: 3px 8px;
-          border-radius: 12px;
-          font-size: 11px;
-          font-weight: 600;
-          text-transform: uppercase;
-        }
-        .badge-started { background: #e8f0fe; color: #1a73e8; }
-        .badge-inprogress { background: #fef7e0; color: #b06000; }
-        .badge-completed { background: #e6f4ea; color: #137333; }
-        .badge-flagged { background: #fce8e6; color: #c5221f; }
-        .badge-cancelled { background: #f1f3f4; color: #5f6368; }
-        .badge-approved { color: #137333; font-weight: 600; }
-        .badge-pending-approval { color: #b06000; font-weight: 600; }
-        .condition-badge {
-          display: inline-block;
-          padding: 2px 6px;
-          border-radius: 4px;
-          font-size: 11px;
-          font-weight: 600;
-        }
-        .condition-badge.sound { background: #e6f4ea; color: #137333; }
-        .condition-badge.damaged { background: #fce8e6; color: #c5221f; }
-        .condition-badge.defective { background: #fef7e0; color: #b06000; }
-        /* ACCESSIBLE MODALS */
-        .modal-overlay {
-          position: fixed;
-          inset: 0;
-          background: rgba(15, 23, 42, 0.6);
-          backdrop-filter: blur(2px);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          z-index: 1000;
-          padding: 16px;
-          box-sizing: border-box;
-        }
-        .modal-card {
-          background: #ffffff;
-          border-radius: var(--radius-md);
-          width: 100%;
-          max-width: 520px;
-          max-height: calc(100vh - 40px);
-          overflow-y: auto;
-          box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2);
-          border: 1px solid var(--border-subtle);
-          display: flex;
-          flex-direction: column;
-        }
-        .modal-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: 16px 20px;
-          border-bottom: 1px solid var(--border-subtle);
-          background: #fafbfc;
-        }
-        .modal-title-group {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .modal-title {
-          font-size: 16px;
-          font-weight: 700;
-          color: var(--text-main);
-          margin: 0;
-        }
-        .modal-close-btn {
-          background: none;
-          border: none;
-          padding: 6px;
-          cursor: pointer;
-          color: var(--text-muted);
-          min-width: 36px;
-          min-height: 36px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          border-radius: 4px;
-        }
-        .modal-close-btn:hover {
-          background: #f1f5f9;
-          color: var(--text-main);
-        }
-        .modal-body {
-          padding: 20px;
-          display: flex;
-          flex-direction: column;
-          gap: 14px;
-        }
-        .modal-body-text {
-          font-size: 14px;
-          color: var(--text-main);
-          margin: 0 0 8px 0;
-        }
-        .modal-subtext {
-          font-size: 13px;
-          color: var(--text-muted);
-          line-height: 1.5;
-          margin: 0;
-        }
-        .checkbox-row {
-          margin: 4px 0;
-        }
-        .checkbox-label {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          cursor: pointer;
-          user-select: none;
-        }
-        .modal-actions {
-          display: flex;
-          justify-content: flex-end;
-          gap: 12px;
-          padding: 16px 20px;
-          border-top: 1px solid var(--border-subtle);
-          background: #fafbfc;
-        }
-        @media (max-width: 768px) {
-          .scanner-grid-primary {
-            flex-direction: column;
-          }
-          .scanner-grid-tertiary {
-            flex-direction: column;
-          }
-          .complete-action-bar {
-            flex-direction: column;
-            align-items: stretch;
-          }
-        }
-      `}</style>
     </div>
   );
 };

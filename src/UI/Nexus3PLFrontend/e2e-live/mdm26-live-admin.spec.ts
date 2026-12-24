@@ -97,7 +97,7 @@ test.describe('MDM-2.6 Live Backend + PostgreSQL 16 + Redis 7 Administration E2E
       await page.locator('#field-parentLocationId').selectOption(matchedParentVal);
     }
     await page.getByTestId('submit-form-btn').click();
-    await expect(page.getByText(locCode, { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(locCode, { exact: true }).first()).toBeVisible({ timeout: 10000 });
     await page.screenshot({ path: path.join(LIVE_SCREENSHOT_DIR, 'live-desktop-locations.png') });
 
     // Verify Location + parent hierarchy persisted via live GET API
