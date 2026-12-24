@@ -126,9 +126,12 @@ describe('Phase 7.7.13: Analytics & Decision Intelligence Modernization', () => 
     window.history.pushState({}, '', '/app/analytics/transportation');
     const tView = render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('transportation-intelligence-page')).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('transportation-intelligence-page')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
 
     expect(tView.container.querySelectorAll('h1').length).toBe(1);
     expect(screen.queryByRole('button', { name: 'Refresh Data' })).toBeNull();
@@ -142,9 +145,12 @@ describe('Phase 7.7.13: Analytics & Decision Intelligence Modernization', () => 
     window.history.pushState({}, '', '/app/analytics/profitability');
     const pView = render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('profitability-intelligence-page')).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('profitability-intelligence-page')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
 
     expect(pView.container.querySelectorAll('h1').length).toBe(1);
     expect(screen.queryByRole('button', { name: 'Refresh Data' })).toBeNull();
@@ -165,9 +171,12 @@ describe('Phase 7.7.13: Analytics & Decision Intelligence Modernization', () => 
 
     window.history.pushState({}, '', '/app/analytics/slotting');
     const sView = render(<App />);
-    await waitFor(() => {
-      expect(screen.getByTestId('slotting-intelligence-page')).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('slotting-intelligence-page')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
     expect(sView.container.querySelectorAll('h1').length).toBe(1);
     await waitFor(() => {
       expect(screen.getByTestId('slotting-global-refresh-btn')).toBeTruthy();
@@ -181,9 +190,12 @@ describe('Phase 7.7.13: Analytics & Decision Intelligence Modernization', () => 
 
     window.history.pushState({}, '', '/app/analytics/workforce');
     const wView = render(<App />);
-    await waitFor(() => {
-      expect(screen.getByTestId('workforce-intelligence-page')).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('workforce-intelligence-page')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
     expect(wView.container.querySelectorAll('h1').length).toBe(1);
     expect(screen.queryByRole('button', { name: 'Refresh Data' })).toBeNull();
     expect(screen.getByTestId('workforce-refresh-btn').textContent).toContain('Refresh View');

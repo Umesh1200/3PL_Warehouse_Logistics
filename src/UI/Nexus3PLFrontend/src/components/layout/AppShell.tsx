@@ -103,6 +103,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcr
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Sync document title per route (WCAG 2.4.2 Page Titled)
+  useEffect(() => {
+    document.title = pageTitle ? `${pageTitle} — Nexus3PL` : 'Nexus3PL — Operations Control Tower';
+  }, [pageTitle]);
+
   const authorizedItems = useMemo(
     () =>
       flattenAuthorizedNavItems(buildNavigationSections(registryEntries), {
@@ -116,6 +121,9 @@ export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcr
 
   return (
     <div className="n3-shell">
+      <a href="#main-content" className="n3-skip-link" data-testid="skip-to-main-link">
+        Skip to main content
+      </a>
       <Sidebar
         isOpen={isMobileNavOpen}
         onClose={() => setIsMobileNavOpen(false)}
@@ -128,7 +136,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, pageTitle, breadcr
           onToggleNav={() => setIsMobileNavOpen((prev) => !prev)}
           onOpenCommandPalette={() => setPaletteOpen(true)}
         />
-        <main className="n3-content">
+        <main id="main-content" tabIndex={-1} className="n3-content">
           {(pageTitle || breadcrumb) && (
             <div className="n3-page-head">
               {breadcrumb && <span className="n3-breadcrumb">{breadcrumb}</span>}

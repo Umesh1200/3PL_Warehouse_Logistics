@@ -303,7 +303,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        <nav className="n3-nav-scroll">
+        <nav className="n3-nav-scroll" aria-label="Primary navigation">
           {visibleSections.length === 0 ? (
             <div className="n3-nav-empty">No matching menu items</div>
           ) : (

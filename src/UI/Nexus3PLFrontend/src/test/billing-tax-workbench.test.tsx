@@ -102,9 +102,12 @@ describe('MDM-3.6: Billing & Tax Frontend Workbench', () => {
 
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByText('Access Denied')).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText('Access Denied')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
     expect(screen.queryByText('Billing & Invoicing')).toBeNull();
     expect(billingCalls).toHaveLength(0);
   });

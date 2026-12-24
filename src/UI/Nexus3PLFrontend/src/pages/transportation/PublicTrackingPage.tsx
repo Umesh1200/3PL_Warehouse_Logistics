@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { dispatchFleetOpsApi } from '../../services/fleetApi';
 import { PublicTrackingViewDto } from '../../types/fleet';
 import { formatUtcDateTime } from '../../utils/billingFormatters';
+import '../../styles/billing.css';
 
 export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
   const [data, setData] = useState<PublicTrackingViewDto | null>(null);
@@ -33,11 +34,11 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
   }, [token]);
 
   return (
-    <div style={{ maxWidth: 680, margin: '3rem auto', padding: '0 1rem' }} data-testid="public-tracking-page">
+    <main id="main-content" tabIndex={-1} style={{ maxWidth: 680, margin: '3rem auto', padding: '0 1rem' }} data-testid="public-tracking-page">
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h2 className="billing-card-title">Public Shipment Tracking</h2>
+            <h1 className="billing-card-title">Public Shipment Tracking</h1>
             <p className="billing-card-subtitle">Privacy-masked milestone tracking via tokenized share</p>
           </div>
         </div>
@@ -57,7 +58,7 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
               <div><strong>Destination:</strong> {data.destinationCity}, {data.destinationState} ({data.maskedPostalCode})</div>
               <div><strong>Link Expires:</strong> {formatUtcDateTime(data.expiresAtUtc)}</div>
             </div>
-            <h4>Milestones</h4>
+            <h2>Milestones</h2>
             {data.milestones.length === 0 ? (
               <div className="billing-empty">No carrier milestones recorded yet.</div>
             ) : (
@@ -87,6 +88,6 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 };

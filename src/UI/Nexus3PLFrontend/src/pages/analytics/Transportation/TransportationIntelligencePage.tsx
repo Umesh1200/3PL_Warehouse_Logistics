@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import '../../../styles/analytics.css';
 import { useAuth } from '../../../context/AuthContext';
 import { useFacility } from '../../../context/FacilityContext';
 import { PermissionGuard } from '../../../components/auth/PermissionGuard';

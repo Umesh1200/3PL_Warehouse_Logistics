@@ -1,43 +1,146 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { RouterProvider, useRouter } from './context/RouterContext';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { FacilityProvider } from './context/FacilityContext';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/auth/LoginPage';
 import { AppShell } from './components/layout/AppShell';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { DashboardPage } from './pages/DashboardPage';
-import { UsersPage } from './pages/admin/UsersPage';
-import { RolesPage } from './pages/admin/RolesPage';
-import { ClientsPage } from './pages/admin/ClientsPage';
-import { FacilitiesPage } from './pages/admin/FacilitiesPage';
-import { NormalizationQuarantinePage } from './pages/admin/NormalizationQuarantinePage';
-import { MetadataAdminPage } from './pages/admin/MetadataAdminPage';
 import { ADMIN_SCHEMA_ROUTE_MAP } from './config/adminRoutes';
-import { ReceivingPage } from './pages/inbound/ReceivingPage';
-import { PutawayPage } from './pages/inbound/PutawayPage';
-import { StockOnHandPage } from './pages/inventory/StockOnHandPage';
-import { OutboundOrdersPage } from './pages/outbound/OutboundOrdersPage';
-import { PickWavesPage } from './pages/outbound/PickWavesPage';
-import { PickingWorkstationPage } from './pages/outbound/PickingWorkstationPage';
-import { PackingWorkstationPage } from './pages/outbound/PackingWorkstationPage';
-import { ShipmentConsolidationPage } from './pages/outbound/ShipmentConsolidationPage';
-import { DispatchAndCourierPage } from './pages/transportation/DispatchAndCourierPage';
-import { BillingWorkbenchPage } from './pages/billing/BillingWorkbenchPage';
-import { TaxMasterAdminPage } from './pages/admin/TaxMasterAdminPage';
-import { CarrierMasterAdminPage } from './pages/admin/CarrierMasterAdminPage';
-import { FleetAndDispatchPolicyAdminPage } from './pages/admin/FleetAndDispatchPolicyAdminPage';
-import { IntegrationHubAdminPage } from './pages/admin/IntegrationHubAdminPage';
-import { PublicTrackingPage } from './pages/transportation/PublicTrackingPage';
-import { InventoryIntelligencePage } from './pages/analytics/InventoryIntelligencePage';
-import { SlottingIntelligencePage } from './pages/analytics/SlottingIntelligencePage';
-import { WorkforceIntelligencePage } from './pages/analytics/WorkforceIntelligencePage';
-import { TransportationIntelligencePage } from './pages/analytics/Transportation/TransportationIntelligencePage';
-import { ProfitabilityIntelligencePage } from './pages/analytics/Profitability/ProfitabilityIntelligencePage';
-import { MonitoringAlertsPage } from './pages/analytics/Monitoring/MonitoringAlertsPage';
-import { DecisionIntelligencePage } from './pages/analytics/Decisions/DecisionIntelligencePage';
 import { UserType } from './types/auth';
 import './styles/base.css';
+
+// Route-level code splitting (Phase 7.7.15) — keeps initial bundle lean and eliminates >500 kB chunk warnings
+const UsersPage = React.lazy(() =>
+  import('./pages/admin/UsersPage').then((m) => ({ default: m.UsersPage })),
+);
+const RolesPage = React.lazy(() =>
+  import('./pages/admin/RolesPage').then((m) => ({ default: m.RolesPage })),
+);
+const ClientsPage = React.lazy(() =>
+  import('./pages/admin/ClientsPage').then((m) => ({ default: m.ClientsPage })),
+);
+const FacilitiesPage = React.lazy(() =>
+  import('./pages/admin/FacilitiesPage').then((m) => ({ default: m.FacilitiesPage })),
+);
+const NormalizationQuarantinePage = React.lazy(() =>
+  import('./pages/admin/NormalizationQuarantinePage').then((m) => ({
+    default: m.NormalizationQuarantinePage,
+  })),
+);
+const MetadataAdminPage = React.lazy(() =>
+  import('./pages/admin/MetadataAdminPage').then((m) => ({ default: m.MetadataAdminPage })),
+);
+const ReceivingPage = React.lazy(() =>
+  import('./pages/inbound/ReceivingPage').then((m) => ({ default: m.ReceivingPage })),
+);
+const PutawayPage = React.lazy(() =>
+  import('./pages/inbound/PutawayPage').then((m) => ({ default: m.PutawayPage })),
+);
+const StockOnHandPage = React.lazy(() =>
+  import('./pages/inventory/StockOnHandPage').then((m) => ({ default: m.StockOnHandPage })),
+);
+const OutboundOrdersPage = React.lazy(() =>
+  import('./pages/outbound/OutboundOrdersPage').then((m) => ({ default: m.OutboundOrdersPage })),
+);
+const PickWavesPage = React.lazy(() =>
+  import('./pages/outbound/PickWavesPage').then((m) => ({ default: m.PickWavesPage })),
+);
+const PickingWorkstationPage = React.lazy(() =>
+  import('./pages/outbound/PickingWorkstationPage').then((m) => ({
+    default: m.PickingWorkstationPage,
+  })),
+);
+const PackingWorkstationPage = React.lazy(() =>
+  import('./pages/outbound/PackingWorkstationPage').then((m) => ({
+    default: m.PackingWorkstationPage,
+  })),
+);
+const ShipmentConsolidationPage = React.lazy(() =>
+  import('./pages/outbound/ShipmentConsolidationPage').then((m) => ({
+    default: m.ShipmentConsolidationPage,
+  })),
+);
+const DispatchAndCourierPage = React.lazy(() =>
+  import('./pages/transportation/DispatchAndCourierPage').then((m) => ({
+    default: m.DispatchAndCourierPage,
+  })),
+);
+const BillingWorkbenchPage = React.lazy(() =>
+  import('./pages/billing/BillingWorkbenchPage').then((m) => ({
+    default: m.BillingWorkbenchPage,
+  })),
+);
+const TaxMasterAdminPage = React.lazy(() =>
+  import('./pages/admin/TaxMasterAdminPage').then((m) => ({ default: m.TaxMasterAdminPage })),
+);
+const CarrierMasterAdminPage = React.lazy(() =>
+  import('./pages/admin/CarrierMasterAdminPage').then((m) => ({
+    default: m.CarrierMasterAdminPage,
+  })),
+);
+const FleetAndDispatchPolicyAdminPage = React.lazy(() =>
+  import('./pages/admin/FleetAndDispatchPolicyAdminPage').then((m) => ({
+    default: m.FleetAndDispatchPolicyAdminPage,
+  })),
+);
+const IntegrationHubAdminPage = React.lazy(() =>
+  import('./pages/admin/IntegrationHubAdminPage').then((m) => ({
+    default: m.IntegrationHubAdminPage,
+  })),
+);
+const PublicTrackingPage = React.lazy(() =>
+  import('./pages/transportation/PublicTrackingPage').then((m) => ({
+    default: m.PublicTrackingPage,
+  })),
+);
+const InventoryIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/InventoryIntelligencePage').then((m) => ({
+    default: m.InventoryIntelligencePage,
+  })),
+);
+const SlottingIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/SlottingIntelligencePage').then((m) => ({
+    default: m.SlottingIntelligencePage,
+  })),
+);
+const WorkforceIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/WorkforceIntelligencePage').then((m) => ({
+    default: m.WorkforceIntelligencePage,
+  })),
+);
+const TransportationIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/Transportation/TransportationIntelligencePage').then((m) => ({
+    default: m.TransportationIntelligencePage,
+  })),
+);
+const ProfitabilityIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/Profitability/ProfitabilityIntelligencePage').then((m) => ({
+    default: m.ProfitabilityIntelligencePage,
+  })),
+);
+const MonitoringAlertsPage = React.lazy(() =>
+  import('./pages/analytics/Monitoring/MonitoringAlertsPage').then((m) => ({
+    default: m.MonitoringAlertsPage,
+  })),
+);
+const DecisionIntelligencePage = React.lazy(() =>
+  import('./pages/analytics/Decisions/DecisionIntelligencePage').then((m) => ({
+    default: m.DecisionIntelligencePage,
+  })),
+);
+
+const RouteLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading workspace…' }) => (
+  <div
+    className="n3-route-loading"
+    role="status"
+    aria-live="polite"
+    data-testid="route-loading-fallback"
+  >
+    {label}
+  </div>
+);
 
 const DevDesignSystemReviewPage = import.meta.env.DEV
   ? React.lazy(() =>
@@ -50,9 +153,23 @@ const DevDesignSystemReviewPage = import.meta.env.DEV
 const AppRoutes: React.FC = () => {
   const { path } = useRouter();
 
+  // Sync document title for non-AppShell routes (WCAG 2.4.2 Page Titled)
+  useEffect(() => {
+    if (path.startsWith('/app')) return;
+    if (import.meta.env.DEV && path === '/__dev/design-system') {
+      document.title = 'Design System Review — Nexus3PL';
+    } else if (path === '/login') {
+      document.title = 'Sign In — Nexus3PL';
+    } else if (path.startsWith('/track/')) {
+      document.title = 'Public Shipment Tracking — Nexus3PL';
+    } else {
+      document.title = 'Nexus3PL — Enterprise 3PL Warehouse & Logistics';
+    }
+  }, [path]);
+
   if (import.meta.env.DEV && DevDesignSystemReviewPage && path === '/__dev/design-system') {
     return (
-      <React.Suspense fallback={<div style={{ padding: 24 }}>Loading design system review…</div>}>
+      <React.Suspense fallback={<RouteLoadingFallback label="Loading design system review…" />}>
         <DevDesignSystemReviewPage />
       </React.Suspense>
     );
@@ -67,7 +184,11 @@ const AppRoutes: React.FC = () => {
   }
 
   if (path.startsWith('/track/')) {
-    return <PublicTrackingPage token={decodeURIComponent(path.slice('/track/'.length))} />;
+    return (
+      <React.Suspense fallback={<RouteLoadingFallback label="Loading shipment tracking…" />}>
+        <PublicTrackingPage token={decodeURIComponent(path.slice('/track/'.length))} />
+      </React.Suspense>
+    );
   }
 
   if (path.startsWith('/app')) {
@@ -221,7 +342,9 @@ const AppRoutes: React.FC = () => {
     return (
       <ProtectedRoute>
         <AppShell pageTitle={pageTitle} breadcrumb={breadcrumb}>
-          {content}
+          <React.Suspense fallback={<RouteLoadingFallback />}>
+            {content}
+          </React.Suspense>
         </AppShell>
       </ProtectedRoute>
     );

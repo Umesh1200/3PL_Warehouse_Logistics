@@ -96,9 +96,12 @@ export const LandingPage: React.FC = () => {
 
   return (
     <div className="landing-wrapper">
+      <a href="#main-content" className="n3-skip-link">
+        Skip to main content
+      </a>
       <Navbar onSignInClick={handleOpenPortalNotice} />
       
-      <main>
+      <main id="main-content" tabIndex={-1}>
         <HeroSection 
           onExploreClick={scrollToCapabilities}
           onTrackClick={scrollToTracking}

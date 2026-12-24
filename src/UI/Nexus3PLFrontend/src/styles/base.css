@@ -183,3 +183,34 @@ textarea:focus-visible,
     max-height: calc(100dvh - 24px);
   }
 }
+
+/* Skip to main content link (WCAG 2.4.1 Bypass Blocks) */
+.n3-skip-link {
+  position: fixed;
+  top: -120px;
+  left: 12px;
+  z-index: 2000;
+  padding: 10px 16px;
+  border-radius: var(--ds-radius-md, 6px);
+  background: var(--ds-accent-primary, #155eef);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(16, 24, 40, 0.24);
+  transition: top 120ms ease;
+}
+
+.n3-skip-link:focus,
+.n3-skip-link:focus-visible {
+  top: 12px;
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n3-skip-link {
+    transition: none;
+  }
+}

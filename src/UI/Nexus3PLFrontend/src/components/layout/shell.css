@@ -811,3 +811,14 @@
     transition: none;
   }
 }
+
+#main-content:focus {
+  outline: none;
+}
+
+.n3-route-loading {
+  padding: 24px 16px;
+  color: var(--ds-text-muted, #667085);
+  font-size: 14px;
+  font-weight: 500;
+}

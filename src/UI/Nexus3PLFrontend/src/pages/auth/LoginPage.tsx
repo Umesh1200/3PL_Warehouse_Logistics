@@ -153,7 +153,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   return (
     <div className="n3-login-shell">
       <aside className="n3-login-brand" aria-label="Nexus3PL Platform Overview">
-        <Link to="/" className="n3-login-mark" aria-label="Return to Nexus3PL homepage">
+        <Link to="/" className="n3-login-mark" title="Return to Nexus3PL homepage">
           <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
           <div className="n3-login-mark-text">
             <span className="n3-login-mark-name">
@@ -183,7 +183,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       <main className="n3-login-main">
         <div className="n3-login-card">
           <div className="n3-login-header">
-            <Link to="/" className="n3-login-mobile-brand" aria-label="Return to Nexus3PL homepage">
+            <Link to="/" className="n3-login-mobile-brand" title="Return to Nexus3PL homepage">
               <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
               <div className="n3-login-mark-text">
                 <span className="n3-login-mobile-brand-name">

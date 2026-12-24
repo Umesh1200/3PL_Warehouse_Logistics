@@ -54,7 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSignInClick }) => {
             type="button" 
             className="btn btn-primary"
             onClick={onSignInClick}
-            aria-label="Open Enterprise Portal"
+            aria-label="Launch Portal — Open Enterprise Portal"
           >
             Launch Portal &rarr;
           </button>
