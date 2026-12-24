@@ -4,7 +4,7 @@
 .analytics-page {
   display: flex;
   flex-direction: column;
-  gap: var(--ds-space-4, 16px);
+  gap: 12px;
   min-width: 0;
   max-width: 100%;
   color: var(--ds-text-primary, #0f172a);
@@ -213,17 +213,80 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-radius: var(--ds-radius-sm, 6px);
-  background: var(--ds-accent-primary-soft, #eff6ff);
-  color: var(--ds-accent-primary-text, #1d4ed8);
-  border: 1px solid var(--status-info-border, #bfdbfe);
-  font-size: 12.5px;
-  font-weight: 600;
+  background: var(--ds-surface-subtle, #f8fafc);
+  color: var(--ds-text-secondary, #475569);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.35;
   white-space: normal;
   word-break: break-word;
   max-width: 100%;
+}
+
+.analytics-scope-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ds-text-muted, #64748b);
+  padding: 6px 0;
+  white-space: normal;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.analytics-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.analytics-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  background: var(--ds-surface-subtle, #f8fafc);
+  color: var(--ds-text-secondary, #475569);
+}
+
+.analytics-badge.tone-warning {
+  background: var(--status-warning-bg, #fffbeb);
+  color: var(--status-warning-text, #92400e);
+  border-color: var(--status-warning-border, #fde68a);
+}
+
+.analytics-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--ds-radius-sm, 6px);
+  background: var(--ds-surface-subtle, #f8fafc);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  color: var(--ds-text-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.analytics-footnote > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--ds-text-muted, #64748b);
+}
+
+.analytics-footnote > div {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 /* Segmented Single-Row Tab Bar (VQA-002 / VQA-014) */
@@ -275,11 +338,25 @@
   box-shadow: none;
 }
 
-/* KPI Grid */
+/* KPI Grid — Balanced layouts preventing orphan cards */
 .analytics-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 12px;
+}
+
+@media (min-width: 1025px) {
+  .analytics-kpi-grid:has(> :nth-child(5):last-child) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .analytics-kpi-grid:has(> :nth-child(6):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .analytics-kpi-grid:has(> :nth-child(7):last-child) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .analytics-kpi-card {

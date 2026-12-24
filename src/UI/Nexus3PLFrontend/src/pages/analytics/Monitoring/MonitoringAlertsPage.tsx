@@ -668,14 +668,8 @@ export const MonitoringAlertsPage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="monitoring-alerts-page">
-        <div className="analytics-header-row">
-          <div>
-            <h2 style={{ margin: 0, fontSize: '1.25rem' }}>Operational Monitoring &amp; Alerts</h2>
-            <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-              Authoritative multi-domain threshold evaluation, versioned rules, immutable alert snapshots, and audit-logged lifecycle triage.
-            </p>
-          </div>
-          {overview && (
+        {overview && (
+          <div className="analytics-status-strip">
             <FreshnessBadge
               calculatedAtUtc={overview.lastSuccessfulEvaluationUtc ?? overview.evaluatedAtUtc}
               isStale={overview.isStale || overview.evaluationState === 'NotEvaluated'}
@@ -684,8 +678,8 @@ export const MonitoringAlertsPage: React.FC = () => {
               countryCode={overview.countryCode ?? undefined}
               reason={overview.staleReason ?? undefined}
             />
-          )}
-        </div>
+          </div>
+        )}
 
         <AnalyticsFilterBar
           facilityCode={activeFacility?.facilityCode ?? overview?.facilityCode ?? 'ALL'}

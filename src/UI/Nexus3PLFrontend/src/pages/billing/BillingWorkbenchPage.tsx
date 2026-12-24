@@ -261,10 +261,6 @@ export const BillingWorkbenchPage: React.FC = () => {
               </span>
             </div>
           </div>
-
-          <div className="billing-scope-meta">
-            <span className="billing-scope-gen">Scope Gen #{scopeGeneration}</span>
-          </div>
         </div>
 
         {/* Workbench Tab Bar */}

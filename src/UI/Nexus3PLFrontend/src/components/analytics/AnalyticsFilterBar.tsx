@@ -49,13 +49,12 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
 }) => (
   <div className="analytics-filter-bar" data-testid="analytics-filter-bar">
     <div className="analytics-filter-controls">
-      <div className="analytics-context-pill" data-testid="analytics-active-facility">
-        <AppIcon name="Warehouse" size={14} />
+      <div className="analytics-scope-caption" data-testid="analytics-active-facility" title={`${facilityCode} — ${facilityName}${countryCode ? ` (${countryCode})` : ''}`}>
+        <AppIcon name="Warehouse" size={13} />
         <span>
-          {facilityCode} — {facilityName}
-          {countryCode ? ` (${countryCode})` : ''}
-          {facilityTimezone ? ` • ${facilityTimezone}` : ''}
-          {facilityLocalDate ? ` • Local: ${facilityLocalDate}` : ''}
+          {facilityCode}
+          {facilityTimezone ? ` · ${facilityTimezone}` : ''}
+          {facilityLocalDate ? ` · Local: ${facilityLocalDate}` : ''}
         </span>
       </div>
 

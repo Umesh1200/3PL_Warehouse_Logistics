@@ -36,13 +36,21 @@ export const FreshnessBadge: React.FC<FreshnessBadgeProps> = ({
       })
     : null;
 
+  const tooltipParts = [
+    reason,
+    facilityTimezone ? `Timezone: ${facilityTimezone}` : null,
+    facilityLocalDate ? `Local date: ${facilityLocalDate}` : null,
+  ].filter(Boolean);
+
   return (
-    <span className={`freshness-badge ${statusClass}`} data-testid={testId} title={reason ?? undefined}>
-      <AppIcon name={missing ? 'AlertCircle' : isStale ? 'Clock' : 'CheckCircle2'} size={14} />
+    <span
+      className={`freshness-badge ${statusClass}`}
+      data-testid={testId}
+      title={tooltipParts.length ? tooltipParts.join(' · ') : undefined}
+    >
+      <AppIcon name={missing ? 'AlertCircle' : isStale ? 'Clock' : 'CheckCircle2'} size={13} />
       <span>{label}</span>
-      {formattedLocal && <span>• {formattedLocal}</span>}
-      {facilityTimezone && <span>({facilityTimezone})</span>}
-      {facilityLocalDate && <span>• Local Date: {facilityLocalDate}</span>}
+      {formattedLocal && <span>· {formattedLocal}</span>}
     </span>
   );
 };

@@ -3,7 +3,7 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Prior Baseline:** `7dfc0c11c51df2d397b6a4e5b4f23de7a5aeb4a5` (Phase 7.7.11 **ACCEPTED & CLOSED** — PostgreSQL verification CI **`51541383528`** **3/3 GREEN**: `MDM-2.6 Live Backend Playwright E2E` `21/21`, `rollback-retry`, `.NET Unit & Security Regression Tests`)
-- **Status:** **COMPLETE — HOLD AT PHASE 7.7.12 ACCEPTANCE GATE**
+- **Status:** **ACCEPTED & CLOSED** (`c9c80bc` + `16e055b` `mdm36-live-billing.spec.ts:433` fix; CI run **`51553001862`** **3/3 GREEN** incl. `21/21` live Playwright E2E) — updated post-closure by the UI De-Clutter Pass (removed developer-facing `Scope Gen #N` pill; `phase-7-7-12` evidence re-verified `8/8` PASS, `axe=0`).
 - **Evidence Package:** `docs/visual-evidence/phase-7-7-12/` (`8` curated full-page PNGs + `manifest.json` with full SHA-256 digests)
 
 ---

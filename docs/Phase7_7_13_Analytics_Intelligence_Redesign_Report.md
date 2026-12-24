@@ -3,7 +3,7 @@
 - **Repository:** `Umesh1200/3PL_Warehouse_Logistics`
 - **Branch:** `feature/phase-7-enterprise-frontend`
 - **Prior Baseline:** `c9c80bc341debf7ca237b2d66686a32c680f2c5e` (Phase 7.7.12 — CI run `51544604954` finished **2/3 GREEN**, `20/21` live E2E; fixed the 1 heading-level assertion mismatch `level: 4 → level: 3` at `e2e-live/mdm36-live-billing.spec.ts:433` in this commit, pending 3/3 GREEN CI re-run)
-- **Status:** **COMPLETE — HOLD AT PHASE 7.7.13 ACCEPTANCE GATE**
+- **Status:** **ACCEPTED & CLOSED** (`16e055b`; CI run **`51553001862`** **3/3 GREEN** incl. `21/21` live Playwright E2E) — updated post-closure by the **Application-Wide UI De-Clutter & Copy Cleanup Pass** (removed duplicate inner headers & subtitles across all 7 Analytics pages, merged Slotting's duplicate `Refresh View`, replaced loud facility pill & verbose `FreshnessBadge` duplicates with quiet captions/tooltips, converted `AnalyticsMethodologyNotice`/`AdvisoryNoticeBanner` to quiet `.analytics-footnote` styles, balanced `6`-card `3×2` and `7`-card `4+3` KPI grids, removed `Scope Gen #N` from Billing and internal `(MDM-4.1/4.2/5.2)` codes from Admin headings; re-verified `37/37` files / `248/248` Vitest, `tsc`/Vite build, `9/9` `phase-7-7-13` + `8/8` `phase-7-7-12` Playwright + axe `0` violations).
 - **Evidence Package:** `docs/visual-evidence/phase-7-7-13/` (`9` curated full-page PNGs + `manifest.json` with full SHA-256 digests)
 
 ---

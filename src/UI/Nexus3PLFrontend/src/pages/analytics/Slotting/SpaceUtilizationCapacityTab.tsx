@@ -128,9 +128,6 @@ export const SpaceUtilizationCapacityTab: React.FC<SpaceUtilizationCapacityTabPr
             facilityTimezone={summary?.facilityTimezone || facilityTimezone}
             facilityLocalDate={summary?.facilityLocalDate || undefined}
           />
-          <span className="analytics-badge tone-neutral">
-            Snapshot UTC: {asOfDateUtc} · Local: {summary?.facilityLocalDate || '—'} ({summary?.facilityTimezone || facilityTimezone})
-          </span>
           {effectiveClientId && (
             <span className="analytics-badge tone-warning" data-testid="space-facility-wide-badge">
               Facility-Wide Shared Capacity (Not Client-Filtered)

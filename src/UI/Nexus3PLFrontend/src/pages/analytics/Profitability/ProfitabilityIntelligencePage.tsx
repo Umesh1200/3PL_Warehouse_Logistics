@@ -100,16 +100,6 @@ export const ProfitabilityIntelligencePage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="profitability-intelligence-page">
-        <div className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Profitability &amp; Cost-to-Serve Analytics</h2>
-            <p>
-              Multi-country Operational Contribution, tax-excluded commercial revenue reconciliation, verified shared-cost
-              allocation conservation, and client/service contribution rankings.
-            </p>
-          </div>
-        </div>
-
         <AnalyticsFilterBar
           facilityCode={activeFacility?.facilityCode ?? 'FAC'}
           facilityName={activeFacility?.name ?? 'Active Facility'}

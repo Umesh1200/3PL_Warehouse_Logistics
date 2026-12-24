@@ -104,35 +104,6 @@ export const WorkforceIntelligencePage: React.FC = () => {
       ]}
     >
       <div className="analytics-page" data-testid="workforce-intelligence-page">
-        <div className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Workforce Intelligence</h2>
-            <p className="analytics-panel-subtitle">
-              {isSelfViewOnly
-                ? 'Personal productivity, task execution variance, and time utilization (self-scoped).'
-                : 'Enterprise labor productivity, engineered standards, dynamic shift utilization, and authoritative labor cost intelligence.'}
-            </p>
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-            {activeFacility && (
-              <span className="analytics-context-pill" data-testid="workforce-active-facility-pill">
-                Facility: <strong>{activeFacility.facilityCode}</strong> — {activeFacility.name}
-                {activeFacility.countryCode ? ` (${activeFacility.countryCode})` : ''}
-              </span>
-            )}
-            <span className="analytics-context-pill" data-testid="workforce-access-mode-pill">
-              Mode:{' '}
-              <strong>
-                {isSelfViewOnly
-                  ? 'Self-View Only'
-                  : canCostView
-                    ? 'Workforce + Cost Analyst'
-                    : 'Workforce Manager (Costs Restricted)'}
-              </strong>
-            </span>
-          </div>
-        </div>
-
         {/* Filter Bar */}
         <div className="analytics-filter-bar" data-testid="workforce-filter-bar">
           <div className="analytics-filter-controls">
@@ -159,6 +130,13 @@ export const WorkforceIntelligencePage: React.FC = () => {
             </label>
           </div>
           <div className="analytics-filter-actions">
+            <span className="analytics-scope-caption" data-testid="workforce-access-mode-pill">
+              {isSelfViewOnly
+                ? 'Self-View Only'
+                : canCostView
+                  ? 'Workforce + Cost'
+                  : 'Costs Restricted'}
+            </span>
             <button
               type="button"
               className="btn btn-secondary"

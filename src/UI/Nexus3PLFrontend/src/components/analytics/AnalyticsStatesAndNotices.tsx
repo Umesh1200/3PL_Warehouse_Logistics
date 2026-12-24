@@ -5,12 +5,12 @@ export const AnalyticsMethodologyNotice: React.FC<{
   title?: string;
   methodology: string;
   provenance?: string;
-}> = ({ title = 'Calculation Methodology & Provenance', methodology, provenance }) => (
-  <div className="analytics-notice info" role="note" data-testid="analytics-methodology-notice">
-    <AppIcon name="Info" size={16} />
+}> = ({ title = 'Methodology', methodology, provenance }) => (
+  <div className="analytics-footnote" role="note" data-testid="analytics-methodology-notice">
+    <AppIcon name="Info" size={14} />
     <div>
       <strong>{title}:</strong> {methodology}
-      {provenance && <div style={{ marginTop: '0.2rem', opacity: 0.9 }}>{provenance}</div>}
+      {provenance && <div style={{ marginTop: '0.15rem', opacity: 0.9 }}>{provenance}</div>}
     </div>
   </div>
 );
@@ -18,10 +18,10 @@ export const AnalyticsMethodologyNotice: React.FC<{
 export const AdvisoryNoticeBanner: React.FC<{
   message?: string;
 }> = ({
-  message = 'Advisory Read-Only Analytics: These visualizations reflect authoritative warehouse projections and never mutate stock ledgers, allocations, or billing balances.',
+  message = 'Read-only advisory view — does not modify stock, allocations, or billing.',
 }) => (
-  <div className="analytics-notice info" role="status" data-testid="advisory-notice-banner">
-    <AppIcon name="ShieldCheck" size={16} />
+  <div className="analytics-footnote" role="status" data-testid="advisory-notice-banner">
+    <AppIcon name="ShieldCheck" size={14} />
     <span>{message}</span>
   </div>
 );

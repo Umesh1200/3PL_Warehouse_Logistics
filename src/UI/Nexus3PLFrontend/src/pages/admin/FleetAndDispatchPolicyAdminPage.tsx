@@ -428,9 +428,9 @@ export const FleetAndDispatchPolicyAdminPage: React.FC = () => {
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h2 className="billing-card-title">Fleet, Driver &amp; Dispatch Policy Masters (MDM-4.2)</h2>
+              <h2 className="billing-card-title">Fleet, Drivers &amp; Dispatch Policies</h2>
               <p className="billing-card-subtitle">
-                Manage DriverProfile eligibility, VehicleFleet capacity &amp; lifecycle, DispatchPolicy rules, and conditional Nepal VCTS pre-connector readiness.
+                Driver eligibility, vehicle capacity, dispatch rules, and regional compliance readiness.
               </p>
             </div>
             <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadAll()} disabled={loading}>

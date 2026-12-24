@@ -263,9 +263,9 @@ export const CarrierMasterAdminPage: React.FC = () => {
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h2 className="billing-card-title">Carrier, Service, Zone &amp; Rate Masters (MDM-4.1)</h2>
+              <h2 className="billing-card-title">Carriers, Services &amp; Rate Zones</h2>
               <p className="billing-card-subtitle">
-                Dynamic carrier/service configuration, geographic shipping zones, buy-side carrier rate agreements, and adapter resolution. External commercial connectors remain gated under MDM-5.2.
+                Carrier services, shipping zones, rate agreements, and adapter configuration.
               </p>
             </div>
             <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadAll()} disabled={loading}>

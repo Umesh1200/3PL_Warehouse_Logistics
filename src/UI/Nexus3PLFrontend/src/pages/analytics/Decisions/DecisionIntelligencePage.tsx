@@ -373,30 +373,20 @@ export const DecisionIntelligencePage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="decision-intelligence-page">
-        <header className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Decision Intelligence &amp; Advisory Action Hub</h2>
-            <p>
-              Cross-domain operational oversight unifying Inventory, Space/Slotting, Workforce, Transportation SLA, Profitability, and Active Monitoring alerts.
-            </p>
+        {overview && (
+          <div className="analytics-status-strip">
+            <FreshnessBadge
+              calculatedAtUtc={overview.evaluatedAtUtc}
+              isStale={String(overview.freshnessStatus) === 'Stale'}
+              facilityTimezone={overview.facilityTimezone}
+              facilityLocalDate={overview.facilityLocalDate}
+              reason={`Readiness: ${overview.overallReadinessStatus}`}
+            />
+            <span className="analytics-scope-caption" data-testid="decisions-evaluated-utc">
+              Readiness: {overview.overallReadinessStatus}
+            </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {overview && (
-              <>
-                <FreshnessBadge
-                  calculatedAtUtc={overview.evaluatedAtUtc}
-                  isStale={String(overview.freshnessStatus) === 'Stale'}
-                  facilityTimezone={overview.facilityTimezone}
-                  facilityLocalDate={overview.facilityLocalDate}
-                  reason={`Readiness: ${overview.overallReadinessStatus}`}
-                />
-                <span className="analytics-context-pill" data-testid="decisions-evaluated-utc">
-                  Readiness: {overview.overallReadinessStatus}
-                </span>
-              </>
-            )}
-          </div>
-        </header>
+        )}
 
         <AnalyticsFilterBar
           facilityCode={activeFacility?.facilityCode ?? overview?.facilityCode ?? 'ALL'}

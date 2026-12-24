@@ -486,7 +486,7 @@ export const IntegrationHubAdminPage: React.FC = () => {
         {/* =============================================================== */}
         {tab === 'connectors' && (
           <div className="outbound-card" data-testid="connectors-catalog-panel">
-            <h2 style={{ margin: '0 0 8px' }}>External Integration Connectors (MDM-5.2)</h2>
+            <h2 style={{ margin: '0 0 8px' }}>External Integration Connectors</h2>
             <p className="text-muted" style={{ margin: '0 0 12px' }}>
               Registered provider contracts with explicit D2/D5 production approval gates. Production submissions fail closed unless live partner/statutory gates are enabled.
             </p>

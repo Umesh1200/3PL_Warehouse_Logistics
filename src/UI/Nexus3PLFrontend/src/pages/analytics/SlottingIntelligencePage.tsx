@@ -112,23 +112,6 @@ export const SlottingIntelligencePage: React.FC = () => {
   return (
     <PermissionGuard requiredPermissions={['analytics:warehouse-heatmap:view', 'analytics:slotting:view']}>
       <div className="analytics-page" data-testid="slotting-intelligence-page">
-        <div className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Space Utilization, Slotting Optimization &amp; Product Affinity</h2>
-            <p>
-              Deterministic capacity snapshots, 2D geometric floor packing, multi-country advisory relocation simulations, and frequentist BY-FDR market-basket affinity clustering.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setRefreshTick((t) => t + 1)}
-            data-testid="slotting-global-refresh-btn"
-          >
-            Refresh View
-          </button>
-        </div>
-
         {!activeFacility ? (
           <AnalyticsEmptyState
             title="Select an Active Facility"
@@ -149,6 +132,7 @@ export const SlottingIntelligencePage: React.FC = () => {
               showDateFilter={activeTab === 'space'}
               isClientUser={false}
               onRefresh={() => setRefreshTick((t) => t + 1)}
+              refreshButtonTestId="slotting-global-refresh-btn"
             />
 
             <div className="analytics-tabs" role="tablist" aria-label="Space and Slotting Intelligence Tabs" style={{ marginBottom: 16 }}>

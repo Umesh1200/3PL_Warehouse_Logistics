@@ -129,15 +129,6 @@ export const TransportationIntelligencePage: React.FC = () => {
       }
     >
       <div className="analytics-page" data-testid="transportation-intelligence-page">
-        <div className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Transportation &amp; Carrier Intelligence</h2>
-            <p>
-              Multi-country carrier SLA compliance, empirical transit-time percentiles, delivery exceptions, and native-currency freight reconciliation.
-            </p>
-          </div>
-        </div>
-
         <AnalyticsFilterBar
           facilityCode={activeFacility?.facilityCode ?? 'FAC'}
           facilityName={activeFacility?.name ?? 'Active Facility'}

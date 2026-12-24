@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { AppIcon } from '../../components/common/AppIcon';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import {
-  AdvisoryNoticeBanner,
   AnalyticsEmptyState,
   AnalyticsFilterBar,
 } from '../../components/analytics';
@@ -111,17 +110,6 @@ export const InventoryIntelligencePage: React.FC = () => {
   return (
     <PermissionGuard requiredPermission="analytics:inventory-health:view">
       <div className="analytics-page" data-testid="inventory-intelligence-page">
-        <div className="analytics-header-row">
-          <div className="analytics-title-group">
-            <h2>Inventory Intelligence</h2>
-            <p>
-              Authoritative multi-country inventory health, spatial capacity heatmap, ABC Pareto classification, velocity trends, and aging analytics.
-            </p>
-          </div>
-        </div>
-
-        <AdvisoryNoticeBanner />
-
         {isLoadingFacilities ? (
           <AnalyticsEmptyState
             title="Loading Facility Context…"

@@ -169,7 +169,9 @@ describe('Phase 7.7.13: Analytics & Decision Intelligence Modernization', () => 
       expect(screen.getByTestId('slotting-intelligence-page')).toBeTruthy();
     });
     expect(sView.container.querySelectorAll('h1').length).toBe(1);
-    expect(screen.getByTestId('slotting-global-refresh-btn')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('slotting-global-refresh-btn')).toBeTruthy();
+    });
     sView.container.querySelectorAll('.analytics-table-wrap, .analytics-table-wrapper').forEach((el) => {
       expect(el.getAttribute('tabindex')).toBe('0');
       expect(el.getAttribute('role')).toBe('region');

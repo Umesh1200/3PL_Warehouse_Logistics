@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { AuthProvider } from '../context/AuthContext';
 import { FacilityProvider } from '../context/FacilityContext';
 import { RouterProvider } from '../context/RouterContext';
@@ -230,6 +230,9 @@ describe('Phase 7.5.7 Decision Intelligence Hub Tests', () => {
     renderPage();
 
     expect(await screen.findByTestId('decision-intelligence-page')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('analytics-active-facility').textContent).toContain('NP-KTM-01');
+    });
     expect(await screen.findByTestId('decision-rec-TRANS-SLA-1')).toBeTruthy();
     expect(screen.getByTestId('decision-rec-INV-EXP-1')).toBeTruthy();
 
