@@ -65,9 +65,66 @@
 
 .billing-workbench .btn:focus-visible,
 .billing-tab:focus-visible,
-.billing-tab-btn:focus-visible {
+.billing-tab-btn:focus-visible,
+.billing-subtab-btn:focus-visible {
   outline: 2px solid var(--ds-accent-primary, #155eef);
   outline-offset: 2px;
+}
+
+/* Scoped Concept D form controls inside Billing Workbench */
+.billing-workbench .form-input,
+.billing-workbench .form-select,
+.billing-workbench .form-textarea {
+  width: 100%;
+  border: 1px solid var(--ds-border-strong, #cbd5e1);
+  border-radius: var(--ds-radius-sm, 6px);
+  background-color: var(--ds-surface-primary, #ffffff);
+  color: var(--ds-text-primary, #0f172a);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.billing-workbench .form-input,
+.billing-workbench .form-select {
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.billing-workbench .form-select {
+  appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px 14px;
+}
+
+.billing-workbench .form-textarea {
+  padding: 8px 10px;
+}
+
+.billing-workbench .form-input:hover:not(:disabled),
+.billing-workbench .form-select:hover:not(:disabled),
+.billing-workbench .form-textarea:hover:not(:disabled) {
+  border-color: var(--ds-text-muted, #94a3b8);
+}
+
+.billing-workbench .form-input:focus-visible,
+.billing-workbench .form-select:focus-visible,
+.billing-workbench .form-textarea:focus-visible {
+  outline: 2px solid var(--ds-accent-primary, #155eef);
+  outline-offset: 0;
+  border-color: var(--ds-accent-primary, #155eef);
+  box-shadow: none;
+}
+
+.billing-workbench .form-input:disabled,
+.billing-workbench .form-select:disabled,
+.billing-workbench .form-textarea:disabled {
+  background-color: var(--ds-surface-subtle, #f8fafc);
+  color: var(--ds-text-muted, #64748b);
+  cursor: not-allowed;
 }
 
 .billing-scope-bar {
@@ -109,16 +166,39 @@
   color: var(--ds-text-muted, #64748b);
 }
 
-/* Concept D Tab Bar (VQA-002 / VQA-014) */
+.billing-scope-gen {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: var(--ds-radius-sm, 6px);
+  background: var(--ds-surface-subtle, #f8fafc);
+  border: 1px solid var(--ds-border-subtle, #e2e8f0);
+  color: var(--ds-text-secondary, #475569);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.billing-scope-readonly {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 8px 0;
+  color: var(--ds-text-primary, #0f172a);
+}
+
+/* Concept D Tab Bar (VQA-002 / VQA-014 / VQA-020) */
 .billing-tabs {
   display: flex;
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: 2px;
   padding: 4px;
   background: var(--ds-surface-subtle, #f1f5f9);
   border: 1px solid var(--ds-border-subtle, #e2e8f0);
   border-radius: var(--ds-radius-md, 8px);
   overflow-x: auto;
+  scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -128,18 +208,23 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 8px 14px;
+  min-height: 38px;
+  padding: 7px 11px;
   border: 1px solid transparent;
   border-radius: var(--ds-radius-sm, 6px);
   background: transparent;
   color: var(--ds-text-secondary, #475569);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.billing-panel-tabpanel {
+  outline: none;
+  min-width: 0;
 }
 
 .billing-tab:hover,
@@ -170,6 +255,21 @@
   padding: 16px 18px;
   box-shadow: none;
   min-width: 0;
+}
+
+.billing-subcard {
+  background: var(--ds-surface-subtle, #f8fafc);
+  border-color: var(--ds-border-subtle, #e2e8f0);
+}
+
+.billing-subcard-info {
+  background: var(--ds-surface-subtle, #f8fafc);
+  border-color: var(--status-info-border, #bfdbfe);
+}
+
+.billing-subcard-success {
+  background: var(--status-success-bg, #ecfdf5);
+  border-color: var(--status-success-border, #a7f3d0);
 }
 
 .billing-card-header {
@@ -237,18 +337,41 @@
   outline-offset: -2px;
 }
 
+.billing-workbench label:has(> input[type='checkbox']) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ds-text-primary, #0f172a);
+  cursor: pointer;
+}
+
 .billing-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .billing-table th,
 .billing-table td {
-  padding: 10px 12px;
+  padding: 9px 9px;
   text-align: left;
   border-bottom: 1px solid var(--ds-border-subtle, #f1f5f9);
   vertical-align: middle;
+}
+
+.billing-table td .status-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.billing-table td .billing-actions-row {
+  flex-wrap: nowrap;
+}
+
+.billing-table td .btn {
+  white-space: nowrap;
 }
 
 .billing-table th {
@@ -268,7 +391,18 @@
   background: var(--ds-surface-hover, #f8fafc);
 }
 
-.billing-num {
+.billing-table tbody tr.billing-row-selected,
+.billing-table tbody tr.billing-row-selected:hover {
+  background: var(--ds-accent-primary-soft, #eff6ff);
+}
+
+.billing-table tbody tr.billing-row-selected td:first-child {
+  box-shadow: inset 3px 0 0 var(--ds-accent-primary, #155eef);
+}
+
+.billing-num,
+.billing-table th.billing-num,
+.billing-table td.billing-num {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -391,9 +525,9 @@
 }
 
 .billing-btn-sm {
-  min-height: 32px;
-  padding: 5px 10px;
-  font-size: 12.5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 12px;
 }
 
 @media (max-width: 900px) {
@@ -416,7 +550,9 @@
   .billing-tab,
   .billing-tab-btn,
   .billing-subtab-btn,
-  .billing-workbench .btn {
+  .billing-workbench .btn,
+  .billing-workbench .form-input,
+  .billing-workbench .form-select {
     min-height: 44px;
   }
 }

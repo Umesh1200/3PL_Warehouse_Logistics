@@ -205,7 +205,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h3 className="billing-card-title">Customer Payments &amp; Allocations</h3>
+            <h2 className="billing-card-title">Customer Payments &amp; Allocations</h2>
             <p className="billing-card-subtitle">Supports recording, FIFO or manual invoice allocation, and full reversal (payment void is unsupported).</p>
           </div>
           <div className="billing-actions-row">
@@ -243,7 +243,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         {payments.length === 0 ? (
           <div className="billing-empty">{loading ? 'Loading payments...' : 'No customer payments found.'}</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Customer payments table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -319,7 +319,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">Payment <code>{selectedPayment.paymentReference}</code></h4>
+              <h3 className="billing-card-title">Payment <code>{selectedPayment.paymentReference}</code></h3>
               <p className="billing-card-subtitle">
                 {selectedPayment.isReversed ? `Reversed: ${selectedPayment.reversalReason}` : `Method: ${String(selectedPayment.paymentMethod)}`}
               </p>
@@ -329,7 +329,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
           {selectedPayment.allocations.length === 0 ? (
             <div className="billing-empty" style={{ padding: 12 }}>No allocations recorded on this payment.</div>
           ) : (
-            <div className="billing-table-wrap">
+            <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Payment allocations table">
               <table className="billing-table">
                 <thead>
                   <tr>
@@ -359,7 +359,7 @@ export const PaymentsAndArPanel: React.FC<PaymentsAndArPanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h4 className="billing-card-title">Customer AR Statement &amp; Aging</h4>
+            <h3 className="billing-card-title">Customer AR Statement &amp; Aging</h3>
             <p className="billing-card-subtitle">Single-currency statement generated server-side (never aggregates distinct currencies).</p>
           </div>
         </div>

@@ -214,7 +214,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h3 className="billing-card-title">Billing Periods</h3>
+            <h2 className="billing-card-title">Billing Periods</h2>
             <p className="billing-card-subtitle">Manage Open, Locked, Closed, and Invoiced commercial periods.</p>
           </div>
           <div className="billing-actions-row">
@@ -232,7 +232,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
         {periods.length === 0 ? (
           <div className="billing-empty">{loading ? 'Loading billing periods...' : 'No billing periods found.'}</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Billing periods table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -249,7 +249,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
                   const st = normalizeEnumLabel(p.status);
                   const isSelected = p.id === selectedPeriodId;
                   return (
-                    <tr key={p.id} style={isSelected ? { background: '#eef2ff' } : undefined}>
+                    <tr key={p.id} className={isSelected ? 'billing-row-selected' : undefined}>
                       <td><code>{p.periodCode}</code></td>
                       <td>{p.name}</td>
                       <td>{formatUtcDate(p.startDateUtc)} &rarr; {formatUtcDate(p.endDateUtc)}</td>
@@ -360,7 +360,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h4 className="billing-card-title">Billable Activities &amp; Rating</h4>
+            <h3 className="billing-card-title">Billable Activities &amp; Rating</h3>
             <p className="billing-card-subtitle">
               {selectedPeriod ? `Period: ${selectedPeriod.periodCode}` : 'All periods in scope'}
             </p>
@@ -438,7 +438,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
         {activities.length === 0 ? (
           <div className="billing-empty">No billable activities found for current filters.</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Billable activities table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -501,7 +501,7 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">Billing Run Execution — {selectedPeriod.periodCode}</h4>
+              <h3 className="billing-card-title">Billing Run Execution — {selectedPeriod.periodCode}</h3>
               <p className="billing-card-subtitle">
                 Preview performs a dry-run calculation without allocating fiscal sequences or sealing the period. Committed execution is irreversible.
               </p>
@@ -584,9 +584,9 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
           )}
 
           {previewResult && !isPreviewStale && (
-            <div className="billing-card" style={{ background: '#f8fafc', borderColor: 'var(--status-info-border)' }}>
+            <div className="billing-card billing-subcard-info">
               <div className="billing-card-header">
-                <h5 className="billing-card-title">DRY-RUN PREVIEW (Not Committed)</h5>
+                <h4 className="billing-card-title">DRY-RUN PREVIEW (Not Committed)</h4>
                 <BillingStatusBadge status="PendingRating" />
               </div>
               <p style={{ margin: '0 0 8px', fontSize: '0.875rem' }}>
@@ -601,9 +601,9 @@ export const BillingPeriodsAndRunsPanel: React.FC<BillingPeriodsAndRunsPanelProp
           )}
 
           {committedResult && (
-            <div className="billing-card" style={{ background: 'var(--status-success-bg)', borderColor: 'var(--status-success-border)' }}>
+            <div className="billing-card billing-subcard-success">
               <div className="billing-card-header">
-                <h5 className="billing-card-title">COMMITTED BILLING RUN COMPLETED</h5>
+                <h4 className="billing-card-title">COMMITTED BILLING RUN COMPLETED</h4>
                 <BillingStatusBadge status="Invoiced" />
               </div>
               <p style={{ margin: '0 0 8px', fontSize: '0.875rem' }}>

@@ -178,7 +178,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h3 className="billing-card-title">Commercial Rate Cards</h3>
+            <h2 className="billing-card-title">Commercial Rate Cards</h2>
             <p className="billing-card-subtitle">Effective-dated schedules, activity pricing lines, and volume tiers.</p>
           </div>
           <div className="billing-actions-row">
@@ -213,7 +213,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
         {cards.length === 0 ? (
           <div className="billing-empty">{loading ? 'Loading rate cards...' : 'No rate cards found for this scope.'}</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Commercial rate cards table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -261,9 +261,9 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">
+              <h3 className="billing-card-title">
                 {selectedCard.rateCardCode} — {selectedCard.name} ({selectedCard.currency})
-              </h4>
+              </h3>
               <p className="billing-card-subtitle">{selectedCard.description || 'No description'}</p>
             </div>
             <div className="billing-actions-row">
@@ -341,7 +341,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
                 const sLabel = normalizeEnumLabel(s.status);
                 const editable = sLabel !== 'Archived' && sLabel !== 'Superceded';
                 return (
-                  <div key={s.id} className="billing-card" style={{ background: '#f8fafc' }}>
+                  <div key={s.id} className="billing-card billing-subcard">
                     <div className="billing-card-header">
                       <div>
                         <strong>Schedule v{s.version}</strong> &bull; {formatUtcDate(s.effectiveFromUtc)} &rarr; {s.effectiveToUtc ? formatUtcDate(s.effectiveToUtc) : 'Open'}
@@ -411,7 +411,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
                     {s.lines.length === 0 ? (
                       <div className="billing-empty" style={{ padding: 12 }}>No pricing lines in this schedule.</div>
                     ) : (
-                      <div className="billing-table-wrap">
+                      <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Rate schedule pricing lines table">
                         <table className="billing-table">
                           <thead>
                             <tr>
@@ -452,7 +452,7 @@ export const RateCardsPanel: React.FC<RateCardsPanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h4 className="billing-card-title">Effective Schedule &amp; Rate Lookup</h4>
+            <h3 className="billing-card-title">Effective Schedule &amp; Rate Lookup</h3>
             <p className="billing-card-subtitle">Queries authoritative backend effective rate resolution for the active client &amp; facility scope.</p>
           </div>
         </div>

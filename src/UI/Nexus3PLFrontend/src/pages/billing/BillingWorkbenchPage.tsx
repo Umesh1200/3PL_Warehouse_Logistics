@@ -150,6 +150,30 @@ export const BillingWorkbenchPage: React.FC = () => {
 
   const visibleTabs = tabs.filter((t) => t.visible);
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = visibleTabs.findIndex((t) => t.id === activeTab);
+    if (idx < 0 || visibleTabs.length === 0) return;
+
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % visibleTabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = visibleTabs.length - 1;
+    } else {
+      return;
+    }
+
+    e.preventDefault();
+    const nextTab = visibleTabs[nextIdx];
+    setActiveTab(nextTab.id);
+    const btn = document.getElementById(`billing-tab-${nextTab.id}`);
+    btn?.focus();
+  };
+
   return (
     <PermissionGuard
       requiredPermissions={['billing:view', 'billing:manage-rates', 'billing:generate-invoices']}
@@ -221,7 +245,7 @@ export const BillingWorkbenchPage: React.FC = () => {
             ) : (
               <div className="billing-scope-field">
                 <span className="field-label">Client Tenant</span>
-                <div style={{ fontWeight: 600, fontSize: '0.9rem', padding: '8px 0' }}>
+                <div className="billing-scope-readonly">
                   {user?.companyName || user?.tenantId || 'Current Client'} (Read-Only Portal)
                 </div>
               </div>
@@ -239,18 +263,26 @@ export const BillingWorkbenchPage: React.FC = () => {
           </div>
 
           <div className="billing-scope-meta">
-            <span>Scope Gen #{scopeGeneration}</span>
+            <span className="billing-scope-gen">Scope Gen #{scopeGeneration}</span>
           </div>
         </div>
 
         {/* Workbench Tab Bar */}
-        <div className="billing-tabs" role="tablist" aria-label="Billing workbench sections">
+        <div
+          className="billing-tabs"
+          role="tablist"
+          aria-label="Billing workbench sections"
+          onKeyDown={handleTabKeyDown}
+        >
           {visibleTabs.map((t) => (
             <button
               key={t.id}
+              id={`billing-tab-${t.id}`}
               type="button"
               role="tab"
               aria-selected={activeTab === t.id}
+              aria-controls={`billing-panel-${t.id}`}
+              tabIndex={activeTab === t.id ? 0 : -1}
               className={`billing-tab-btn ${activeTab === t.id ? 'active' : ''}`}
               onClick={() => setActiveTab(t.id)}
             >
@@ -260,58 +292,65 @@ export const BillingWorkbenchPage: React.FC = () => {
         </div>
 
         {/* Active Panel */}
-        {activeTab === 'invoices-disputes' && (
-          <InvoicesAndDisputesPanel
-            clientId={effectiveClientId}
-            facilityId={effectiveFacilityId}
-            scopeGeneration={scopeGeneration}
-            onInspectCbmsInvoice={(invoiceId) => {
-              setCbmsTargetInvoiceId(invoiceId);
-              setActiveTab('cbms-queue');
-            }}
-          />
-        )}
+        <div
+          id={`billing-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`billing-tab-${activeTab}`}
+          className="billing-panel-tabpanel"
+        >
+          {activeTab === 'invoices-disputes' && (
+            <InvoicesAndDisputesPanel
+              clientId={effectiveClientId}
+              facilityId={effectiveFacilityId}
+              scopeGeneration={scopeGeneration}
+              onInspectCbmsInvoice={(invoiceId) => {
+                setCbmsTargetInvoiceId(invoiceId);
+                setActiveTab('cbms-queue');
+              }}
+            />
+          )}
 
-        {activeTab === 'rate-cards' && (
-          <RateCardsPanel
-            clientId={effectiveClientId}
-            facilityId={effectiveFacilityId}
-            scopeGeneration={scopeGeneration}
-            clientCurrency={selectedClient?.currency ?? null}
-          />
-        )}
+          {activeTab === 'rate-cards' && (
+            <RateCardsPanel
+              clientId={effectiveClientId}
+              facilityId={effectiveFacilityId}
+              scopeGeneration={scopeGeneration}
+              clientCurrency={selectedClient?.currency ?? null}
+            />
+          )}
 
-        {activeTab === 'periods-runs' && isStaff && (
-          <BillingPeriodsAndRunsPanel
-            clientId={effectiveClientId}
-            facilityId={effectiveFacilityId}
-            scopeGeneration={scopeGeneration}
-          />
-        )}
+          {activeTab === 'periods-runs' && isStaff && (
+            <BillingPeriodsAndRunsPanel
+              clientId={effectiveClientId}
+              facilityId={effectiveFacilityId}
+              scopeGeneration={scopeGeneration}
+            />
+          )}
 
-        {activeTab === 'payments-ar' && canViewPayments && (
-          <PaymentsAndArPanel
-            clientId={effectiveClientId}
-            scopeGeneration={scopeGeneration}
-            clientCurrency={selectedClient?.currency ?? null}
-          />
-        )}
+          {activeTab === 'payments-ar' && canViewPayments && (
+            <PaymentsAndArPanel
+              clientId={effectiveClientId}
+              scopeGeneration={scopeGeneration}
+              clientCurrency={selectedClient?.currency ?? null}
+            />
+          )}
 
-        {activeTab === 'cbms-queue' && (
-          <CbmsQueuePanel
-            clientId={effectiveClientId}
-            facilityId={effectiveFacilityId}
-            scopeGeneration={scopeGeneration}
-            initialInvoiceIdForReadiness={cbmsTargetInvoiceId}
-          />
-        )}
+          {activeTab === 'cbms-queue' && (
+            <CbmsQueuePanel
+              clientId={effectiveClientId}
+              facilityId={effectiveFacilityId}
+              scopeGeneration={scopeGeneration}
+              initialInvoiceIdForReadiness={cbmsTargetInvoiceId}
+            />
+          )}
 
-        {activeTab === 'tax-masters' && canViewTaxMasters && (
-          <TaxMastersPanel
-            clientId={effectiveClientId}
-            scopeGeneration={scopeGeneration}
-          />
-        )}
+          {activeTab === 'tax-masters' && canViewTaxMasters && (
+            <TaxMastersPanel
+              clientId={effectiveClientId}
+              scopeGeneration={scopeGeneration}
+            />
+          )}
+        </div>
       </div>
     </PermissionGuard>
   );

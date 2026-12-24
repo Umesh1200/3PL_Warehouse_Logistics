@@ -169,7 +169,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h3 className="billing-card-title">Invoices &amp; Immutable Financial Snapshots</h3>
+            <h2 className="billing-card-title">Invoices &amp; Immutable Financial Snapshots</h2>
             <p className="billing-card-subtitle">All totals and tax amounts reflect authoritative locked backend snapshots.</p>
           </div>
           <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadList()} disabled={loading}>
@@ -196,7 +196,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
         {invoices.length === 0 ? (
           <div className="billing-empty">{loading ? 'Loading invoices...' : 'No invoices found in current scope.'}</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Invoices table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -213,7 +213,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
               </thead>
               <tbody>
                 {invoices.map((inv) => (
-                  <tr key={inv.id} style={selectedInvoice?.id === inv.id ? { background: '#eef2ff' } : undefined}>
+                  <tr key={inv.id} className={selectedInvoice?.id === inv.id ? 'billing-row-selected' : undefined}>
                     <td><code>{inv.invoiceNumber}</code></td>
                     <td>{formatUtcDate(inv.invoiceDate)}</td>
                     <td>{formatUtcDate(inv.dueDate)}</td>
@@ -262,9 +262,9 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">
+              <h3 className="billing-card-title">
                 Invoice <code>{selectedInvoice.invoiceNumber}</code>
-              </h4>
+              </h3>
               <p className="billing-card-subtitle">
                 Issued: {formatUtcDate(selectedInvoice.issuedAtUtc)} &bull; Approved: {formatUtcDate(selectedInvoice.approvedAtUtc)} &bull; Terms: {selectedInvoice.paymentTermsDays} days
               </p>
@@ -388,7 +388,7 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
             <BillingAlert tone="warning" message={`Voided: ${selectedInvoice.voidReason}`} />
           )}
 
-          <div className="billing-table-wrap" style={{ marginTop: 10 }}>
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Invoice line items table" style={{ marginTop: 10 }}>
             <table className="billing-table">
               <thead>
                 <tr>
@@ -417,11 +417,11 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
 
           {/* Disputes for selected invoice */}
           <div style={{ marginTop: 16 }}>
-            <h5 className="billing-card-title" style={{ marginBottom: 8 }}>Invoice Disputes ({disputes.length})</h5>
+            <h4 className="billing-card-title" style={{ marginBottom: 8 }}>Invoice Disputes ({disputes.length})</h4>
             {disputes.length === 0 ? (
               <div className="billing-empty" style={{ padding: 12 }}>No disputes recorded for this invoice.</div>
             ) : (
-              <div className="billing-table-wrap">
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Invoice disputes table">
                 <table className="billing-table">
                   <thead>
                     <tr>
@@ -493,12 +493,12 @@ export const InvoicesAndDisputesPanel: React.FC<InvoicesAndDisputesPanelProps> =
       {/* Credit Notes Table */}
       <div className="billing-card">
         <div className="billing-card-header">
-          <h4 className="billing-card-title">Credit Notes ({creditNotes.length})</h4>
+          <h3 className="billing-card-title">Credit Notes ({creditNotes.length})</h3>
         </div>
         {creditNotes.length === 0 ? (
           <div className="billing-empty">No credit notes found for current scope.</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="Credit notes table">
             <table className="billing-table">
               <thead>
                 <tr>

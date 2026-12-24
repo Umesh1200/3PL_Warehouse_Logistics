@@ -157,7 +157,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h3 className="billing-card-title">CBMS Statutory Readiness Evaluation &amp; Reconciliation</h3>
+            <h2 className="billing-card-title">CBMS Statutory Readiness Evaluation &amp; Reconciliation</h2>
             <p className="billing-card-subtitle">Distinguishes historical financial snapshot requirements from current LegalEntity connector prerequisites.</p>
           </div>
         </div>
@@ -215,7 +215,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
         </div>
 
         {readiness && (
-          <div className="billing-card" style={{ background: '#f8fafc', marginTop: 8 }}>
+          <div className="billing-card billing-subcard" style={{ marginTop: 8 }}>
             <div className="billing-card-header">
               <div>
                 <strong>{String(readiness.documentType)}: <code>{readiness.documentNumber}</code></strong> &bull; CBMS Mandated: <strong>{readiness.isCbmsMandated ? 'Yes' : 'No'}</strong>
@@ -265,7 +265,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
       <div className="billing-card">
         <div className="billing-card-header">
           <div>
-            <h4 className="billing-card-title">CBMS Statutory Queue</h4>
+            <h3 className="billing-card-title">CBMS Statutory Queue</h3>
             <p className="billing-card-subtitle">Unresolved tax breakdowns are explicitly shown as Unresolved (never substituted with 0.00).</p>
           </div>
           <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadQueue()} disabled={loading}>
@@ -297,7 +297,7 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
         {queue.length === 0 ? (
           <div className="billing-empty">{loading ? 'Loading CBMS queue...' : 'No CBMS statutory queue entries found.'}</div>
         ) : (
-          <div className="billing-table-wrap">
+          <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="CBMS statutory queue table">
             <table className="billing-table">
               <thead>
                 <tr>
@@ -412,9 +412,9 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">
+              <h3 className="billing-card-title">
                 Queue Entry: <code>{selectedEntry.documentNumber}</code> ({selectedEntry.fiscalYearLabel})
-              </h4>
+              </h3>
               <p className="billing-card-subtitle">
                 Seller PAN: <code>{selectedEntry.sellerPanSnapshot}</code> &bull; Permit: <code>{selectedEntry.iroSoftwarePermitRefSnapshot}</code> &bull; SHA-256: <code>{selectedEntry.payloadHashSha256.slice(0, 16)}&hellip;</code>
               </p>
@@ -436,15 +436,15 @@ export const CbmsQueuePanel: React.FC<CbmsQueuePanelProps> = ({
 
           {selectedEntry.canonicalPayloadJson && (
             <div style={{ marginBottom: 14 }}>
-              <h5 className="billing-card-title" style={{ marginBottom: 6 }}>Immutable Canonical Payload JSON</h5>
+              <h4 className="billing-card-title" style={{ marginBottom: 6 }}>Immutable Canonical Payload JSON</h4>
               <pre className="billing-json-pre">{selectedEntry.canonicalPayloadJson}</pre>
             </div>
           )}
 
           {selectedEntry.auditLogs && selectedEntry.auditLogs.length > 0 && (
             <div>
-              <h5 className="billing-card-title" style={{ marginBottom: 6 }}>Audit Provenance ({selectedEntry.auditLogs.length})</h5>
-              <div className="billing-table-wrap">
+              <h4 className="billing-card-title" style={{ marginBottom: 6 }}>Audit Provenance ({selectedEntry.auditLogs.length})</h4>
+              <div className="billing-table-wrap" tabIndex={0} role="region" aria-label="CBMS audit provenance table">
                 <table className="billing-table">
                   <thead>
                     <tr>

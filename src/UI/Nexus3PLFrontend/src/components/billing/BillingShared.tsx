@@ -315,7 +315,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
       maxWidth="500px"
     >
       <form onSubmit={handleSubmit} className="outbound-form-stack">
-        <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-main)' }}>{description}</p>
+        <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--ds-text-primary, #0f172a)' }}>{description}</p>
         {requireReason && (
           <div className="form-field-group">
             <label className="field-label" htmlFor="confirm-action-reason">

@@ -446,7 +446,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h3 className="billing-card-title">Financial &amp; Tax Master Administration</h3>
+              <h2 className="billing-card-title">Financial &amp; Tax Master Administration</h2>
               <p className="billing-card-subtitle">
                 Manage tax jurisdictions, rate rules, client tax profiles, and launch existing Legal Entity / FX Rate admin workspaces.
               </p>
@@ -524,7 +524,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
       {section === 'jurisdictions' && isStaff && (
         <div className="billing-card">
           <div className="billing-card-header">
-            <h4 className="billing-card-title">Tax Jurisdictions</h4>
+            <h3 className="billing-card-title">Tax Jurisdictions</h3>
             <div className="billing-actions-row">
               <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadData()} disabled={loading}>
                 Refresh
@@ -604,7 +604,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
       {section === 'rules' && isStaff && (
         <div className="billing-card">
           <div className="billing-card-header">
-            <h4 className="billing-card-title">Tax Rate Rules</h4>
+            <h3 className="billing-card-title">Tax Rate Rules</h3>
             <div className="billing-actions-row">
               <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadData()} disabled={loading}>
                 Refresh
@@ -684,7 +684,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
       {section === 'profiles' && (
         <div className="billing-card">
           <div className="billing-card-header">
-            <h4 className="billing-card-title">Client Tax Profiles</h4>
+            <h3 className="billing-card-title">Client Tax Profiles</h3>
             <div className="billing-actions-row">
               <button type="button" className="btn btn-secondary billing-btn-sm" onClick={() => void loadData()} disabled={loading}>
                 Refresh
@@ -763,7 +763,7 @@ export const TaxMastersPanel: React.FC<TaxMastersPanelProps> = ({
         <div className="billing-card">
           <div className="billing-card-header">
             <div>
-              <h4 className="billing-card-title">Authoritative FX Conversion Lookup</h4>
+              <h3 className="billing-card-title">Authoritative FX Conversion Lookup</h3>
               <p className="billing-card-subtitle">Executes server-side FX rate resolution from approved FX rate bulletins.</p>
             </div>
           </div>
