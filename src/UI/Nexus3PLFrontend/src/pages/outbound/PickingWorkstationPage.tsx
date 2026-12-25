@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert, Button } from '../../components/ui';
 import { AssignPickTaskModal } from '../../components/outbound/AssignPickTaskModal';
 import {
   TaskStatusBadge,
@@ -393,21 +394,16 @@ export const PickingWorkstationPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div
-          className={`outbound-alert ${feedback.type}`}
+        <Alert
+          tone={feedback.type === 'error' ? 'danger' : feedback.type === 'warning' ? 'warning' : 'success'}
           role={feedback.type === 'error' ? 'alert' : 'status'}
           data-testid="picking-feedback-banner"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+          dismissLabel="Dismiss notification"
         >
-          <span>{feedback.message}</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-          >
-            Dismiss
-          </button>
-        </div>
+          {feedback.message}
+        </Alert>
       )}
 
       {/* Manage-Only Workstation View (lacks outbound:tasks:view and outbound:pick) */}
@@ -460,12 +456,18 @@ export const PickingWorkstationPage: React.FC = () => {
           </div>
 
           {queueError && (
-            <div className="outbound-alert error" role="alert" data-testid="pick-queue-error">
-              <span>{queueError}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => loadTasks()}>
-                Retry
-              </button>
-            </div>
+            <Alert
+              tone="danger"
+              role="alert"
+              data-testid="pick-queue-error"
+              action={
+                <Button type="button" variant="secondary" size="sm" onClick={() => loadTasks()}>
+                  Retry
+                </Button>
+              }
+            >
+              {queueError}
+            </Alert>
           )}
 
           <div className="card">
@@ -661,9 +663,9 @@ export const PickingWorkstationPage: React.FC = () => {
               </div>
 
               {rfActionError && (
-                <div className="outbound-alert error" role="alert" data-testid="rf-action-error">
+                <Alert tone="danger" role="alert" data-testid="rf-action-error">
                   {rfActionError}
-                </div>
+                </Alert>
               )}
 
               {/* Explicit Atomic Ownership Gate: Unclaimed Pending tasks MUST be claimed before scanning */}
@@ -690,9 +692,9 @@ export const PickingWorkstationPage: React.FC = () => {
               )}
 
               {!isUnassignedPending && !canExecuteOnTask && (
-                <div className="outbound-alert error" role="alert" data-testid="rf-ownership-blocked">
+                <Alert tone="danger" role="alert" data-testid="rf-ownership-blocked">
                   This pick task is currently assigned to another operator ({nextTask.assignedUserId}).
-                </div>
+                </Alert>
               )}
 
               {/* Barcode Scan & Execution Form */}

@@ -97,6 +97,7 @@ jobs:
         if: ${{ inputs.scope != 'selftest' && inputs.scope != 'dryrun' }}
         env:
           ASPNETCORE_ENVIRONMENT: Development
+          Seeding__RegionProfile: MultiCountry
           ASPNETCORE_URLS: http://127.0.0.1:5000
           NEXUS_VS_BOOTSTRAP: 'false'
           Monitoring__Enabled: 'false'

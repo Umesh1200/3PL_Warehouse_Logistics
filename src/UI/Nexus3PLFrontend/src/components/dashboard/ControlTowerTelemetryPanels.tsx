@@ -1,4 +1,13 @@
 import React, { useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { AppIcon } from '../common/AppIcon';
 import { Badge, Button } from '../ui';
 import { Link } from '../../context/RouterContext';
@@ -332,65 +341,108 @@ export const ControlTowerTelemetryPanels: React.FC<ControlTowerTelemetryPanelsPr
 
               {hourlyView === 'chart' ? (
                 <div className="ct-chart-wrap" data-testid="ct-hourly-svg-chart">
-                  <svg
-                    viewBox="0 0 640 210"
-                    className="ct-svg-chart"
-                    role="img"
-                    aria-label={`Hourly physical throughput bar chart across ${visibleBuckets.length} hour buckets`}
-                  >
-                    {[0, 0.5, 1].map((frac) => {
-                      const y = 165 - frac * 130;
-                      const tickVal = Math.round(chartMaxY * frac);
-                      return (
-                        <g key={frac}>
-                          <line x1={48} y1={y} x2={624} y2={y} className="ct-chart-gridline" />
-                          <text x={40} y={y + 4} textAnchor="end" className="ct-chart-axis-text">
-                            {formatNumber(tickVal)}
-                          </text>
-                        </g>
-                      );
-                    })}
-                    {visibleBuckets.map((bucket, idx) => {
-                      const slotW = (624 - 56) / Math.max(visibleBuckets.length, 1);
-                      const barW = Math.min(46, Math.max(18, slotW * 0.56));
-                      const cx = 56 + idx * slotW + slotW / 2;
-                      const barH = Math.max(4, (bucket.unitsPickedCount / chartMaxY) * 130);
-                      const y = 165 - barH;
-                      const isActive = hoveredIdx === idx;
-                      return (
-                        <g
-                          key={bucket.hourTimestampUtc}
-                          onMouseEnter={() => setHoveredIdx(idx)}
-                          onMouseLeave={() => setHoveredIdx(null)}
-                          onFocus={() => setHoveredIdx(idx)}
-                          onBlur={() => setHoveredIdx(null)}
-                          tabIndex={0}
-                          role="graphics-symbol"
-                          aria-label={`${formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}: ${bucket.unitsPickedCount} units picked, ${bucket.ordersDispatchedCount} dispatched`}
-                        >
-                          <rect
-                            x={cx - barW / 2}
-                            y={y}
-                            width={barW}
-                            height={barH}
-                            rx={4}
-                            className={`ct-chart-bar${isActive ? ' is-active' : ''}`}
-                          />
-                          <text x={cx} y={y - 6} textAnchor="middle" className="ct-chart-val-text">
-                            {formatNumber(bucket.unitsPickedCount)}
-                          </text>
-                          <text x={cx} y={185} textAnchor="middle" className="ct-chart-axis-text">
-                            {formatFacilityHour(bucket.hourTimestampUtc, facilityTimezone)}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </svg>
+                  {(() => {
+                    const chartData = visibleBuckets.map((b) => ({
+                      hourLabel: formatFacilityHour(b.hourTimestampUtc, facilityTimezone),
+                      unitsPicked: b.unitsPickedCount,
+                      ordersDispatched: b.ordersDispatchedCount,
+                      uphLabel: b.isWorkforceTelemetryRedacted ? 'Restricted' : `${b.unitsPerLaborHour} UPH`,
+                    }));
+                    const areaChartEl = (
+                      <AreaChart
+                        data={chartData}
+                        width={560}
+                        height={220}
+                        margin={{ top: 10, right: 16, left: -8, bottom: 2 }}
+                      >
+                        <defs>
+                          <linearGradient id="ctUnitsPickedGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#2563EB" stopOpacity={0.22} />
+                            <stop offset="100%" stopColor="#2563EB" stopOpacity={0.02} />
+                          </linearGradient>
+                          <linearGradient id="ctOrdersDispGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#0284C7" stopOpacity={0.14} />
+                            <stop offset="100%" stopColor="#0284C7" stopOpacity={0.0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" vertical={false} />
+                        <XAxis
+                          dataKey="hourLabel"
+                          tick={{ fill: '#475569', fontSize: 11.5 }}
+                          axisLine={{ stroke: '#E2E8F0' }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={[0, chartMaxY]}
+                          tick={{ fill: '#475569', fontSize: 11.5 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          content={({ active, payload }) => {
+                            if (!active || !payload || payload.length === 0) return null;
+                            const row = payload[0].payload as (typeof chartData)[number];
+                            return (
+                              <div
+                                style={{
+                                  background: '#0B1B3D',
+                                  color: '#FFFFFF',
+                                  padding: '8px 10px',
+                                  borderRadius: 8,
+                                  fontSize: 12,
+                                  boxShadow: '0 10px 24px -6px rgba(11, 27, 61, 0.35)',
+                                  fontVariantNumeric: 'tabular-nums',
+                                }}
+                              >
+                                <div style={{ fontWeight: 600, marginBottom: 4, color: '#BAE6FD' }}>{row.hourLabel}</div>
+                                <div>Units picked: <strong>{formatNumber(row.unitsPicked)}</strong></div>
+                                <div>Dispatched: <strong>{formatNumber(row.ordersDispatched)}</strong></div>
+                                <div>Velocity: <strong>{row.uphLabel}</strong></div>
+                              </div>
+                            );
+                          }}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="unitsPicked"
+                          name="Units picked"
+                          stroke="#2563EB"
+                          strokeWidth={2.25}
+                          fill="url(#ctUnitsPickedGrad)"
+                          activeDot={{ r: 4, fill: '#2563EB', stroke: '#FFFFFF', strokeWidth: 2 }}
+                          isAnimationActive={false}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="ordersDispatched"
+                          name="Orders dispatched"
+                          stroke="#0284C7"
+                          strokeWidth={2}
+                          strokeDasharray="4 3"
+                          fill="url(#ctOrdersDispGrad)"
+                          activeDot={{ r: 3.5, fill: '#0284C7', stroke: '#FFFFFF', strokeWidth: 1.5 }}
+                          isAnimationActive={false}
+                        />
+                      </AreaChart>
+                    );
+
+                    return typeof ResizeObserver !== 'undefined' ? (
+                      <ResponsiveContainer width="100%" height={220}>
+                        {areaChartEl}
+                      </ResponsiveContainer>
+                    ) : (
+                      areaChartEl
+                    );
+                  })()}
 
                   <div className="ct-chart-legend ct-tabular">
                     <span className="ct-legend-item">
                       <span className="ct-legend-swatch" aria-hidden="true" />
                       Units picked (physical throughput)
+                    </span>
+                    <span className="ct-legend-item">
+                      <span className="ct-legend-swatch" style={{ background: '#0284C7' }} aria-hidden="true" />
+                      Orders dispatched
                     </span>
                     {hoveredIdx !== null && visibleBuckets[hoveredIdx] ? (
                       <span className="ct-legend-detail">

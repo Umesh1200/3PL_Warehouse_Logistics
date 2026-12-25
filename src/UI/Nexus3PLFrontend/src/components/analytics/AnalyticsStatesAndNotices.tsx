@@ -1,18 +1,15 @@
 import React from 'react';
-import { AppIcon } from '../common/AppIcon';
+import { Alert, EmptyState, ErrorState, LoadingState } from '../ui';
 
 export const AnalyticsMethodologyNotice: React.FC<{
   title?: string;
   methodology: string;
   provenance?: string;
 }> = ({ title = 'Methodology', methodology, provenance }) => (
-  <div className="analytics-footnote" role="note" data-testid="analytics-methodology-notice">
-    <AppIcon name="Info" size={14} />
-    <div>
-      <strong>{title}:</strong> {methodology}
-      {provenance && <div style={{ marginTop: '0.15rem', opacity: 0.9 }}>{provenance}</div>}
-    </div>
-  </div>
+  <Alert tone="info" role="note" data-testid="analytics-methodology-notice" className="analytics-footnote">
+    <strong>{title}:</strong> {methodology}
+    {provenance && <div style={{ marginTop: '0.15rem', opacity: 0.9 }}>{provenance}</div>}
+  </Alert>
 );
 
 export const AdvisoryNoticeBanner: React.FC<{
@@ -20,20 +17,20 @@ export const AdvisoryNoticeBanner: React.FC<{
 }> = ({
   message = 'Read-only advisory view — does not modify stock, allocations, or billing.',
 }) => (
-  <div className="analytics-footnote" role="status" data-testid="advisory-notice-banner">
-    <AppIcon name="ShieldCheck" size={14} />
-    <span>{message}</span>
-  </div>
+  <Alert tone="info" role="status" data-testid="advisory-notice-banner" className="analytics-footnote">
+    {message}
+  </Alert>
 );
 
 export const AnalyticsLoadingState: React.FC<{ label?: string }> = ({
   label = 'Loading authoritative analytics projections…',
 }) => (
-  <div className="analytics-state-box" role="status" aria-live="polite" data-testid="analytics-loading-state">
-    <AppIcon name="RefreshCw" size={24} />
-    <h4>{label}</h4>
-    <p>Fetching live facility-scoped data from the Nexus 3PL analytics engine.</p>
-  </div>
+  <LoadingState
+    label={label}
+    description="Fetching live facility-scoped data from the Nexus 3PL analytics engine."
+    className="analytics-state-box"
+    data-testid="analytics-loading-state"
+  />
 );
 
 export const AnalyticsEmptyState: React.FC<{
@@ -42,12 +39,13 @@ export const AnalyticsEmptyState: React.FC<{
   action?: React.ReactNode;
   testId?: string;
 }> = ({ title, description, action, testId = 'analytics-empty-state' }) => (
-  <div className="analytics-state-box" data-testid={testId}>
-    <AppIcon name="Boxes" size={26} />
-    <h4>{title}</h4>
-    <p>{description}</p>
-    {action}
-  </div>
+  <EmptyState
+    title={title}
+    description={description}
+    action={action}
+    className="analytics-state-box"
+    data-testid={testId}
+  />
 );
 
 export const AnalyticsErrorState: React.FC<{
@@ -56,14 +54,11 @@ export const AnalyticsErrorState: React.FC<{
   onRetry?: () => void;
   testId?: string;
 }> = ({ title = 'Unable to load analytics data', message, onRetry, testId = 'analytics-error-state' }) => (
-  <div className="analytics-state-box" role="alert" data-testid={testId}>
-    <AppIcon name="AlertTriangle" size={26} />
-    <h4>{title}</h4>
-    <p>{message}</p>
-    {onRetry && (
-      <button type="button" className="btn btn-primary" onClick={onRetry}>
-        <AppIcon name="RefreshCw" size={14} /> Retry
-      </button>
-    )}
-  </div>
+  <ErrorState
+    title={title}
+    message={message}
+    onRetry={onRetry}
+    className="analytics-state-box"
+    data-testid={testId}
+  />
 );

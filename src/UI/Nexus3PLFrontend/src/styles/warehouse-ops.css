@@ -342,9 +342,10 @@
 }
 
 .ops-tab-btn.active {
-  background: var(--ds-accent-primary, #155eef);
-  border-color: var(--ds-accent-primary, #155eef);
-  color: #ffffff;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  border-bottom: 2px solid #2563eb;
+  color: #1d4ed8;
 }
 
 /* Filter Bars & Styled Inputs */
@@ -665,11 +666,12 @@
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 11px 14px;
-  border-radius: var(--ds-radius-sm, 6px);
+  padding: 10px 14px;
+  border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
   border: 1px solid transparent;
+  border-left-width: 3px;
 }
 .receiving-page-container .alert-content,
 .putaway-page-container .alert-content {
@@ -678,10 +680,10 @@
   gap: 8px;
 }
 .alert-banner.success {
-  background: #ecfdf5; color: #065f46; border-color: #a7f3d0;
+  background: #ecfdf5; color: #065f46; border-color: #a7f3d0; border-left-color: #059669;
 }
 .alert-banner.error {
-  background: #fef2f2; color: #991b1b; border-color: #fecaca;
+  background: #fef2f2; color: #991b1b; border-color: #fecaca; border-left-color: #dc2626;
 }
 .alert-close {
   color: inherit;

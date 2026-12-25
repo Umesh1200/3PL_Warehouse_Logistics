@@ -3,6 +3,8 @@ import { adminApi } from '../../services/adminApi';
 import { UserDto, RoleDto, UserStatus, UserType, normalizeUserType, normalizeUserStatus } from '../../types/auth';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { useAuth } from '../../context/AuthContext';
+import { Alert, Button } from '../../components/ui';
+import { Modal } from '../../components/common/Modal';
 import '../../styles/admin-mdm.css';
 
 export const UsersPage: React.FC = () => {
@@ -152,9 +154,9 @@ export const UsersPage: React.FC = () => {
           </div>
 
           {errorMessage && (
-            <div className="alert-notice alert-danger" role="alert">
+            <Alert tone="danger" role="alert">
               {errorMessage}
-            </div>
+            </Alert>
           )}
 
           {isLoading ? (
@@ -233,81 +235,69 @@ export const UsersPage: React.FC = () => {
         </div>
 
         {/* Assign Roles Modal */}
-        {editingUser && (
-          <div className="modal-backdrop" onClick={closeRoleModal} role="dialog" aria-modal="true">
-            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <div>
-                  <h3 className="modal-title">Assign Security Roles</h3>
-                  <p className="modal-sub">
-                    Configure authorized system roles for{' '}
-                    <strong>
-                      {editingUser.firstName} {editingUser.lastName}
-                    </strong>{' '}
-                    ({editingUser.email}).
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="modal-close-icon"
-                  onClick={closeRoleModal}
-                  aria-label="Close dialog"
-                >
-                  &times;
-                </button>
-              </div>
-
+        <Modal
+          isOpen={Boolean(editingUser)}
+          onClose={closeRoleModal}
+          title="Assign Security Roles"
+          subtitle={
+            editingUser
+              ? `Configure authorized system roles for ${editingUser.firstName} ${editingUser.lastName} (${editingUser.email}).`
+              : undefined
+          }
+          maxWidth="540px"
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={closeRoleModal}
+                disabled={isSavingRoles}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={handleSaveRoles}
+                disabled={isSavingRoles}
+              >
+                {isSavingRoles ? 'Saving...' : 'Save Role Assignments'}
+              </Button>
+            </>
+          }
+        >
+          {editingUser && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {modalError && (
-                <div className="alert-notice alert-danger" role="alert">
+                <Alert tone="danger" role="alert">
                   {modalError}
-                </div>
+                </Alert>
               )}
 
-              <div className="modal-body">
-                <fieldset className="role-checkbox-group">
-                  <legend className="sr-only">Available System Roles</legend>
-                  {availableRoles.map((role) => {
-                    const roleName = role.roleName || role.name || `Role #${role.id}`;
-                    const isChecked = selectedRoles.includes(roleName);
-                    return (
-                      <label key={role.id} className="role-checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => handleToggleRole(roleName)}
-                          disabled={isSavingRoles}
-                        />
-                        <div className="role-meta">
-                          <span className="role-name">{roleName}</span>
-                          <span className="role-desc">{role.description}</span>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </fieldset>
-              </div>
-
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closeRoleModal}
-                  disabled={isSavingRoles}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleSaveRoles}
-                  disabled={isSavingRoles}
-                >
-                  {isSavingRoles ? 'Saving...' : 'Save Role Assignments'}
-                </button>
-              </div>
+              <fieldset className="role-checkbox-group">
+                <legend className="sr-only">Available System Roles</legend>
+                {availableRoles.map((role) => {
+                  const roleName = role.roleName || role.name || `Role #${role.id}`;
+                  const isChecked = selectedRoles.includes(roleName);
+                  return (
+                    <label key={role.id} className="role-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleRole(roleName)}
+                        disabled={isSavingRoles}
+                      />
+                      <div className="role-meta">
+                        <span className="role-name">{roleName}</span>
+                        <span className="role-desc">{role.description}</span>
+                      </div>
+                    </label>
+                  );
+                })}
+              </fieldset>
             </div>
-          </div>
-        )}
+          )}
+        </Modal>
 
       </div>
     </PermissionGuard>

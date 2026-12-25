@@ -300,28 +300,33 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 16px;
-  border-radius: var(--ds-radius-sm, 6px);
+  padding: 10px 14px;
+  border-radius: 6px;
   font-size: 13px;
+  line-height: 1.45;
   font-weight: 500;
+  border: 1px solid transparent;
+  border-left-width: 3px;
 }
 
 .dynamic-entity-page .alert-success,
 .users-page .alert-success,
 .roles-page .alert-success,
 .quarantine-page .alert-success {
-  background: var(--status-success-bg, #ecfdf5);
-  border: 1px solid var(--status-success-border, #a7f3d0);
-  color: var(--status-success-text, #065f46);
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  border-left-color: #059669;
+  color: #065f46;
 }
 
 .dynamic-entity-page .alert-danger,
 .users-page .alert-danger,
 .roles-page .alert-danger,
 .quarantine-page .alert-danger {
-  background: var(--status-danger-bg, #fef2f2);
-  border: 1px solid var(--status-danger-border, #fecaca);
-  color: var(--status-danger-text, #991b1b);
+  background: #fef2f2;
+  border-color: #fecaca;
+  border-left-color: #dc2626;
+  color: #991b1b;
 }
 
 .dynamic-entity-page .alert-dismiss-btn {

@@ -20,10 +20,18 @@
 }
 
 .n3-login-brand {
-  background: #101828;
+  position: relative;
+  background-color: #0b1b3d;
+  background-image:
+    linear-gradient(155deg, rgba(11, 27, 61, 0.86) 0%, rgba(11, 27, 61, 0.72) 55%, rgba(2, 132, 199, 0.28) 100%),
+    linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    var(--n3-login-hero-bg);
+  background-size: auto, 44px 44px, 44px 44px, cover;
+  background-position: center, top left, top left, center;
   color: #f8fafc;
-  border-right: 1px solid #1d2939;
-  padding: 44px 48px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 40px 48px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -75,27 +83,80 @@
 }
 
 .n3-login-copy {
-  max-width: 440px;
+  max-width: 460px;
 }
 
 .n3-login-copy h2 {
-  font-size: 28px;
+  font-size: 30px;
   font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
   color: #f8fafc;
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   text-align: left;
 }
 
 .n3-login-copy p {
   font-size: 14px;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.55;
   color: #cbd5e1;
-  margin: 0;
-  max-width: 420px;
+  margin: 0 0 28px;
+  max-width: 430px;
   text-align: left;
+}
+
+.n3-login-roles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.n3-login-role-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(22, 32, 50, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.n3-login-role-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(21, 94, 239, 0.18);
+  color: #84caff;
+  border: 1px solid rgba(83, 177, 253, 0.25);
+}
+
+.n3-login-role-ico.is-teal {
+  background: rgba(15, 118, 110, 0.2);
+  color: #5eead4;
+  border-color: rgba(94, 234, 212, 0.24);
+}
+
+.n3-login-role-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #f8fafc;
+}
+
+.n3-login-role-desc {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: #b4c0d0;
+  margin-top: 2px;
 }
 
 .n3-login-meta {
@@ -119,18 +180,18 @@
 }
 
 .n3-login-card {
-  width: min(420px, 100%);
+  width: min(444px, 100%);
   background: #ffffff;
   border: 1px solid #e4e7ec;
   border-radius: 10px;
-  padding: 32px;
+  padding: 28px 32px;
   box-sizing: border-box;
   box-shadow:
     0 1px 2px rgba(16, 24, 40, 0.05),
-    0 8px 24px -4px rgba(16, 24, 40, 0.06);
+    0 10px 28px -6px rgba(16, 24, 40, 0.07);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .n3-login-mobile-brand {
@@ -219,6 +280,14 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
+}
+
+.n3-login-alert-body.is-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
 .n3-login-alert strong {
@@ -316,16 +385,16 @@
   font-weight: 600;
   line-height: 1.4;
   border-radius: 6px;
-  background: #155eef;
-  border: 1px solid #155eef;
+  background: #2563eb;
+  border: 1px solid #2563eb;
   color: #ffffff;
   margin-top: 2px;
   justify-content: center;
 }
 
 .n3-login-submit:hover:not(:disabled) {
-  background: #1049c6;
-  border-color: #1049c6;
+  background: #1d4ed8;
+  border-color: #1d4ed8;
 }
 
 .n3-login-submit:focus-visible {
@@ -347,19 +416,20 @@
 }
 
 .n3-login-dev {
-  padding-top: 16px;
+  padding-top: 14px;
   border-top: 1px solid #e4e7ec;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   text-align: left;
 }
 
 .n3-login-dev-head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
 }
 
 .n3-login-dev-badge {
@@ -374,39 +444,60 @@
 }
 
 .n3-login-dev-note {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 400;
-  line-height: 1.45;
+  line-height: 1.35;
   color: #475467;
   margin: 0;
 }
 
 .n3-login-dev-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .n3-login-dev-btn {
   width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
-  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 7px;
   border: 1px solid #d0d5dd;
   background: #f9fafb;
   color: #344054;
   font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.3;
   text-align: left;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.n3-login-dev-role {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1d2939;
+}
+
+.n3-login-dev-email {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #475467;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .n3-login-dev-btn:hover {
   background: #eff4ff;
   border-color: #84caff;
+}
+
+.n3-login-dev-btn:hover .n3-login-dev-role {
   color: #155eef;
 }
 
@@ -416,9 +507,21 @@
 }
 
 .n3-login-footer {
-  padding-top: 4px;
-  border-top: 1px solid #f2f4f7;
+  padding-top: 12px;
+  border-top: 1px solid #eaecf0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   text-align: left;
+}
+
+.n3-login-customer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #475467;
 }
 
 .n3-login-back {
@@ -462,8 +565,11 @@
 
 @media (max-width: 480px) {
   .n3-login-card {
-    padding: 24px 18px;
+    padding: 22px 18px;
     border-radius: 8px;
+  }
+  .n3-login-dev-list {
+    grid-template-columns: 1fr;
   }
 }
 

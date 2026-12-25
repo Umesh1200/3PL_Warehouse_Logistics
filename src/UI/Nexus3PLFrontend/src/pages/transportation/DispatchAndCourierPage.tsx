@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import '../../styles/billing.css';
+import { Alert, Button } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
@@ -386,30 +387,30 @@ export const DispatchAndCourierPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div
-          className={`outbound-alert ${feedback.type}`}
+        <Alert
+          tone={feedback.type === 'error' ? 'danger' : feedback.type === 'warning' ? 'warning' : 'success'}
           role={feedback.type === 'error' ? 'alert' : 'status'}
           data-testid="dispatch-feedback"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+          dismissLabel="Dismiss notification"
         >
-          <span>{feedback.message}</span>
-          <button
-            type="button"
-            className="alert-dismiss"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-          >
-            ×
-          </button>
-        </div>
+          {feedback.message}
+        </Alert>
       )}
 
       {loadError && (
-        <div className="outbound-alert error" role="alert">
-          <span>{loadError}</span>
-          <button type="button" className="btn btn-sm btn-secondary" onClick={() => loadTabData()}>
-            Retry
-          </button>
-        </div>
+        <Alert
+          tone="danger"
+          role="alert"
+          action={
+            <Button type="button" variant="secondary" size="sm" onClick={() => loadTabData()}>
+              Retry
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
       )}
 
       {/* =================================================================== */}
@@ -1269,9 +1270,9 @@ export const DispatchAndCourierPage: React.FC = () => {
           className="outbound-form-stack"
         >
           {fleetAssignError && (
-            <div className="outbound-alert outbound-alert-error" role="alert">
+            <Alert tone="danger" role="alert">
               {fleetAssignError}
-            </div>
+            </Alert>
           )}
           <div className="form-field-group">
             <label className="field-label" htmlFor="fleet-driver-select">Driver Profile</label>

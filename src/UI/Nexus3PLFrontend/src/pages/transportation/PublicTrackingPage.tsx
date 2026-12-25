@@ -3,6 +3,7 @@ import { Link } from '../../context/RouterContext';
 import { dispatchFleetOpsApi } from '../../services/fleetApi';
 import { PublicTrackingViewDto } from '../../types/fleet';
 import { formatUtcDateTime } from '../../utils/billingFormatters';
+import { Alert } from '../../components/ui';
 import '../../styles/billing.css';
 
 export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
@@ -45,9 +46,9 @@ export const PublicTrackingPage: React.FC<{ token: string }> = ({ token }) => {
         </div>
         {loading && <div className="billing-empty">Loading tracking milestones...</div>}
         {error && (
-          <div className="billing-alert billing-alert-error" role="alert">
+          <Alert tone="danger" role="alert">
             {error}
-          </div>
+          </Alert>
         )}
         <div style={{ marginTop: '1rem' }}>
           <Link to="/" className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center' }}>

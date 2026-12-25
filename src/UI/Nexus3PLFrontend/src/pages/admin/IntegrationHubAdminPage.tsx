@@ -4,6 +4,7 @@ import { useFacility } from '../../context/FacilityContext';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { Modal } from '../../components/common/Modal';
 import { BillingAlert, BillingStatusBadge, ConfirmActionModal } from '../../components/billing/BillingShared';
+import { Alert } from '../../components/ui';
 import { integrationsApi } from '../../services/integrationsApi';
 import { UserType } from '../../types/auth';
 import type {
@@ -448,12 +449,13 @@ export const IntegrationHubAdminPage: React.FC = () => {
         </div>
 
         {vaultHealth && (
-          <div
-            className={`outbound-alert ${vaultHealth.isProductionCompliant ? 'success' : 'warning'}`}
-            style={{ marginBottom: '16px' }}
-            data-testid="vault-health-banner"
-          >
-            <strong>Vault Provider:</strong> {labelOf(vaultHealth.activeProvider, VAULT_PROVIDER_MAP)} ({vaultHealth.environmentName}) — {vaultHealth.statusMessage}
+          <div style={{ marginBottom: '16px' }}>
+            <Alert
+              tone={vaultHealth.isProductionCompliant ? 'success' : 'warning'}
+              data-testid="vault-health-banner"
+            >
+              <strong>Vault Provider:</strong> {labelOf(vaultHealth.activeProvider, VAULT_PROVIDER_MAP)} ({vaultHealth.environmentName}) — {vaultHealth.statusMessage}
+            </Alert>
           </div>
         )}
 

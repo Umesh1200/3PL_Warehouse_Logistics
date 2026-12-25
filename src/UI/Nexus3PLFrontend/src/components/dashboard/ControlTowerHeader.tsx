@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { FacilityDto, CurrentUserDto } from '../../types/auth';
+import warehouseHeroBg from '../../assets/warehouse-hero-bg.jpg';
 import { AppIcon } from '../common/AppIcon';
 import { Alert, Badge, Button } from '../ui';
 import { formatTime } from '../../utils/formatters';
@@ -96,7 +97,11 @@ export const ControlTowerHeader: React.FC<ControlTowerHeaderProps> = ({
 
   return (
     <div className="ct-header-stack">
-      <section className="control-tower-header" aria-label="Control Tower Operational Telemetry">
+      <section
+        className="control-tower-header"
+        aria-label="Control Tower Operational Telemetry"
+        style={{ '--ct-hero-bg': `url(${warehouseHeroBg})` } as React.CSSProperties}
+      >
         <div className="ct-header-left">
           <div className="ct-title-row">
             <h2 className="ct-title">Enterprise Control Tower</h2>

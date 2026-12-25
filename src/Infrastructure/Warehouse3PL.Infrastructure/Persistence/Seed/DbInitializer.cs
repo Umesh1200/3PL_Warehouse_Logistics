@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Security;
@@ -20,15 +21,18 @@ public class DbInitializer
     private readonly ApplicationDbContext _context;
     private readonly IPasswordHasher _passwordHasher;
     private readonly ILogger<DbInitializer> _logger;
+    private readonly IConfiguration? _configuration;
 
     public DbInitializer(
         ApplicationDbContext context,
         IPasswordHasher passwordHasher,
-        ILogger<DbInitializer> logger)
+        ILogger<DbInitializer> logger,
+        IConfiguration? configuration = null)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _logger = logger;
+        _configuration = configuration;
     }
 
     public async Task SeedAsync()
@@ -47,18 +51,23 @@ public class DbInitializer
 
             await _context.Database.EnsureCreatedAsync();
 
+            var isNepalOnly = string.Equals(
+                _configuration?["Seeding:RegionProfile"],
+                "NepalOnly",
+                StringComparison.OrdinalIgnoreCase);
+
             await SeedRolesAndPermissionsAsync();
-            await ReferenceCatalogSeeder.SeedAsync(_context);
-            var facility = await SeedFacilitiesAsync();
-            var client = await SeedClientsAsync();
-            await SeedUsersAsync(client);
+            await ReferenceCatalogSeeder.SeedAsync(_context, default, isNepalOnly);
+            var facility = await SeedFacilitiesAsync(isNepalOnly);
+            var client = await SeedClientsAsync(isNepalOnly);
+            await SeedUsersAsync(client, isNepalOnly);
             await SeedClientFacilityAccessAsync(client, facility);
-            await SeedWmsEntitiesAsync(facility, client);
+            await SeedWmsEntitiesAsync(facility, client, isNepalOnly);
             await SeedPutawayStrategyRulesAndTasksAsync(facility, client);
-            await SeedCrossDockEntitiesAsync(facility, client);
+            await SeedCrossDockEntitiesAsync(facility, client, isNepalOnly);
 
             await _context.SaveChangesAsync();
-            _logger.LogInformation("Database seeding completed successfully.");
+            _logger.LogInformation("Database seeding completed successfully (RegionProfile={RegionProfile}).", isNepalOnly ? "NepalOnly" : "MultiCountry");
         }
         catch (Exception ex)
         {
@@ -323,8 +332,55 @@ public class DbInitializer
             disallowed.Count);
     }
 
-    private async Task<Facility> SeedFacilitiesAsync()
+    private async Task<Facility> SeedFacilitiesAsync(bool isNepalOnly)
     {
+        if (isNepalOnly)
+        {
+            var ktmFacility = await _context.Facilities
+                .FirstOrDefaultAsync(f => f.FacilityCode == "FAC-KTM1");
+
+            if (ktmFacility == null)
+            {
+                ktmFacility = new Facility
+                {
+                    FacilityCode = "FAC-KTM1",
+                    Name = "Kathmandu Central Fulfillment Hub",
+                    AddressLine1 = "Balaju Industrial District",
+                    City = "Kathmandu",
+                    StateOrProvince = "Bagmati",
+                    PostalCode = "44600",
+                    CountryCode = "NP",
+                    Timezone = "Asia/Kathmandu",
+                    IsActive = true
+                };
+                _context.Facilities.Add(ktmFacility);
+                await _context.SaveChangesAsync();
+            }
+
+            var pkrFacility = await _context.Facilities
+                .FirstOrDefaultAsync(f => f.FacilityCode == "FAC-PKR1");
+
+            if (pkrFacility == null)
+            {
+                pkrFacility = new Facility
+                {
+                    FacilityCode = "FAC-PKR1",
+                    Name = "Pokhara Regional Fulfillment Hub",
+                    AddressLine1 = "Pokhara Industrial Estate",
+                    City = "Pokhara",
+                    StateOrProvince = "Gandaki",
+                    PostalCode = "33700",
+                    CountryCode = "NP",
+                    Timezone = "Asia/Kathmandu",
+                    IsActive = true
+                };
+                _context.Facilities.Add(pkrFacility);
+                await _context.SaveChangesAsync();
+            }
+
+            return ktmFacility;
+        }
+
         var facility = await _context.Facilities
             .FirstOrDefaultAsync(f => f.FacilityCode == "FAC-ORD1");
 
@@ -349,7 +405,7 @@ public class DbInitializer
         return facility;
     }
 
-    private async Task<Client> SeedClientsAsync()
+    private async Task<Client> SeedClientsAsync(bool isNepalOnly)
     {
         var client = await _context.Clients
             .Include(c => c.Contacts)
@@ -359,11 +415,11 @@ public class DbInitializer
         {
             client = new Client
             {
-                CompanyName = "Apex Retail Distribution Ltd",
+                CompanyName = isNepalOnly ? "Apex Retail Distribution Pvt. Ltd." : "Apex Retail Distribution Ltd",
                 AccountCode = "APEX-001",
                 Status = ClientStatus.Active,
                 SlaTier = SlaTier.Gold,
-                Currency = "USD"
+                Currency = isNepalOnly ? "NPR" : "USD"
             };
 
             client.Contacts.Add(new ClientContact
@@ -372,7 +428,7 @@ public class DbInitializer
                 FirstName = "David",
                 LastName = "Miller",
                 Email = "david.miller@apexretail.com",
-                Phone = "+1-555-0199",
+                Phone = isNepalOnly ? "+977-1-5550199" : "+1-555-0199",
                 IsBillingContact = true
             });
 
@@ -383,7 +439,7 @@ public class DbInitializer
         return client;
     }
 
-    private async Task SeedUsersAsync(Client client)
+    private async Task SeedUsersAsync(Client client, bool isNepalOnly)
     {
         var superAdminRole = await _context.Roles.FirstAsync(r => r.RoleName == SystemRoles.SuperAdmin);
         var clientAdminRole = await _context.Roles.FirstAsync(r => r.RoleName == SystemRoles.ClientAdmin);
@@ -401,7 +457,7 @@ public class DbInitializer
                 PasswordHash = _passwordHasher.HashPassword("Admin123!"),
                 FirstName = "System",
                 LastName = "Administrator",
-                PhoneNumber = "+1-555-0100",
+                PhoneNumber = isNepalOnly ? "+977-1-5550100" : "+1-555-0100",
                 UserType = UserType.Staff,
                 Status = UserStatus.Active,
                 ClientId = null // Staff user has no fixed tenant boundary
@@ -430,7 +486,7 @@ public class DbInitializer
                 PasswordHash = _passwordHasher.HashPassword("Client123!"),
                 FirstName = "David",
                 LastName = "Miller",
-                PhoneNumber = "+1-555-0199",
+                PhoneNumber = isNepalOnly ? "+977-1-5550199" : "+1-555-0199",
                 UserType = UserType.Client,
                 Status = UserStatus.Active,
                 ClientId = client.Id
@@ -457,20 +513,25 @@ public class DbInitializer
 
         if (!exists)
         {
+            var hasActivePrimary = await _context.ClientFacilityAccesses
+                .AnyAsync(a => a.ClientId == client.Id
+                            && a.Status == FacilityAccessStatus.Active
+                            && a.PrimaryOperatingFacility);
+
             _context.ClientFacilityAccesses.Add(new ClientFacilityAccess
             {
                 ClientId = client.Id,
                 FacilityId = facility.Id,
                 EffectiveDate = DateTime.UtcNow,
                 Status = FacilityAccessStatus.Active,
-                PrimaryOperatingFacility = true
+                PrimaryOperatingFacility = !hasActivePrimary
             });
 
             await _context.SaveChangesAsync();
         }
     }
 
-    private async Task SeedWmsEntitiesAsync(Facility facility, Client client)
+    private async Task SeedWmsEntitiesAsync(Facility facility, Client client, bool isNepalOnly)
     {
         // 1. Warehouse Zones
         var receivingZone = await _context.WarehouseZones
@@ -847,29 +908,44 @@ public class DbInitializer
 
         await _context.SaveChangesAsync();
 
-        await SeedInboundOrdersAndAsnsAsync(facility, client, oliveOil, gelato);
+        await SeedInboundOrdersAndAsnsAsync(facility, client, oliveOil, gelato, isNepalOnly);
     }
 
-    private async Task SeedInboundOrdersAndAsnsAsync(Facility facility, Client client, Item oliveOil, Item gelato)
+    private async Task SeedInboundOrdersAndAsnsAsync(Facility facility, Client client, Item oliveOil, Item gelato, bool isNepalOnly)
     {
         // 1. Supplier
+        var supplierCode = isNepalOnly ? "SUP-KTM" : "SUP-MED";
         var supplier = await _context.Suppliers
-            .FirstOrDefaultAsync(s => s.ClientId == client.Id && s.SupplierCode == "SUP-MED");
+            .FirstOrDefaultAsync(s => s.ClientId == client.Id && s.SupplierCode == supplierCode);
         if (supplier == null)
         {
-            supplier = new Supplier
-            {
-                ClientId = client.Id,
-                SupplierCode = "SUP-MED",
-                SupplierName = "Mediterranean Olive Groves Inc",
-                ContactName = "Marco Rossi",
-                Email = "supply@med-olives.com",
-                Phone = "+39-06-6987-1234",
-                AddressLine1 = "Via Appia Nuova 450",
-                City = "Rome",
-                Country = "Italy",
-                IsActive = true
-            };
+            supplier = isNepalOnly
+                ? new Supplier
+                {
+                    ClientId = client.Id,
+                    SupplierCode = "SUP-KTM",
+                    SupplierName = "Himalayan Agro & Foods Pvt. Ltd.",
+                    ContactName = "Sita Gurung",
+                    Email = "supply@himalayan-agro.com.np",
+                    Phone = "+977-1-5521234",
+                    AddressLine1 = "Patan Industrial Estate",
+                    City = "Lalitpur",
+                    Country = "Nepal",
+                    IsActive = true
+                }
+                : new Supplier
+                {
+                    ClientId = client.Id,
+                    SupplierCode = "SUP-MED",
+                    SupplierName = "Mediterranean Olive Groves Inc",
+                    ContactName = "Marco Rossi",
+                    Email = "supply@med-olives.com",
+                    Phone = "+39-06-6987-1234",
+                    AddressLine1 = "Via Appia Nuova 450",
+                    City = "Rome",
+                    Country = "Italy",
+                    IsActive = true
+                };
             _context.Suppliers.Add(supplier);
             await _context.SaveChangesAsync();
         }
@@ -889,8 +965,8 @@ public class DbInitializer
                 OrderDate = DateTime.UtcNow.AddDays(-3),
                 ExpectedDeliveryDate = DateTime.UtcNow.AddDays(2),
                 Status = PurchaseOrderStatus.Submitted,
-                Currency = "USD",
-                TotalEstimatedCost = 7250m,
+                Currency = isNepalOnly ? "NPR" : "USD",
+                TotalEstimatedCost = isNepalOnly ? 975000m : 7250m,
                 Notes = "Bi-weekly olive oil bulk procurement",
                 Version = 2
             };
@@ -901,8 +977,8 @@ public class DbInitializer
                 ItemId = oliveOil.Id,
                 ExpectedQty = 500m,
                 ReceivedQty = 0m,
-                UnitPrice = 14.50m,
-                Currency = "USD",
+                UnitPrice = isNepalOnly ? 1950m : 14.50m,
+                Currency = isNepalOnly ? "NPR" : "USD",
                 Status = PurchaseOrderLineStatus.Open,
                 Notes = "Primary shipment line"
             });
@@ -926,8 +1002,8 @@ public class DbInitializer
                 SupplierId = supplier.Id,
                 SupplierName = supplier.SupplierName,
                 AsnNumber = "ASN-2026-0010",
-                CarrierName = "FedEx Freight",
-                TrackingReference = "FX-2026-INB-01",
+                CarrierName = isNepalOnly ? "NCM Express Freight" : "FedEx Freight",
+                TrackingReference = isNepalOnly ? "NCM-2026-INB-01" : "FX-2026-INB-01",
                 TrailerOrContainerNumber = "TRL-9921",
                 EstimatedArrival = DateTime.UtcNow.AddDays(1),
                 Status = AsnStatus.InTransit,
@@ -984,14 +1060,15 @@ public class DbInitializer
 
         await _context.SaveChangesAsync();
 
-        await SeedDockAndYardOperationsAsync(facility, client, asnPoBacked, asnStandalone);
+        await SeedDockAndYardOperationsAsync(facility, client, asnPoBacked, asnStandalone, isNepalOnly);
     }
 
     private async Task SeedDockAndYardOperationsAsync(
         Facility facility,
         Client client,
         AdvanceShippingNotice asnPoBacked,
-        AdvanceShippingNotice asnCold)
+        AdvanceShippingNotice asnCold,
+        bool isNepalOnly)
     {
         // 1. Dock Doors
         var door01 = await _context.DockDoors
@@ -1065,8 +1142,9 @@ public class DbInitializer
         await _context.SaveChangesAsync();
 
         // 2. Scheduled Dock Appointment
+        var apptNumber = isNepalOnly ? "APT-FAC-KTM1-20261102-0001" : "APT-FAC-ORD1-20261102-0001";
         var appointment = await _context.DockAppointments
-            .FirstOrDefaultAsync(a => a.FacilityId == facility.Id && a.AppointmentNumber == "APT-FAC-ORD1-20261102-0001");
+            .FirstOrDefaultAsync(a => a.FacilityId == facility.Id && a.AppointmentNumber == apptNumber);
         if (appointment == null)
         {
             appointment = new DockAppointment
@@ -1075,14 +1153,14 @@ public class DbInitializer
                 ClientId = client.Id,
                 AsnId = asnPoBacked.Id,
                 DockDoorId = door02.Id,
-                AppointmentNumber = "APT-FAC-ORD1-20261102-0001",
+                AppointmentNumber = apptNumber,
                 StartTime = DateTime.UtcNow.AddHours(2),
                 EndTime = DateTime.UtcNow.AddHours(3),
                 Status = DockAppointmentStatus.Scheduled,
-                CarrierName = "Apex Fleet Express",
+                CarrierName = isNepalOnly ? "NCM Express Freight" : "Apex Fleet Express",
                 TrailerNumber = "TR-APX-8800",
-                DriverName = "Marcus Vance",
-                DriverPhone = "312-555-8899",
+                DriverName = isNepalOnly ? "Ramesh Shrestha" : "Marcus Vance",
+                DriverPhone = isNepalOnly ? "+977-9851008899" : "312-555-8899",
                 Notes = "Standard scheduled morning arrival"
             };
             _context.DockAppointments.Add(appointment);
@@ -1090,8 +1168,9 @@ public class DbInitializer
         }
 
         // 3. Active Yard Visit (Checked-in trailer waiting in yard)
+        var visitNumber = isNepalOnly ? "YV-FAC-KTM1-20261102-0001" : "YV-FAC-ORD1-20261102-0001";
         var yardVisit = await _context.YardVisits
-            .FirstOrDefaultAsync(y => y.FacilityId == facility.Id && y.VisitNumber == "YV-FAC-ORD1-20261102-0001");
+            .FirstOrDefaultAsync(y => y.FacilityId == facility.Id && y.VisitNumber == visitNumber);
         if (yardVisit == null)
         {
             yardVisit = new YardVisit
@@ -1100,12 +1179,12 @@ public class DbInitializer
                 ClientId = client.Id,
                 AsnId = asnPoBacked.Id,
                 DockAppointmentId = appointment.Id,
-                VisitNumber = "YV-FAC-ORD1-20261102-0001",
-                CarrierName = "Apex Fleet Express",
+                VisitNumber = visitNumber,
+                CarrierName = isNepalOnly ? "NCM Express Freight" : "Apex Fleet Express",
                 TrailerNumber = "TR-APX-8800",
-                LicensePlate = "IL-8877-TR",
-                DriverName = "Marcus Vance",
-                DriverPhone = "312-555-8899",
+                LicensePlate = isNepalOnly ? "BA-02-JA-8877" : "IL-8877-TR",
+                DriverName = isNepalOnly ? "Ramesh Shrestha" : "Marcus Vance",
+                DriverPhone = isNepalOnly ? "+977-9851008899" : "312-555-8899",
                 CheckInTime = DateTime.UtcNow.AddMinutes(-45),
                 Status = YardVisitStatus.WaitingInYard,
                 ParkingLocation = "Yard-Lane-03",
@@ -1116,8 +1195,9 @@ public class DbInitializer
         }
 
         // 4. Sample Receiving Session & Inspection Discrepancy
+        var sessionNumber = isNepalOnly ? "RCV-FAC-KTM1-20261102-0001" : "RCV-FAC-ORD1-20261102-0001";
         var receivingSession = await _context.ReceivingSessions
-            .FirstOrDefaultAsync(s => s.FacilityId == facility.Id && s.SessionNumber == "RCV-FAC-ORD1-20261102-0001");
+            .FirstOrDefaultAsync(s => s.FacilityId == facility.Id && s.SessionNumber == sessionNumber);
         if (receivingSession == null)
         {
             var adminUser = await _context.Users.FirstOrDefaultAsync(u => u.Email == "admin@3pllogistics.com");
@@ -1134,14 +1214,14 @@ public class DbInitializer
                 ClientId = client.Id,
                 AsnId = asnPoBacked.Id,
                 PurchaseOrderId = asnPoBacked.PurchaseOrderId,
-                SessionNumber = "RCV-FAC-ORD1-20261102-0001",
+                SessionNumber = sessionNumber,
                 Status = ReceivingStatus.InProgress,
                 StartedAtUtc = DateTime.UtcNow.AddMinutes(-30),
                 ReceivedByUserId = adminUserId,
                 InitialProbeTemperature = 4.2m,
-                SealNumber = "SEAL-ORD-8811",
+                SealNumber = isNepalOnly ? "SEAL-KTM-8811" : "SEAL-ORD-8811",
                 SealIntact = true,
-                Notes = "Morning scheduled intake for Mediterranean Olive Oil",
+                Notes = isNepalOnly ? "Morning scheduled intake for Himalayan Olive Oil" : "Morning scheduled intake for Mediterranean Olive Oil",
                 IsBlindReceiving = false,
                 RequiresSupervisorApproval = false
             };
@@ -1248,7 +1328,7 @@ public class DbInitializer
         }
     }
 
-    private async Task SeedCrossDockEntitiesAsync(Facility facility, Client client)
+    private async Task SeedCrossDockEntitiesAsync(Facility facility, Client client, bool isNepalOnly)
     {
         if (!await _context.OutboundOrders.AnyAsync())
         {
@@ -1258,22 +1338,39 @@ public class DbInitializer
                 var customer = await _context.Customers.FirstOrDefaultAsync(c => c.ClientId == client.Id && c.CustomerCode == "CUST-METRO-01");
                 if (customer == null)
                 {
-                    customer = new Customer
-                    {
-                        ClientId = client.Id,
-                        CustomerCode = "CUST-METRO-01",
-                        CustomerName = "Metro Hospital Network",
-                        CustomerType = CustomerType.WholesaleDistributor,
-                        ContactName = "Dr. Robert Vance",
-                        Email = "logistics@metrohospital.org",
-                        Phone = "312-555-0199",
-                        DefaultAddressLine1 = "1200 Health Parkway",
-                        DefaultCity = "Chicago",
-                        DefaultStateOrProvince = "IL",
-                        DefaultPostalCode = "60601",
-                        DefaultCountryCode = "US",
-                        IsActive = true
-                    };
+                    customer = isNepalOnly
+                        ? new Customer
+                        {
+                            ClientId = client.Id,
+                            CustomerCode = "CUST-METRO-01",
+                            CustomerName = "Grande Metro Hospital Network",
+                            CustomerType = CustomerType.WholesaleDistributor,
+                            ContactName = "Dr. Anil Sharma",
+                            Email = "logistics@grandemetro.org.np",
+                            Phone = "+977-1-5159266",
+                            DefaultAddressLine1 = "Dhapasi Ring Road",
+                            DefaultCity = "Kathmandu",
+                            DefaultStateOrProvince = "Bagmati",
+                            DefaultPostalCode = "44600",
+                            DefaultCountryCode = "NP",
+                            IsActive = true
+                        }
+                        : new Customer
+                        {
+                            ClientId = client.Id,
+                            CustomerCode = "CUST-METRO-01",
+                            CustomerName = "Metro Hospital Network",
+                            CustomerType = CustomerType.WholesaleDistributor,
+                            ContactName = "Dr. Robert Vance",
+                            Email = "logistics@metrohospital.org",
+                            Phone = "312-555-0199",
+                            DefaultAddressLine1 = "1200 Health Parkway",
+                            DefaultCity = "Chicago",
+                            DefaultStateOrProvince = "IL",
+                            DefaultPostalCode = "60601",
+                            DefaultCountryCode = "US",
+                            IsActive = true
+                        };
                     _context.Customers.Add(customer);
                     await _context.SaveChangesAsync();
                 }
@@ -1287,27 +1384,42 @@ public class DbInitializer
                     ExternalOrderReference = "PO-METRO-9871",
                     OrderType = OutboundOrderType.B2BSalesOrder,
                     ServiceLevel = CarrierServiceLevel.StandardGround,
-                    CarrierCode = "UPS_FREIGHT",
-                    CustomerName = "Metro Hospital Network",
+                    CarrierCode = isNepalOnly ? "SIM-NCM" : "UPS_FREIGHT",
+                    CustomerName = customer.CustomerName,
                     Status = OutboundOrderStatus.Released,
                     Priority = 2,
                     RequiredShipDateUtc = DateTime.UtcNow.AddDays(1)
                 };
 
-                var address = new ShippingAddress
-                {
-                    OutboundOrderId = outboundOrder.Id,
-                    RecipientName = "Receiving Bay 4",
-                    CompanyName = "Metro Hospital Logistics Hub",
-                    AddressLine1 = "1200 Health Parkway",
-                    AddressLine2 = "Dock B",
-                    City = "Chicago",
-                    StateOrProvince = "IL",
-                    PostalCode = "60601",
-                    CountryCode = "US",
-                    PhoneNumber = "312-555-0199",
-                    DeliveryInstructions = "Call dock coordinator 30 min before arrival"
-                };
+                var address = isNepalOnly
+                    ? new ShippingAddress
+                    {
+                        OutboundOrderId = outboundOrder.Id,
+                        RecipientName = "Receiving Bay 4",
+                        CompanyName = "Grande Metro Hospital Logistics Hub",
+                        AddressLine1 = "Dhapasi Ring Road",
+                        AddressLine2 = "Dock B",
+                        City = "Kathmandu",
+                        StateOrProvince = "Bagmati",
+                        PostalCode = "44600",
+                        CountryCode = "NP",
+                        PhoneNumber = "+977-1-5159266",
+                        DeliveryInstructions = "Call dock coordinator 30 min before arrival"
+                    }
+                    : new ShippingAddress
+                    {
+                        OutboundOrderId = outboundOrder.Id,
+                        RecipientName = "Receiving Bay 4",
+                        CompanyName = "Metro Hospital Logistics Hub",
+                        AddressLine1 = "1200 Health Parkway",
+                        AddressLine2 = "Dock B",
+                        City = "Chicago",
+                        StateOrProvince = "IL",
+                        PostalCode = "60601",
+                        CountryCode = "US",
+                        PhoneNumber = "312-555-0199",
+                        DeliveryInstructions = "Call dock coordinator 30 min before arrival"
+                    };
                 outboundOrder.SetShippingAddress(address);
 
                 var line = new OutboundOrderLine

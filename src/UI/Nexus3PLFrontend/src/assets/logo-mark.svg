@@ -1,34 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
-  <defs>
-    <linearGradient id="topGrad" x1="50" y1="8" x2="50" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6b6eff" />
-      <stop offset="100%" stop-color="#5254e6" />
-    </linearGradient>
-    <linearGradient id="leftGrad" x1="12" y1="28" x2="50" y2="92" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e293b" />
-      <stop offset="100%" stop-color="#0f172a" />
-    </linearGradient>
-    <linearGradient id="rightGrad" x1="50" y1="48" x2="88" y2="92" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#06b6d4" />
-      <stop offset="100%" stop-color="#0284c7" />
-    </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.18" />
-    </filter>
-  </defs>
+  <!-- Nexus3PL Interlocking Isometric Hexagonal "N" Mark (Light Surface Variant) -->
+  <!-- Left Pillar & Upper Diagonal — Deep Navy #0B1B3D -->
+  <path d="M 16 29 L 29 21.5 L 29 66.5 L 43 74.5 L 43 87 L 16 71.5 Z" fill="#0B1B3D" />
+  <path d="M 33 19 L 47 11 L 67 22.5 L 55 29.5 L 33 19 Z" fill="#132854" />
+  <path d="M 29 33 L 57 49.5 L 46 56 L 29 46 Z" fill="#0B1B3D" />
 
-  <!-- Hexagon Outer Shape -->
-  <g filter="url(#shadow)">
-    <!-- Top Face -->
-    <path d="M 50 10 L 86 31 L 50 51 L 14 31 Z" fill="url(#topGrad)" />
-    <!-- Left Face -->
-    <path d="M 14 31 L 50 51 L 50 90 L 14 70 Z" fill="url(#leftGrad)" />
-    <!-- Right Face -->
-    <path d="M 50 51 L 86 31 L 86 70 L 50 90 Z" fill="url(#rightGrad)" />
+  <!-- Center Interlocking Ribbon — Royal Blue #2563EB -->
+  <path d="M 33 23.5 L 47 15.5 L 70 67 L 56 75 L 33 23.5 Z" fill="#2563EB" opacity="0.16" />
+  <path d="M 46 11 L 58 18 L 58 55 L 70 48 L 70 62 L 46 76 L 46 39 L 33 46.5 L 33 32.5 Z" fill="#2563EB" />
+  <path d="M 59 12.5 L 71 19.5 L 71 58 L 59 51 Z" fill="#1D4ED8" />
 
-    <!-- High-Tech Arrow Overlays / Velocity Vectors -->
-    <path d="M 50 20 L 72 32 L 50 44 L 28 32 Z" fill="#ffffff" fill-opacity="0.22" />
-    <path d="M 50 56 L 76 41 L 76 68 L 50 83 Z" fill="#ffffff" fill-opacity="0.12" />
-    <circle cx="50" cy="51" r="3.5" fill="#38bdf8" />
-  </g>
+  <!-- Right Pillar & Lower Ribbon — Cyan #0284C7 -->
+  <path d="M 74 22 L 86 29 L 86 71.5 L 56 89 L 44 82 L 74 64.5 Z" fill="#0284C7" />
+  <path d="M 48 61.5 L 60 54.5 L 86 69.5 L 74 76.5 Z" fill="#0EA5E9" />
+  <path d="M 74 22 L 86 29 L 86 45 L 74 38 Z" fill="#0369A1" />
+
+  <!-- Crisp geometric highlight bevels -->
+  <path d="M 16 29 L 29 21.5 L 29 28 L 21 32.5 L 21 68 L 16 71.5 Z" fill="#1E3A8A" opacity="0.35" />
+  <path d="M 50 11 L 58 15.5 L 58 21 L 50 16.5 Z" fill="#60A5FA" opacity="0.6" />
 </svg>

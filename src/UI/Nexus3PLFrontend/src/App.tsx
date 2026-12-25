@@ -9,6 +9,7 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { DashboardPage } from './pages/DashboardPage';
 import { ADMIN_SCHEMA_ROUTE_MAP } from './config/adminRoutes';
 import { UserType } from './types/auth';
+import { NexusToaster } from './components/ui/Toast';
 import './styles/base.css';
 
 // Route-level code splitting (Phase 7.7.15) — keeps initial bundle lean and eliminates >500 kB chunk warnings
@@ -360,6 +361,7 @@ export const App: React.FC = () => {
       <AuthProvider>
         <FacilityProvider>
           <AppRoutes />
+          <NexusToaster />
         </FacilityProvider>
       </AuthProvider>
     </RouterProvider>

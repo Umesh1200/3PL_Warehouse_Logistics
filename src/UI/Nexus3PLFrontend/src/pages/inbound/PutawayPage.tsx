@@ -3,6 +3,7 @@ import { useFacility } from '../../context/FacilityContext';
 import { useAuth } from '../../context/AuthContext';
 import { putawayApi } from '../../services/putawayApi';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert } from '../../components/ui';
 import { formatTime } from '../../utils/formatters';
 import {
   PutawayTaskDto,
@@ -356,33 +357,21 @@ export const PutawayPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className={`alert-banner ${feedback.type}`} role="alert" data-testid="putaway-feedback">
-          <div className="alert-content">
-            <AppIcon
-              name={feedback.type === 'success' ? 'CheckCircle2' : 'AlertCircle'}
-              size="md"
-              color={feedback.type === 'success' ? 'success' : 'danger'}
-            />
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            className="alert-close"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss alert"
-          >
-            <AppIcon name="X" size="sm" />
-          </button>
-        </div>
+        <Alert
+          tone={feedback.type === 'success' ? 'success' : 'danger'}
+          role="alert"
+          data-testid="putaway-feedback"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+        >
+          {feedback.message}
+        </Alert>
       )}
 
       {error && (
-        <div className="alert-banner error" role="alert">
-          <div className="alert-content">
-            <AppIcon name="AlertTriangle" size="md" color="danger" />
-            <span>{error}</span>
-          </div>
-        </div>
+        <Alert tone="danger" role="alert">
+          {error}
+        </Alert>
       )}
 
       {/* VIEW SELECTOR TABS */}

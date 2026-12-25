@@ -90,6 +90,7 @@ jobs:
       Redis__ConnectionString: 127.0.0.1:6379,abortConnect=false
       ASPNETCORE_URLS: http://127.0.0.1:5000
       ASPNETCORE_ENVIRONMENT: Development
+      Seeding__RegionProfile: MultiCountry
       Cors__AllowedOrigins__0: http://127.0.0.1:4174
     steps:
       - uses: actions/checkout@v4

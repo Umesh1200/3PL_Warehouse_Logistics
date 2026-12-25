@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
+  plugins: [tailwindcss()],
   server: {
     port: 3001,
     strictPort: true,
@@ -41,6 +43,13 @@ export default defineConfig({
           }
           if (normalized.includes('/node_modules/lucide-react/')) {
             return 'vendor-lucide';
+          }
+          if (
+            normalized.includes('/node_modules/recharts/') ||
+            normalized.includes('/node_modules/d3-') ||
+            normalized.includes('/node_modules/victory-vendor/')
+          ) {
+            return 'vendor-charts';
           }
           return undefined;
         },

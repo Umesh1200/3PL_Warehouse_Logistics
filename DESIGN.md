@@ -1,8 +1,8 @@
 # Nexus3PL — Enterprise Design System (`DESIGN.md`)
 
-- **Canonical Direction:** **Concept D — Nexus3PL Enterprise**
-- **Status:** **Approved Production Design System (Phase 7.7.18 Formal Closure)**
-- **Reference Implementation:** `src/UI/Nexus3PLFrontend/src/design-system/` & `src/UI/Nexus3PLFrontend/src/components/ui/`
+- **Canonical Direction:** **Nexus3PL Design System v2** (Stitch Project `2758940102867754370`, Asset `assets/285918517000143013`) — evolved from Concept D
+- **Status:** **Phase 2 Foundation Implemented (Tailwind CSS v4 + shadcn/ui + Radix UI + Recharts + Sonner)**
+- **Reference Implementation:** `src/UI/Nexus3PLFrontend/src/design-system/`, `src/UI/Nexus3PLFrontend/src/lib/cn.ts`, & `src/UI/Nexus3PLFrontend/src/components/ui/`
 - **Golden Visual Baselines:** [`docs/visual-evidence/golden-baselines/manifest.json`](docs/visual-evidence/golden-baselines/manifest.json) (`25` SHA-256-verified PNGs)
 
 ---
@@ -11,10 +11,12 @@
 
 Nexus3PL is a high-precision commercial enterprise platform for multi-tenant, multi-country 3PL warehouse management, transportation, and financial intelligence.
 
-- **Palette & Restraint:**
-  - Deep slate enterprise navigation rail (`--ds-nav-bg`, `#0f172a` / `#101828`).
-  - Enterprise Blue primary accent (`--ds-brand-primary`, blue-600 `#155eef`) with restrained teal secondary accent (`--ds-brand-accent`, teal-700).
-  - Neutral application canvas (`--ds-bg-canvas`) and crisp white content surfaces (`--ds-bg-surface`) separated by subtle borders (`--ds-border-subtle`).
+- **Palette & Restraint (Approved v2 Brand Sheet):**
+  - Deep Navy sidebar & dark hero scrims (`--ds-nav-bg` / `--ds-brand-navy`, `#0B1B3D`).
+  - Royal Blue primary accent (`--ds-brand-primary`, `#2563EB`; hover `#1D4ED8`).
+  - Cyan secondary accent (`--ds-brand-accent`, `#0284C7`; soft `#F0F9FF`).
+  - Neutral application canvas (`--ds-bg-canvas`, `#F8FAFC`) and crisp white content surfaces (`--ds-bg-surface`, `#FFFFFF`) separated by subtle borders (`--ds-border-subtle`).
+  - **Logo Mark:** Interlocking isometric hexagonal **"N"** ribbon (`logo-mark.svg` light / `logo-mark-dark.svg` dark) rendered via `<BrandLogo />`.
   - **Avoid:** purple/indigo legacy gradients, decorative glows, unnecessary nested cards, forced all-uppercase headings, and redundant status badge clutter.
 - **Hierarchy & Copy:** Sentence-case headings, single `<h1>` per route, concise operational labels (no repeated facility pills or duplicate refresh buttons), and explicit Bikram Sambat (`BS`) dual dates alongside Gregorian dates for Nepal (`NP` / `Asia/Kathmandu`) scopes.
 
@@ -30,6 +32,7 @@ Single source of truth inside `src/UI/Nexus3PLFrontend/src/design-system/` (load
 | `primitives.css` | Raw scales (`--ds-primitive-*`): 8 palettes, `4px` spacing scale, radii, type scale, weights, line heights (incl. Devanagari `1.65`), letter spacing, and motion timings. |
 | `semantic.css` | Semantic & component token contracts: `--ds-bg-*`, `--ds-nav-*`, `--ds-text-*`, `--ds-border-*`, `--ds-brand-*`, `--ds-status-*` (`success`, `warning`, `danger`, `info`, `neutral`), `--ds-evidence-*` (`missing`, `stale`, `restricted`, `zero`), `--ds-font-*`, `--ds-chart-*`, and `--ds-btn-*` / `--ds-input-*` / `--ds-table-*` / `--ds-dialog-*` / `--ds-drawer-*`. |
 | `accessibility.css` | Opt-in WCAG 2.2 AA utilities (`.ds-sr-only`, `.ds-tabular`, `.ds-mono`, `.ds-devanagari`, `.ds-focus-ring`, `.ds-status-marker`), `prefers-reduced-motion: reduce`, and `forced-colors: active`. |
+| `tailwind.css` | Zero-conflict Tailwind CSS v4 entry (`@theme` + `utilities.css` WITHOUT Preflight so legacy pages stay intact during Phase 3 migration). |
 | `tokens.ts` | Typed contract mirroring `DensityMode`, `BREAKPOINTS`, `SHELL_DIMENSIONS`, `EvidenceState`, `DENSITY_STORAGE_KEY`, and `applyDensityAttribute()`. |
 
 ---

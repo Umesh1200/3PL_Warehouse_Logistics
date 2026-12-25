@@ -4,18 +4,25 @@
  */
 
 :root {
-  /* === Brand Blue Scale (Concept D Primary #155EEF) === */
-  --ds-primitive-blue-50:   #eff4ff;
-  --ds-primitive-blue-100:  #d1e0ff;
-  --ds-primitive-blue-200:  #b2ccff;
-  --ds-primitive-blue-300:  #84adff;
-  --ds-primitive-blue-400:  #528bff;
-  --ds-primitive-blue-500:  #2970ff;
-  --ds-primitive-blue-600:  #155eef;
-  --ds-primitive-blue-700:  #0e4dce;
-  --ds-primitive-blue-800:  #174ea6;
-  --ds-primitive-blue-900:  #00359e;
-  --ds-primitive-blue-950:  #002266;
+  /* === Brand Blue Scale (Design System v2 Primary #2563EB) === */
+  --ds-primitive-blue-50:   #eff6ff;
+  --ds-primitive-blue-100:  #dbeafe;
+  --ds-primitive-blue-200:  #bfdbfe;
+  --ds-primitive-blue-300:  #93c5fd;
+  --ds-primitive-blue-400:  #60a5fa;
+  --ds-primitive-blue-500:  #3b82f6;
+  --ds-primitive-blue-600:  #2563eb;
+  --ds-primitive-blue-700:  #1d4ed8;
+  --ds-primitive-blue-800:  #1e40af;
+  --ds-primitive-blue-900:  #1e3a8a;
+  --ds-primitive-blue-950:  #172554;
+
+  /* === Nexus3PL Deep Navy & Cyan Brand Primitives === */
+  --ds-primitive-navy-900:  #0b1b3d;
+  --ds-primitive-navy-800:  #132854;
+  --ds-primitive-cyan-50:   #f0f9ff;
+  --ds-primitive-cyan-600:  #0284c7;
+  --ds-primitive-cyan-700:  #0369a1;
 
   /* === Deep Navy / Slate Scale (Navigation & Enterprise Ink) === */
   --ds-primitive-slate-50:  #f8fafc;

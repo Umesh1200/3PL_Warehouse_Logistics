@@ -6,6 +6,7 @@ import {
   SchemaFilterDefinition,
 } from '../../types/schema';
 import { AppIcon } from '../common/AppIcon';
+import { Alert } from '../ui';
 import { StatusBadge } from '../common/StatusBadge';
 import { AuthContext } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
@@ -335,10 +336,9 @@ export const DynamicList: React.FC<DynamicListProps> = ({
       </div>
 
       {error && (
-        <div className="alert-notice alert-danger" role="alert">
-          <AppIcon name="AlertCircle" size="sm" color="danger" />
-          <span>{error}</span>
-        </div>
+        <Alert tone="danger" role="alert">
+          {error}
+        </Alert>
       )}
 
       {/* TABLE & RESPONSIVE CARD CONTAINER */}

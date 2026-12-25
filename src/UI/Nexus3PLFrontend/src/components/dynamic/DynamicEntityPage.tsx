@@ -6,6 +6,7 @@ import { DynamicForm } from './DynamicForm';
 import { EffectivePolicyInspector } from './EffectivePolicyInspector';
 import { Modal } from '../common/Modal';
 import { AppIcon } from '../common/AppIcon';
+import { Alert, Button, ErrorState } from '../ui';
 import { apiClient, ApiError } from '../../services/apiClient';
 import { AuthContext } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
@@ -806,14 +807,13 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
 
   if (schemaError || !schema) {
     return (
-      <div className="card error-schema-card" role="alert" data-testid="schema-error-card">
-        <AppIcon name="AlertTriangle" size="lg" color="danger" />
-        <h3>Schema Access Error</h3>
-        <p>{schemaError || `Unable to load schema definition for '${entityName}'.`}</p>
-        <button type="button" className="btn btn-secondary" onClick={() => window.location.reload()}>
-          Retry
-        </button>
-      </div>
+      <ErrorState
+        title="Schema Access Error"
+        message={schemaError || `Unable to load schema definition for '${entityName}'.`}
+        onRetry={() => window.location.reload()}
+        className="card error-schema-card"
+        data-testid="schema-error-card"
+      />
     );
   }
 
@@ -884,26 +884,16 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
       </div>
 
       {feedback && (
-        <div
-          className={`alert-notice ${feedback.type === 'success' ? 'alert-success' : 'alert-danger'}`}
+        <Alert
+          tone={feedback.type === 'success' ? 'success' : 'danger'}
           role="alert"
           data-testid="feedback-banner"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+          dismissLabel="Dismiss feedback alert"
         >
-          <AppIcon
-            name={feedback.type === 'success' ? 'CheckCircle2' : 'AlertCircle'}
-            size="sm"
-            color={feedback.type === 'success' ? 'success' : 'danger'}
-          />
-          <span style={{ flex: 1 }}>{feedback.message}</span>
-          <button
-            type="button"
-            className="alert-dismiss-btn"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss feedback alert"
-          >
-            <AppIcon name="X" size="xs" />
-          </button>
-        </div>
+          {feedback.message}
+        </Alert>
       )}
 
       {/* DYNAMIC LIST */}
@@ -951,17 +941,24 @@ export const DynamicEntityPage: React.FC<DynamicEntityPageProps> = ({
         maxWidth="760px"
       >
         {conflictRecordId && (
-          <div className="conflict-banner" role="alert" data-testid="concurrency-conflict-banner">
-            <span>Record was modified concurrently on the server.</span>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={handleReloadAfterConflict}
-              data-testid="reload-latest-btn"
-            >
-              Reload Latest Record
-            </button>
-          </div>
+          <Alert
+            tone="warning"
+            role="alert"
+            data-testid="concurrency-conflict-banner"
+            action={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleReloadAfterConflict}
+                data-testid="reload-latest-btn"
+              >
+                Reload Latest Record
+              </Button>
+            }
+          >
+            Record was modified concurrently on the server.
+          </Alert>
         )}
         <DynamicForm
           key={`${schema.name}:${editingItem?.[schema.primaryKey] ?? 'create'}:${editingItem?.configRevision ?? editingItem?.version ?? '0'}:${scopeGenRef.current}`}

@@ -1,64 +1,64 @@
-/* Nexus3PL Design Tokens — Phase 7.7.5 Production Design System + Legacy Compatibility Bridge
- * Imports authoritative Concept D production tokens (--ds-*) and local OFL fonts.
- * Existing legacy variables below retain their Phase 7.7.3 values to avoid unintended
- * redesign of unmigrated pages during incremental migration (Phases 7.7.6–7.7.14).
+/* Nexus3PL Design Tokens — Design System v2 Unified Bridge
+ * Binds all legacy variables directly to authoritative v2 --ds-* tokens
+ * (#0B1B3D Deep Navy, #2563EB Royal Blue, #0284C7 Cyan, #F8FAFC Base).
+ * Zero legacy purple/indigo drift.
  */
 @import '../design-system/index.css';
 
 :root {
   /* Brand Identity */
-  --brand-primary:          #5254e6;  /* Contrast on White: 5.57:1 (PASS >= 4.5:1) */
-  --brand-primary-hover:    #4345d0;
-  --brand-primary-light:    #eeefff;
-  --brand-accent:           #0284c7;  /* Logistics Cyan/Teal */
-  --brand-accent-hover:     #0369a1;
-  --brand-navy-900:         #0f172a;  /* Sidebar Canvas */
-  --brand-navy-800:         #1e293b;  /* Sidebar Item Active */
-  --brand-navy-700:         #334155;  /* Sidebar Borders */
+  --brand-primary:          var(--ds-brand-primary);
+  --brand-primary-hover:    var(--ds-brand-primary-hover);
+  --brand-primary-light:    var(--ds-brand-primary-soft);
+  --brand-accent:           var(--ds-brand-accent);
+  --brand-accent-hover:     var(--ds-primitive-cyan-700);
+  --brand-navy-900:         var(--ds-nav-bg);
+  --brand-navy-800:         var(--ds-nav-bg-hover);
+  --brand-navy-700:         var(--ds-primitive-slate-700);
 
   /* Neutral Canvas & Surfaces */
-  --bg-app:                 #f5f5f9;  /* Sneat Light Gray Canvas */
-  --bg-card:                #ffffff;  /* Elevated Card Surface */
-  --bg-input:               #ffffff;
-  --border-subtle:          #d8dbe0;  /* Interior divider */
-  --border-actionable:      #64748b;  /* Actionable input border (4.76:1 on White, WCAG 1.4.11 PASS >= 3.0:1) */
-  --border-focus:           #5254e6;
+  --bg-app:                 var(--ds-bg-canvas);
+  --bg-card:                var(--ds-bg-surface);
+  --bg-input:               var(--ds-bg-surface);
+  --border-subtle:          var(--ds-border-subtle);
+  --border-actionable:      #cbd5e1;
+  --border-focus:           var(--ds-brand-primary);
 
   /* Typography Colors */
-  --text-main:              #233446;  /* High-Contrast Main Text: 11.2:1 on White */
-  --text-muted:             #546577;  /* Muted Text: 5.99:1 on White (WCAG AA PASS >= 4.5:1) */
-  --text-inverse:           #ffffff;
+  --text-main:              var(--ds-text-primary);
+  --text-muted:             var(--ds-text-secondary);
+  --text-inverse:           var(--ds-text-inverse);
 
-  /* Semantic Status Tokens (High-Contrast Dark Text on Tinted Background) */
-  --status-success-bg:      #e8fadf;
-  --status-success-text:    #0f6229;  /* 6.82:1 on #e8fadf (PASS >= 4.5:1) */
-  --status-success-border:  #8ce080;
+  /* Semantic Status Tokens (High-Contrast WCAG 2.2 AA) */
+  --status-success-bg:      #ecfdf5;
+  --status-success-text:    #065f46;
+  --status-success-border:  #a7f3d0;
 
-  --status-warning-bg:      #fff5e0;
-  --status-warning-text:    #7a4d00;  /* 6.54:1 on #fff5e0 (PASS >= 4.5:1) */
-  --status-warning-border:  #ffd580;
+  --status-warning-bg:      #fffbeb;
+  --status-warning-text:    #92400e;
+  --status-warning-border:  #fde68a;
 
-  --status-danger-bg:       #ffe5e1;
-  --status-danger-text:     #b3261e;  /* 5.52:1 on #ffe5e1 (PASS >= 4.5:1) */
-  --status-danger-border:   #ff998f;
+  --status-danger-bg:       #fef2f2;
+  --status-danger-text:     #991b1b;
+  --status-danger-border:   #fecaca;
 
-  --status-info-bg:         #dcf7fd;
-  --status-info-text:       #006782;  /* 5.85:1 on #dcf7fd (PASS >= 4.5:1) */
-  --status-info-border:     #7ce4f8;
+  --status-info-bg:         #f0f9ff;
+  --status-info-text:       #075985;
+  --status-info-border:     #bae6fd;
 
   /* Layout, Radii & Shadows */
   --font-family:            var(--ds-font-sans);
   --radius-xs:              4px;
   --radius-sm:              6px;
-  --radius-md:              10px;
-  --radius-lg:              16px;
+  --radius-md:              8px;
+  --radius-lg:              12px;
   --radius-full:            9999px;
 
-  --shadow-sm:              0 1px 2px 0 rgba(15, 23, 42, 0.05);
-  --shadow-card:            0 2px 14px 0 rgba(35, 52, 70, 0.08);
-  --shadow-dropdown:        0 10px 25px 0 rgba(35, 52, 70, 0.15);
-  --shadow-glow:            0 0 20px rgba(82, 84, 230, 0.25);
+  --shadow-sm:              0 1px 2px 0 rgba(11, 27, 61, 0.05);
+  --shadow-card:            0 1px 3px 0 rgba(11, 27, 61, 0.06), 0 1px 2px -1px rgba(11, 27, 61, 0.04);
+  --shadow-dropdown:        0 10px 25px -4px rgba(11, 27, 61, 0.14);
+  --shadow-glow:            0 0 0 3px rgba(37, 99, 235, 0.14);
 
   --transition-fast:        0.15s ease-in-out;
-  --transition-normal:      0.25s ease-in-out;
+  --transition-normal:      0.22s ease-in-out;
 }

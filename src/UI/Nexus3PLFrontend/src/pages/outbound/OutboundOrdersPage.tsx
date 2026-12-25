@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert, Button } from '../../components/ui';
 import { BulkOrderImportModal } from '../../components/outbound/BulkOrderImportModal';
 import { OrderCreateModal } from '../../components/outbound/OrderCreateModal';
 import { OrderDetailDrawer } from '../../components/outbound/OrderDetailDrawer';
@@ -198,17 +199,15 @@ export const OutboundOrdersPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className="outbound-alert success" role="status">
-          <span>{feedback}</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss notification"
-          >
-            Dismiss
-          </button>
-        </div>
+        <Alert
+          tone="success"
+          role="status"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+          dismissLabel="Dismiss notification"
+        >
+          {feedback}
+        </Alert>
       )}
 
       {canView ? (
@@ -349,12 +348,18 @@ export const OutboundOrdersPage: React.FC = () => {
           </div>
 
           {error && (
-            <div className="outbound-alert error" role="alert" data-testid="orders-error-banner">
-              <span>{error}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => loadOrders()}>
-                Retry
-              </button>
-            </div>
+            <Alert
+              tone="danger"
+              role="alert"
+              data-testid="orders-error-banner"
+              action={
+                <Button type="button" variant="secondary" size="sm" onClick={() => loadOrders()}>
+                  Retry
+                </Button>
+              }
+            >
+              {error}
+            </Alert>
           )}
 
           <div className="card">

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <!-- Nexus3PL Interlocking Isometric Hexagonal "N" Mark (Dark Surface Variant) -->
+  <!-- Left Pillar & Upper Diagonal — Crisp White -->
+  <path d="M 16 29 L 29 21.5 L 29 66.5 L 43 74.5 L 43 87 L 16 71.5 Z" fill="#FFFFFF" />
+  <path d="M 33 19 L 47 11 L 67 22.5 L 55 29.5 L 33 19 Z" fill="#E2E8F0" />
+  <path d="M 29 33 L 57 49.5 L 46 56 L 29 46 Z" fill="#F1F5F9" />
+
+  <!-- Center Interlocking Ribbon — Bright Royal Blue #3B82F6 -->
+  <path d="M 46 11 L 58 18 L 58 55 L 70 48 L 70 62 L 46 76 L 46 39 L 33 46.5 L 33 32.5 Z" fill="#3B82F6" />
+  <path d="M 59 12.5 L 71 19.5 L 71 58 L 59 51 Z" fill="#2563EB" />
+
+  <!-- Right Pillar & Lower Ribbon — Bright Cyan #38BDF8 -->
+  <path d="M 74 22 L 86 29 L 86 71.5 L 56 89 L 44 82 L 74 64.5 Z" fill="#38BDF8" />
+  <path d="M 48 61.5 L 60 54.5 L 86 69.5 L 74 76.5 Z" fill="#7DD3FC" />
+  <path d="M 74 22 L 86 29 L 86 45 L 74 38 Z" fill="#0284C7" />
+</svg>

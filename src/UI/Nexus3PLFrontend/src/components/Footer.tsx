@@ -1,12 +1,14 @@
 import React from 'react';
-import logoFull from '../assets/logo-full.svg';
+import { BrandLogo } from './ui';
 
 export const Footer: React.FC = () => {
   return (
     <footer className="footer-wrap">
       <div className="container footer-inner">
         <div className="footer-brand">
-          <img src={logoFull} alt="Nexus3PL Logo" className="footer-logo" />
+          <div style={{ marginBottom: 14 }}>
+            <BrandLogo variant="dark" size={30} subtitle="ENTERPRISE WMS & LOGISTICS" imgAlt="Nexus3PL Logo" />
+          </div>
           <p className="footer-tagline">
             Next-Generation 3PL Warehouse Logistics &amp; Courier Transportation Operating System.
           </p>
@@ -55,10 +57,10 @@ export const Footer: React.FC = () => {
 
       <style>{`
         .footer-wrap {
-          background: #0f172a;
+          background: #0b1b3d;
           color: #cbd5e1;
           padding: 60px 0 0;
-          border-top: 1px solid var(--brand-navy-700);
+          border-top: 1px solid rgba(255, 255, 255, 0.08);
         }
         .footer-inner {
           display: grid;

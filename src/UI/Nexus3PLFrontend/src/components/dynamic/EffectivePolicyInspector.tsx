@@ -4,6 +4,7 @@ import { apiClient } from '../../services/apiClient';
 import { useFacility } from '../../context/FacilityContext';
 import { useAuth } from '../../context/AuthContext';
 import { AppIcon } from '../common/AppIcon';
+import { Alert } from '../ui';
 import { StatusBadge } from '../common/StatusBadge';
 
 export interface EffectivePolicyInspectorProps {
@@ -195,8 +196,8 @@ export const EffectivePolicyInspector: React.FC<EffectivePolicyInspectorProps> =
         </button>
       </div>
 
-      {error && <div className="alert-notice alert-danger" role="alert">{error}</div>}
-      {statusNote && <div className="alert-notice" style={{ background: '#f8fafc', border: '1px solid var(--border-subtle)' }}>{statusNote}</div>}
+      {error && <Alert tone="danger" role="alert">{error}</Alert>}
+      {statusNote && <Alert tone="info">{statusNote}</Alert>}
 
       {result && (
         <div className="effective-result-card" data-testid="effective-policy-result">

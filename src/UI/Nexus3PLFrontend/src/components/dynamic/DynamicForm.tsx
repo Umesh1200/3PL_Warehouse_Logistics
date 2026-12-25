@@ -6,6 +6,7 @@ import {
   TreeSelectDefinition,
 } from '../../types/schema';
 import { AppIcon } from '../common/AppIcon';
+import { Alert } from '../ui';
 import { AuthContext } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
 import { apiClient } from '../../services/apiClient';
@@ -1031,10 +1032,9 @@ export const DynamicForm: React.FC<DynamicFormProps> = ({
   return (
     <form ref={formRef} className="dynamic-form" onSubmit={handleSubmit} noValidate>
       {errorMessage && (
-        <div className="form-alert-error" role="alert" data-testid="form-error-alert">
-          <AppIcon name="AlertCircle" size="sm" color="danger" />
-          <span>{errorMessage}</span>
-        </div>
+        <Alert tone="danger" role="alert" data-testid="form-error-alert">
+          {errorMessage}
+        </Alert>
       )}
 
       {visibleSections.map((section) => {

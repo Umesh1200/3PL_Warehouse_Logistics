@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, X } from 'lucide-react';
 import { Button } from './Button';
+import { cn } from '../../lib/cn';
 
 export type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
 
@@ -36,33 +37,93 @@ export const Skeleton: React.FC<{ width?: string | number; height?: string | num
   <div className="ui-skeleton" style={{ width, height }} aria-hidden="true" />
 );
 
-export const Alert: React.FC<{ tone?: Exclude<Tone, 'neutral'>; title?: string; children: React.ReactNode }> = ({
-  tone = 'info', title, children,
+export interface AlertProps {
+  tone?: Exclude<Tone, 'neutral'>;
+  title?: string;
+  children: React.ReactNode;
+  dismissible?: boolean;
+  onDismiss?: () => void;
+  dismissLabel?: string;
+  action?: React.ReactNode;
+  className?: string;
+  role?: 'status' | 'alert' | 'note';
+  'data-testid'?: string;
+}
+
+export const Alert: React.FC<AlertProps> = ({
+  tone = 'info',
+  title,
+  children,
+  dismissible = false,
+  onDismiss,
+  dismissLabel = 'Dismiss alert',
+  action,
+  className,
+  role,
+  'data-testid': testId,
 }) => {
-  const Icon = tone === 'success' ? CheckCircle2 : tone === 'warning' ? AlertTriangle : tone === 'danger' ? AlertCircle : Info;
+  const Icon =
+    tone === 'success'
+      ? CheckCircle2
+      : tone === 'warning'
+        ? AlertTriangle
+        : tone === 'danger'
+          ? AlertCircle
+          : Info;
   return (
-    <div className={`ui-alert ui-alert-${tone}`} role={tone === 'danger' ? 'alert' : 'status'}>
-      <Icon size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
-      <div>
-        {title && <strong style={{ display: 'block', marginBottom: 2 }}>{title}</strong>}
-        {children}
+    <div
+      className={cn('ui-alert', `ui-alert-${tone}`, className)}
+      role={role ?? (tone === 'danger' ? 'alert' : 'status')}
+      data-testid={testId}
+    >
+      <Icon size={16} className="ui-alert-ico" aria-hidden="true" />
+      <div className="ui-alert-body">
+        {title && <strong className="ui-alert-title">{title}</strong>}
+        <div className="ui-alert-content">{children}</div>
       </div>
+      {action && <div className="ui-alert-action">{action}</div>}
+      {dismissible && onDismiss && (
+        <button
+          type="button"
+          className="ui-alert-dismiss"
+          onClick={onDismiss}
+          aria-label={dismissLabel}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 };
 
-export const EmptyState: React.FC<{ title: string; description?: string; action?: React.ReactNode }> = ({ title, description, action }) => (
-  <div className="ui-state">
+export const EmptyState: React.FC<{
+  title: string;
+  description?: string;
+  action?: React.ReactNode;
+  className?: string;
+  'data-testid'?: string;
+}> = ({ title, description, action, className, 'data-testid': testId }) => (
+  <div className={cn('ui-state', className)} data-testid={testId}>
     <strong style={{ color: 'var(--ds-text-primary)' }}>{title}</strong>
     {description && <span style={{ maxWidth: 420 }}>{description}</span>}
     {action}
   </div>
 );
 
-export const ErrorState: React.FC<{ title?: string; message: string; onRetry?: () => void }> = ({
-  title = 'Unable to load data', message, onRetry,
+export const ErrorState: React.FC<{
+  title?: string;
+  message: string;
+  onRetry?: () => void;
+  className?: string;
+  'data-testid'?: string;
+}> = ({
+  title = 'Unable to load data',
+  message,
+  onRetry,
+  className,
+  'data-testid': testId,
 }) => (
-  <div className="ui-state" role="alert">
+  <div className={cn('ui-state', className)} role="alert" data-testid={testId}>
     <AlertCircle size={20} style={{ color: 'var(--ds-status-danger-text)' }} aria-hidden="true" />
     <strong style={{ color: 'var(--ds-text-primary)' }}>{title}</strong>
     <span style={{ maxWidth: 420 }}>{message}</span>
@@ -70,10 +131,44 @@ export const ErrorState: React.FC<{ title?: string; message: string; onRetry?: (
   </div>
 );
 
-export const LoadingState: React.FC<{ label?: string }> = ({ label = 'Loading…' }) => (
-  <div className="ui-state" role="status" aria-live="polite">
+export const LoadingState: React.FC<{
+  label?: string;
+  description?: string;
+  className?: string;
+  'data-testid'?: string;
+}> = ({ label = 'Loading…', description, className, 'data-testid': testId }) => (
+  <div className={cn('ui-state', className)} role="status" aria-live="polite" data-testid={testId}>
     <Spinner label={label} />
     <span>{label}</span>
+    {description && <span style={{ maxWidth: 420, fontSize: 'var(--ds-type-helper-size)' }}>{description}</span>}
+  </div>
+);
+
+export interface ForbiddenStateProps {
+  badge?: string;
+  title?: string;
+  children: React.ReactNode;
+  subtext?: React.ReactNode;
+  action?: React.ReactNode;
+  className?: string;
+  'data-testid'?: string;
+}
+
+export const ForbiddenState: React.FC<ForbiddenStateProps> = ({
+  badge = '403 FORBIDDEN',
+  title = 'Access Denied',
+  children,
+  subtext,
+  action,
+  className,
+  'data-testid': testId,
+}) => (
+  <div className={cn('ui-forbidden-card', className)} role="alert" data-testid={testId}>
+    <div className="ui-forbidden-badge">{badge}</div>
+    <h2 className="ui-forbidden-title">{title}</h2>
+    <div className="ui-forbidden-desc">{children}</div>
+    {subtext && <p className="ui-forbidden-sub">{subtext}</p>}
+    {action && <div className="ui-forbidden-actions">{action}</div>}
   </div>
 );
 

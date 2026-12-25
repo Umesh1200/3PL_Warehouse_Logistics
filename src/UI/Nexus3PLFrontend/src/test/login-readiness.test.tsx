@@ -131,6 +131,47 @@ describe('VS-F01-R01: Authoritative Readiness & Recoverable Login State', () => 
       { timeout: 3000 },
     );
   });
+
+  it('shows unreachable port 5000 guidance after 8 failed dev probes and clears when ready', async () => {
+    let calls = 0;
+    let shouldRecover = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1;
+        if (shouldRecover) {
+          return new Response(JSON.stringify({ status: 'ready' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ status: 'unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    renderLogin(vi.fn(), { enableReadinessProbe: true, readinessPollIntervalMs: 15 });
+
+    const banner = await screen.findByTestId('backend-initializing-banner');
+    await waitFor(
+      () => {
+        expect(banner.textContent).toMatch(/Backend not reachable on port 5000/i);
+        expect(banner.textContent).toMatch(/Nexus 3PL — Full Stack/i);
+      },
+      { timeout: 3000 },
+    );
+    expect(calls).toBeGreaterThanOrEqual(8);
+
+    shouldRecover = true;
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('backend-initializing-banner')).toBeNull();
+      },
+      { timeout: 3000 },
+    );
+  });
 });
 
 describe('P761-F06: Development Login Shortcuts & Auth Error Handling', () => {

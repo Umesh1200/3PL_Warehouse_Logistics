@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { adminApi } from '../../services/adminApi';
 import { RoleDto, AccessLevel, PermissionAssignmentDto, formatAccessLevel, normalizeAccessLevel } from '../../types/auth';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
+import { Alert, Button } from '../../components/ui';
+import { Modal } from '../../components/common/Modal';
 import '../../styles/admin-mdm.css';
 
 const COLLAPSED_PERM_LIMIT = 6;
@@ -159,9 +161,9 @@ export const RolesPage: React.FC = () => {
           </div>
 
           {errorMessage && (
-            <div className="alert-notice alert-danger" role="alert">
+            <Alert tone="danger" role="alert">
               {errorMessage}
-            </div>
+            </Alert>
           )}
 
           {isLoading ? (
@@ -270,120 +272,108 @@ export const RolesPage: React.FC = () => {
         </div>
 
         {/* Configure Permissions Modal */}
-        {editingRole && (
-          <div className="modal-backdrop" onClick={closePermissionModal} role="dialog" aria-modal="true">
-            <div className="modal-card modal-card-wide" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <div>
-                  <h3 className="modal-title">
-                    Configure Permissions &mdash; {editingRole.roleName || editingRole.name}
-                  </h3>
-                  <p className="modal-sub">{editingRole.description}</p>
-                </div>
-                <button
-                  type="button"
-                  className="modal-close-icon"
-                  onClick={closePermissionModal}
-                  aria-label="Close dialog"
-                >
-                  &times;
-                </button>
-              </div>
-
+        <Modal
+          isOpen={Boolean(editingRole)}
+          onClose={closePermissionModal}
+          title={editingRole ? `Configure Permissions — ${editingRole.roleName || editingRole.name}` : 'Configure Permissions'}
+          subtitle={editingRole?.description ?? undefined}
+          maxWidth="780px"
+          footer={
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={closePermissionModal}
+                disabled={isSaving}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={handleSavePermissions}
+                disabled={isSaving}
+              >
+                {isSaving ? 'Updating...' : `Save ${selectedPermissions.length} Grants`}
+              </Button>
+            </>
+          }
+        >
+          {editingRole && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {modalError && (
-                <div className="alert-notice alert-danger" role="alert">
+                <Alert tone="danger" role="alert">
                   {modalError}
-                </div>
+                </Alert>
               )}
 
-              <div className="modal-body modal-scrollable">
-                <div className="access-level-picker">
-                  <label htmlFor="access-level-select">Default Access Level for Assigned Grants:</label>
-                  <select
-                    id="access-level-select"
-                    className="form-control access-select"
-                    value={normalizeAccessLevel(selectedAccessLevel)}
-                    onChange={(e) => setSelectedAccessLevel(normalizeAccessLevel(Number(e.target.value)))}
-                  >
-                    <option value={AccessLevel.Read}>Read (1)</option>
-                    <option value={AccessLevel.Write}>Write (2)</option>
-                    <option value={AccessLevel.Admin}>Admin (3)</option>
-                    <option value={AccessLevel.Execute}>Execute (4)</option>
-                  </select>
-                </div>
-
-                <div className="perm-modal-search-row">
-                  <input
-                    type="search"
-                    className="perm-modal-search"
-                    placeholder="Filter permissions..."
-                    aria-label="Filter permissions"
-                    value={permSearch}
-                    onChange={(e) => setPermSearch(e.target.value)}
-                    data-testid="role-perm-search"
-                  />
-                </div>
-
-                <div className="perms-grid">
-                  {allPermissions
-                    .filter((perm) => !permSearch.trim() || perm.toLowerCase().includes(permSearch.trim().toLowerCase()))
-                    .map((perm) => {
-                    const isChecked = selectedPermissions.includes(perm);
-                    const currentLevel = normalizeAccessLevel(permissionLevels[perm] ?? selectedAccessLevel);
-                    return (
-                      <div key={perm} className={`perm-card-check ${isChecked ? 'selected' : ''}`}>
-                        <label className="perm-card-label">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => togglePermission(perm)}
-                            disabled={isSaving}
-                          />
-                          <span className="perm-key-text">{perm}</span>
-                        </label>
-                        {isChecked && (
-                          <div className="perm-level-inline" onClick={(e) => e.stopPropagation()}>
-                            <select
-                              aria-label={`Access level for ${perm}`}
-                              className="form-control access-level-mini-select"
-                              value={currentLevel}
-                              onChange={(e) => updatePermissionLevel(perm, normalizeAccessLevel(Number(e.target.value)))}
-                              disabled={isSaving}
-                            >
-                              <option value={AccessLevel.Read}>Read (1)</option>
-                              <option value={AccessLevel.Write}>Write (2)</option>
-                              <option value={AccessLevel.Admin}>Admin (3)</option>
-                              <option value={AccessLevel.Execute}>Execute (4)</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+              <div className="access-level-picker">
+                <label htmlFor="access-level-select">Default Access Level for Assigned Grants:</label>
+                <select
+                  id="access-level-select"
+                  className="form-control access-select"
+                  value={normalizeAccessLevel(selectedAccessLevel)}
+                  onChange={(e) => setSelectedAccessLevel(normalizeAccessLevel(Number(e.target.value)))}
+                >
+                  <option value={AccessLevel.Read}>Read (1)</option>
+                  <option value={AccessLevel.Write}>Write (2)</option>
+                  <option value={AccessLevel.Admin}>Admin (3)</option>
+                  <option value={AccessLevel.Execute}>Execute (4)</option>
+                </select>
               </div>
 
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closePermissionModal}
-                  disabled={isSaving}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleSavePermissions}
-                  disabled={isSaving}
-                >
-                  {isSaving ? 'Updating...' : `Save ${selectedPermissions.length} Grants`}
-                </button>
+              <div className="perm-modal-search-row">
+                <input
+                  type="search"
+                  className="perm-modal-search"
+                  placeholder="Filter permissions..."
+                  aria-label="Filter permissions"
+                  value={permSearch}
+                  onChange={(e) => setPermSearch(e.target.value)}
+                  data-testid="role-perm-search"
+                />
+              </div>
+
+              <div className="perms-grid">
+                {allPermissions
+                  .filter((perm) => !permSearch.trim() || perm.toLowerCase().includes(permSearch.trim().toLowerCase()))
+                  .map((perm) => {
+                  const isChecked = selectedPermissions.includes(perm);
+                  const currentLevel = normalizeAccessLevel(permissionLevels[perm] ?? selectedAccessLevel);
+                  return (
+                    <div key={perm} className={`perm-card-check ${isChecked ? 'selected' : ''}`}>
+                      <label className="perm-card-label">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => togglePermission(perm)}
+                          disabled={isSaving}
+                        />
+                        <span className="perm-key-text">{perm}</span>
+                      </label>
+                      {isChecked && (
+                        <div className="perm-level-inline" onClick={(e) => e.stopPropagation()}>
+                          <select
+                            aria-label={`Access level for ${perm}`}
+                            className="form-control access-level-mini-select"
+                            value={currentLevel}
+                            onChange={(e) => updatePermissionLevel(perm, normalizeAccessLevel(Number(e.target.value)))}
+                            disabled={isSaving}
+                          >
+                            <option value={AccessLevel.Read}>Read (1)</option>
+                            <option value={AccessLevel.Write}>Write (2)</option>
+                            <option value={AccessLevel.Admin}>Admin (3)</option>
+                            <option value={AccessLevel.Execute}>Execute (4)</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </Modal>
 
       </div>
     </PermissionGuard>

@@ -1,5 +1,5 @@
 import React from 'react';
-import logoFull from '../assets/logo-full.svg';
+import { BrandLogo } from './ui';
 import { useRouter } from '../context/RouterContext';
 
 interface NavbarProps {
@@ -28,7 +28,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onSignInClick }) => {
     <header className="navbar-wrapper">
       <div className="container navbar-inner">
         <div className="brand-lockup">
-          <img src={logoFull} alt="Nexus3PL Logo" className="brand-logo" />
+          <BrandLogo variant="light" size={32} subtitle="ENTERPRISE WMS & LOGISTICS" imgAlt="Nexus3PL Logo" />
         </div>
 
         <nav className="nav-links" aria-label="Main Navigation">

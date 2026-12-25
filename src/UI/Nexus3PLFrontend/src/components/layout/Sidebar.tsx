@@ -6,7 +6,7 @@ import { useRouter, Link } from '../../context/RouterContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
 import { buildSchemaScopeKey, schemaService } from '../../services/schemaService';
 import { SchemaRegistryEntry } from '../../types/schema';
-import logoMark from '../../assets/logo-mark.svg';
+import { BrandLogo } from '../ui';
 import { AppIcon } from '../common/AppIcon';
 import {
   buildNavigationSections,
@@ -251,15 +251,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <div className="n3-brand-row">
           <Link to="/app/dashboard" className="n3-brand-link" onClick={onClose} title="Nexus3PL Control Tower">
-            <img src={logoMark} alt="Nexus3PL" className="n3-brand-mark" />
-            {(!collapsed || isOpen) && (
-              <div className="n3-brand-text">
-                <span className="n3-brand-name">
-                  Nexus<span className="n3-brand-accent">3PL</span>
-                </span>
-                <span className="n3-brand-sub">Enterprise WMS</span>
-              </div>
-            )}
+            <BrandLogo
+              variant="dark"
+              size={28}
+              iconOnly={collapsed && !isOpen}
+              subtitle="Enterprise WMS"
+            />
           </Link>
           {onClose && (
             <button

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppIcon } from '../../components/common/AppIcon';
 import { Modal } from '../../components/common/Modal';
+import { Alert, Button } from '../../components/ui';
 import {
   OrderStatusBadge,
   TaskStatusBadge,
@@ -208,12 +209,14 @@ export const PickWavesPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className={`outbound-alert ${feedback.type}`} role={feedback.type === 'error' ? 'alert' : 'status'}>
-          <span>{feedback.message}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFeedback(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Alert
+          tone={feedback.type === 'error' ? 'danger' : 'success'}
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          dismissible
+          onDismiss={() => setFeedback(null)}
+        >
+          {feedback.message}
+        </Alert>
       )}
 
       {canView ? (
@@ -269,12 +272,17 @@ export const PickWavesPage: React.FC = () => {
           </div>
 
           {error && (
-            <div className="outbound-alert error" role="alert">
-              <span>{error}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => loadWaves()}>
-                Retry
-              </button>
-            </div>
+            <Alert
+              tone="danger"
+              role="alert"
+              action={
+                <Button type="button" variant="secondary" size="sm" onClick={() => loadWaves()}>
+                  Retry
+                </Button>
+              }
+            >
+              {error}
+            </Alert>
           )}
 
           <div className="card">
@@ -440,16 +448,22 @@ export const PickWavesPage: React.FC = () => {
 
           {loadingDetail && <div className="outbound-empty-state">Loading wave details...</div>}
           {detailError && (
-            <div className="outbound-alert error" role="alert">
-              <span>{detailError}</span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => loadWaveDetail(selectedWaveId)}
-              >
-                Retry
-              </button>
-            </div>
+            <Alert
+              tone="danger"
+              role="alert"
+              action={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => loadWaveDetail(selectedWaveId)}
+                >
+                  Retry
+                </Button>
+              }
+            >
+              {detailError}
+            </Alert>
           )}
 
           {selectedWave && (

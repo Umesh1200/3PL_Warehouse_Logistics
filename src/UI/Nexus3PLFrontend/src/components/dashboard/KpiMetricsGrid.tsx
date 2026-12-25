@@ -1,9 +1,25 @@
 import React from 'react';
-import { ControlTowerSummaryDto } from '../../types/controlTower';
+import { ControlTowerSummaryDto, HourlyThroughputPacingDto } from '../../types/controlTower';
 import { TelemetryFreshnessStatus } from './ControlTowerHeader';
 import { AppIcon } from '../common/AppIcon';
-import { Badge, Button } from '../ui';
+import { Alert, Button } from '../ui';
+import { KpiStatCard, type KpiTrendPoint } from '../ui/KpiStatCard';
 import { formatNumber } from '../../utils/formatters';
+
+function formatHourTick(utcIso: string, tz?: string): string {
+  const dt = new Date(utcIso);
+  if (Number.isNaN(dt.getTime())) return utcIso;
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: tz || 'UTC',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(dt);
+  } catch {
+    return dt.toISOString().slice(11, 16) + 'Z';
+  }
+}
 
 export interface KpiMetricsGridProps {
   summary: ControlTowerSummaryDto | null;
@@ -11,6 +27,8 @@ export interface KpiMetricsGridProps {
   isRestricted: boolean;
   error: string | null;
   telemetryStatus?: TelemetryFreshnessStatus;
+  hourlyPacing?: HourlyThroughputPacingDto[];
+  facilityTimezone?: string;
   onRetry?: () => void;
 }
 
@@ -20,32 +38,37 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
   isRestricted,
   error,
   telemetryStatus,
+  hourlyPacing,
+  facilityTimezone,
   onRetry,
 }) => {
   if (isRestricted) {
     return (
-      <div className="kpi-permission-banner" role="region" aria-label="KPI Metrics Permission Required">
-        <AppIcon name="ShieldCheck" size="lg" color="muted" />
-        <h4>Executive Analytics Restricted</h4>
-        <p>
+      <div role="region" aria-label="KPI Metrics Permission Required">
+        <Alert tone="info" title="Executive Analytics Restricted">
           High-level warehouse throughput and capacity KPIs require <code>analytics:control-tower:view</code> authorization.
           Floor execution queues and assigned tasks remain fully accessible below.
-        </p>
+        </Alert>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="kpi-permission-banner is-error" role="region" aria-label="KPI Metrics Load Error">
-        <AppIcon name="AlertTriangle" size="lg" color="danger" />
-        <h4>Failed to load warehouse metrics</h4>
-        <p>{error}</p>
-        {onRetry && (
-          <Button variant="secondary" size="sm" onClick={onRetry} leftIcon={<AppIcon name="RefreshCw" size="xs" />}>
-            Retry Metrics
-          </Button>
-        )}
+      <div role="region" aria-label="KPI Metrics Load Error">
+        <Alert
+          tone="danger"
+          title="Failed to load warehouse metrics"
+          action={
+            onRetry && (
+              <Button variant="secondary" size="sm" onClick={onRetry} leftIcon={<AppIcon name="RefreshCw" size="xs" />}>
+                Retry Metrics
+              </Button>
+            )
+          }
+        >
+          {error}
+        </Alert>
       </div>
     );
   }
@@ -68,131 +91,135 @@ export const KpiMetricsGrid: React.FC<KpiMetricsGridProps> = ({
     telemetryStatus === 'unavailable' || summary.hasProductivityEvidence === false;
   const isCapacityUnavailable =
     telemetryStatus === 'unavailable' || summary.hasCapacityEvidence === false;
+  const productivityEvidence = isProductivityUnavailable
+    ? 'missing'
+    : telemetryStatus === 'stale'
+      ? 'stale'
+      : 'live';
+  const capacityEvidence = isCapacityUnavailable
+    ? 'missing'
+    : telemetryStatus === 'stale'
+      ? 'stale'
+      : 'live';
+
+  const recentBuckets =
+    Array.isArray(hourlyPacing) && hourlyPacing.length >= 2 ? hourlyPacing.slice(-8) : null;
+  const pickedSeries: KpiTrendPoint[] | undefined = recentBuckets?.map((b) => ({
+    label: formatHourTick(b.hourTimestampUtc, facilityTimezone),
+    value: b.unitsPickedCount,
+  }));
+  const dispatchedSeries: KpiTrendPoint[] | undefined = recentBuckets?.map((b) => ({
+    label: formatHourTick(b.hourTimestampUtc, facilityTimezone),
+    value: b.ordersDispatchedCount,
+  }));
+  const uphSeries: KpiTrendPoint[] | undefined =
+    recentBuckets && !summary.isWorkforceTelemetryRedacted
+      ? recentBuckets
+          .filter((b) => !b.isWorkforceTelemetryRedacted && typeof b.unitsPerLaborHour === 'number')
+          .map((b) => ({
+            label: formatHourTick(b.hourTimestampUtc, facilityTimezone),
+            value: b.unitsPerLaborHour,
+          }))
+      : undefined;
 
   return (
-    <div className="ct-kpi-band" role="region" aria-label="Operational KPI Metrics">
-      {/* 1. Inbound Pallets */}
-      <div className="ct-kpi-cell" data-testid="kpi-inbound-pallets">
-        <span className="kpi-label">Inbound Pallets</span>
-        <div className="kpi-value-row">
-          {isProductivityUnavailable ? (
-            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-          ) : (
-            <span className="kpi-value">{formatNumber(summary.inboundPalletsReceivedToday)}</span>
-          )}
-          <span className="kpi-unit">pallets</span>
-        </div>
-        <p className="kpi-subtitle">
-          {isProductivityUnavailable
+    <div className="ct-kpi-band is-v2-cards" role="region" aria-label="Operational KPI Metrics">
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-inbound-pallets"
+        label="Inbound Pallets"
+        value={isProductivityUnavailable ? undefined : formatNumber(summary.inboundPalletsReceivedToday)}
+        unit="pallets"
+        evidenceState={productivityEvidence}
+        subtitle={
+          isProductivityUnavailable
             ? 'Snapshot unavailable'
             : summary.returnsInspectedToday > 0
               ? `${summary.returnsInspectedToday} returns inspected today`
-              : 'Receiving docks active today'}
-        </p>
-      </div>
+              : 'Receiving docks active today'
+        }
+      />
 
-      {/* 2. Putaway Completed */}
-      <div className="ct-kpi-cell" data-testid="kpi-putaway-completed">
-        <span className="kpi-label">Directed Putaway</span>
-        <div className="kpi-value-row">
-          {isProductivityUnavailable ? (
-            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-          ) : (
-            <span className="kpi-value">{formatNumber(summary.putawayCompletedToday)}</span>
-          )}
-          <span className="kpi-unit">tasks</span>
-        </div>
-        <p className="kpi-subtitle">
-          {isProductivityUnavailable ? 'Snapshot unavailable' : 'Confirmed to primary racks'}
-        </p>
-      </div>
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-putaway-completed"
+        label="Directed Putaway"
+        value={isProductivityUnavailable ? undefined : formatNumber(summary.putawayCompletedToday)}
+        unit="tasks"
+        evidenceState={productivityEvidence}
+        subtitle={
+          isProductivityUnavailable ? 'Snapshot unavailable' : 'Confirmed to primary racks'
+        }
+      />
 
-      {/* 3. Units Picked & Cartons Packed */}
-      <div className="ct-kpi-cell" data-testid="kpi-units-picked">
-        <span className="kpi-label">Fulfillment Picking</span>
-        <div className="kpi-value-row">
-          {isProductivityUnavailable ? (
-            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-          ) : (
-            <span className="kpi-value">{formatNumber(summary.unitsPickedToday)}</span>
-          )}
-          <span className="kpi-unit">units</span>
-        </div>
-        <p className="kpi-subtitle">
-          {isProductivityUnavailable
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-units-picked"
+        label="Fulfillment Picking"
+        value={isProductivityUnavailable ? undefined : formatNumber(summary.unitsPickedToday)}
+        unit="units"
+        chartType="sparkline"
+        trendSeries={pickedSeries}
+        evidenceState={productivityEvidence}
+        subtitle={
+          isProductivityUnavailable
             ? 'Snapshot unavailable'
-            : `${formatNumber(summary.cartonsPackedToday)} cartons packed`}
-        </p>
-      </div>
+            : `${formatNumber(summary.cartonsPackedToday)} cartons packed`
+        }
+      />
 
-      {/* 4. Outbound Orders Dispatched */}
-      <div className="ct-kpi-cell" data-testid="kpi-orders-dispatched">
-        <span className="kpi-label">Outbound Dispatch</span>
-        <div className="kpi-value-row">
-          {isProductivityUnavailable ? (
-            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-          ) : (
-            <span className="kpi-value">{formatNumber(summary.ordersDispatchedToday)}</span>
-          )}
-          <span className="kpi-unit">orders</span>
-        </div>
-        <p className="kpi-subtitle">
-          {isProductivityUnavailable
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-orders-dispatched"
+        label="Outbound Dispatch"
+        value={isProductivityUnavailable ? undefined : formatNumber(summary.ordersDispatchedToday)}
+        unit="orders"
+        chartType="bars"
+        trendSeries={dispatchedSeries}
+        evidenceState={productivityEvidence}
+        subtitle={
+          isProductivityUnavailable
             ? 'Snapshot unavailable'
-            : `${formatNumber(summary.packagesDispatchedToday)} packages manifested`}
-        </p>
-      </div>
+            : `${formatNumber(summary.packagesDispatchedToday)} packages manifested`
+        }
+      />
 
-      {/* 5. Labor Velocity (Staff-only or Restricted for Clients; never 0 UPH when unavailable) */}
-      <div className="ct-kpi-cell" data-testid="kpi-labor-velocity">
-        <span className="kpi-label">Labor Velocity</span>
-        {summary.isWorkforceTelemetryRedacted ? (
-          <>
-            <div className="kpi-value-row">
-              <span data-testid="kpi-labor-restricted">
-                <Badge tone="info" dot>Restricted</Badge>
-              </span>
-            </div>
-            <p className="kpi-subtitle">Internal 3PL workforce telemetry is Staff-only</p>
-          </>
-        ) : isProductivityUnavailable ? (
-          <>
-            <div className="kpi-value-row">
-              <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-              <span className="kpi-unit">UPH</span>
-            </div>
-            <p className="kpi-subtitle">No projection recorded</p>
-          </>
-        ) : (
-          <>
-            <div className="kpi-value-row">
-              <span className="kpi-value">{summary.unitsPerLaborHourToday}</span>
-              <span className="kpi-unit">UPH</span>
-            </div>
-            <p className="kpi-subtitle">
-              Avg cycle: {summary.averageFulfillmentCycleTimeHours}h ({summary.sameDayDispatchAdherencePercent}% same-day)
-            </p>
-          </>
-        )}
-      </div>
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-labor-velocity"
+        restrictedTestId="kpi-labor-restricted"
+        label="Labor Velocity"
+        value={
+          summary.isWorkforceTelemetryRedacted || isProductivityUnavailable
+            ? undefined
+            : summary.unitsPerLaborHourToday
+        }
+        unit={summary.isWorkforceTelemetryRedacted ? undefined : 'UPH'}
+        chartType="sparkline"
+        trendSeries={uphSeries}
+        evidenceState={summary.isWorkforceTelemetryRedacted ? 'restricted' : productivityEvidence}
+        subtitle={
+          summary.isWorkforceTelemetryRedacted
+            ? 'Internal 3PL workforce telemetry is Staff-only'
+            : isProductivityUnavailable
+              ? 'No projection recorded'
+              : `Avg cycle: ${summary.averageFulfillmentCycleTimeHours}h (${summary.sameDayDispatchAdherencePercent}% same-day)`
+        }
+      />
 
-      {/* 6. Rack Utilization */}
-      <div className="ct-kpi-cell" data-testid="kpi-pallet-occupancy">
-        <span className="kpi-label">Rack Utilization</span>
-        <div className="kpi-value-row">
-          {isCapacityUnavailable ? (
-            <span className="kpi-value is-unavailable" aria-label="Unavailable">—</span>
-          ) : (
-            <span className="kpi-value">{summary.palletPositionOccupancyPercent}%</span>
-          )}
-          {!isCapacityUnavailable && <span className="kpi-unit">positions</span>}
-        </div>
-        <p className="kpi-subtitle">
-          {isCapacityUnavailable
+      <KpiStatCard
+        className="ct-kpi-cell"
+        testId="kpi-pallet-occupancy"
+        label="Rack Utilization"
+        value={isCapacityUnavailable ? undefined : `${summary.palletPositionOccupancyPercent}%`}
+        unit={isCapacityUnavailable ? undefined : 'positions'}
+        evidenceState={capacityEvidence}
+        subtitle={
+          isCapacityUnavailable
             ? 'Snapshot missing'
-            : `Cube fill: ${summary.volumetricCubeFillPercent}%`}
-        </p>
-      </div>
+            : `Cube fill: ${summary.volumetricCubeFillPercent}%`
+        }
+      />
     </div>
   );
 };

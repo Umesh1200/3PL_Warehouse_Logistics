@@ -134,6 +134,68 @@ var isVsDevBootstrap = VsDevBootstrapGuard.ShouldRun(
 
 if (isVsDevBootstrap)
 {
+    static async Task<bool> AreLocalDependenciesReadyAsync(IConfiguration configuration)
+    {
+        var connStr = configuration.GetConnectionString("DefaultConnection")
+            ?? "Host=127.0.0.1;Port=5432;Database=warehouse3pl_db;Username=postgres;Password=postgrespassword";
+        try
+        {
+            var csb = new Npgsql.NpgsqlConnectionStringBuilder(connStr) { Timeout = 2, CommandTimeout = 2 };
+            await using var conn = new Npgsql.NpgsqlConnection(csb.ConnectionString);
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1;";
+            var result = await cmd.ExecuteScalarAsync();
+            if (result is null || Convert.ToInt32(result) != 1)
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (configuration.GetValue("Redis:EnableRedis", false))
+        {
+            var redisConn = configuration["Redis:ConnectionString"] ?? "127.0.0.1:6379";
+            var endpoint = redisConn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault() ?? "127.0.0.1:6379";
+            var host = "127.0.0.1";
+            var port = 6379;
+            var lastColon = endpoint.LastIndexOf(':');
+            if (lastColon > 0 && lastColon < endpoint.Length - 1 && int.TryParse(endpoint[(lastColon + 1)..], out var parsedPort))
+            {
+                host = endpoint[..lastColon].Trim('[', ']');
+                port = parsedPort;
+            }
+            else if (!string.IsNullOrWhiteSpace(endpoint))
+            {
+                host = endpoint.Trim('[', ']');
+            }
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                host = "127.0.0.1";
+            }
+
+            try
+            {
+                using var tcp = new System.Net.Sockets.TcpClient();
+                var connectTask = tcp.ConnectAsync(host, port);
+                if (!connectTask.Wait(TimeSpan.FromMilliseconds(500)) || !tcp.Connected)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     static string? FindBootstrapScript()
     {
         foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
@@ -149,30 +211,37 @@ if (isVsDevBootstrap)
         return null;
     }
 
-    var bootstrapScript = FindBootstrapScript();
-    if (bootstrapScript == null)
+    if (await AreLocalDependenciesReadyAsync(builder.Configuration))
     {
-        Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Could not locate scripts/dev/bootstrap-local-stack.ps1.");
-        Environment.Exit(1);
+        Console.WriteLine("[Nexus 3PL Dev Bootstrap] PostgreSQL & Redis already reachable — skipping PowerShell bootstrap.");
     }
+    else
+    {
+        var bootstrapScript = FindBootstrapScript();
+        if (bootstrapScript == null)
+        {
+            Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Could not locate scripts/dev/bootstrap-local-stack.ps1.");
+            Environment.Exit(1);
+        }
 
-    var psi = new System.Diagnostics.ProcessStartInfo
-    {
-        FileName = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh",
-        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{bootstrapScript}\" -SkipMigrate",
-        UseShellExecute = false
-    };
-    using var proc = System.Diagnostics.Process.Start(psi);
-    if (proc == null)
-    {
-        Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Failed to launch PowerShell bootstrap process.");
-        Environment.Exit(1);
-    }
-    proc.WaitForExit();
-    if (proc.ExitCode != 0)
-    {
-        Console.Error.WriteLine($"[Nexus 3PL Dev Bootstrap] Local infrastructure bootstrap failed (exit code {proc.ExitCode}). Startup halted.");
-        Environment.Exit(proc.ExitCode);
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh",
+            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{bootstrapScript}\" -SkipMigrate",
+            UseShellExecute = false
+        };
+        using var proc = System.Diagnostics.Process.Start(psi);
+        if (proc == null)
+        {
+            Console.Error.WriteLine("[Nexus 3PL Dev Bootstrap] Failed to launch PowerShell bootstrap process.");
+            Environment.Exit(1);
+        }
+        proc.WaitForExit();
+        if (proc.ExitCode != 0)
+        {
+            Console.Error.WriteLine($"[Nexus 3PL Dev Bootstrap] Local infrastructure bootstrap failed (exit code {proc.ExitCode}). Startup halted.");
+            Environment.Exit(proc.ExitCode);
+        }
     }
 }
 
@@ -242,8 +311,16 @@ using (var scope = app.Services.CreateScope())
         try
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            await Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync(db, null, false);
-            logger.LogInformation("[Nexus 3PL Dev Bootstrap] Pending EF Core migrations verified and applied cleanly via --migrate-db engine.");
+            var pendingMigrations = await db.Database.GetPendingMigrationsAsync();
+            if (pendingMigrations.Any())
+            {
+                await Mdm16UpgradePreflightService.ExecuteSafeUpgradeAsync(db, null, false);
+                logger.LogInformation("[Nexus 3PL Dev Bootstrap] Pending EF Core migrations verified and applied cleanly via --migrate-db engine.");
+            }
+            else
+            {
+                logger.LogInformation("[Nexus 3PL Dev Bootstrap] No pending EF Core migrations — skipping preflight upgrade.");
+            }
         }
         catch (Exception ex)
         {

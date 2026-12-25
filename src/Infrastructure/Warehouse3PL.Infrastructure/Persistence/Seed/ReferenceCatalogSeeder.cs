@@ -17,11 +17,11 @@ public static class ReferenceCatalogSeeder
 {
     public const string PendingNoticeMarker = "PENDING_VERIFIED_STATUTORY_NOTICE_REVIEW";
 
-    public static async Task SeedAsync(ApplicationDbContext db, CancellationToken cancellationToken = default)
+    public static async Task SeedAsync(ApplicationDbContext db, CancellationToken cancellationToken = default, bool nepalOnly = false)
     {
-        await SeedCountryProfilesAsync(db, cancellationToken);
-        await SeedTimeZonesAsync(db, cancellationToken);
-        await SeedAdministrativeDivisionsAsync(db, cancellationToken);
+        await SeedCountryProfilesAsync(db, cancellationToken, nepalOnly);
+        await SeedTimeZonesAsync(db, cancellationToken, nepalOnly);
+        await SeedAdministrativeDivisionsAsync(db, cancellationToken, nepalOnly);
         await SeedDraftCompliancePoliciesAsync(db, cancellationToken);
 
         bool hasMdm13Schema = !db.Database.IsRelational();
@@ -40,7 +40,7 @@ public static class ReferenceCatalogSeeder
 
         if (hasMdm13Schema)
         {
-            await SeedCurrenciesAsync(db, cancellationToken);
+            await SeedCurrenciesAsync(db, cancellationToken, nepalOnly);
             await SeedUomDefinitionsAsync(db, cancellationToken);
             await SeedUomConversionsAsync(db, cancellationToken);
         }
@@ -48,7 +48,7 @@ public static class ReferenceCatalogSeeder
         if (hasMdm14Schema)
         {
             await SeedBikramSambatCalendarAsync(db, cancellationToken);
-            await SeedBaselineHolidaysAsync(db, cancellationToken);
+            await SeedBaselineHolidaysAsync(db, cancellationToken, nepalOnly);
         }
 
         if (hasMdm16Schema)
@@ -58,7 +58,7 @@ public static class ReferenceCatalogSeeder
 
         if (hasMdm41Schema)
         {
-            await SeedDefaultCarrierMastersAsync(db, cancellationToken);
+            await SeedDefaultCarrierMastersAsync(db, cancellationToken, nepalOnly);
         }
     }
 
@@ -70,7 +70,7 @@ public static class ReferenceCatalogSeeder
         return new Guid(guidBytes);
     }
 
-    private static async Task SeedCountryProfilesAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedCountryProfilesAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var profiles = new[]
         {
@@ -102,7 +102,9 @@ public static class ReferenceCatalogSeeder
                 fiscalCalendarSystem: FiscalCalendarSystem.BikramSambat,
                 defaultFiscalYearStartMonth: 4, // BS month 4 = Shrawan (distinct from Gregorian April)
                 seedVersion: 1)
-        };
+        }
+        .Where(p => !nepalOnly || string.Equals(p.CountryCode, "NP", StringComparison.OrdinalIgnoreCase))
+        .ToArray();
 
         var existingCodes = await db.CountryProfiles
             .AsNoTracking()
@@ -121,7 +123,7 @@ public static class ReferenceCatalogSeeder
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task SeedTimeZonesAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedTimeZonesAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var zones = new[]
         {
@@ -134,7 +136,9 @@ public static class ReferenceCatalogSeeder
             new TimeZoneProfile { TimeZoneId = "America/Los_Angeles", DisplayName = "Pacific Time (US)", ObservesDst = true, CountryCode = "US", IsActive = true },
             new TimeZoneProfile { TimeZoneId = "America/Anchorage", DisplayName = "Alaska Time (US)", ObservesDst = true, CountryCode = "US", IsActive = true },
             new TimeZoneProfile { TimeZoneId = "Pacific/Honolulu", DisplayName = "Hawaii-Aleutian Standard Time (US)", ObservesDst = false, CountryCode = "US", IsActive = true }
-        };
+        }
+        .Where(tz => !nepalOnly || tz.CountryCode == null || string.Equals(tz.CountryCode, "NP", StringComparison.OrdinalIgnoreCase))
+        .ToArray();
 
         var existingIds = await db.TimeZoneProfiles
             .AsNoTracking()
@@ -153,7 +157,7 @@ public static class ReferenceCatalogSeeder
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task SeedAdministrativeDivisionsAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedAdministrativeDivisionsAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var usStates = new (string Code, string Name)[]
         {
@@ -185,19 +189,22 @@ public static class ReferenceCatalogSeeder
 
         var desired = new List<AdministrativeDivision>();
 
-        foreach (var (code, name) in usStates)
+        if (!nepalOnly)
         {
-            desired.Add(new AdministrativeDivision
+            foreach (var (code, name) in usStates)
             {
-                Id = CreateDeterministicGuid($"DIV:US:STATE:{code}"),
-                CountryCode = "US",
-                ParentDivisionId = null,
-                DivisionLevel = AdministrativeDivisionLevel.State,
-                IsoCode = $"US-{code}",
-                Code = code,
-                Name = name,
-                IsActive = true
-            });
+                desired.Add(new AdministrativeDivision
+                {
+                    Id = CreateDeterministicGuid($"DIV:US:STATE:{code}"),
+                    CountryCode = "US",
+                    ParentDivisionId = null,
+                    DivisionLevel = AdministrativeDivisionLevel.State,
+                    IsoCode = $"US-{code}",
+                    Code = code,
+                    Name = name,
+                    IsActive = true
+                });
+            }
         }
 
         foreach (var (code, isoCode, name, localName) in npProvinces)
@@ -388,7 +395,7 @@ public static class ReferenceCatalogSeeder
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task SeedCurrenciesAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedCurrenciesAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var desired = new[]
         {
@@ -404,7 +411,9 @@ public static class ReferenceCatalogSeeder
             CurrencyMaster.Create("SGD", "702", "Singapore Dollar", "S$", 2, symbolBeforeAmount: true),
             CurrencyMaster.Create("CNY", "156", "Yuan Renminbi", "CN¥", 2, symbolBeforeAmount: true),
             CurrencyMaster.Create("AED", "784", "UAE Dirham", "AED", 2, symbolBeforeAmount: true)
-        };
+        }
+        .Where(c => !nepalOnly || string.Equals(c.CurrencyCode, "NPR", StringComparison.OrdinalIgnoreCase))
+        .ToArray();
 
         var existingCodes = (await db.Currencies
             .AsNoTracking()
@@ -595,7 +604,7 @@ public static class ReferenceCatalogSeeder
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task SeedBaselineHolidaysAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedBaselineHolidaysAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var legacyWrongConstitutionId = CreateDeterministicGuid("HOLIDAY:NP:2026-09-20:CONSTITUTION");
         var legacyConstitutionRow = await db.HolidayCalendars
@@ -628,7 +637,9 @@ public static class ReferenceCatalogSeeder
                 "US", HolidayScope.National, new DateOnly(2026, 11, 26),
                 "US Thanksgiving Day",
                 id: CreateDeterministicGuid("HOLIDAY:US:2026-11-26:THANKSGIVING"))
-        };
+        }
+        .Where(h => !nepalOnly || string.Equals(h.CountryCode, "NP", StringComparison.OrdinalIgnoreCase))
+        .ToArray();
 
         var existingRows = await db.HolidayCalendars
             .AsNoTracking()
@@ -731,7 +742,7 @@ public static class ReferenceCatalogSeeder
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task SeedDefaultCarrierMastersAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    private static async Task SeedDefaultCarrierMastersAsync(ApplicationDbContext db, CancellationToken cancellationToken, bool nepalOnly)
     {
         var existingCodes = await db.CarrierMasters
             .AsNoTracking()
@@ -741,32 +752,56 @@ public static class ReferenceCatalogSeeder
 
         var codeSet = existingCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var defaults = new[]
-        {
-            ("SIM-FEDEX", "FedEx Express (Simulated)", CarrierMode.Parcel, "USD", new[]
+        var defaults = nepalOnly
+            ? new[]
             {
-                ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 4, false),
-                ("2DA", "2-Day Expedited Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
-                ("NDA", "Next Day Priority Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
-                ("OVN", "Overnight Early Morning", CarrierServiceLevel.PriorityOvernight, 1, 1, true),
-            }),
-            ("SIM-UPS", "UPS Ground (Simulated)", CarrierMode.Parcel, "USD", new[]
+                ("SIM-NCM", "Nepal Can Move (Simulated)", CarrierMode.Parcel, "NPR", new[]
+                {
+                    ("GND", "Standard Surface Delivery", CarrierServiceLevel.StandardGround, 2, 5, false),
+                    ("EXP", "Express Valley & Air Delivery", CarrierServiceLevel.SecondDayAir, 1, 2, true),
+                }),
+                ("SIM-UPAYA", "Upaya CityCargo (Simulated)", CarrierMode.Courier, "NPR", new[]
+                {
+                    ("SAM", "Same-Day Metro Cargo", CarrierServiceLevel.NextDayAir, 1, 1, true),
+                    ("GND", "Intercity Standard Cargo", CarrierServiceLevel.StandardGround, 2, 4, false),
+                }),
+                ("SIM-HIMAL", "Himalayan Express (Simulated)", CarrierMode.Parcel, "NPR", new[]
+                {
+                    ("PRI", "Priority Parcel", CarrierServiceLevel.StandardGround, 2, 4, false),
+                    ("AIR", "Domestic Air Express", CarrierServiceLevel.NextDayAir, 1, 2, true),
+                }),
+                ("SIM-NP-FREIGHT", "Nepal Freight LTL (Simulated)", CarrierMode.FreightLtl, "NPR", new[]
+                {
+                    ("LTL", "Standard Highway LTL Freight", CarrierServiceLevel.FreightLTL, 3, 7, false),
+                    ("GND", "Consolidated Corridor Freight", CarrierServiceLevel.StandardGround, 3, 6, false),
+                }),
+            }
+            : new[]
             {
-                ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 5, false),
-                ("2DA", "2-Day Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
-                ("NDA", "Next Day Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
-            }),
-            ("SIM-USPS", "USPS Priority (Simulated)", CarrierMode.Parcel, "USD", new[]
-            {
-                ("PRI", "Priority Mail", CarrierServiceLevel.StandardGround, 2, 4, false),
-                ("EXP", "Priority Mail Express", CarrierServiceLevel.NextDayAir, 1, 2, true),
-            }),
-            ("SIM-FREIGHT", "Freight LTL (Simulated)", CarrierMode.FreightLtl, "USD", new[]
-            {
-                ("LTL", "Standard LTL Freight", CarrierServiceLevel.FreightLTL, 3, 7, false),
-                ("GND", "Consolidated Ground Freight", CarrierServiceLevel.StandardGround, 3, 6, false),
-            }),
-        };
+                ("SIM-FEDEX", "FedEx Express (Simulated)", CarrierMode.Parcel, "USD", new[]
+                {
+                    ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 4, false),
+                    ("2DA", "2-Day Expedited Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
+                    ("NDA", "Next Day Priority Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
+                    ("OVN", "Overnight Early Morning", CarrierServiceLevel.PriorityOvernight, 1, 1, true),
+                }),
+                ("SIM-UPS", "UPS Ground (Simulated)", CarrierMode.Parcel, "USD", new[]
+                {
+                    ("GND", "Ground Delivery", CarrierServiceLevel.StandardGround, 2, 5, false),
+                    ("2DA", "2-Day Air", CarrierServiceLevel.SecondDayAir, 2, 2, true),
+                    ("NDA", "Next Day Air", CarrierServiceLevel.NextDayAir, 1, 1, true),
+                }),
+                ("SIM-USPS", "USPS Priority (Simulated)", CarrierMode.Parcel, "USD", new[]
+                {
+                    ("PRI", "Priority Mail", CarrierServiceLevel.StandardGround, 2, 4, false),
+                    ("EXP", "Priority Mail Express", CarrierServiceLevel.NextDayAir, 1, 2, true),
+                }),
+                ("SIM-FREIGHT", "Freight LTL (Simulated)", CarrierMode.FreightLtl, "USD", new[]
+                {
+                    ("LTL", "Standard LTL Freight", CarrierServiceLevel.FreightLTL, 3, 7, false),
+                    ("GND", "Consolidated Ground Freight", CarrierServiceLevel.StandardGround, 3, 6, false),
+                }),
+            };
 
         foreach (var (code, name, mode, curr, services) in defaults)
         {

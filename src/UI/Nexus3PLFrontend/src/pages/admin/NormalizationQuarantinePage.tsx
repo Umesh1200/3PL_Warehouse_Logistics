@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert, Button } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
@@ -198,13 +199,17 @@ export const NormalizationQuarantinePage: React.FC = () => {
           </div>
 
           {error ? (
-            <div className="error-banner" role="alert">
-              <AppIcon name="AlertTriangle" size="sm" />
-              <span>{error}</span>
-              <button type="button" className="btn btn-secondary" onClick={() => void loadDiagnostics()}>
-                Retry
-              </button>
-            </div>
+            <Alert
+              tone="danger"
+              role="alert"
+              action={
+                <Button type="button" variant="secondary" size="sm" onClick={() => void loadDiagnostics()}>
+                  Retry
+                </Button>
+              }
+            >
+              {error}
+            </Alert>
           ) : isLoading ? (
             <div className="table-loading" role="status">
               Loading scoped normalization diagnostics...

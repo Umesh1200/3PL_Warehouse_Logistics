@@ -65,14 +65,14 @@
 .n3-sidebar {
   width: 240px;
   min-width: 240px;
-  background: #101828;
+  background: var(--ds-nav-bg, #0b1b3d);
   color: #cbd5e1;
   display: flex;
   flex-direction: column;
   height: 100vh;
   position: sticky;
   top: 0;
-  border-right: 1px solid #1d2939;
+  border-right: 1px solid var(--ds-nav-border, rgba(255, 255, 255, 0.08));
   box-sizing: border-box;
   z-index: 999;
   transition: width 160ms ease, min-width 160ms ease, transform 180ms ease;
@@ -90,7 +90,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #1d2939;
+  border-bottom: 1px solid var(--ds-nav-border, rgba(255, 255, 255, 0.08));
 }
 
 .n3-brand-link {

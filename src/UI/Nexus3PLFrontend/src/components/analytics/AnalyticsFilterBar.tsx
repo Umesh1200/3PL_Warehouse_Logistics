@@ -1,5 +1,6 @@
 import React from 'react';
 import { AppIcon } from '../common/AppIcon';
+import { Button } from '../ui';
 import type { AnalyticsClientOption, ObservationWindowValue } from '../../services/inventoryIntelligenceApi';
 
 export interface AnalyticsFilterBarProps {
@@ -69,6 +70,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
           <select
             id="analytics-client-filter"
             data-testid="analytics-client-filter"
+            className="ui-select"
             value={selectedClientId}
             onChange={(e) => onClientChange(e.target.value)}
           >
@@ -89,6 +91,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
           <input
             id="analytics-asof-date"
             data-testid="analytics-asof-date"
+            className="ui-input"
             type="date"
             value={asOfDate}
             onChange={(e) => onAsOfDateChange(e.target.value)}
@@ -102,6 +105,7 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
           <select
             id="analytics-window-filter"
             data-testid="analytics-window-filter"
+            className="ui-select"
             value={observationWindow}
             onChange={(e) => onObservationWindowChange(e.target.value as ObservationWindowValue)}
           >
@@ -115,15 +119,17 @@ export const AnalyticsFilterBar: React.FC<AnalyticsFilterBarProps> = ({
     </div>
 
     <div className="analytics-filter-actions">
-      <button
+      <Button
         type="button"
-        className="btn btn-secondary"
+        variant="secondary"
+        size="sm"
         onClick={onRefresh}
         disabled={isRefreshing}
         data-testid={refreshButtonTestId}
+        leftIcon={<AppIcon name="RefreshCw" size={14} />}
       >
-        <AppIcon name="RefreshCw" size={14} /> {isRefreshing ? 'Refreshing…' : 'Refresh View'}
-      </button>
+        {isRefreshing ? 'Refreshing…' : 'Refresh View'}
+      </Button>
       {extraActions}
     </div>
   </div>

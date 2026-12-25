@@ -3,6 +3,7 @@ import { StatusBadge } from '../common/StatusBadge';
 import { Modal } from '../common/Modal';
 import { ApiError } from '../../services/apiClient';
 import { normalizeEnumLabel } from '../../utils/billingFormatters';
+import { Alert, Button } from '../ui';
 
 /**
  * Tracks the active (scopeGeneration, clientId, facilityId) tuple across async boundaries.
@@ -225,14 +226,15 @@ export const BillingAlert: React.FC<{
 }> = ({ tone, message, onDismiss }) => {
   if (!message) return null;
   return (
-    <div className={`billing-alert billing-alert-${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
-      <span>{message}</span>
-      {onDismiss && (
-        <button type="button" className="btn btn-secondary billing-btn-sm" onClick={onDismiss} aria-label="Dismiss message">
-          Dismiss
-        </button>
-      )}
-    </div>
+    <Alert
+      tone={tone === 'error' ? 'danger' : tone}
+      role={tone === 'error' ? 'alert' : 'status'}
+      dismissible={Boolean(onDismiss)}
+      onDismiss={onDismiss}
+      dismissLabel="Dismiss message"
+    >
+      {message}
+    </Alert>
   );
 };
 
@@ -337,16 +339,16 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
         )}
         {!requireReason && err && <span className="field-error-msg">{err}</span>}
         <div className="modal-footer" style={{ padding: 0, borderTop: 'none' }}>
-          <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={isBusy}>
+          <Button type="button" variant="secondary" onClick={onCancel} disabled={isBusy}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
-            className={`btn ${confirmTone === 'danger' ? 'btn-danger' : 'btn-primary'}`}
+            variant={confirmTone === 'danger' ? 'danger' : 'primary'}
             disabled={isBusy}
           >
             {isBusy ? 'Processing...' : confirmLabel}
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>

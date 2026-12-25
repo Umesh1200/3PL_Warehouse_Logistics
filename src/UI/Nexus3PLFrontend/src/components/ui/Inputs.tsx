@@ -358,3 +358,22 @@ export const Switch: React.FC<{
     <span>{label}</span>
   </div>
 );
+
+export interface NativeSelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
+  invalid?: boolean;
+}
+
+/**
+ * Styled native <select> aligned to Design System v2 tokens.
+ * Preserves native keyboard, mobile picker, and Playwright selectOption() compatibility.
+ */
+export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
+  ({ invalid = false, className = '', ...rest }, ref) => (
+    <select
+      ref={ref}
+      className={`ui-select ${invalid ? 'is-invalid' : ''} ${className}`.trim()}
+      {...rest}
+    />
+  ),
+);
+NativeSelect.displayName = 'NativeSelect';

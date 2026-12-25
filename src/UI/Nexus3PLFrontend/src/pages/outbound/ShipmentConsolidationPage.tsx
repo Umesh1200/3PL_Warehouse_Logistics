@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
+import { Alert } from '../../components/ui';
 import { ClientDto, UserType, normalizeUserTypeStrict } from '../../types/auth';
 import {
   CarrierServiceLevel,
@@ -446,19 +447,19 @@ export const ShipmentConsolidationPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div
-          className={`outbound-alert ${feedback.type}`}
+        <Alert
+          tone={feedback.type === 'error' ? 'danger' : feedback.type === 'warning' ? 'warning' : 'success'}
           role="status"
           data-testid="shipping-feedback-banner"
         >
-          <span>{feedback.message}</span>
-        </div>
+          {feedback.message}
+        </Alert>
       )}
 
       {loadError && (
-        <div className="outbound-alert error" role="alert">
-          <span>{loadError}</span>
-        </div>
+        <Alert tone="danger" role="alert">
+          {loadError}
+        </Alert>
       )}
 
       {showCreateBuilder && (
@@ -692,16 +693,14 @@ export const ShipmentConsolidationPage: React.FC = () => {
               </div>
 
               {activeShipment.status === ShipmentStatus.Dispatched && (
-                <div className="outbound-alert success" data-testid="shipment-dispatched-banner">
-                  <span>
-                    <strong>Dispatched</strong>{' '}
-                    {activeShipment.dispatchedAtUtc
-                      ? `at ${formatDateTime(activeShipment.dispatchedAtUtc, { timeZone: activeFacility?.timezone, countryCode: activeFacility?.countryCode })}`
-                      : ''}{' '}
-                    &bull; Trailer: <code>{activeShipment.trailerNumber || 'N/A'}</code> &bull; Seal:{' '}
-                    <code>{activeShipment.sealNumber || 'N/A'}</code> &bull; Zero secondary stock mutation executed.
-                  </span>
-                </div>
+                <Alert tone="success" data-testid="shipment-dispatched-banner">
+                  <strong>Dispatched</strong>{' '}
+                  {activeShipment.dispatchedAtUtc
+                    ? `at ${formatDateTime(activeShipment.dispatchedAtUtc, { timeZone: activeFacility?.timezone, countryCode: activeFacility?.countryCode })}`
+                    : ''}{' '}
+                  &bull; Trailer: <code>{activeShipment.trailerNumber || 'N/A'}</code> &bull; Seal:{' '}
+                  <code>{activeShipment.sealNumber || 'N/A'}</code> &bull; Zero secondary stock mutation executed.
+                </Alert>
               )}
 
               {/* Dock Staging & Trailer Loading Controls */}

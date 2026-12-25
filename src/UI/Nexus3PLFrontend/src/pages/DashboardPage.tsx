@@ -617,6 +617,8 @@ export const DashboardPage: React.FC = () => {
         isRestricted={metricsRestricted}
         error={metricsError}
         telemetryStatus={telemetryStatus}
+        hourlyPacing={hourlyPacing}
+        facilityTimezone={activeFacility?.timezone}
         onRetry={handleRefresh}
       />
 

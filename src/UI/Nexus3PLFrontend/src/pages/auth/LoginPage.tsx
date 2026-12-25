@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { AlertCircle, AlertTriangle, ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Building2, PackageSearch, Truck, Warehouse } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter, Link } from '../../context/RouterContext';
-import logoMark from '../../assets/logo-mark.svg';
+import warehouseHeroBg from '../../assets/warehouse-hero-bg.jpg';
 import { DEV_LOGIN_ACCOUNTS, isDevQuickFillEnabled } from '../../config/devLoginAccounts';
-import { Button, PasswordInput, TextInput } from '../../components/ui';
+import { Alert, BrandLogo, Button, PasswordInput, TextInput } from '../../components/ui';
 import './login.css';
 
 interface LoginPageProps {
@@ -152,23 +152,51 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   return (
     <div className="n3-login-shell">
-      <aside className="n3-login-brand" aria-label="Nexus3PL Platform Overview">
+      <aside
+        className="n3-login-brand"
+        aria-label="Nexus3PL Platform Overview"
+        style={{ '--n3-login-hero-bg': `url(${warehouseHeroBg})` } as React.CSSProperties}
+      >
         <Link to="/" className="n3-login-mark" title="Return to Nexus3PL homepage">
-          <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
-          <div className="n3-login-mark-text">
-            <span className="n3-login-mark-name">
-              Nexus<span className="n3-login-mark-accent">3PL</span>
-            </span>
-            <span className="n3-login-mark-sub">Enterprise WMS &amp; Logistics</span>
-          </div>
+          <BrandLogo variant="dark" size={34} subtitle="ENTERPRISE WMS & LOGISTICS" />
         </Link>
 
         <div className="n3-login-copy">
           <h2>Precision control across facilities, tenants, and carriers.</h2>
           <p>
-            Unified inbound receiving, inventory governance, outbound fulfillment, dispatch, and
+            One unified portal for warehouse operations, client visibility, dispatch custody, and
             multi-country financial intelligence.
           </p>
+
+          <ul className="n3-login-roles" aria-label="Supported workspaces">
+            <li className="n3-login-role-item">
+              <span className="n3-login-role-ico" aria-hidden="true">
+                <Warehouse size={18} />
+              </span>
+              <div>
+                <div className="n3-login-role-title">Warehouse Staff &amp; Supervisors</div>
+                <div className="n3-login-role-desc">Receiving, putaway, picking, packing, and Control Tower</div>
+              </div>
+            </li>
+            <li className="n3-login-role-item">
+              <span className="n3-login-role-ico is-teal" aria-hidden="true">
+                <Building2 size={18} />
+              </span>
+              <div>
+                <div className="n3-login-role-title">Client Tenants &amp; Finance</div>
+                <div className="n3-login-role-desc">Live inventory, outbound orders, invoices, and tax profiles</div>
+              </div>
+            </li>
+            <li className="n3-login-role-item">
+              <span className="n3-login-role-ico" aria-hidden="true">
+                <Truck size={18} />
+              </span>
+              <div>
+                <div className="n3-login-role-title">Fleet &amp; Drivers</div>
+                <div className="n3-login-role-desc">Dispatch assignments, custody handoffs, and delivery status</div>
+              </div>
+            </li>
+          </ul>
         </div>
 
         <div className="n3-login-meta">
@@ -184,37 +212,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         <div className="n3-login-card">
           <div className="n3-login-header">
             <Link to="/" className="n3-login-mobile-brand" title="Return to Nexus3PL homepage">
-              <img src={logoMark} alt="" className="n3-login-mark-icon" aria-hidden="true" />
-              <div className="n3-login-mark-text">
-                <span className="n3-login-mobile-brand-name">
-                  Nexus<span className="n3-login-mobile-brand-accent">3PL</span>
-                </span>
-                <span className="n3-login-mobile-brand-sub">Enterprise WMS &amp; Logistics</span>
-              </div>
+              <BrandLogo variant="light" size={30} subtitle="ENTERPRISE WMS & LOGISTICS" />
             </Link>
             <h1 className="n3-login-title">Operations Portal Sign In</h1>
             <p className="n3-login-subtitle">
-              Authorized access to multi-tenant warehouse, transportation, and administrative workflows.
+              One sign-in for warehouse staff, client tenants, and drivers. Your workspace opens
+              automatically by role.
             </p>
           </div>
 
           {(backendStatus === 'initializing' || isExpired || errorMessage) && (
             <div className="n3-login-alerts">
               {backendStatus === 'initializing' && (
-                <div
-                  className="n3-login-alert is-warning"
+                <Alert
+                  tone="warning"
                   role="status"
                   data-testid="backend-initializing-banner"
-                >
-                  <AlertTriangle size={16} className="n3-login-alert-ico" aria-hidden="true" />
-                  <div className="n3-login-alert-body">
-                    <div>
-                      <strong>{isDevMode ? 'Backend initializing:' : 'Service initializing:'}</strong>{' '}
-                      {isDevMode
-                        ? 'Starting local PostgreSQL/Redis, applying pending migrations, and seeding data.'
-                        : 'The platform is completing startup.'}{' '}
-                      Retrying automatically{retryCount > 0 ? ` (attempt ${retryCount})` : ''}…
-                    </div>
+                  action={
                     <Button
                       type="button"
                       variant="secondary"
@@ -224,30 +238,36 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     >
                       Retry Now
                     </Button>
-                  </div>
-                </div>
+                  }
+                >
+                  {isDevMode && retryCount >= 8 ? (
+                    <>
+                      <strong>Backend not reachable on port 5000:</strong> Make sure Visual
+                      Studio is running the &ldquo;Nexus 3PL — Full Stack&rdquo; profile (both
+                      API and frontend). Retrying (#{retryCount})…
+                    </>
+                  ) : (
+                    <>
+                      <strong>{isDevMode ? 'Backend initializing:' : 'Service initializing:'}</strong>{' '}
+                      {isDevMode
+                        ? 'Starting local PostgreSQL/Redis & seeding data.'
+                        : 'The platform is completing startup.'}{' '}
+                      Retrying{retryCount > 0 ? ` (#${retryCount})` : ''}…
+                    </>
+                  )}
+                </Alert>
               )}
 
               {isExpired && (
-                <div className="n3-login-alert is-warning" role="alert">
-                  <AlertTriangle size={16} className="n3-login-alert-ico" aria-hidden="true" />
-                  <div className="n3-login-alert-body">
-                    <div>
-                      <strong>Session expired:</strong> Your security token has expired. Please sign in again.
-                    </div>
-                  </div>
-                </div>
+                <Alert tone="warning" role="alert">
+                  <strong>Session expired:</strong> Your security token has expired. Please sign in again.
+                </Alert>
               )}
 
               {errorMessage && (
-                <div className="n3-login-alert is-danger" role="alert">
-                  <AlertCircle size={16} className="n3-login-alert-ico" aria-hidden="true" />
-                  <div className="n3-login-alert-body">
-                    <div>
-                      <strong>Sign in failed:</strong> {errorMessage}
-                    </div>
-                  </div>
-                </div>
+                <Alert tone="danger" role="alert">
+                  <strong>Sign in failed:</strong> {errorMessage}
+                </Alert>
               )}
             </div>
           )}
@@ -300,10 +320,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           {import.meta.env.DEV && showDevQuickFill && (
             <div className="n3-login-dev" data-testid="dev-login-shortcuts">
               <div className="n3-login-dev-head">
-                <span className="n3-login-dev-badge">Dev account shortcuts</span>
+                <span className="n3-login-dev-badge">Dev shortcuts</span>
                 <p className="n3-login-dev-note">
-                  Populates seeded dev email only. Passwords are never embedded in the frontend; obtain local dev
-                  passwords from <code>DbInitializer.cs</code>.
+                  Emails only · passwords in <code>DbInitializer.cs</code>
                 </p>
               </div>
               <div className="n3-login-dev-list">
@@ -315,7 +334,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     data-testid={`dev-login-${account.id}`}
                     onClick={() => fillDevAccountEmail(account.email)}
                   >
-                    {account.label} — {account.email}
+                    <span className="n3-login-dev-role">{account.label}</span>
+                    <span className="n3-login-dev-email">{account.email}</span>
                   </button>
                 ))}
               </div>
@@ -323,6 +343,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           )}
 
           <div className="n3-login-footer">
+            <div className="n3-login-customer-hint">
+              <PackageSearch size={14} aria-hidden="true" />
+              <span>Customer tracking a parcel? No account needed.</span>
+            </div>
             <Link to="/" className="n3-login-back">
               <ArrowLeft size={14} aria-hidden="true" />
               <span>Back to Public Tracking &amp; Platform Overview</span>

@@ -1,0 +1,21 @@
+/* Nexus3PL Design System v2 — Tailwind CSS v4 (Zero-Conflict Mode)
+ * Imports theme + utility layers WITHOUT Preflight so unmigrated legacy pages
+ * keep their exact margins, tables, and heading styles during Phase 3 migration.
+ */
+
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme {
+  --color-brand-navy: #0B1B3D;
+  --color-brand-navy-hover: #132854;
+  --color-brand-blue: #2563EB;
+  --color-brand-blue-hover: #1D4ED8;
+  --color-brand-blue-active: #1E40AF;
+  --color-brand-cyan: #0284C7;
+  --color-brand-cyan-soft: #F0F9FF;
+  --color-canvas: #F8FAFC;
+  --color-surface: #FFFFFF;
+  --font-sans: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+}

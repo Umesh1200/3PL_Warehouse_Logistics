@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useFacility } from '../../context/FacilityContext';
+import { Alert, Button } from '../../components/ui';
 import { UserType, normalizeUserTypeStrict } from '../../types/auth';
 import {
   PackableOrderSummaryDto,
@@ -436,30 +437,40 @@ export const PackingWorkstationPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className={`outbound-alert ${feedback.type}`} role="status" data-testid="packing-feedback-banner">
-          <span>{feedback.message}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFeedback(null)}>
-            Dismiss
-          </button>
-        </div>
+        <Alert
+          tone={feedback.type === 'error' ? 'danger' : feedback.type === 'warning' ? 'warning' : 'success'}
+          role="status"
+          data-testid="packing-feedback-banner"
+          dismissible
+          onDismiss={() => setFeedback(null)}
+        >
+          {feedback.message}
+        </Alert>
       )}
 
       {loadError && (
-        <div className="outbound-alert error" role="alert" data-testid="packing-load-error">
-          <span>{loadError}</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => {
-              if (activeSessionId && canPack) loadSessionDetail(activeSessionId);
-              else if (canPack) loadPackWorkbench();
-              else if (canShip) loadShipOnlyPackages();
-            }}
-            data-testid="packing-retry-btn"
-          >
-            Retry
-          </button>
-        </div>
+        <Alert
+          tone="danger"
+          role="alert"
+          data-testid="packing-load-error"
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (activeSessionId && canPack) loadSessionDetail(activeSessionId);
+                else if (canPack) loadPackWorkbench();
+                else if (canShip) loadShipOnlyPackages();
+              }}
+              data-testid="packing-retry-btn"
+            >
+              Retry
+            </Button>
+          }
+        >
+          {loadError}
+        </Alert>
       )}
 
       {/* MODE A: Ship-Only Desk (strictly separated from /packing/* endpoints) */}

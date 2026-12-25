@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useFacility } from '../../context/FacilityContext';
 import { useAuth } from '../../context/AuthContext';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert } from '../../components/ui';
 import { inventoryApi } from '../../services/inventoryApi';
 import { StockOnHandDto, StockOnHandQuery } from '../../types/inventory';
 import { formatNumber } from '../../utils/formatters';
@@ -96,12 +97,9 @@ export const StockOnHandPage: React.FC = () => {
       </div>
 
       {error && (
-        <div className="alert-banner error" role="alert">
-          <div className="alert-content">
-            <AppIcon name="AlertTriangle" size="sm" color="danger" />
-            <span>{error}</span>
-          </div>
-        </div>
+        <Alert tone="danger" role="alert">
+          {error}
+        </Alert>
       )}
 
       {/* UNIFIED 4-COLUMN CONCEPT D KPI BAND */}

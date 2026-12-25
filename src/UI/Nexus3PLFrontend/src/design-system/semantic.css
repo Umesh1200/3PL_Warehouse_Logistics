@@ -5,7 +5,7 @@
 
 :root {
   /* === Surfaces & Canvas === */
-  --ds-bg-canvas:             var(--ds-primitive-gray-50);
+  --ds-bg-canvas:             #f8fafc;
   --ds-bg-surface:            var(--ds-primitive-gray-0);
   --ds-bg-surface-secondary:  var(--ds-primitive-slate-50);
   --ds-bg-surface-muted:      var(--ds-primitive-gray-100);
@@ -13,11 +13,11 @@
   --ds-bg-surface-selected:   var(--ds-primitive-blue-50);
   --ds-bg-surface-hover:      var(--ds-primitive-slate-100);
 
-  /* === Navigation Surface (Deep Slate Enterprise Shell) === */
-  --ds-nav-bg:                var(--ds-primitive-slate-900);
-  --ds-nav-bg-hover:          var(--ds-primitive-slate-800);
+  /* === Navigation Surface (Nexus3PL Deep Navy #0B1B3D) === */
+  --ds-nav-bg:                var(--ds-primitive-navy-900);
+  --ds-nav-bg-hover:          var(--ds-primitive-navy-800);
   --ds-nav-bg-active:         var(--ds-primitive-blue-600);
-  --ds-nav-border:            var(--ds-primitive-slate-800);
+  --ds-nav-border:            rgba(255, 255, 255, 0.08);
   --ds-nav-text:              var(--ds-primitive-slate-300);
   --ds-nav-text-active:       var(--ds-primitive-gray-0);
   --ds-nav-text-muted:        var(--ds-primitive-slate-400);
@@ -38,13 +38,14 @@
   --ds-border-focus:          var(--ds-primitive-blue-600);
 
   /* === Brand & Interactive === */
+  --ds-brand-navy:            var(--ds-primitive-navy-900);
   --ds-brand-primary:         var(--ds-primitive-blue-600);
   --ds-brand-primary-hover:   var(--ds-primitive-blue-700);
   --ds-brand-primary-active:  var(--ds-primitive-blue-800);
   --ds-brand-primary-soft:    var(--ds-primitive-blue-50);
   --ds-brand-primary-ink:     var(--ds-primitive-blue-800);
-  --ds-brand-accent:          var(--ds-primitive-teal-700);
-  --ds-brand-accent-soft:     var(--ds-primitive-teal-50);
+  --ds-brand-accent:          var(--ds-primitive-cyan-600);
+  --ds-brand-accent-soft:     var(--ds-primitive-cyan-50);
 
   /* === Semantic Status Tokens (High-Contrast Dark Ink on Soft Tint) === */
   --ds-status-success-bg:     var(--ds-primitive-green-50);
@@ -62,10 +63,10 @@
   --ds-status-danger-border:  var(--ds-primitive-red-200);
   --ds-status-danger-dot:     var(--ds-primitive-red-600);
 
-  --ds-status-info-bg:        var(--ds-primitive-info-50);
+  --ds-status-info-bg:        var(--ds-primitive-cyan-50);
   --ds-status-info-text:      var(--ds-primitive-info-800);
   --ds-status-info-border:    var(--ds-primitive-info-200);
-  --ds-status-info-dot:       var(--ds-primitive-info-600);
+  --ds-status-info-dot:       var(--ds-primitive-cyan-600);
 
   --ds-status-neutral-bg:     var(--ds-primitive-slate-100);
   --ds-status-neutral-text:   var(--ds-primitive-slate-700);

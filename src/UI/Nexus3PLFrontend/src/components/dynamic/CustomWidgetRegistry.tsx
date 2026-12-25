@@ -3,6 +3,7 @@ import { apiClient, ApiError } from '../../services/apiClient';
 import { useFacility } from '../../context/FacilityContext';
 import { AppIcon } from '../common/AppIcon';
 import { StatusBadge } from '../common/StatusBadge';
+import { Alert } from '../ui';
 
 /**
  * Guards async child-resource widget callbacks against unmount or parent entity/scope changes.
@@ -164,7 +165,7 @@ const LocationProfilesEditorWidget: React.FC<{ entityData: Record<string, any>; 
 
   return (
     <div className="widget-box" data-testid="widget-location-profiles">
-      {msg && <div className={`widget-alert ${msg.type === 'error' ? 'widget-alert-err' : 'widget-alert-ok'}`}>{msg.text}</div>}
+      {msg && <Alert tone={msg.type === 'error' ? 'danger' : 'success'}>{msg.text}</Alert>}
       <div className="widget-subgrid">
         <label className="widget-check">
           <input type="checkbox" checked={storage.allowMixedSku} onChange={(e) => setStorage((s) => ({ ...s, allowMixedSku: e.target.checked }))} />
@@ -297,7 +298,7 @@ const CustomerAddressesEditorWidget: React.FC<{ entityData: Record<string, any>;
 
   return (
     <div className="widget-box" data-testid="widget-customer-addresses">
-      {msg && <div className="widget-alert widget-alert-err">{msg}</div>}
+      {msg && <Alert tone="danger">{msg}</Alert>}
       {addresses.length > 0 && (
         <ul className="widget-list">
           {addresses.map((a) => (
@@ -396,7 +397,7 @@ const SupplierContactsEditorWidget: React.FC<{ entityData: Record<string, any>; 
 
   return (
     <div className="widget-box" data-testid="widget-supplier-contacts">
-      {msg && <div className="widget-alert widget-alert-err">{msg}</div>}
+      {msg && <Alert tone="danger">{msg}</Alert>}
       {contacts.length > 0 && (
         <ul className="widget-list">
           {contacts.map((c) => (
@@ -551,7 +552,7 @@ const ItemSubResourcesEditorWidget: React.FC<{ entityData: Record<string, any>; 
 
   return (
     <div className="widget-box" data-testid="widget-item-subresources">
-      {msg && <div className={`widget-alert ${msg.type === 'error' ? 'widget-alert-err' : 'widget-alert-ok'}`}>{msg.text}</div>}
+      {msg && <Alert tone={msg.type === 'error' ? 'danger' : 'success'}>{msg.text}</Alert>}
       <div className="widget-row">
         <input
           className="form-input code-font"

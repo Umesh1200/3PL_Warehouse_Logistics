@@ -3,6 +3,7 @@ import { useFacility } from '../../context/FacilityContext';
 import { useAuth } from '../../context/AuthContext';
 import { receivingApi, ReceivingSessionQueryParams } from '../../services/receivingApi';
 import { AppIcon } from '../../components/common/AppIcon';
+import { Alert, Button } from '../../components/ui';
 import { formatDate, formatTime } from '../../utils/formatters';
 import {
   ReceivingSessionDto,
@@ -478,37 +479,21 @@ export const ReceivingPage: React.FC = () => {
       </div>
 
       {feedback && (
-        <div
-          className={`alert-banner ${feedback.type}`}
+        <Alert
+          tone={feedback.type === 'success' ? 'success' : 'danger'}
           role="alert"
           data-testid="feedback-banner"
+          dismissible
+          onDismiss={() => setFeedback(null)}
         >
-          <div className="alert-content">
-            <AppIcon
-              name={feedback.type === 'success' ? 'CheckCircle2' : 'AlertCircle'}
-              size="md"
-              color={feedback.type === 'success' ? 'success' : 'danger'}
-            />
-            <span>{feedback.message}</span>
-          </div>
-          <button
-            type="button"
-            className="alert-close"
-            onClick={() => setFeedback(null)}
-            aria-label="Dismiss alert"
-          >
-            <AppIcon name="X" size="sm" />
-          </button>
-        </div>
+          {feedback.message}
+        </Alert>
       )}
 
       {error && (
-        <div className="alert-banner error" role="alert">
-          <div className="alert-content">
-            <AppIcon name="AlertTriangle" size="md" color="danger" />
-            <span>{error}</span>
-          </div>
-        </div>
+        <Alert tone="danger" role="alert">
+          {error}
+        </Alert>
       )}
 
       {/* VIEW: SESSION DETAIL WORKSPACE */}
@@ -588,26 +573,28 @@ export const ReceivingPage: React.FC = () => {
             </div>
 
             {sessionDetail.requiresSupervisorApproval && !sessionDetail.isSupervisorApproved && (
-              <div className="supervisor-warning-banner" role="alert" data-testid="supervisor-warning-banner">
-                <div className="warning-content">
-                  <AppIcon name="AlertTriangle" size="md" color="warning" />
-                  <div>
-                    <strong>Supervisor Sign-Off Required:</strong> This session involves blind receiving or flagged discrepancies. Authorization is required prior to completion.
-                  </div>
-                </div>
-                {canApprove && (
-                  <button
-                    type="button"
-                    className="btn btn-warning btn-sm"
-                    onClick={handleApproveSession}
-                    disabled={isApproving}
-                    data-testid="approve-session-btn"
-                  >
-                    <AppIcon name="ShieldCheck" size="sm" />
-                    <span>{isApproving ? 'Approving...' : 'Approve Session (Supervisor)'}</span>
-                  </button>
-                )}
-              </div>
+              <Alert
+                tone="warning"
+                role="alert"
+                data-testid="supervisor-warning-banner"
+                action={
+                  canApprove ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleApproveSession}
+                      disabled={isApproving}
+                      data-testid="approve-session-btn"
+                      leftIcon={<AppIcon name="ShieldCheck" size="sm" />}
+                    >
+                      {isApproving ? 'Approving...' : 'Approve Session (Supervisor)'}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <strong>Supervisor Sign-Off Required:</strong> This session involves blind receiving or flagged discrepancies. Authorization is required prior to completion.
+              </Alert>
             )}
           </div>
 
