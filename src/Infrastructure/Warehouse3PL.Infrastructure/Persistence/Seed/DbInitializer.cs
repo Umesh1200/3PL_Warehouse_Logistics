@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.CrossDock;
@@ -47,6 +48,7 @@ public class DbInitializer
             await _context.Database.EnsureCreatedAsync();
 
             await SeedRolesAndPermissionsAsync();
+            await ReferenceCatalogSeeder.SeedAsync(_context);
             var facility = await SeedFacilitiesAsync();
             var client = await SeedClientsAsync();
             await SeedUsersAsync(client);
@@ -95,11 +97,52 @@ public class DbInitializer
 
             _context.Roles.Add(superAdminRole);
         }
+        else if (superAdminRole.IsSystemRole)
+        {
+            foreach (var permission in allPermissions)
+            {
+                if (!superAdminRole.RolePermissions.Any(rp =>
+                    string.Equals(rp.PermissionKey, permission, StringComparison.OrdinalIgnoreCase)))
+                {
+                    superAdminRole.RolePermissions.Add(new RolePermission
+                    {
+                        Role = superAdminRole,
+                        PermissionKey = permission,
+                        AccessLevel = AccessLevel.Admin
+                    });
+                }
+            }
+        }
 
-        // 2. ClientAdmin Role
+        // 2. ClientAdmin Role (reconcile idempotently — never leave legacy floor execution grants)
         var clientAdminRole = await _context.Roles
             .Include(r => r.RolePermissions)
             .FirstOrDefaultAsync(r => r.RoleName == SystemRoles.ClientAdmin);
+
+        var allowedClientAdminPermissions = new[]
+        {
+            Permissions.Clients.View,
+            Permissions.Users.View, Permissions.Users.Create, Permissions.Users.Edit, Permissions.Users.AssignRoles,
+            Permissions.Facilities.View,
+            Permissions.Inventory.View, Permissions.Inventory.Adjust, Permissions.Inventory.Count,
+            Permissions.Inbound.View, Permissions.Inbound.Receive,
+            Permissions.Outbound.View, Permissions.Outbound.Create,
+            Permissions.Outbound.OrdersView, Permissions.Outbound.OrdersCreate,
+            Permissions.Outbound.OrdersImport, Permissions.Outbound.OrdersCancel,
+            Permissions.Billing.View,
+            Permissions.Dispatch.View,
+            Permissions.Analytics.InventoryHealthView
+        };
+
+        var obsoleteClientExecutionPermissions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Permissions.Outbound.Pick,
+            Permissions.Outbound.Pack,
+            Permissions.Outbound.Ship,
+            Permissions.Outbound.TasksManage,
+            Permissions.Outbound.WavesManage,
+            Permissions.Outbound.OrdersAllocate
+        };
 
         if (clientAdminRole == null)
         {
@@ -110,19 +153,7 @@ public class DbInitializer
                 IsSystemRole = true
             };
 
-            var clientPermissions = new[]
-            {
-                Permissions.Clients.View,
-                Permissions.Users.View, Permissions.Users.Create, Permissions.Users.Edit, Permissions.Users.AssignRoles,
-                Permissions.Facilities.View,
-                Permissions.Inventory.View, Permissions.Inventory.Adjust, Permissions.Inventory.Count,
-                Permissions.Inbound.View, Permissions.Inbound.Receive,
-                Permissions.Outbound.View, Permissions.Outbound.Create, Permissions.Outbound.Pick, Permissions.Outbound.Ship,
-                Permissions.Billing.View,
-                Permissions.Dispatch.View
-            };
-
-            foreach (var permission in clientPermissions)
+            foreach (var permission in allowedClientAdminPermissions)
             {
                 clientAdminRole.RolePermissions.Add(new RolePermission
                 {
@@ -133,6 +164,31 @@ public class DbInitializer
             }
 
             _context.Roles.Add(clientAdminRole);
+        }
+        else if (clientAdminRole.IsSystemRole)
+        {
+            var toRemove = clientAdminRole.RolePermissions
+                .Where(rp => obsoleteClientExecutionPermissions.Contains(rp.PermissionKey))
+                .ToList();
+
+            if (toRemove.Count > 0)
+            {
+                _context.RolePermissions.RemoveRange(toRemove);
+            }
+
+            foreach (var permission in allowedClientAdminPermissions)
+            {
+                if (!clientAdminRole.RolePermissions.Any(rp =>
+                    string.Equals(rp.PermissionKey, permission, StringComparison.OrdinalIgnoreCase)))
+                {
+                    clientAdminRole.RolePermissions.Add(new RolePermission
+                    {
+                        Role = clientAdminRole,
+                        PermissionKey = permission,
+                        AccessLevel = AccessLevel.Admin
+                    });
+                }
+            }
         }
 
         // 3. ClientUser Role
@@ -167,6 +223,7 @@ public class DbInitializer
 
         // 5. Driver Role
         var driverRole = await _context.Roles
+            .Include(r => r.RolePermissions)
             .FirstOrDefaultAsync(r => r.RoleName == SystemRoles.Driver);
 
         if (driverRole == null)
@@ -180,7 +237,90 @@ public class DbInitializer
             _context.Roles.Add(driverRole);
         }
 
+        var disallowedDriverPermissions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Permissions.Outbound.Pick,
+            Permissions.Outbound.Pack,
+            Permissions.Outbound.Ship,
+            Permissions.Outbound.TasksView,
+            Permissions.Outbound.TasksManage,
+            Permissions.Outbound.WavesManage,
+            Permissions.Outbound.OrdersView,
+            Permissions.Outbound.OrdersCreate,
+            Permissions.Outbound.OrdersImport,
+            Permissions.Outbound.OrdersCancel,
+            Permissions.Outbound.OrdersAllocate,
+            Permissions.Dispatch.ManageRuns
+        };
+
+        if (driverRole.IsSystemRole && driverRole.RolePermissions.Count > 0)
+        {
+            var disallowedDriverGrants = driverRole.RolePermissions
+                .Where(rp => disallowedDriverPermissions.Contains(rp.PermissionKey))
+                .ToList();
+            if (disallowedDriverGrants.Count > 0)
+            {
+                _context.RolePermissions.RemoveRange(disallowedDriverGrants);
+            }
+        }
+
+        if (!driverRole.RolePermissions.Any(rp =>
+            string.Equals(rp.PermissionKey, Permissions.Dispatch.ExecuteDelivery, StringComparison.OrdinalIgnoreCase)))
+        {
+            driverRole.RolePermissions.Add(new RolePermission
+            {
+                Role = driverRole,
+                PermissionKey = Permissions.Dispatch.ExecuteDelivery,
+                AccessLevel = AccessLevel.Execute
+            });
+        }
+
         await _context.SaveChangesAsync();
+        await ReconcileNonStaffPlatformRolesAsync();
+    }
+
+    private async Task ReconcileNonStaffPlatformRolesAsync()
+    {
+        var invalidAssignments = await _context.UserRoles
+            .Include(ur => ur.User)
+            .Include(ur => ur.Role)
+            .Where(ur => !ur.User.IsDeleted &&
+                         (ur.User.UserType == UserType.Client || ur.User.UserType == UserType.Driver))
+            .ToListAsync();
+
+        var disallowed = invalidAssignments
+            .Where(ur => !RoleAssignmentPolicy.IsAllowedRoleForUserType(ur.User.UserType, ur.Role.RoleName))
+            .ToList();
+
+        if (disallowed.Count == 0)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var ur in disallowed)
+        {
+            _context.RoleReconciliationAuditLogs.Add(new RoleReconciliationAuditLog
+            {
+                UserId = ur.UserId,
+                UserType = ur.User.UserType,
+                RoleId = ur.RoleId,
+                RoleName = ur.Role.RoleName,
+                Action = "RemovedPlatformRoleFromNonStaff",
+                Reason = $"Idempotent startup reconciliation removed disallowed role '{ur.Role.RoleName}' from {ur.User.UserType} user '{ur.User.Email}'.",
+                ReconciledAtUtc = now
+            });
+
+            ur.User.RefreshToken = null;
+            ur.User.RefreshTokenExpiryTime = null;
+        }
+
+        _context.UserRoles.RemoveRange(disallowed);
+        await _context.SaveChangesAsync();
+
+        _logger.LogWarning(
+            "Reconciled {Count} disallowed privileged/platform role assignment(s) from non-staff accounts and revoked their refresh tokens.",
+            disallowed.Count);
     }
 
     private async Task<Facility> SeedFacilitiesAsync()
@@ -196,6 +336,9 @@ public class DbInitializer
                 Name = "Chicago Central Fulfillment Hub",
                 AddressLine1 = "1000 Logistics Parkway",
                 City = "Chicago",
+                StateOrProvince = "IL",
+                PostalCode = "60601",
+                CountryCode = "US",
                 Timezone = "America/Chicago",
                 IsActive = true
             };
@@ -304,6 +447,7 @@ public class DbInitializer
         }
 
         await _context.SaveChangesAsync();
+        await ReconcileNonStaffPlatformRolesAsync();
     }
 
     private async Task SeedClientFacilityAccessAsync(Client client, Facility facility)
@@ -1127,7 +1271,7 @@ public class DbInitializer
                         DefaultCity = "Chicago",
                         DefaultStateOrProvince = "IL",
                         DefaultPostalCode = "60601",
-                        DefaultCountryCode = "USA",
+                        DefaultCountryCode = "US",
                         IsActive = true
                     };
                     _context.Customers.Add(customer);
@@ -1160,7 +1304,7 @@ public class DbInitializer
                     City = "Chicago",
                     StateOrProvince = "IL",
                     PostalCode = "60601",
-                    CountryCode = "USA",
+                    CountryCode = "US",
                     PhoneNumber = "312-555-0199",
                     DeliveryInstructions = "Call dock coordinator 30 min before arrival"
                 };

@@ -216,6 +216,46 @@ public class SlottingRecommendationConfiguration : IEntityTypeConfiguration<Slot
             .HasMaxLength(500)
             .IsRequired(false);
 
+        builder.Property(r => r.CurrencyCode)
+            .HasColumnName("currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(r => r.SourceCurrencyCode)
+            .HasColumnName("source_currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(r => r.AppliedFxRate)
+            .HasColumnName("applied_fx_rate")
+            .HasPrecision(18, 8)
+            .IsRequired(false);
+
+        builder.Property(r => r.EconomicCostBasis)
+            .HasColumnName("economic_cost_basis")
+            .HasMaxLength(64)
+            .IsRequired(false);
+
+        builder.Property(r => r.EconomicEvaluationStatus)
+            .HasColumnName("economic_evaluation_status")
+            .HasMaxLength(32)
+            .IsRequired(false);
+
+        builder.Property(r => r.EconomicEvaluationReason)
+            .HasColumnName("economic_evaluation_reason")
+            .HasMaxLength(500)
+            .IsRequired(false);
+
+        builder.Property(r => r.Quantity)
+            .HasColumnName("quantity")
+            .HasPrecision(18, 4)
+            .IsRequired(false);
+
+        builder.Property(r => r.AbcProvenanceNote)
+            .HasColumnName("abc_provenance_note")
+            .HasMaxLength(256)
+            .IsRequired(false);
+
         builder.HasOne(r => r.Item)
             .WithMany()
             .HasForeignKey(r => r.ItemId)

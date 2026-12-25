@@ -34,14 +34,19 @@ public class AllocationEngine : IAllocationEngine
         AllocationRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (request.StrategyOverride.HasValue && !Enum.IsDefined(typeof(AllocationStrategyType), request.StrategyOverride.Value))
+        {
+            throw new ValidationException(nameof(request.StrategyOverride), $"Invalid allocation strategy override '{request.StrategyOverride.Value}'.");
+        }
+
         // 1. Resolve Policy if not provided
         var policy = request.Policy ?? await ResolvePolicyAsync(request.ClientId, request.FacilityId, request.ItemId, cancellationToken);
         request.Policy = policy;
 
-        // 2. Determine strategy (Manual if designation criteria set, otherwise policy default, fallback FIFO)
+        // 2. Determine strategy (Manual if designation criteria set, otherwise explicit validated override, otherwise policy default)
         var strategyType = request.PreferredLocationId.HasValue || request.PreferredLotId.HasValue
             ? AllocationStrategyType.Manual
-            : policy.DefaultStrategy;
+            : (request.StrategyOverride ?? policy.DefaultStrategy);
 
         var strategy = _strategyResolver.GetStrategy(strategyType);
 
@@ -56,17 +61,80 @@ public class AllocationEngine : IAllocationEngine
             ItemId = request.ItemId,
             Sku = item?.Sku ?? string.Empty,
             QuantityRequested = request.QuantityRequested,
-            StrategyUsed = strategyType
+            StrategyUsed = strategyType,
+            AllowMixedLots = policy.AllowMixedLots
         };
 
         // 4. Select ordered eligible candidates via strategy
         var candidates = await strategy.SelectCandidatesAsync(request, cancellationToken);
 
-        // 5. Multi-bin candidate quantity evaluation
+        // 5. Enforce AllowMixedLots across existing line allocations and multi-bin planning
+        IReadOnlyList<Domain.Entities.Inventory.StockOnHand> scopedCandidates = candidates;
+        if (!policy.AllowMixedLots)
+        {
+            var existingLotIds = new List<Guid>();
+            if (request.ExistingLotId.HasValue)
+            {
+                existingLotIds.Add(request.ExistingLotId.Value);
+            }
+            else if (request.OutboundOrderLineId != Guid.Empty)
+            {
+                existingLotIds = await _context.InventoryAllocations
+                    .AsNoTracking()
+                    .Where(a => a.OutboundOrderLineId == request.OutboundOrderLineId &&
+                                !a.IsDeleted &&
+                                a.Status != AllocationStatus.Released &&
+                                a.Status != AllocationStatus.Cancelled &&
+                                a.LotId.HasValue)
+                    .Select(a => a.LotId!.Value)
+                    .Distinct()
+                    .ToListAsync(cancellationToken);
+            }
+
+            if (existingLotIds.Count > 1)
+            {
+                plan.Shortages.Add(new AllocationShortagePlan
+                {
+                    OutboundOrderLineId = request.OutboundOrderLineId,
+                    ItemId = request.ItemId,
+                    ShortageQuantity = request.QuantityRequested,
+                    Reason = ShortageReason.LotRestrictionUnmet,
+                    Details = "Order line already has multiple distinct lots allocated while AllowMixedLots is false."
+                });
+                return plan;
+            }
+
+            if (existingLotIds.Count == 1)
+            {
+                var lockedLotId = existingLotIds[0];
+                scopedCandidates = candidates.Where(c => c.LotId == lockedLotId).ToList();
+            }
+            else if (candidates.Count > 0)
+            {
+                // Pick the first single lot in strategy order that can satisfy full demand;
+                // otherwise pick the first lot in strategy order (or largest single-lot qty if partial allowed).
+                var lotGroups = candidates
+                    .Where(c => c.LotId.HasValue)
+                    .GroupBy(c => c.LotId!.Value)
+                    .Select(g => new { LotId = g.Key, TotalAvailable = g.Sum(x => x.QtyAvailable) })
+                    .ToList();
+
+                var fullLot = lotGroups.FirstOrDefault(g => g.TotalAvailable >= request.QuantityRequested);
+                var chosenLotId = fullLot?.LotId
+                    ?? candidates.FirstOrDefault(c => c.LotId.HasValue)?.LotId;
+
+                if (chosenLotId.HasValue)
+                {
+                    scopedCandidates = candidates.Where(c => c.LotId == chosenLotId.Value).ToList();
+                }
+            }
+        }
+
+        // 6. Multi-bin candidate quantity evaluation
         var remainingDemand = request.QuantityRequested;
         var plannedAllocations = new List<CandidateAllocationPlan>();
 
-        foreach (var candidate in candidates)
+        foreach (var candidate in scopedCandidates)
         {
             if (remainingDemand <= 0) break;
 
@@ -80,6 +148,7 @@ public class AllocationEngine : IAllocationEngine
                 LocationCode = candidate.Location?.LocationCode ?? string.Empty,
                 LotId = candidate.LotId,
                 LotNumber = candidate.Lot?.LotNumber,
+                LpnCode = candidate.LpnCode ?? candidate.HandlingUnit?.LpnCode,
                 QuantityAllocated = toAllocate,
                 AvailableInBinBefore = available,
                 AvailableInBinRemaining = available - toAllocate,
@@ -91,7 +160,7 @@ public class AllocationEngine : IAllocationEngine
             remainingDemand -= toAllocate;
         }
 
-        // 6. Shortage & Policy Validation
+        // 7. Shortage & Policy Validation
         if (remainingDemand > 0)
         {
             if (!policy.AllowPartialAllocation && plannedAllocations.Count > 0)
@@ -146,6 +215,11 @@ public class AllocationEngine : IAllocationEngine
         AllocationStrategyType? strategyOverride = null,
         CancellationToken cancellationToken = default)
     {
+        if (strategyOverride.HasValue && !Enum.IsDefined(typeof(AllocationStrategyType), strategyOverride.Value))
+        {
+            throw new ValidationException(nameof(strategyOverride), $"Invalid allocation strategy override '{strategyOverride.Value}'.");
+        }
+
         var order = await _context.OutboundOrders
             .AsNoTracking()
             .Include(o => o.Lines)
@@ -185,10 +259,6 @@ public class AllocationEngine : IAllocationEngine
         foreach (var line in activeLines)
         {
             var policy = await ResolvePolicyAsync(order.ClientId, order.FacilityId, line.ItemId, cancellationToken);
-            if (strategyOverride.HasValue)
-            {
-                policy.DefaultStrategy = strategyOverride.Value;
-            }
 
             var request = new AllocationRequest
             {
@@ -200,7 +270,8 @@ public class AllocationEngine : IAllocationEngine
                 QuantityRequested = line.RemainingDemand,
                 RequiredLotNumber = line.RequiredLotNumber,
                 MinExpiryDateUtc = line.MinExpiryDateUtc,
-                Policy = policy
+                Policy = policy,
+                StrategyOverride = strategyOverride
             };
 
             var linePlan = await PlanLineAllocationAsync(request, cancellationToken);
@@ -221,42 +292,41 @@ public class AllocationEngine : IAllocationEngine
         Guid itemId,
         CancellationToken cancellationToken)
     {
-        // Check category mapping for category-specific policy
-        var categoryMapping = await _context.ItemCategories
+        var itemCategoryIds = await _context.ItemCategories
             .AsNoTracking()
-            .Include(c => c.CategoryMappings)
-            .Where(c => c.CategoryMappings.Any(m => m.ItemId == itemId))
-            .Select(c => (int?)c.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+            .Where(c => c.IsActive && c.CategoryMappings.Any(m => m.ItemId == itemId))
+            .Select(c => c.Id)
+            .ToListAsync(cancellationToken);
 
-        if (categoryMapping.HasValue)
-        {
-            var categoryPolicy = await _context.AllocationPolicies
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.ClientId == clientId &&
-                                          p.FacilityId == facilityId &&
-                                          p.ItemCategoryId == categoryMapping.Value &&
-                                          p.IsActive, cancellationToken);
-
-            if (categoryPolicy != null) return categoryPolicy;
-        }
-
-        // Fallback to facility default policy for this client
-        var defaultPolicy = await _context.AllocationPolicies
+        var nowUtc = DateTime.UtcNow;
+        var candidates = await _context.AllocationPolicies
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.ClientId == clientId &&
-                                      p.FacilityId == facilityId &&
-                                      p.ItemCategoryId == null &&
-                                      p.IsActive, cancellationToken);
+            .Where(p => p.FacilityId == facilityId &&
+                        (p.ClientId == clientId || p.ClientId == null) &&
+                        p.IsActive &&
+                        p.EffectiveFromUtc <= nowUtc &&
+                        (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
+                        (!p.ItemCategoryId.HasValue || itemCategoryIds.Contains(p.ItemCategoryId.Value)))
+            .ToListAsync(cancellationToken);
 
-        return defaultPolicy ?? new AllocationPolicy
+        var resolved = candidates
+            .OrderBy(p => p.ClientId == clientId ? 0 : 1)
+            .ThenBy(p => p.ItemCategoryId.HasValue ? 0 : 1)
+            .ThenBy(p => p.Priority)
+            .ThenBy(p => p.ItemCategoryId ?? int.MaxValue)
+            .ThenBy(p => p.Id)
+            .FirstOrDefault();
+
+        return resolved ?? new AllocationPolicy
         {
-            ClientId = clientId,
+            ClientId = null,
+            PolicyScope = PolicyScope.FacilityDefault,
             FacilityId = facilityId,
             DefaultStrategy = AllocationStrategyType.FIFO,
             AllowPartialAllocation = true,
             AllowMixedLots = true,
             MinDaysBeforeExpiry = 0,
+            Priority = 100,
             IsActive = true
         };
     }
@@ -272,6 +342,8 @@ public class AllocationEngine : IAllocationEngine
                 .ThenInclude(l => l.Locks)
             .Include(s => s.Location)
                 .ThenInclude(l => l.Zone)
+            .Include(s => s.Location)
+                .ThenInclude(l => l.StorageProfile)
             .Include(s => s.Lot)
             .Include(s => s.Item)
             .Where(s => s.ClientId == request.ClientId &&

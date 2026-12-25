@@ -243,7 +243,7 @@ public class DelayAttributionService : IDelayAttributionService
             var result = AttributeException(
                 shipmentId,
                 ex.TrackingNumber,
-                "CARRIER",
+                string.IsNullOrWhiteSpace(ex.CarrierCode) ? "UNKNOWN" : ex.CarrierCode,
                 canonical,
                 ex.CarrierExceptionCode,
                 ex.CarrierDescription);

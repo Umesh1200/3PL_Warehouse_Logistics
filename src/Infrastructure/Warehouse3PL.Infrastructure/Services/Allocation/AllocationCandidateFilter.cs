@@ -1,5 +1,6 @@
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Services;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Enums;
 
@@ -38,11 +39,18 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                 "Storage location reference is missing or null.");
         }
 
-        if (!stock.Location.IsActive || stock.Location.IsDeleted || stock.Location.IsDamaged)
+        if (!stock.Location.IsActive || stock.Location.Status != LocationStatus.Active || stock.Location.IsDeleted || stock.Location.IsDamaged)
         {
             return CandidateEligibilityResult.Ineligible(
                 ShortageReason.LocationLocked,
                 $"Location '{stock.Location.LocationCode}' is inactive, deleted, or damaged.");
+        }
+
+        if (!stock.Location.IsStorable)
+        {
+            return CandidateEligibilityResult.Ineligible(
+                ShortageReason.InsufficientStock,
+                $"Location '{stock.Location.LocationCode}' is marked as non-storable and excluded from standard allocation.");
         }
 
         if (!stock.Location.IsPickable)
@@ -70,7 +78,21 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                 $"Location '{stock.Location.LocationCode}' type '{stock.Location.LocationType}' is excluded from standard outbound allocation.");
         }
 
-        // 6. Valid Inventory Quality Status (QA inspection clearance)
+        // 6. Valid Item Status & Inventory Quality Status (QA inspection clearance)
+        if (stock.Item != null && (stock.Item.IsDeleted || stock.Item.Status != ItemStatus.Active))
+        {
+            return CandidateEligibilityResult.Ineligible(
+                ShortageReason.InsufficientStock,
+                $"Item '{stock.Item.Sku}' is '{stock.Item.Status}' and ineligible for new allocations.");
+        }
+
+        if (stock.Item != null && stock.Item.IsLotTracked && stock.Lot == null)
+        {
+            return CandidateEligibilityResult.Ineligible(
+                ShortageReason.NoValidLotsAvailable,
+                $"Item '{stock.Item.Sku}' is lot-tracked; unlotted stock is ineligible.");
+        }
+
         if (stock.Lot != null && stock.Lot.QaStatus != LotQaStatus.Released)
         {
             return CandidateEligibilityResult.Ineligible(
@@ -119,6 +141,17 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                         $"Lot '{stock.Lot.LotNumber}' expires on {expDate:yyyy-MM-dd}, violating minimum policy horizon of {request.Policy.MinDaysBeforeExpiry} days.");
                 }
             }
+
+            if (stock.Item != null && stock.Item.MinShippingShelfLifeDays > 0)
+            {
+                var itemMinDate = now.AddDays(stock.Item.MinShippingShelfLifeDays);
+                if (expDate < itemMinDate)
+                {
+                    return CandidateEligibilityResult.Ineligible(
+                        ShortageReason.ExpiredLotsOnly,
+                        $"Lot '{stock.Lot.LotNumber}' expires on {expDate:yyyy-MM-dd}, violating item MinShippingShelfLifeDays of {stock.Item.MinShippingShelfLifeDays} days.");
+                }
+            }
         }
         else if (stock.Item != null && stock.Item.RequiresExpiryDate)
         {
@@ -127,29 +160,33 @@ public class AllocationCandidateFilter : IAllocationCandidateFilter
                 $"Item '{stock.Item.Sku}' requires lot expiration date, but none is recorded.");
         }
 
-        // 9. Temperature Integrity & Zone Compatibility
-        if (stock.Item != null && stock.Location.Zone != null)
+        // 9. Temperature Integrity & Hazmat Safety Floor (MDM24-D02)
+        if (stock.Item != null)
         {
             var zone = stock.Location.Zone;
-            if (stock.Item.StorageTempClass == StorageTempClass.Frozen)
+            var thermal = OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+                zone,
+                stock.Item.StorageTempClass,
+                stock.Item.Sku,
+                stock.Location.LocationCode,
+                allowsAmbientDynamicOverflow: true);
+            if (!thermal.IsSafe)
             {
-                var isFrozen = zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= -15m);
-                if (!isFrozen)
-                {
-                    return CandidateEligibilityResult.Ineligible(
-                        ShortageReason.TempClassMismatch,
-                        $"Frozen SKU '{stock.Item.Sku}' cannot be allocated from non-freezer zone '{zone.ZoneCode}'.");
-                }
+                return CandidateEligibilityResult.Ineligible(
+                    ShortageReason.TempClassMismatch,
+                    thermal.FailureReason ?? $"Thermal floor violation at '{stock.Location.LocationCode}'.");
             }
-            else if (stock.Item.StorageTempClass == StorageTempClass.Refrigerated)
+
+            var hazmat = OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+                zone,
+                stock.Location.StorageProfile,
+                stock.Item,
+                stock.Location.LocationCode);
+            if (!hazmat.IsSafe)
             {
-                var isChilled = zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= 8m);
-                if (!isChilled)
-                {
-                    return CandidateEligibilityResult.Ineligible(
-                        ShortageReason.TempClassMismatch,
-                        $"Refrigerated SKU '{stock.Item.Sku}' cannot be allocated from non-refrigerated zone '{zone.ZoneCode}'.");
-                }
+                return CandidateEligibilityResult.Ineligible(
+                    ShortageReason.LocationLocked,
+                    hazmat.FailureReason ?? $"Hazmat floor violation at '{stock.Location.LocationCode}'.");
             }
         }
 

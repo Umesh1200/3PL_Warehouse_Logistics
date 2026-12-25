@@ -88,7 +88,8 @@ public class ComprehensivePhase63AuditTests
         var fix = new AuditFixture();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
 
-        // Facilities
+        // Facilities & authoritative CurrencyMaster
+        context.Currencies.Add(new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
         var fac1 = new Facility { Id = fix.FacilityId, FacilityCode = "FAC-AUDIT-01", Name = "Primary National Distribution Center", IsActive = true };
         var fac2 = new Facility { Id = fix.Facility2Id, FacilityCode = "FAC-AUDIT-02", Name = "Regional Cross-Dock Facility", IsActive = true };
         context.Facilities.AddRange(fac1, fac2);
@@ -341,15 +342,15 @@ public class ComprehensivePhase63AuditTests
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemA.Id, itemA.Sku,
                 InventoryMovementEventType.OutboundPick, 160m, asOf.AddDays(-10),
-                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 500m, "ORD-AUDIT-A", isCanonicalDemand: true),
+                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 500m, "ORD-AUDIT-A", isCanonicalDemand: true, unitCostCurrencyCode: "USD"),
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemB.Id, itemB.Sku,
                 InventoryMovementEventType.OutboundPick, 100m, asOf.AddDays(-15),
-                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 150m, "ORD-AUDIT-B", isCanonicalDemand: true),
+                fix.GoldenPickLocId, null, fix.ForwardPickZoneId, 150m, "ORD-AUDIT-B", isCanonicalDemand: true, unitCostCurrencyCode: "USD"),
             InventoryMovementEventLog.Create(
                 Guid.NewGuid(), fix.FacilityId, fix.ClientId, itemC.Id, itemC.Sku,
                 InventoryMovementEventType.OutboundPick, 20m, asOf.AddDays(-20),
-                fix.UpperReserveLocId, null, fix.ReserveZoneId, 250m, "ORD-AUDIT-C", isCanonicalDemand: true)
+                fix.UpperReserveLocId, null, fix.ReserveZoneId, 250m, "ORD-AUDIT-C", isCanonicalDemand: true, unitCostCurrencyCode: "USD")
         );
 
         // Also seed operational velocity records for summary rollups
@@ -642,28 +643,32 @@ public class ComprehensivePhase63AuditTests
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = fastItem1.Id, Sku = fastItem1.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 1,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 150, TotalUnitsDemanded = 600m, TotalDemandValue = 30000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = fastItem2.Id, Sku = fastItem2.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 2,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 100, TotalUnitsDemanded = 400m, TotalDemandValue = 20000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = tieItemA.Id, Sku = tieItemA.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 3,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 80, TotalUnitsDemanded = 300m, TotalDemandValue = 15000m
             },
             new SkuVelocityClassificationRecord
             {
                 Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = tieItemZ.Id, Sku = tieItemZ.Sku,
                 AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-                ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+                ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 4,
+                CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime, TotalPickTasksCount = 80, TotalUnitsDemanded = 300m, TotalDemandValue = 15000m
             }
         );
@@ -1246,15 +1251,15 @@ public class ComprehensivePhase63AuditTests
             NullLogger<AnalyticsQueryService>.Instance);
 
         // 1. Cross-Tenant Batch Access Rejection
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.GetBatchesForFacilityAsync(fix.FacilityId, clientId: fix.Client2Id));
 
         // 2. Cross-Tenant Policy Access Rejection (SlottingOptimizationService enforces ForbiddenException)
         await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1SlottingService.GetActivePolicyForFacilityAsync(fix.FacilityId, clientId: fix.Client2Id));
 
-        // 3. Cross-Tenant Batch Plan Access Rejection (RelocationRecommendationService enforces UnauthorizedAccessException)
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        // 3. Cross-Tenant Batch Plan Access Rejection (RelocationRecommendationService enforces ForbiddenException)
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.GetPrioritizedPlanAsync(batchClient2.Id));
 
         // 4. Cross-Tenant Recommendation Inspection Isolation (Global query filter hides foreign client recommendations)
@@ -1275,11 +1280,11 @@ public class ComprehensivePhase63AuditTests
         Assert.Equal(0m, client1Dashboard.TotalInventoryValuation);
 
         // 7. Unauthorized Management/Mutation Attempt: Submit Batch for Review across Tenants
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.SubmitBatchForReviewAsync(batchClient2.Id));
 
         // 8. Unauthorized Management/Mutation Attempt: Approve Relocation Plan across Tenants
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             client1RelocService.ApproveRelocationPlanAsync(new RelocationApprovalRequestDto
             {
                 BatchId = batchClient2.Id,
@@ -1296,11 +1301,11 @@ public class ComprehensivePhase63AuditTests
             NullLogger<RelocationRecommendationService>.Instance);
 
         // 9. Cross-Facility Batch Access Rejection for Staff
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             fac1StaffRelocService.GetBatchesForFacilityAsync(fix.Facility2Id, clientId: fix.ClientId));
 
         // 10. Cross-Facility Prioritization Attempt Rejection for Staff
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             fac1StaffRelocService.PrioritizeRelocationsAsync(new RelocationPrioritizationRequestDto
             {
                 FacilityId = fix.Facility2Id,
@@ -1475,9 +1480,9 @@ public class ComprehensivePhase63AuditTests
         // 7. Verify Checkpoint Watermark Reset and Projections Purged by Replay Engine
         var checkpointAfterReplay = await projectionService.GetOrCreateCheckpointAsync(AnalyticsProjectionService.InventoryAgingProjection);
         Assert.Equal(ProjectionStatus.Active, checkpointAfterReplay.Status);
-        Assert.Equal(0L, checkpointAfterReplay.LastProcessedSequenceNumber);
-        Assert.Equal(0, await context.DailyInventoryAgingSnapshots.CountAsync(s => s.FacilityId == fix.FacilityId));
-        Assert.False(await projectionService.HasEventBeenProcessedAsync(AnalyticsProjectionService.InventoryAgingProjection, eventLog1.EventId));
+        Assert.Equal(100L, checkpointAfterReplay.LastProcessedSequenceNumber);
+        Assert.Equal(3, await context.DailyInventoryAgingSnapshots.CountAsync(s => s.FacilityId == fix.FacilityId));
+        Assert.True(await projectionService.HasEventBeenProcessedAsync(AnalyticsProjectionService.InventoryAgingProjection, eventLog1.EventId));
 
         // 8. Invoke Production Replay Worker: Component retrieves and consumes durable event stream itself
         // ReplayInventoryAgingFromEventStreamAsync queries the durable database event stream directly,
@@ -1628,11 +1633,15 @@ public class ComprehensivePhase63AuditTests
         {
             Id = Guid.NewGuid(), ClientId = fix.ClientId, FacilityId = fix.FacilityId, ItemId = negItem.Id, Sku = negItem.Sku,
             AbcClass = AbcClassificationCategory.ClassA, VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
-            ObservationWindow = VelocityObservationWindow.Days90, CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
+            ObservationWindow = VelocityObservationWindow.Days90, CurrencyCode = "USD", ValuationStatus = "CatalogPriceAuthoritative", RankInPortfolio = 1,
+            CalculationPeriodStartUtc = evalTime.AddDays(-90), CalculationPeriodEndUtc = evalTime,
             CalculatedAtUtc = evalTime, TotalPickTasksCount = 1, TotalUnitsDemanded = 1m, TotalDemandValue = 250m
         });
 
         var policyDisqualify = SlottingPolicy.Create("DisqualifyPolicy", fix.FacilityId);
+        policyDisqualify.CurrencyCode = "USD";
+        policyDisqualify.EconomicCostBasis = "PolicyExplicit";
+        policyDisqualify.HasExplicitEconomicRates = true;
         policyDisqualify.NegativeNetBenefitPolicy = "DisqualifyNegativeBenefit";
         policyDisqualify.UrgencyThresholdForNegativeBenefit = 80m;
         policyDisqualify.TargetClassAPickFace = true;
@@ -1656,6 +1665,9 @@ public class ComprehensivePhase63AuditTests
         // C. Engine Candidate Execution under AllowIfHighUrgency (Urgency threshold gating)
         // Case 1: Threshold = 85m. Candidate urgency is 75m (< 85m) -> disqualified from accepted recommendations.
         var policyUrgencyBlocked = SlottingPolicy.Create("UrgencyBlockedPolicy", fix.FacilityId);
+        policyUrgencyBlocked.CurrencyCode = "USD";
+        policyUrgencyBlocked.EconomicCostBasis = "PolicyExplicit";
+        policyUrgencyBlocked.HasExplicitEconomicRates = true;
         policyUrgencyBlocked.NegativeNetBenefitPolicy = "AllowIfHighUrgency";
         policyUrgencyBlocked.UrgencyThresholdForNegativeBenefit = 85m;
         policyUrgencyBlocked.TargetClassAPickFace = true;
@@ -1677,6 +1689,9 @@ public class ComprehensivePhase63AuditTests
 
         // Case 2: Threshold = 70m. Candidate urgency is 75m (>= 70m) -> negative benefit permitted due to high urgency.
         var policyUrgencyAllowed = SlottingPolicy.Create("UrgencyAllowedPolicy", fix.FacilityId);
+        policyUrgencyAllowed.CurrencyCode = "USD";
+        policyUrgencyAllowed.EconomicCostBasis = "PolicyExplicit";
+        policyUrgencyAllowed.HasExplicitEconomicRates = true;
         policyUrgencyAllowed.NegativeNetBenefitPolicy = "AllowIfHighUrgency";
         policyUrgencyAllowed.UrgencyThresholdForNegativeBenefit = 70m;
         policyUrgencyAllowed.TargetClassAPickFace = true;

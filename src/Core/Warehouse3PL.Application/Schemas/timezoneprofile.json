@@ -1,0 +1,57 @@
+{
+  "name": "TimeZoneProfile",
+  "version": "2.0.0",
+  "title": "Time Zone",
+  "pluralTitle": "IANA Time Zones",
+  "description": "Immutable IANA time zone profiles with live UTC offset and daylight saving rules.",
+  "icon": "Clock",
+  "primaryKey": "timeZoneId",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 30,
+  "route": "/app/admin/timezones",
+  "readOnlyCatalog": true,
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/reference/timezones?activeOnly=false"
+  },
+  "permissions": {
+    "view": "global:reference:view",
+    "alternateViewPermissions": ["facilities:view"]
+  },
+  "fields": [
+    { "name": "timeZoneId", "label": "IANA Time Zone ID", "type": "code", "readOnly": true },
+    { "name": "displayName", "label": "Display Name", "type": "string", "readOnly": true },
+    { "name": "countryCode", "label": "Country", "type": "code", "readOnly": true },
+    { "name": "observesDst", "label": "Observes DST", "type": "boolean", "readOnly": true },
+    { "name": "currentUtcOffsetMinutes", "label": "UTC Offset (Minutes)", "type": "integer", "readOnly": true, "unitSuffix": "min" },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "timeZoneId", "label": "IANA ID", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "displayName", "label": "Display Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "countryCode", "label": "Country", "width": "100px", "align": "center", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "currentUtcOffsetMinutes", "label": "Offset (min)", "width": "130px", "align": "right", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "observesDst", "label": "DST", "width": "100px", "align": "center", "sortable": true, "format": "boolean", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "100px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "timeZoneId", "direction": "asc" },
+      "searchFields": ["timeZoneId", "displayName", "countryCode"],
+      "emptyState": { "icon": "Clock", "title": "No Time Zones", "description": "No IANA time zone profiles matched your filter." }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Time Zone Metadata", "icon": "Clock", "columns": 2, "fields": ["timeZoneId", "displayName", "countryCode", "currentUtcOffsetMinutes", "observesDst", "isActive"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" }
+  ]
+}

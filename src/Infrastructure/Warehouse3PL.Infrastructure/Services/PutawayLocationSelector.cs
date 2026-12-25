@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Features.Putaway;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Inventory;
@@ -69,19 +70,22 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
         }
 
         var incomingWeight = quantity * item.WeightKg;
-        var incomingVolume = quantity * (item.VolumeCm3 > 0 ? item.VolumeCm3 : (item.LengthCm * item.WidthCm * item.HeightCm));
+        var incomingVolume = quantity * PutawaySafetyValidator.ResolveItemVolumeCm3(item);
 
         var excludedSet = excludedLocationIds != null
             ? new HashSet<Guid>(excludedLocationIds)
             : new HashSet<Guid>();
 
-        // 1. Query active candidate storage bins in this facility
+        // 1. Query active candidate storable bins in this facility (MDM-2.1 A01/A06)
         var candidateLocations = await _context.Locations
             .AsNoTracking()
             .Include(l => l.Zone)
+            .Include(l => l.StorageProfile)
             .Where(l => l.FacilityId == facilityId &&
                         !l.IsDeleted &&
                         l.IsActive &&
+                        l.Status == LocationStatus.Active &&
+                        l.IsStorable &&
                         !l.IsLocked &&
                         !l.IsDamaged &&
                         (l.LocationType == LocationType.Bin ||
@@ -95,16 +99,15 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
             return [];
         }
 
-        // 2. Query configured strategy rules for this tenant/facility
-        var strategyRules = await _context.PutawayStrategyRules
-            .AsNoTracking()
-            .Where(r => r.FacilityId == facilityId && (r.ClientId == clientId || r.ClientId == Guid.Empty) && r.IsActive)
-            .OrderBy(r => r.Sequence)
-            .ToListAsync(cancellationToken);
+        // 2. Query configured active strategy rules for this tenant/facility
+        var effectiveRule = await PutawaySafetyValidator.ResolveEffectiveRuleAsync(_context, clientId, facilityId, item, cancellationToken);
+        bool preferConsolidation = effectiveRule?.PreferConsolidation ?? true;
+        bool allowsDynamicOverflow = effectiveRule?.AllowDynamicOverflow == true;
 
-        // 3. Query existing stock in candidate locations to evaluate capacity and SKU consolidation
+        // 3. Query existing stock and active handling units in candidate locations
         var candidateIds = candidateLocations.Select(c => c.Id).ToHashSet();
         var currentStocks = await _context.StockOnHand
+            .IgnoreQueryFilters()
             .AsNoTracking()
             .Include(s => s.Item)
             .Where(s => s.FacilityId == facilityId && candidateIds.Contains(s.LocationId))
@@ -114,50 +117,83 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
             .GroupBy(s => s.LocationId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        var huCappedLocationIds = candidateLocations
+            .Where(l => l.StorageProfile?.MaxHandlingUnits.HasValue == true)
+            .Select(l => l.Id)
+            .ToHashSet();
+
+        Dictionary<Guid, int> activeHuCounts = new();
+        if (huCappedLocationIds.Count > 0)
+        {
+            activeHuCounts = await _context.HandlingUnits
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(hu => hu.FacilityId == facilityId &&
+                             hu.CurrentLocationId.HasValue &&
+                             huCappedLocationIds.Contains(hu.CurrentLocationId.Value) &&
+                             !hu.IsDeleted)
+                .GroupBy(hu => hu.CurrentLocationId!.Value)
+                .Select(g => new { LocationId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.LocationId, x => x.Count, cancellationToken);
+        }
+
         var recommendations = new List<PutawayRecommendation>();
 
         foreach (var loc in candidateLocations)
         {
-            // A. Strict Temperature Compatibility Check
-            var zone = loc.Zone;
-            if (item.StorageTempClass == StorageTempClass.Frozen)
+            // A0. MDM-2.1 A06 Dedicated Client & Storage Profile Restrictions
+            if (loc.Zone?.DedicatedClientId is Guid zoneClientId && zoneClientId != clientId)
             {
-                var isFrozenZone = zone != null &&
-                    (zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= -15m));
-                if (!isFrozenZone)
-                {
-                    continue; // Strictly reject non-freezer locations
-                }
+                continue;
             }
-            else if (item.StorageTempClass == StorageTempClass.Refrigerated)
+
+            var profile = loc.StorageProfile;
+            if (profile != null)
             {
-                var isChilledZone = zone != null &&
-                    (zone.ZoneType == WarehouseZoneType.ColdStorage || (zone.TempMaxC.HasValue && zone.TempMaxC.Value <= 8m));
-                if (!isChilledZone)
+                if (!profile.IsPutawayAllowed)
                 {
-                    continue; // Strictly reject ambient locations
+                    continue;
                 }
-            }
-            else
-            {
-                // Ambient item: Prefer non-cold locations unless dynamic overflow allows cold room usage
-                var isColdStorage = zone != null && zone.ZoneType == WarehouseZoneType.ColdStorage;
-                if (isColdStorage)
+
+                if (profile.DedicatedClientId.HasValue && profile.DedicatedClientId.Value != clientId)
                 {
-                    var allowsOverflow = strategyRules.Any(r => r.AllowDynamicOverflow);
-                    if (!allowsOverflow)
+                    continue;
+                }
+
+                if (profile.MaxHandlingUnits.HasValue)
+                {
+                    activeHuCounts.TryGetValue(loc.Id, out var huCount);
+                    if (huCount >= profile.MaxHandlingUnits.Value)
                     {
-                        continue; // Preserve cold space for refrigerated/frozen goods
+                        continue;
                     }
                 }
             }
 
-            // B. Physical & Volumetric Capacity Constraints
+            // A. Strict Temperature Compatibility Check (shared single source of truth with confirmation)
+            if (!PutawaySafetyValidator.IsZoneTemperatureCompatible(loc.Zone, item, loc, allowsDynamicOverflow, out _))
+            {
+                continue;
+            }
+
+            // B. Physical, Volumetric & Storage-Profile Mixing Constraints
             stockByLocation.TryGetValue(loc.Id, out var existingStockInBin);
             existingStockInBin ??= [];
 
+            if (profile != null && !profile.AllowMixedSku &&
+                existingStockInBin.Any(s => s.TotalQuantity > 0m && s.ItemId != itemId))
+            {
+                continue;
+            }
+
+            if (profile != null && !profile.AllowMixedLot &&
+                existingStockInBin.Any(s => s.TotalQuantity > 0m && s.LotId != lotId))
+            {
+                continue;
+            }
+
             var currentWeight = existingStockInBin.Sum(s => s.TotalQuantity * s.Item.WeightKg);
-            var currentVolume = existingStockInBin.Sum(s => s.TotalQuantity * s.Item.VolumeCm3);
+            var currentVolume = existingStockInBin.Sum(s => s.TotalQuantity * PutawaySafetyValidator.ResolveItemVolumeCm3(s.Item));
 
             if (loc.MaxWeightKg.HasValue && (currentWeight + incomingWeight) > loc.MaxWeightKg.Value)
             {
@@ -173,24 +209,45 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
             decimal score = 50m;
             var reasons = new List<string>();
 
-            // 1. Item-Location Affinity / Consolidation
-            var hasSameSku = existingStockInBin.Any(s => s.ItemId == itemId);
-            var hasSameLot = lotId.HasValue && existingStockInBin.Any(s => s.ItemId == itemId && s.LotId == lotId);
+            // 1. Item-Location Affinity / Consolidation governed by effective PutawayStrategyRule.PreferConsolidation
+            var hasSameSku = existingStockInBin.Any(s => s.ItemId == itemId && s.TotalQuantity > 0m);
+            var hasSameLot = lotId.HasValue && existingStockInBin.Any(s => s.ItemId == itemId && s.LotId == lotId && s.TotalQuantity > 0m);
+            var hasAnyStock = existingStockInBin.Any(s => s.TotalQuantity > 0m);
 
-            if (hasSameLot)
+            if (preferConsolidation)
             {
-                score += 120m;
-                reasons.Add("Consolidation with identical SKU and Lot");
+                if (hasSameLot)
+                {
+                    score += 120m;
+                    reasons.Add("Consolidation with identical SKU and Lot");
+                }
+                else if (hasSameSku)
+                {
+                    score += 100m;
+                    reasons.Add("Consolidation with existing SKU stock");
+                }
+                else if (!hasAnyStock)
+                {
+                    score += 20m;
+                    reasons.Add("Empty bin available");
+                }
             }
-            else if (hasSameSku)
+            else
             {
-                score += 100m;
-                reasons.Add("Consolidation with existing SKU stock");
-            }
-            else if (existingStockInBin.Count == 0)
-            {
-                score += 20m;
-                reasons.Add("Empty bin available");
+                if (!hasAnyStock)
+                {
+                    score += 100m;
+                    reasons.Add("Empty bin preferred (consolidation disabled by putaway strategy)");
+                }
+                else if (hasSameLot || hasSameSku)
+                {
+                    reasons.Add("Fallback occupied SKU bin available with remaining capacity");
+                }
+                else
+                {
+                    score -= 10m;
+                    reasons.Add("Mixed-SKU bin penalized (consolidation disabled)");
+                }
             }
 
             // 2. ABC Velocity Routing
@@ -228,13 +285,12 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
             }
 
             // 3. Custom Strategy Rule Adjustments
-            foreach (var rule in strategyRules)
+            if (effectiveRule != null &&
+                effectiveRule.TargetVelocity.HasValue &&
+                (int)effectiveRule.TargetVelocity.Value == (int)item.AbcVelocity)
             {
-                if (rule.TargetVelocity.HasValue && (int)rule.TargetVelocity.Value == (int)item.AbcVelocity)
-                {
-                    score += 15m;
-                    reasons.Add($"Matched strategy rule '{rule.RuleName}'");
-                }
+                score += 15m;
+                reasons.Add($"Matched strategy rule '{effectiveRule.RuleName}'");
             }
 
             var reasonSummary = reasons.Count > 0 ? string.Join("; ", reasons) : "Standard available capacity";
@@ -250,6 +306,8 @@ public class PutawayLocationSelector : IPutawayLocationSelector, IPutawayRecomme
 
         return recommendations
             .OrderByDescending(r => r.FitScore)
+            .ThenBy(r => r.LocationCode, StringComparer.Ordinal)
+            .ThenBy(r => r.LocationId)
             .Take(10)
             .ToList();
     }

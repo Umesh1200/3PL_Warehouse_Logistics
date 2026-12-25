@@ -1,0 +1,182 @@
+name: Automated Visual QA (Phase 7.7.2)
+
+on:
+  push:
+    branches:
+      - feature/phase-7-enterprise-frontend
+    paths:
+      - '.github/workflows/visual-qa.yml'
+      - 'scripts/qa/**'
+      - 'src/UI/Nexus3PLFrontend/playwright.visual.config.ts'
+      - 'src/UI/Nexus3PLFrontend/e2e-visual/**'
+      - 'src/UI/Nexus3PLFrontend/src/components/layout/**'
+      - 'src/UI/Nexus3PLFrontend/src/components/ui/**'
+      - 'src/UI/Nexus3PLFrontend/src/pages/auth/**'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Visual QA scope (selftest | dryrun | smoke | pilot)'
+        required: false
+        default: 'smoke'
+        type: choice
+        options:
+          - selftest
+          - dryrun
+          - smoke
+          - pilot
+      mode:
+        description: 'Audit mode (audit reports defects; strict fails on P0/P1)'
+        required: false
+        default: 'audit'
+        type: choice
+        options:
+          - audit
+          - strict
+
+concurrency:
+  group: visual-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual-qa:
+    name: Visual QA Self-Tests, Dry-Run & Smoke (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/UI/Nexus3PLFrontend/package-lock.json
+
+      - name: Install frontend dependencies & Chromium
+        working-directory: src/UI/Nexus3PLFrontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run expanded Visual QA detector self-tests
+        working-directory: src/UI/Nexus3PLFrontend
+        run: npm run qa:visual:selftest
+
+      - name: Run 512-combination route & viewport dry-run
+        working-directory: src/UI/Nexus3PLFrontend
+        run: npm run qa:visual:dryrun
+
+      - name: Run Visual QA smoke suite (only when isolated CI secret credentials are configured)
+        if: ${{ inputs.scope != 'selftest' && inputs.scope != 'dryrun' }}
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://127.0.0.1:5000
+          NEXUS_VS_BOOTSTRAP: 'false'
+          Monitoring__Enabled: 'false'
+          ConnectionStrings__DefaultConnection: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword
+          Redis__EnableRedis: 'true'
+          Redis__ConnectionString: 127.0.0.1:6379,abortConnect=false
+          Cors__AllowedOrigins__0: http://127.0.0.1:3001
+          VISUAL_QA_RUN_ID: ci-${{ github.run_id }}
+          VISUAL_QA_SCOPE: ${{ inputs.scope || 'smoke' }}
+          VISUAL_QA_VIEWPORTS: ${{ inputs.scope == 'pilot' && 'all' || 'smoke' }}
+          VISUAL_QA_MODE: ${{ inputs.mode || 'audit' }}
+          VISUAL_QA_A11Y_MODE: 'quick'
+          QA_SUPERADMIN_EMAIL: ${{ secrets.QA_SUPERADMIN_EMAIL || 'admin@3pllogistics.com' }}
+          QA_SUPERADMIN_PASSWORD: ${{ secrets.QA_SUPERADMIN_PASSWORD }}
+          QA_CLIENTADMIN_EMAIL: ${{ secrets.QA_CLIENTADMIN_EMAIL || 'client.admin@apexretail.com' }}
+          QA_CLIENTADMIN_PASSWORD: ${{ secrets.QA_CLIENTADMIN_PASSWORD }}
+        run: |
+          if [ -z "$QA_SUPERADMIN_PASSWORD" ]; then
+            echo "SKIPPED_LIVE_SMOKE: Configure QA_SUPERADMIN_PASSWORD secret in repository settings to enable authenticated CI visual smoke."
+            exit 0
+          fi
+          dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile -- --migrate-db
+          dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --no-launch-profile --no-build &
+          API_PID=$!
+          API_READY=false
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:5000/api/v1/health/ready > /dev/null; then API_READY=true; break; fi
+            sleep 2
+          done
+          if [ "$API_READY" != "true" ]; then
+            echo "ERROR: WebApi did not become ready within timeout." >&2
+            kill $API_PID || true
+            exit 1
+          fi
+          # P772-C01: Single pre-flight auth check (no retries, zero password/body logging)
+          DIAG_DIR="src/UI/Nexus3PLFrontend/visual-qa-results/${VISUAL_QA_RUN_ID}"
+          mkdir -p "$DIAG_DIR"
+          LOGIN_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:5000/api/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d "$(node -e 'process.stdout.write(JSON.stringify({email:process.env.QA_SUPERADMIN_EMAIL,password:process.env.QA_SUPERADMIN_PASSWORD}))')" || echo "000")
+          echo "Pre-flight auth login HTTP status: $LOGIN_STATUS"
+          if [ "$LOGIN_STATUS" != "200" ]; then
+            node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({stage:"ci-preflight-login",httpStatus:Number(process.argv[2]),classification:process.argv[2]==="401"?"invalid-credentials-secret-mismatch":process.argv[2]==="403"?"forbidden":process.argv[2]==="500"?"server-error":"backend-unavailable",ownerAction:"Update QA_SUPERADMIN_PASSWORD repository secret to match the isolated CI DbInitializer seed account password (never logged here)."},null,2));' "$DIAG_DIR/auth-diagnostic.json" "$LOGIN_STATUS"
+            if [ "$LOGIN_STATUS" = "401" ]; then
+              echo "ERROR: QA_SUPERADMIN_PASSWORD secret does not match the isolated CI DbInitializer seed account (HTTP 401). Update the repository secret in GitHub Settings -> Secrets and variables -> Actions." >&2
+            else
+              echo "ERROR: Pre-flight authentication failed with HTTP $LOGIN_STATUS." >&2
+            fi
+            kill $API_PID || true
+            exit 1
+          fi
+          (cd src/UI/Nexus3PLFrontend && npm run build && npx vite preview --port 3001 --strictPort --host 127.0.0.1) &
+          UI_PID=$!
+          UI_READY=false
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3001/ > /dev/null; then UI_READY=true; break; fi
+            sleep 1
+          done
+          if [ "$UI_READY" != "true" ]; then
+            echo "ERROR: Frontend preview did not become ready within timeout." >&2
+            kill $API_PID $UI_PID || true
+            exit 1
+          fi
+          (cd src/UI/Nexus3PLFrontend && npx playwright test -c playwright.visual.config.ts --project=visual-pilot)
+          EXIT_CODE=$?
+          kill $API_PID $UI_PID || true
+          exit $EXIT_CODE
+
+      - name: Upload sanitized Visual QA report & screenshots (allowlisted only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-qa-report-${{ github.run_id }}
+          path: |
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/summary.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/defects.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/coverage.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/auth-diagnostic.json
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/report.html
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/ai-review/
+            src/UI/Nexus3PLFrontend/visual-qa-results/*/screenshots/
+          retention-days: 7
+          if-no-files-found: ignore

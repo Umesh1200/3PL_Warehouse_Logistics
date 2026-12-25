@@ -31,6 +31,12 @@ public class LaborStandardProfile : AuditableEntity<Guid>
     public DateTime? EffectiveToUtc { get; set; }
     public bool IsActive { get; set; } = true;
 
+    // Phase 7.5.3 Authoritative Shift, Break & Standard Wage Provenance (additive nullable)
+    public decimal? DefaultShiftMinutes { get; set; }
+    public decimal? DefaultScheduledBreakMinutes { get; set; }
+    public string? CurrencyCode { get; set; }
+    public decimal? StandardHourlyWageRate { get; set; }
+
     public LaborStandardProfile()
     {
         Id = Guid.NewGuid();
@@ -51,7 +57,13 @@ public class LaborStandardProfile : AuditableEntity<Guid>
         decimal equipmentFactor = 1.0m,
         decimal complexityMultiplier = 1.0m,
         int version = 1,
-        DateTime? effectiveFromUtc = null)
+        DateTime? effectiveFromUtc = null,
+        DateTime? effectiveToUtc = null,
+        bool isActive = true,
+        decimal? defaultShiftMinutes = null,
+        decimal? defaultScheduledBreakMinutes = null,
+        string? currencyCode = null,
+        decimal? standardHourlyWageRate = null)
     {
         if (baseSetupSeconds < 0m || secondsPerUnit < 0m || secondsPerLine < 0m || secondsPerCarton < 0m || secondsPerPallet < 0m || secondsPerTravelMeter < 0m)
             throw new InvalidDomainStateException("Standard time durations cannot be negative.");
@@ -61,6 +73,26 @@ public class LaborStandardProfile : AuditableEntity<Guid>
 
         if (version < 1)
             throw new InvalidDomainStateException("Profile version must be a positive integer.");
+
+        var effectiveFrom = effectiveFromUtc ?? DateTime.UtcNow;
+        if (effectiveToUtc.HasValue && effectiveToUtc.Value < effectiveFrom)
+            throw new InvalidDomainStateException("EffectiveToUtc cannot be earlier than EffectiveFromUtc.");
+
+        if (defaultShiftMinutes.HasValue && defaultShiftMinutes.Value <= 0m)
+            throw new InvalidDomainStateException("DefaultShiftMinutes must be greater than zero when configured.");
+
+        if (defaultScheduledBreakMinutes.HasValue && defaultScheduledBreakMinutes.Value < 0m)
+            throw new InvalidDomainStateException("DefaultScheduledBreakMinutes cannot be negative.");
+
+        if (defaultShiftMinutes.HasValue && defaultScheduledBreakMinutes.HasValue && defaultScheduledBreakMinutes.Value >= defaultShiftMinutes.Value)
+            throw new InvalidDomainStateException("DefaultScheduledBreakMinutes must be less than DefaultShiftMinutes.");
+
+        if (standardHourlyWageRate.HasValue && standardHourlyWageRate.Value < 0m)
+            throw new InvalidDomainStateException("StandardHourlyWageRate cannot be negative.");
+
+        var normalizedCurrency = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant();
+        if (standardHourlyWageRate.HasValue && standardHourlyWageRate.Value > 0m && normalizedCurrency == null)
+            throw new InvalidDomainStateException("CurrencyCode is required when StandardHourlyWageRate is configured.");
 
         return new LaborStandardProfile
         {
@@ -78,8 +110,13 @@ public class LaborStandardProfile : AuditableEntity<Guid>
             EquipmentFactor = equipmentFactor,
             ComplexityMultiplier = complexityMultiplier,
             Version = version,
-            EffectiveFromUtc = effectiveFromUtc ?? DateTime.UtcNow,
-            IsActive = true
+            EffectiveFromUtc = effectiveFrom,
+            EffectiveToUtc = effectiveToUtc,
+            IsActive = isActive,
+            DefaultShiftMinutes = defaultShiftMinutes,
+            DefaultScheduledBreakMinutes = defaultScheduledBreakMinutes,
+            CurrencyCode = normalizedCurrency,
+            StandardHourlyWageRate = standardHourlyWageRate
         };
     }
 

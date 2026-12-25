@@ -23,6 +23,17 @@ public class SlottingPolicyConfiguration : IEntityTypeConfiguration<SlottingPoli
             .HasColumnName("client_id")
             .IsRequired(false);
 
+        builder.Property(p => p.PolicyScope)
+            .HasColumnName("policy_scope")
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .HasDefaultValue(Warehouse3PL.Domain.Enums.PolicyScope.FacilityDefault)
+            .IsRequired();
+
+        builder.ToTable(t => t.HasCheckConstraint(
+            "ck_slotting_policies_scope_client",
+            "(policy_scope = 'FacilityDefault' AND client_id IS NULL) OR (policy_scope = 'ClientOverride' AND client_id IS NOT NULL)"));
+
         builder.Property(p => p.ZoneId)
             .HasColumnName("zone_id")
             .IsRequired(false);
@@ -227,6 +238,20 @@ public class SlottingPolicyConfiguration : IEntityTypeConfiguration<SlottingPoli
         builder.Property(p => p.IsActive)
             .HasColumnName("is_active")
             .IsRequired();
+
+        builder.Property(p => p.CurrencyCode)
+            .HasColumnName("currency_code")
+            .HasMaxLength(16)
+            .IsRequired(false);
+
+        builder.Property(p => p.EconomicCostBasis)
+            .HasColumnName("economic_cost_basis")
+            .HasMaxLength(64)
+            .IsRequired(false);
+
+        builder.Property(p => p.HasExplicitEconomicRates)
+            .HasColumnName("has_explicit_economic_rates")
+            .IsRequired(false);
 
         builder.HasIndex(p => new { p.FacilityId, p.ClientId, p.IsActive });
     }

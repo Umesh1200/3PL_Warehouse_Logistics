@@ -27,6 +27,7 @@ public class AddPackageToShipmentRequest
     public Guid ShipmentId { get; set; }
     public Guid PackageId { get; set; }
     public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class AddPackageToShipmentResult
@@ -47,6 +48,7 @@ public class RemovePackageFromShipmentRequest
     public Guid PackageId { get; set; }
     public string Reason { get; set; } = string.Empty;
     public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class RemovePackageFromShipmentResult
@@ -126,8 +128,10 @@ public class ConfirmDispatchCustodyRequest
     public string? TrailerNumber { get; set; }
     public string? SealNumber { get; set; }
     public Guid AuthorizedUserId { get; set; }
+    public Guid? AssignedDriverUserId { get; set; }
     public string? Notes { get; set; }
     public string? IdempotencyKey { get; set; }
+    public uint? ExpectedVersion { get; set; }
 }
 
 public class ConfirmDispatchCustodyResult
@@ -140,8 +144,26 @@ public class ConfirmDispatchCustodyResult
     public int TotalPackagesDispatched { get; set; }
     public decimal TotalWeightKg { get; set; }
     public string DriverName { get; set; } = string.Empty;
+    public Guid? AssignedDriverUserId { get; set; }
     public string? BillOfLadingNumber { get; set; }
     public List<Guid> CompletedOrderIds { get; set; } = [];
+    public string Message { get; set; } = string.Empty;
+}
+
+public class VoidBolRequest
+{
+    public Guid BolId { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public Guid UserId { get; set; }
+    public uint? ExpectedVersion { get; set; }
+}
+
+public class VoidBolResult
+{
+    public bool IsSuccess { get; set; }
+    public Guid BolId { get; set; }
+    public string BolNumber { get; set; } = string.Empty;
+    public Guid ShipmentId { get; set; }
     public string Message { get; set; } = string.Empty;
 }
 
@@ -169,6 +191,10 @@ public interface IShipmentConsolidationService
 
     Task<GenerateBolResult> GenerateBillOfLadingAsync(
         GenerateBolRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<VoidBolResult> VoidBillOfLadingAsync(
+        VoidBolRequest request,
         CancellationToken cancellationToken = default);
 
     Task<ConfirmDispatchCustodyResult> ConfirmDispatchAsync(

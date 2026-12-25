@@ -14,6 +14,7 @@ public class PickWaveGenerationRequest
     public IReadOnlyList<Guid>? OrderIds { get; set; }
     public int? MaxOrders { get; set; }
     public string? WaveNumber { get; set; }
+    public Guid? ActorUserId { get; set; }
 }
 
 public class PickWaveGenerationResult

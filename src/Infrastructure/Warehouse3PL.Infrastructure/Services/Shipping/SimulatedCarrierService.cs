@@ -14,18 +14,71 @@ namespace Warehouse3PL.Infrastructure.Services.Shipping;
 public class SimulatedCarrierService : IShippingCarrierService
 {
     private readonly ILogger<SimulatedCarrierService> _logger;
+    private readonly ICarrierAdapterFactory? _adapterFactory;
 
     public string CarrierIdentifier => "SIMULATED";
 
-    public SimulatedCarrierService(ILogger<SimulatedCarrierService> logger)
+    public SimulatedCarrierService(
+        ILogger<SimulatedCarrierService> logger,
+        ICarrierAdapterFactory? adapterFactory = null)
     {
         _logger = logger;
+        _adapterFactory = adapterFactory;
     }
 
-    public Task<IReadOnlyList<CarrierRateQuote>> GetRatesAsync(
+    public async Task<IReadOnlyList<CarrierRateQuote>> GetRatesAsync(
         CarrierRateRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (_adapterFactory != null)
+        {
+            Guid? facilityId = request.FacilityId == Guid.Empty ? null : request.FacilityId;
+            Guid? clientId = request.ClientId == Guid.Empty ? null : request.ClientId;
+
+            var hasPersistedCarrier = true;
+            if (!string.IsNullOrWhiteSpace(request.PreferredCarrierCode))
+            {
+                hasPersistedCarrier = await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
+                    request.PreferredCarrierCode,
+                    request.PreferredServiceLevel,
+                    facilityId,
+                    clientId,
+                    requireLabelGeneration: false,
+                    cancellationToken);
+            }
+
+            if (hasPersistedCarrier)
+            {
+                var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
+                    new Application.Common.Models.CarrierRateResolutionRequest(
+                        CarrierCode: request.PreferredCarrierCode,
+                        FacilityId: facilityId,
+                        ClientId: clientId,
+                        DestinationCountryCode: string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode) ? "US" : request.DestinationAddress.CountryCode,
+                        DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
+                        DestinationPostalCode: request.DestinationAddress.PostalCode,
+                        DestinationCity: request.DestinationAddress.City,
+                        WeightKg: request.Parcel.WeightKg,
+                        LengthCm: request.Parcel.LengthCm,
+                        WidthCm: request.Parcel.WidthCm,
+                        HeightCm: request.Parcel.HeightCm,
+                        ServiceLevel: request.PreferredServiceLevel),
+                    cancellationToken);
+
+                return resolved.Quotes.Select(q => new CarrierRateQuote
+                {
+                    CarrierCode = q.CarrierCode,
+                    CarrierName = q.CarrierName,
+                    ServiceLevel = q.ServiceLevel,
+                    ServiceDescription = $"{q.CarrierName} - {q.ServiceName}" + (q.ResolvedZoneCode != null ? $" [{q.ResolvedZoneCode}]" : string.Empty),
+                    TotalAmount = q.TotalAmount,
+                    Currency = q.Currency,
+                    EstimatedDeliveryDays = q.EstimatedDeliveryDays,
+                    IsGuaranteed = q.IsGuaranteed
+                }).ToList();
+            }
+        }
+
         var quotes = new List<CarrierRateQuote>();
         var weight = Math.Max(0.5m, request.Parcel.WeightKg);
 
@@ -86,10 +139,10 @@ public class SimulatedCarrierService : IShippingCarrierService
             "Simulated carrier quoted {Count} rates for package '{Package}' (Weight: {Weight}kg)",
             quotes.Count, request.Parcel.PackageNumber, weight);
 
-        return Task.FromResult<IReadOnlyList<CarrierRateQuote>>(quotes);
+        return quotes;
     }
 
-    public Task<CarrierShipmentResponse> CreateShipmentAsync(
+    public async Task<CarrierShipmentResponse> CreateShipmentAsync(
         CarrierShipmentRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -97,14 +150,66 @@ public class SimulatedCarrierService : IShippingCarrierService
         if (request.SimulateFailure)
         {
             _logger.LogWarning("Simulated carrier forced failure requested for Package '{Pkg}'", request.PackageNumber);
-            return Task.FromResult(new CarrierShipmentResponse
+            return new CarrierShipmentResponse
             {
                 IsSuccess = false,
                 CarrierCode = request.CarrierCode,
                 ServiceLevel = request.ServiceLevel,
                 IsSimulated = true,
                 ErrorMessage = "SIMULATED_CARRIER_ERROR: Gateway timed out or address invalid (Simulated)."
-            });
+            };
+        }
+
+        decimal weight = Math.Max(0.5m, request.Parcel.WeightKg);
+        decimal rate = Math.Round(12.50m + (weight * 1.75m), 2);
+        string currency = "USD";
+        bool isSimulated = true;
+
+        if (_adapterFactory != null)
+        {
+            Guid? facilityId = request.FacilityId == Guid.Empty ? null : request.FacilityId;
+            Guid? clientId = request.ClientId == Guid.Empty ? null : request.ClientId;
+
+            var hasPersistedCarrier = await _adapterFactory.EnsureCarrierEligibleForOperationAsync(
+                request.CarrierCode,
+                request.ServiceLevel,
+                facilityId,
+                clientId,
+                requireLabelGeneration: true,
+                cancellationToken);
+
+            if (hasPersistedCarrier)
+            {
+                var destCountry = string.IsNullOrWhiteSpace(request.DestinationAddress.CountryCode)
+                    ? "US"
+                    : request.DestinationAddress.CountryCode;
+
+                var resolved = await _adapterFactory.ResolveCarrierAndRateAsync(
+                    new Application.Common.Models.CarrierRateResolutionRequest(
+                        CarrierCode: request.CarrierCode,
+                        FacilityId: facilityId,
+                        ClientId: clientId,
+                        DestinationCountryCode: destCountry,
+                        DestinationStateOrProvince: request.DestinationAddress.StateOrProvince,
+                        DestinationPostalCode: request.DestinationAddress.PostalCode,
+                        DestinationCity: request.DestinationAddress.City,
+                        WeightKg: request.Parcel.WeightKg,
+                        LengthCm: request.Parcel.LengthCm,
+                        WidthCm: request.Parcel.WidthCm,
+                        HeightCm: request.Parcel.HeightCm,
+                        ServiceLevel: request.ServiceLevel),
+                    cancellationToken);
+
+                var matchedQuote = resolved.Quotes.FirstOrDefault(q =>
+                    string.Equals(q.CarrierCode, request.CarrierCode.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    q.ServiceLevel == request.ServiceLevel)
+                    ?? throw new Warehouse3PL.Domain.Exceptions.InvalidDomainStateException(
+                        $"No eligible rate quote resolved for carrier '{request.CarrierCode}' and service level '{request.ServiceLevel}'.");
+
+                rate = matchedQuote.TotalAmount;
+                currency = matchedQuote.Currency;
+                isSimulated = matchedQuote.IntegrationMode == CarrierIntegrationMode.Simulated;
+            }
         }
 
         // Generate deterministic tracking number based on Carrier, PackageNumber, and Zip
@@ -112,9 +217,6 @@ public class SimulatedCarrierService : IShippingCarrierService
         string trackingNumber = GenerateDeterministicTrackingNumber(request.CarrierCode, seed);
         string carrierShipmentId = $"SIM-SHP-{Guid.NewGuid():N}"[..18].ToUpperInvariant();
         string routingCode = $"SIM-HUB-{request.DestinationAddress.StateOrProvince.ToUpperInvariant()}-01";
-
-        decimal weight = Math.Max(0.5m, request.Parcel.WeightKg);
-        decimal rate = Math.Round(12.50m + (weight * 1.75m), 2);
 
         string labelData;
         string format = request.LabelFormat.ToUpperInvariant();
@@ -129,10 +231,10 @@ public class SimulatedCarrierService : IShippingCarrierService
         }
 
         _logger.LogInformation(
-            "Simulated carrier generated label for Package '{Pkg}', Tracking: '{Tracking}', Format: '{Format}'",
-            request.PackageNumber, trackingNumber, format);
+            "Simulated carrier generated label for Package '{Pkg}', Tracking: '{Tracking}', Format: '{Format}', Rate: {Currency} {Rate}",
+            request.PackageNumber, trackingNumber, format, currency, rate);
 
-        return Task.FromResult(new CarrierShipmentResponse
+        return new CarrierShipmentResponse
         {
             IsSuccess = true,
             CarrierCode = request.CarrierCode,
@@ -142,46 +244,56 @@ public class SimulatedCarrierService : IShippingCarrierService
             LabelData = labelData,
             RoutingCode = routingCode,
             RateCharged = rate,
-            Currency = "USD",
+            Currency = currency,
             CarrierShipmentId = carrierShipmentId,
-            IsSimulated = true
-        });
+            IsSimulated = isSimulated
+        };
     }
 
-    public Task<CarrierVoidResponse> VoidShipmentAsync(
+    public async Task<CarrierVoidResponse> VoidShipmentAsync(
         CarrierVoidRequest request,
         CancellationToken cancellationToken = default)
     {
         if (request.SimulateFailure)
         {
             _logger.LogWarning("Simulated carrier forced failure during void for Tracking '{Tracking}'", request.TrackingNumber);
-            return Task.FromResult(new CarrierVoidResponse
+            return new CarrierVoidResponse
             {
                 IsSuccess = false,
                 TrackingNumber = request.TrackingNumber,
                 IsSimulated = true,
                 ErrorMessage = "SIMULATED_CARRIER_ERROR: Unable to void manifest; carrier cut-off reached."
-            });
+            };
+        }
+
+        if (_adapterFactory != null)
+        {
+            await _adapterFactory.EnsureCarrierNotExternalGatedAsync(request.CarrierCode, cancellationToken);
         }
 
         string voidConfirm = $"VOID-CONF-{Guid.NewGuid():N}"[..16].ToUpperInvariant();
         _logger.LogInformation("Simulated carrier voided tracking '{Tracking}'. Confirm: '{Confirm}'", request.TrackingNumber, voidConfirm);
 
-        return Task.FromResult(new CarrierVoidResponse
+        return new CarrierVoidResponse
         {
             IsSuccess = true,
             TrackingNumber = request.TrackingNumber,
             VoidConfirmationNumber = voidConfirm,
             IsSimulated = true
-        });
+        };
     }
 
-    public Task<CarrierTrackingResponse> TrackShipmentAsync(
+    public async Task<CarrierTrackingResponse> TrackShipmentAsync(
         string trackingNumber,
         string carrierCode,
         CancellationToken cancellationToken = default)
     {
-        var response = new CarrierTrackingResponse
+        if (_adapterFactory != null)
+        {
+            await _adapterFactory.EnsureCarrierNotExternalGatedAsync(carrierCode, cancellationToken);
+        }
+
+        return new CarrierTrackingResponse
         {
             IsSuccess = true,
             TrackingNumber = trackingNumber,
@@ -207,8 +319,6 @@ public class SimulatedCarrierService : IShippingCarrierService
                 }
             ]
         };
-
-        return Task.FromResult(response);
     }
 
     #region Label Generation Helpers

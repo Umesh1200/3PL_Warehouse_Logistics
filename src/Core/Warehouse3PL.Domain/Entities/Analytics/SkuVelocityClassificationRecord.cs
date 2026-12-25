@@ -148,6 +148,24 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
     public int Version { get; set; } = 1;
     public DateTime CalculatedAtUtc { get; set; } = DateTime.UtcNow;
 
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F01): Authoritative ISO currency code at calculation time.
+    /// Null for legacy pre-migration records or records without resolved currency provenance.
+    /// </summary>
+    public string? CurrencyCode { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F01): Authoritative valuation provenance at calculation time
+    /// ("Complete", "CostUnavailable", "CurrencyUnspecified", "MovementCurrencyUnavailable", or null for legacy pre-migration rows).
+    /// </summary>
+    public string? ValuationStatus { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F01-R01): Persisted authoritative unit cost used at classification time
+    /// so historical reads never substitute current catalog prices.
+    /// </summary>
+    public decimal? AuthoritativeUnitCost { get; set; }
+
     public SkuVelocityClassificationRecord()
     {
         Id = Guid.NewGuid();
@@ -195,7 +213,10 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
         decimal? annualizedConsumptionValue = null,
         decimal? classAThresholdPercent = null,
         decimal? classBThresholdPercent = null,
-        InventoryValuationBasis? valuationBasisUsed = null)
+        InventoryValuationBasis? valuationBasisUsed = null,
+        string? currencyCode = null,
+        string? valuationStatus = null,
+        decimal? authoritativeUnitCost = null)
     {
         if (clientId == Guid.Empty) throw new ValidationException(nameof(clientId), "Client ID is required.");
         if (facilityId == Guid.Empty) throw new ValidationException(nameof(facilityId), "Facility ID is required.");
@@ -247,11 +268,11 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
             }
         }
 
-        // Effective DOS: prefers operational unit coverage if valid, falls back to financial or sentinel
+        // Effective DOS: prefers operational unit coverage if valid, falls back to financial or operational sentinel (even when unpriced)
         decimal calculatedDos = daysOfSupply;
         if (calculatedDos == 0m)
         {
-            calculatedDos = opDos > 0m && opDos != 9999.0m ? opDos : finDos;
+            calculatedDos = opDos > 0m && opDos != 9999.0m ? opDos : (finDos > 0m ? finDos : opDos);
         }
 
         return new SkuVelocityClassificationRecord
@@ -300,7 +321,10 @@ public class SkuVelocityClassificationRecord : AuditableEntity<Guid>, ITenantEnt
             ZoneId = zoneId,
             Aisle = string.IsNullOrWhiteSpace(aisle) ? null : aisle.Trim(),
             Version = version,
-            CalculatedAtUtc = DateTime.UtcNow
+            CalculatedAtUtc = DateTime.UtcNow,
+            CurrencyCode = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant(),
+            ValuationStatus = string.IsNullOrWhiteSpace(valuationStatus) ? null : valuationStatus.Trim(),
+            AuthoritativeUnitCost = authoritativeUnitCost
         };
     }
 }

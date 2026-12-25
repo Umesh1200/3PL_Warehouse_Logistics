@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Features.Outbound.Picking;
+using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
@@ -58,6 +60,36 @@ public class PickWaveGenerator : IPickWaveGenerator
         {
             throw new ValidationException(nameof(request.OrderIds),
                 "DiscreteOrder wave type only supports a single order per wave.");
+        }
+
+        // 0. Resolve effective WavePolicy (ClientOverride > FacilityDefault)
+        var nowUtc = DateTime.UtcNow;
+        var wavePolicy = await _context.WavePolicies
+            .AsNoTracking()
+            .Where(p => p.FacilityId == request.FacilityId &&
+                        !p.IsDeleted &&
+                        p.IsActive &&
+                        p.EffectiveFromUtc <= nowUtc &&
+                        (!p.EffectiveToUtc.HasValue || p.EffectiveToUtc.Value >= nowUtc) &&
+                        (p.ClientId == request.ClientId || p.ClientId == null))
+            .OrderBy(p => p.ClientId.HasValue ? 0 : 1)
+            .ThenBy(p => p.Priority)
+            .ThenBy(p => p.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (wavePolicy != null)
+        {
+            if (wavePolicy.PickingMethod != PickingMethod.Discrete)
+            {
+                throw new ValidationException(nameof(wavePolicy.PickingMethod),
+                    $"WavePolicy '{wavePolicy.Name}' specifies unsupported PickingMethod '{wavePolicy.PickingMethod}'.");
+            }
+
+            if (wavePolicy.AllowedWaveType.HasValue && request.WaveType != wavePolicy.AllowedWaveType.Value)
+            {
+                throw new ValidationException(nameof(request.WaveType),
+                    $"Wave type '{request.WaveType}' is disallowed by active WavePolicy '{wavePolicy.Name}'. Only '{wavePolicy.AllowedWaveType.Value}' is permitted.");
+            }
         }
 
         // 1. Identify orders already assigned to conflicting active waves (Planning, Released, InProgress)
@@ -141,6 +173,46 @@ public class PickWaveGenerator : IPickWaveGenerator
                                               !a.IsDeleted))
             .ToList();
 
+        if (wavePolicy != null)
+        {
+            if (!wavePolicy.AllowPartialAllocatedOrders)
+            {
+                if (request.OrderIds is { Count: > 0 })
+                {
+                    var partialExplicit = candidateOrders.FirstOrDefault(o => o.Status == OutboundOrderStatus.PartiallyAllocated);
+                    if (partialExplicit != null)
+                    {
+                        throw new ValidationException(nameof(wavePolicy.AllowPartialAllocatedOrders),
+                            $"Order '{partialExplicit.OrderNumber}' is partially allocated and disallowed by WavePolicy '{wavePolicy.Name}'.");
+                    }
+                }
+
+                candidateOrders = candidateOrders
+                    .Where(o => o.Status != OutboundOrderStatus.PartiallyAllocated)
+                    .ToList();
+            }
+
+            if (wavePolicy.ShippingCutoffTimeUtc.HasValue)
+            {
+                var cutoffUtc = nowUtc.Date + wavePolicy.ShippingCutoffTimeUtc.Value;
+                if (cutoffUtc < nowUtc) cutoffUtc = cutoffUtc.AddDays(1);
+
+                if (request.OrderIds is { Count: > 0 })
+                {
+                    var pastCutoff = candidateOrders.FirstOrDefault(o => o.RequiredShipDateUtc.HasValue && o.RequiredShipDateUtc.Value > cutoffUtc);
+                    if (pastCutoff != null)
+                    {
+                        throw new ValidationException(nameof(wavePolicy.ShippingCutoffTimeUtc),
+                            $"Order '{pastCutoff.OrderNumber}' RequiredShipDateUtc ({pastCutoff.RequiredShipDateUtc:O}) exceeds WavePolicy '{wavePolicy.Name}' shipping cutoff ({cutoffUtc:O}).");
+                    }
+                }
+
+                candidateOrders = candidateOrders
+                    .Where(o => !o.RequiredShipDateUtc.HasValue || o.RequiredShipDateUtc.Value <= cutoffUtc)
+                    .ToList();
+            }
+        }
+
         // 3. Thermal zone segregation
         if (request.TempClass.HasValue)
         {
@@ -164,21 +236,181 @@ public class PickWaveGenerator : IPickWaveGenerator
             throw new DomainException("No eligible allocated orders found matching the wave generation criteria.");
         }
 
-        // 5. Order Priority & Date Sorting
+        // 5. Order Priority, Grouping (Segregation for ByZone/ByTempClass/ByZoneAndTempClass; Prioritization for ByPriority/None) & Date Sorting
+        var groupingCriteria = wavePolicy?.GroupingCriteria ?? WaveGroupingCriteria.None;
         var prioritizedOrders = candidateOrders
             .OrderByDescending(o => o.Priority)
             .ThenBy(o => o.RequiredShipDateUtc ?? DateTime.MaxValue)
             .ThenBy(o => o.OrderDateUtc)
             .ToList();
 
-        // Limit order count based on wave type & max orders
+        if (groupingCriteria is WaveGroupingCriteria.ByZone or WaveGroupingCriteria.ByTempClass or WaveGroupingCriteria.ByZoneAndTempClass)
+        {
+            IReadOnlyList<InventoryAllocation> GetWaveScopedAllocations(OutboundOrder o) =>
+                o.Allocations
+                    .Where(a => a.ActiveAllocatedQuantity > 0 &&
+                                (a.Status == AllocationStatus.Allocated || a.Status == AllocationStatus.PartiallyPicked) &&
+                                !a.IsDeleted &&
+                                (!request.ZoneId.HasValue || a.Location?.ZoneId == request.ZoneId.Value) &&
+                                (!request.TempClass.HasValue || a.Item?.StorageTempClass == request.TempClass.Value))
+                    .ToList();
+
+            bool IsOrderInternallyConsistent(OutboundOrder o, out Guid? singleZone, out StorageTempClass? singleTemp)
+            {
+                singleZone = null;
+                singleTemp = null;
+                var allocs = GetWaveScopedAllocations(o);
+                if (allocs.Count == 0)
+                {
+                    return false;
+                }
+
+                if (groupingCriteria is WaveGroupingCriteria.ByZone or WaveGroupingCriteria.ByZoneAndTempClass)
+                {
+                    if (allocs.Any(a => a.Location?.ZoneId == null || a.Location.ZoneId == Guid.Empty))
+                    {
+                        return false;
+                    }
+
+                    var distinctZones = allocs.Select(a => a.Location!.ZoneId!.Value).Distinct().ToList();
+                    if (distinctZones.Count != 1)
+                    {
+                        return false;
+                    }
+
+                    singleZone = distinctZones[0];
+                }
+
+                if (groupingCriteria is WaveGroupingCriteria.ByTempClass or WaveGroupingCriteria.ByZoneAndTempClass)
+                {
+                    if (allocs.Any(a => a.Item == null))
+                    {
+                        return false;
+                    }
+
+                    var distinctTemps = allocs.Select(a => a.Item!.StorageTempClass).Distinct().ToList();
+                    if (distinctTemps.Count != 1)
+                    {
+                        return false;
+                    }
+
+                    singleTemp = distinctTemps[0];
+                }
+
+                return true;
+            }
+
+            if (request.OrderIds is { Count: > 0 })
+            {
+                foreach (var explicitOrder in prioritizedOrders)
+                {
+                    if (!IsOrderInternallyConsistent(explicitOrder, out _, out _))
+                    {
+                        throw new ValidationException(nameof(wavePolicy.GroupingCriteria),
+                            $"Order '{explicitOrder.OrderNumber}' spans incompatible zones or temperature classes under WavePolicy '{wavePolicy!.Name}' grouping criteria '{groupingCriteria}'.");
+                    }
+                }
+            }
+
+            var consistentOrders = prioritizedOrders
+                .Where(o => IsOrderInternallyConsistent(o, out _, out _))
+                .ToList();
+
+            if (consistentOrders.Count == 0)
+            {
+                throw new ValidationException(nameof(wavePolicy.GroupingCriteria),
+                    $"No eligible allocated orders satisfy WavePolicy '{wavePolicy!.Name}' grouping criteria '{groupingCriteria}'.");
+            }
+
+            IsOrderInternallyConsistent(consistentOrders[0], out var seedZone, out var seedTemp);
+
+            bool MatchesSeedGroup(OutboundOrder o)
+            {
+                if (!IsOrderInternallyConsistent(o, out var oz, out var ot))
+                {
+                    return false;
+                }
+
+                return groupingCriteria switch
+                {
+                    WaveGroupingCriteria.ByZone => oz == seedZone,
+                    WaveGroupingCriteria.ByTempClass => ot == seedTemp,
+                    WaveGroupingCriteria.ByZoneAndTempClass => oz == seedZone && ot == seedTemp,
+                    _ => true
+                };
+            }
+
+            if (request.OrderIds is { Count: > 0 } && prioritizedOrders.Any(o => !MatchesSeedGroup(o)))
+            {
+                throw new ValidationException(nameof(wavePolicy.GroupingCriteria),
+                    $"Explicitly requested orders violate WavePolicy '{wavePolicy!.Name}' grouping segregation '{groupingCriteria}'.");
+            }
+
+            prioritizedOrders = consistentOrders.Where(MatchesSeedGroup).ToList();
+        }
+
+        // Limit order count based on wave type & effective WavePolicy (request cannot bypass policy limits)
+        int policyMaxOrders = wavePolicy?.MaxOrdersPerWave ?? 20;
+        int requestedMax = request.MaxOrders ?? policyMaxOrders;
         int maxOrdersToTake = request.WaveType switch
         {
             PickWaveType.DiscreteOrder => 1,
-            _ => request.MaxOrders.GetValueOrDefault(20)
+            _ => Math.Min(requestedMax, policyMaxOrders)
         };
 
-        var selectedOrders = prioritizedOrders.Take(maxOrdersToTake).ToList();
+        var selectedOrders = new List<OutboundOrder>();
+        int runningLines = 0;
+        decimal runningUnits = 0m;
+
+        foreach (var ord in prioritizedOrders)
+        {
+            if (selectedOrders.Count >= maxOrdersToTake)
+            {
+                break;
+            }
+
+            var activeAllocs = ord.Allocations
+                .Where(a => a.ActiveAllocatedQuantity > 0 &&
+                            (a.Status == AllocationStatus.Allocated || a.Status == AllocationStatus.PartiallyPicked) &&
+                            !a.IsDeleted &&
+                            (!request.ZoneId.HasValue || a.Location.ZoneId == request.ZoneId.Value) &&
+                            (!request.TempClass.HasValue || a.Item.StorageTempClass == request.TempClass.Value))
+                .ToList();
+
+            var orderLinesCount = activeAllocs.Select(a => a.OutboundOrderLineId).Distinct().Count();
+            var orderUnits = activeAllocs.Sum(a => a.ActiveAllocatedQuantity);
+
+            if (wavePolicy?.MaxOrderLinesPerWave.HasValue == true &&
+                runningLines + orderLinesCount > wavePolicy.MaxOrderLinesPerWave.Value)
+            {
+                if (selectedOrders.Count == 0 && request.OrderIds?.Count > 0)
+                {
+                    throw new ValidationException(nameof(wavePolicy.MaxOrderLinesPerWave),
+                        $"Order '{ord.OrderNumber}' ({orderLinesCount} lines) exceeds WavePolicy '{wavePolicy.Name}' MaxOrderLinesPerWave ({wavePolicy.MaxOrderLinesPerWave.Value}).");
+                }
+                continue;
+            }
+
+            if (wavePolicy?.MaxUnitsPerWave.HasValue == true &&
+                runningUnits + orderUnits > wavePolicy.MaxUnitsPerWave.Value)
+            {
+                if (selectedOrders.Count == 0 && request.OrderIds?.Count > 0)
+                {
+                    throw new ValidationException(nameof(wavePolicy.MaxUnitsPerWave),
+                        $"Order '{ord.OrderNumber}' ({orderUnits} units) exceeds WavePolicy '{wavePolicy.Name}' MaxUnitsPerWave ({wavePolicy.MaxUnitsPerWave.Value}).");
+                }
+                continue;
+            }
+
+            selectedOrders.Add(ord);
+            runningLines += orderLinesCount;
+            runningUnits += orderUnits;
+        }
+
+        if (selectedOrders.Count == 0)
+        {
+            throw new DomainException("No eligible orders fit within the active WavePolicy workload limits.");
+        }
 
         // 6. Build PickWave Aggregate
         var waveNumber = string.IsNullOrWhiteSpace(request.WaveNumber)
@@ -226,14 +458,38 @@ public class PickWaveGenerator : IPickWaveGenerator
             throw new DomainException($"No pick tasks could be generated for wave '{waveNumber}' from selected orders.");
         }
 
-        // 8. Optimize Serpentine Pick Path
+        // 8. Load authoritative task locations & items, enforce shared WavePolicy validation against actual generated tasks, and optimize route
         var locationIds = wave.Tasks.Select(t => t.SourceLocationId).Distinct().ToList();
         var locations = await _context.Locations
             .Where(l => locationIds.Contains(l.Id))
             .Include(l => l.Locks)
             .ToDictionaryAsync(l => l.Id, l => l, cancellationToken);
 
+        Dictionary<Guid, Item>? itemsById = null;
+        var missingItemIds = wave.Tasks.Where(t => t.Item == null).Select(t => t.ItemId).Distinct().ToList();
+        if (missingItemIds.Count > 0)
+        {
+            itemsById = await _context.Items
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(i => missingItemIds.Contains(i.Id))
+                .ToDictionaryAsync(i => i.Id, i => i, cancellationToken);
+        }
+
+        WavePolicyValidator.ValidateWaveForPolicy(wave, wavePolicy, nowUtc, locations, itemsById);
+
         var routeResult = _routeOptimizer.OptimizeRoute(wave.Tasks.ToList(), locations);
+
+        if (wavePolicy?.AutoReleaseOnCreate == true)
+        {
+            if (!request.ActorUserId.HasValue || request.ActorUserId.Value == Guid.Empty)
+            {
+                throw new ForbiddenException("WavePolicy AutoReleaseOnCreate requires an authenticated actor identity.");
+            }
+
+            wave.Release(request.ActorUserId.Value);
+            wave.Version++;
+        }
 
         _logger.LogInformation(
             "Generated Wave '{WaveNumber}' ({WaveType}) with {Orders} orders, {Tasks} tasks, {Units} units. Route Stops: {Stops}, Distance: {Distance:F1}m",

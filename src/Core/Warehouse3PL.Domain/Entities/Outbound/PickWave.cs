@@ -33,6 +33,7 @@ public class PickWave : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public StorageTempClass? TempClass { get; set; }
 
     public Guid? AssignedToUserId { get; set; }
+    public Guid? ReleasedByUserId { get; set; }
 
     public DateTime? ReleasedAtUtc { get; set; }
     public DateTime? StartedAtUtc { get; set; }
@@ -53,6 +54,7 @@ public class PickWave : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public Facility Facility { get; set; } = null!;
     public WarehouseZone? Zone { get; set; }
     public User? AssignedToUser { get; set; }
+    public User? ReleasedByUser { get; set; }
 
     public ICollection<PickWaveOrder> WaveOrders { get; set; } = [];
     public ICollection<PickTask> Tasks { get; set; } = [];
@@ -67,6 +69,11 @@ public class PickWave : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     /// </summary>
     public void Release(Guid userId)
     {
+        if (userId == Guid.Empty)
+        {
+            throw new ForbiddenException("Wave release requires an authenticated actor identity.");
+        }
+
         if (Status != PickWaveStatus.Planning)
         {
             throw new InvalidDomainStateException(
@@ -83,8 +90,12 @@ public class PickWave : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
             throw new InvalidDomainStateException($"Pick wave '{WaveNumber}' contains no pick tasks.");
         }
 
+        var releasedAt = DateTime.UtcNow;
         Status = PickWaveStatus.Released;
-        ReleasedAtUtc = DateTime.UtcNow;
+        ReleasedAtUtc = releasedAt;
+        ReleasedByUserId = userId;
+        UpdatedAt = releasedAt;
+        UpdatedBy = userId;
 
         foreach (var task in Tasks.Where(t => t.Status == PickTaskStatus.Pending))
         {

@@ -19,11 +19,15 @@ public class AllocationRequest
     public DateTime? MinExpiryDateUtc { get; set; }
 
     public AllocationPolicy? Policy { get; set; }
+    public AllocationStrategyType? StrategyOverride { get; set; }
 
     // Manual designation criteria
     public Guid? PreferredLocationId { get; set; }
     public Guid? PreferredLotId { get; set; }
     public string? PreferredLpnCode { get; set; }
+
+    // Existing active lot already committed to this order line (enforces AllowMixedLots across replans)
+    public Guid? ExistingLotId { get; set; }
 }
 
 /// <summary>
@@ -87,6 +91,7 @@ public class LineAllocationPlan
     public decimal ShortageQuantity => Math.Max(0m, QuantityRequested - QuantityPlanned);
     public bool IsFullyPlanned => QuantityPlanned >= QuantityRequested;
     public AllocationStrategyType StrategyUsed { get; set; }
+    public bool AllowMixedLots { get; set; } = true;
     public List<CandidateAllocationPlan> CandidateAllocations { get; set; } = [];
     public List<AllocationShortagePlan> Shortages { get; set; } = [];
 }

@@ -31,7 +31,7 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess
             {
@@ -83,8 +83,8 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientA, CompanyName = "Tenant A", AccountCode = "CL-A" });
-            seed.Clients.Add(new Client { Id = clientB, CompanyName = "Tenant B", AccountCode = "CL-B" });
+            seed.Clients.Add(new Client { Id = clientA, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
+            seed.Clients.Add(new Client { Id = clientB, CompanyName = "Tenant B", AccountCode = "CL-B", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientA, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             // Item strictly belongs to Client B
@@ -120,7 +120,7 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = unauthorizedFacilityId, FacilityCode = "FAC-LAX1", Name = "Los Angeles Hub" });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Widget" });
             await seed.SaveChangesAsync();
@@ -154,7 +154,7 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Widget" });
@@ -194,7 +194,7 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             var item = new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Widget" };
@@ -241,7 +241,7 @@ public class PurchaseOrderManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             var item = new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Widget" };

@@ -32,6 +32,8 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public decimal TotalVolumeCm3 { get; set; }
 
     public Guid? StagingLocationId { get; set; }
+    public Guid? AssignedDriverUserId { get; set; }
+    public ShipmentCustodyStatus CustodyStatus { get; set; } = ShipmentCustodyStatus.Unassigned;
 
     public string? TrailerNumber { get; set; }
     public string? SealNumber { get; set; }
@@ -39,6 +41,28 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public DateTime? DispatchedAtUtc { get; set; }
 
     public uint Version { get; set; } = 1;
+
+    // Dispatch Legal & Compliance Snapshot (MDM-3.2)
+    public Guid? IssuingLegalEntityId { get; set; }
+    public string? IssuingLegalCode { get; set; }
+    public string? IssuingLegalName { get; set; }
+    public string? IssuingCountryCode { get; set; }
+    public long? LegalEntityConfigRevision { get; set; }
+    public string? OriginFacilityCountryCode { get; set; }
+    public string? CurrencyCode { get; set; }
+    public Guid? CompliancePolicyId { get; set; }
+    public string? CompliancePolicyCode { get; set; }
+    public int? CompliancePolicyVersion { get; set; }
+    public DateTime? SnapshotCapturedAtUtc { get; set; }
+
+    // Fleet, Driver, Dispatch Policy & Conditional VCTS (MDM-4.2)
+    public Guid? DriverProfileId { get; set; }
+    public Guid? VehicleFleetId { get; set; }
+    public Guid? DispatchPolicyId { get; set; }
+    public string? DispatchPolicyCode { get; set; }
+    public VctsReadinessStatus? VctsReadinessStatus { get; set; }
+    public string? VctsReferenceCode { get; set; }
+    public string? VctsReadinessNotes { get; set; }
 
     // Soft delete
     public bool IsDeleted { get; set; }
@@ -49,6 +73,10 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public Client Client { get; set; } = null!;
     public Facility Facility { get; set; } = null!;
     public Location? StagingLocation { get; set; }
+    public User? AssignedDriverUser { get; set; }
+    public Domain.Entities.Transportation.DriverProfile? DriverProfile { get; set; }
+    public Domain.Entities.Transportation.VehicleFleet? VehicleFleet { get; set; }
+    public Domain.Entities.Transportation.DispatchPolicy? DispatchPolicy { get; set; }
 
     public ICollection<Package> Packages { get; set; } = [];
     public ICollection<ShipmentTrackingEvent> TrackingEvents { get; set; } = [];
@@ -58,6 +86,37 @@ public class Shipment : AuditableEntity<Guid>, ITenantEntity, ISoftDeletable
     public Shipment()
     {
         Id = Guid.NewGuid();
+    }
+
+    public void CaptureDispatchSnapshot(
+        Guid issuingLegalEntityId,
+        string issuingLegalCode,
+        string issuingLegalName,
+        string issuingCountryCode,
+        long legalEntityConfigRevision,
+        string? originFacilityCountryCode,
+        string currencyCode,
+        Guid? compliancePolicyId,
+        string? compliancePolicyCode,
+        int? compliancePolicyVersion,
+        DateTime? capturedAtUtc = null)
+    {
+        if (SnapshotCapturedAtUtc.HasValue)
+        {
+            throw new InvalidDomainStateException($"Dispatch snapshot for shipment '{ShipmentNumber}' is already finalized.");
+        }
+
+        IssuingLegalEntityId = issuingLegalEntityId;
+        IssuingLegalCode = issuingLegalCode;
+        IssuingLegalName = issuingLegalName;
+        IssuingCountryCode = issuingCountryCode;
+        LegalEntityConfigRevision = legalEntityConfigRevision;
+        OriginFacilityCountryCode = originFacilityCountryCode;
+        CurrencyCode = currencyCode;
+        CompliancePolicyId = compliancePolicyId;
+        CompliancePolicyCode = compliancePolicyCode;
+        CompliancePolicyVersion = compliancePolicyVersion;
+        SnapshotCapturedAtUtc = capturedAtUtc ?? DateTime.UtcNow;
     }
 
     /// <summary>

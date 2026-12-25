@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nexus3PL — Phase 7.7.4 Interactive Prototype Comparison</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/nexus-mark.svg" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: #F5F7FA; color: #101828; line-height: 1.45; }
+    .hdr { background: #101828; color: #FFFFFF; padding: 18px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 18px; font-weight: 650; }
+    .brand p { font-size: 12.5px; color: #CBD5E1; }
+    .wrap { max-width: 1540px; margin: 0 auto; padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 20px; }
+    .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1180px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 680px) { .cards { grid-template-columns: 1fr; } }
+    .card { background: #FFFFFF; border: 1px solid #E4E7EC; border-radius: 8px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .card h2 { font-size: 16px; font-weight: 650; }
+    .tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; background: #EFF4FF; color: #175CD3; border: 1px solid #B2DDFF; }
+    .swatch-row { display: flex; gap: 6px; }
+    .swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(16,24,40,0.12); }
+    .desc { font-size: 13px; color: #475467; }
+    .actions { display: flex; gap: 8px; margin-top: auto; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 13px; border-radius: 6px; font-size: 13px; font-weight: 550; border: 1px solid #D0D5DD; background: #FFFFFF; color: #101828; cursor: pointer; text-decoration: none; }
+    .btn-primary { background: #155EEF; border-color: #155EEF; color: #FFFFFF; }
+    .btn-primary:hover { background: #004EEB; }
+    .btn:hover:not(.btn-primary) { background: #F9FAFB; }
+    .panel { background: #FFFFFF; border: 1px solid #E4E7EC; border-radius: 8px; padding: 16px; }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+    .ptab { padding: 5px 11px; border-radius: 5px; font-size: 12.5px; font-weight: 500; border: 1px solid #E4E7EC; background: #F9FAFB; color: #344054; cursor: pointer; }
+    .ptab.is-active { background: #101828; color: #FFFFFF; border-color: #101828; }
+    select { min-height: 32px; padding: 0 8px; border: 1px solid #98A2B3; border-radius: 5px; background: #FFFFFF; font-size: 12.5px; }
+    .preview-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .preview-grid.mobile-mode { grid-template-columns: repeat(4, minmax(0, 390px)); justify-content: center; overflow-x: auto; }
+    @media (max-width: 1180px) { .preview-grid { grid-template-columns: 1fr; } }
+    .pv-box { border: 1px solid #D0D5DD; border-radius: 6px; overflow: hidden; background: #FFFFFF; }
+    .pv-head { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; background: #F9FAFB; border-bottom: 1px solid #E4E7EC; font-size: 12px; font-weight: 600; }
+    .pv-box iframe { width: 100%; height: 520px; border: none; display: block; background: #FFFFFF; }
+    .pref-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+    @media (max-width: 900px) { .pref-grid { grid-template-columns: 1fr; } }
+    .pref-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 550; }
+    .note { font-size: 12px; color: #475467; }
+  </style>
+</head>
+<body>
+  <header class="hdr">
+    <div class="brand">
+      <img src="./assets/nexus-mark-light.svg" alt="Nexus3PL" width="32" height="32" />
+      <div>
+        <h1>Nexus3PL — Phase 7.7.4 Interactive Design Prototypes</h1>
+        <p>Isolated local comparison workspace · Synthetic fixtures only · Zero production changes</p>
+      </div>
+    </div>
+    <button type="button" class="btn" id="btn-reset-all">Reset all prototype data</button>
+  </header>
+
+  <main class="wrap">
+    <section class="cards">
+      <article class="card">
+        <div class="card-top"><h2>Concept A — Modern Enterprise</h2><span class="tag">Fiori / Dynamics</span></div>
+        <div class="swatch-row">
+          <span class="swatch" style="background:#101828" title="#101828 Deep Slate Sidebar"></span>
+          <span class="swatch" style="background:#F5F7FA" title="#F5F7FA Canvas"></span>
+          <span class="swatch" style="background:#155EEF" title="#155EEF Enterprise Blue"></span>
+          <span class="swatch" style="background:#FFFFFF" title="#FFFFFF Card Surface"></span>
+        </div>
+        <p class="desc">Deep slate sidebar (256px), neutral canvas, crisp bordered cards, balanced 36px controls, and structured split login. Designed for broad enterprise supervision.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./concept-a/">Open Concept A</a>
+          <a class="btn" href="./concept-a/" target="_blank" rel="noopener">New tab</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-top"><h2>Concept B — Premium Minimal</h2><span class="tag">Linear / Stripe</span></div>
+        <div class="swatch-row">
+          <span class="swatch" style="background:#FAFAFB" title="#FAFAFB Light Sidebar"></span>
+          <span class="swatch" style="background:#FFFFFF" title="#FFFFFF Pure Workspace"></span>
+          <span class="swatch" style="background:#0F172A" title="#0F172A Slate Ink"></span>
+          <span class="swatch" style="background:#1D4ED8" title="#1D4ED8 Restrained Blue"></span>
+        </div>
+        <p class="desc">Light sidebar (236px), pure white canvas, hairline-divided metric strip without repetitive cards, calm typography, and centered minimal login.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./concept-b/">Open Concept B</a>
+          <a class="btn" href="./concept-b/" target="_blank" rel="noopener">New tab</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-top"><h2>Concept C — Operational Enterprise</h2><span class="tag">High-Density WMS</span></div>
+        <div class="swatch-row">
+          <span class="swatch" style="background:#161B22" title="#161B22 Compact Rail"></span>
+          <span class="swatch" style="background:#EEF1F5" title="#EEF1F5 Flat Canvas"></span>
+          <span class="swatch" style="background:#0B5CAD" title="#0B5CAD Operational Blue"></span>
+          <span class="swatch" style="background:#D29922" title="#D29922 Exception Amber"></span>
+        </div>
+        <p class="desc">Compact collapsible rail (220px / 60px), sharp 3px geometry, dense 32px desktop rows, exception-first split Control Tower, and keyboard-first operations.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./concept-c/">Open Concept C</a>
+          <a class="btn" href="./concept-c/" target="_blank" rel="noopener">New tab</a>
+        </div>
+      </article>
+      <article class="card" style="border-color:#155EEF;border-width:2px">
+        <div class="card-top"><h2>Concept D — Nexus3PL Enterprise</h2><span class="tag" style="background:#155EEF;color:#FFFFFF;border-color:#155EEF">Refined 7.7.4A</span></div>
+        <div class="swatch-row">
+          <span class="swatch" style="background:#0F172A" title="#0F172A Deep Slate Sidebar"></span>
+          <span class="swatch" style="background:#F4F6F9" title="#F4F6F9 Neutral Canvas"></span>
+          <span class="swatch" style="background:#155EEF" title="#155EEF Primary Blue"></span>
+          <span class="swatch" style="background:#0F766E" title="#0F766E Teal Accent"></span>
+        </div>
+        <p class="desc">Synthesizes B's refined Inter typography, C's operational density & exception-first Control Tower, and A's deep-slate shell. Local WOFF2 fonts, pinned+resizable grid, facility-scoped data & floating inspector.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./concept-d/">Open Concept D</a>
+          <a class="btn" href="./concept-d/" target="_blank" rel="noopener">New tab</a>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <div class="pill-tabs" id="screen-tabs" role="tablist" aria-label="Compare screen">
+          <button type="button" class="ptab is-active" data-scr="dashboard">Dashboard</button>
+          <button type="button" class="ptab" data-scr="inventory">Inventory</button>
+          <button type="button" class="ptab" data-scr="master">Master Data</button>
+          <button type="button" class="ptab" data-scr="receiving">Receiving</button>
+          <button type="button" class="ptab" data-scr="analytics">Analytics</button>
+          <button type="button" class="ptab" data-scr="tracking">Tracking</button>
+          <button type="button" class="ptab" data-scr="components">Components</button>
+          <button type="button" class="ptab" data-scr="login">Login</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label class="note" for="cmp-state">State:</label>
+          <select id="cmp-state">
+            <option value="live">Live Snapshot</option>
+            <option value="partial">Partial Evidence</option>
+            <option value="unavailable">Projections Unavailable</option>
+            <option value="stale">Stale Snapshot</option>
+            <option value="zero">Verified Zero</option>
+            <option value="restricted">Restricted Financial</option>
+            <option value="loading">Loading</option>
+            <option value="error">Error & Retry</option>
+          </select>
+          <button type="button" class="btn" id="btn-vp-toggle">Mobile width</button>
+        </div>
+      </div>
+
+      <div class="preview-grid" id="preview-grid">
+        <div class="pv-box"><div class="pv-head"><span>Concept A · Modern Enterprise</span><a href="./concept-a/#dashboard" target="_blank" id="lnk-a">Pop out ↗</a></div><iframe id="ifr-a" title="Concept A Preview" src="./concept-a/?screen=dashboard&state=live"></iframe></div>
+        <div class="pv-box"><div class="pv-head"><span>Concept B · Premium Minimal</span><a href="./concept-b/#dashboard" target="_blank" id="lnk-b">Pop out ↗</a></div><iframe id="ifr-b" title="Concept B Preview" src="./concept-b/?screen=dashboard&state=live"></iframe></div>
+        <div class="pv-box"><div class="pv-head"><span>Concept C · Operational Enterprise</span><a href="./concept-c/#dashboard" target="_blank" id="lnk-c">Pop out ↗</a></div><iframe id="ifr-c" title="Concept C Preview" src="./concept-c/?screen=dashboard&state=live"></iframe></div>
+        <div class="pv-box" style="border-color:#155EEF"><div class="pv-head" style="background:#EFF4FF;color:#174EA6"><span>Concept D · Nexus3PL Enterprise (7.7.4A)</span><a href="./concept-d/#dashboard" target="_blank" id="lnk-d">Pop out ↗</a></div><iframe id="ifr-d" title="Concept D Preview" src="./concept-d/?screen=dashboard&state=live"></iframe></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar" style="margin-bottom:4px">
+        <div>
+          <h2 style="font-size:15px">Local Design Preference Worksheet</h2>
+          <p class="note">Saved in browser only. Export to JSON for the Phase 7.7.4 selection meeting — nothing is sent externally.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-export-prefs">Export preferences JSON</button>
+      </div>
+      <div class="pref-grid">
+        <label class="pref-field">Overall concept<select id="p-overall"><option>Concept D — Nexus3PL Enterprise</option><option>Concept A — Modern Enterprise</option><option>Concept B — Premium Minimal</option><option>Concept C — Operational Enterprise</option><option>Hybrid (specify below)</option></select></label>
+        <label class="pref-field">Sidebar style<select id="p-sidebar"><option>D — Deep Slate (240px/64px)</option><option>A — Deep Slate (256px)</option><option>B — Light Hairline (236px)</option><option>C — Compact Rail (220px/60px)</option></select></label>
+        <label class="pref-field">Dashboard layout<select id="p-dashboard"><option>D — Unified Band + Exception/Actual-vs-Target + Pipeline</option><option>A — Bordered 6-up + Split</option><option>B — Flat Hairline Strip</option><option>C — Exception-First Split</option></select></label>
+        <label class="pref-field">Typography & radius<select id="p-type"><option>D — Local Inter + Devanagari (6–8px)</option><option>A — Balanced (6–8px)</option><option>B — Calm Editorial</option><option>C — Crisp Utilitarian (3px)</option></select></label>
+        <label class="pref-field">Table density<select id="p-density"><option>Compact (32px) with toggle</option><option>Balanced (36–38px)</option><option>Comfortable (42–44px)</option></select></label>
+        <label class="pref-field">Color palette<select id="p-color"><option>D — #155EEF + #0F766E + #0F172A</option><option>A — #155EEF + #101828</option><option>B — Monochrome + #1D4ED8</option><option>C — #0B5CAD + #161B22</option></select></label>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let curScreen = 'dashboard';
+    let curState = 'live';
+    function reloadFrames(reset = false) {
+      const qs = `?screen=${encodeURIComponent(curScreen)}&state=${encodeURIComponent(curState)}${reset ? '&reset=1' : ''}`;
+      ['a', 'b', 'c', 'd'].forEach((k) => {
+        document.getElementById(`ifr-${k}`).src = `./concept-${k}/${qs}`;
+        document.getElementById(`lnk-${k}`).href = `./concept-${k}/${qs}`;
+      });
+    }
+    document.getElementById('screen-tabs').addEventListener('click', (e) => {
+      const b = e.target.closest('.ptab');
+      if (!b) return;
+      document.querySelectorAll('.ptab').forEach((x) => x.classList.remove('is-active'));
+      b.classList.add('is-active');
+      curScreen = b.dataset.scr;
+      reloadFrames();
+    });
+    document.getElementById('cmp-state').addEventListener('change', (e) => {
+      curState = e.target.value;
+      reloadFrames();
+    });
+    document.getElementById('btn-vp-toggle').addEventListener('click', (e) => {
+      const g = document.getElementById('preview-grid');
+      const mob = g.classList.toggle('mobile-mode');
+      e.target.textContent = mob ? 'Desktop width' : 'Mobile width';
+    });
+    document.getElementById('btn-reset-all').addEventListener('click', () => reloadFrames(true));
+    document.getElementById('btn-export-prefs').addEventListener('click', () => {
+      const payload = {
+        phase: '7.7.4',
+        exportedAt: new Date().toISOString(),
+        overall: document.getElementById('p-overall').value,
+        sidebar: document.getElementById('p-sidebar').value,
+        dashboard: document.getElementById('p-dashboard').value,
+        typography: document.getElementById('p-type').value,
+        density: document.getElementById('p-density').value,
+        colorPalette: document.getElementById('p-color').value,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'nexus3pl-phase774-design-preferences.json';
+      a.click();
+    });
+  </script>
+</body>
+</html>

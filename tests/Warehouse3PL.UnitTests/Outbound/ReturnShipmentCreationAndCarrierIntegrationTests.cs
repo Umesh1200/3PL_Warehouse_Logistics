@@ -131,8 +131,13 @@ public class ReturnShipmentCreationAndCarrierIntegrationTests
             QtyAllocated = 50m
         };
 
+        client.Status = ClientStatus.Active;
+        foreignClient.Status = ClientStatus.Active;
         context.Clients.AddRange(client, foreignClient);
         context.Facilities.AddRange(originFacility, destinationFacility, foreignFacility);
+        context.ClientFacilityAccesses.AddRange(
+            new ClientFacilityAccess { ClientId = fix.ClientId, FacilityId = fix.OriginFacilityId, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = fix.ClientId, FacilityId = fix.DestinationFacilityId, Status = FacilityAccessStatus.Active });
         context.Users.Add(staffUser);
         context.Items.Add(item);
         context.Locations.Add(loc);

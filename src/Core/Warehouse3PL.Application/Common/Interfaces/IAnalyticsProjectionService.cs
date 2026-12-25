@@ -68,7 +68,8 @@ public interface IAnalyticsProjectionService
         WarehouseEquipmentType equipment = WarehouseEquipmentType.ManualCart,
         Guid? zoneId = null,
         decimal travelDistanceMeters = 0m,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? wageCurrencyCode = null);
 
     Task ProcessWorkerIdleIntervalAsync(
         Guid eventId,
@@ -84,6 +85,13 @@ public interface IAnalyticsProjectionService
         CancellationToken cancellationToken = default);
 
     Task UpsertLaborStandardProfileAsync(LaborStandardProfile profile, CancellationToken cancellationToken = default);
+
+    Task<WorkforceRecalculationResultDto> RecalculateFacilityWorkforceSummariesAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        CancellationToken cancellationToken = default,
+        bool allowEstimatedReevaluation = false);
 
     // Phase 6.3 Inventory Health & Space Utilization Projections
     Task UpsertInventoryAgingPolicyAsync(InventoryAgingPolicy policy, CancellationToken cancellationToken = default);
@@ -181,7 +189,8 @@ public interface IAnalyticsProjectionService
         decimal unitCost = 0m,
         string referenceNumber = "",
         bool? isCanonicalDemand = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? unitCostCurrencyCode = null);
 
     Task ProcessSkuVelocityClassificationAsync(
         Guid eventId,
@@ -259,6 +268,39 @@ public interface IAnalyticsProjectionService
         DateTime? asOfDateUtc = null,
         DateTime? fromDateUtc = null,
         DateTime? toDateUtc = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Authorized calculation/refresh of daily inventory aging snapshots from current authoritative
+    /// StockOnHand, Item, Client, Location, InventoryLot, and InventoryMovementEventLog records.
+    /// Uses authoritative facility timezone, effective aging policy, and item/client/facility currencies
+    /// without fabricating unit costs.
+    /// </summary>
+    Task<InventoryAgingSnapshotRefreshResultDto> RefreshDailyInventoryAgingSnapshotsAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        DateTime? asOfDateUtc = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F07): Authorized operational SKU velocity calculation batch across active items
+    /// in the authorized facility/client scope for the selected observation window.
+    /// </summary>
+    Task<FacilitySkuVelocityBatchResultDto> CalculateFacilitySkuVelocityBatchAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        VelocityObservationWindow window = VelocityObservationWindow.Days90,
+        DateTime? asOfUtc = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Phase 7.5.2: Authorized calculation/refresh of daily location space utilization snapshots
+    /// for a facility from authoritative Location, StockOnHand, and Item dimensions/capacities.
+    /// Enforces canonical UTC snapshot date identity and returns facility-local civil date metadata.
+    /// </summary>
+    Task<SpaceUtilizationSnapshotRefreshResultDto> RefreshFacilitySpaceUtilizationSnapshotsAsync(
+        Guid facilityId,
+        DateTime? asOfDateUtc = null,
         CancellationToken cancellationToken = default);
 }
 

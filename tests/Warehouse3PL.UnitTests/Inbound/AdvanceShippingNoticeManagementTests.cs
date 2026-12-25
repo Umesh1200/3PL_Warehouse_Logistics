@@ -32,7 +32,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-STANDALONE", Description = "Direct Supplier Item" });
@@ -81,7 +81,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-MATCH", Description = "Matched Item" });
@@ -155,7 +155,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-MISMATCH", Description = "Item" });
@@ -211,7 +211,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item
@@ -254,7 +254,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Item" });
@@ -307,7 +307,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Item" });
@@ -353,7 +353,7 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A" });
+            seed.Clients.Add(new Client { Id = clientId, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.Add(new ClientFacilityAccess { ClientId = clientId, FacilityId = facilityId, Status = FacilityAccessStatus.Active });
             seed.Items.Add(new Item { Id = itemId, ClientId = clientId, Sku = "SKU-01", Description = "Item" });
@@ -394,8 +394,8 @@ public class AdvanceShippingNoticeManagementTests
 
         using (var seed = TestDbContextFactory.Create(new TestTenantProvider { BypassTenantFilter = true }, new TestCurrentUserContext { UserType = UserType.Staff }, dbName))
         {
-            seed.Clients.Add(new Client { Id = clientA, CompanyName = "Tenant A", AccountCode = "CL-A" });
-            seed.Clients.Add(new Client { Id = clientB, CompanyName = "Tenant B", AccountCode = "CL-B" });
+            seed.Clients.Add(new Client { Id = clientA, CompanyName = "Tenant A", AccountCode = "CL-A", Status = ClientStatus.Active });
+            seed.Clients.Add(new Client { Id = clientB, CompanyName = "Tenant B", AccountCode = "CL-B", Status = ClientStatus.Active });
             seed.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-ORD1", Name = "Chicago Hub" });
             seed.ClientFacilityAccesses.AddRange(
                 new ClientFacilityAccess { ClientId = clientA, FacilityId = facilityId, Status = FacilityAccessStatus.Active },

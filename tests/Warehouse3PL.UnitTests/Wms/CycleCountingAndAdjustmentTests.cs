@@ -25,11 +25,38 @@ public class CycleCountingAndAdjustmentTests
         var itemId = Guid.NewGuid();
 
         var tenantProvider = new TestTenantProvider { BypassTenantFilter = true };
-        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff };
+        var staffUserId = Guid.NewGuid();
+        var currentUser = new TestCurrentUserContext
+        {
+            UserId = staffUserId,
+            FacilityId = facilityId,
+            UserType = UserType.Staff,
+            RolesList = [Warehouse3PL.Domain.Constants.SystemRoles.SuperAdmin],
+            PermissionsList = Warehouse3PL.Domain.Constants.Permissions.GetAllPermissions().ToList()
+        };
 
         using (var seedContext = TestDbContextFactory.Create(tenantProvider, currentUser, dbName))
         {
-            seedContext.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-AUDIT", Name = "Audit Center" });
+            seedContext.Facilities.Add(new Facility { Id = facilityId, FacilityCode = "FAC-AUDIT", Name = "Audit Center", IsActive = true });
+            seedContext.Users.Add(new User
+            {
+                Id = staffUserId,
+                Email = "audit-staff@nexus.local",
+                FirstName = "Audit",
+                LastName = "Staff",
+                PasswordHash = "h",
+                UserType = UserType.Staff,
+                AssignedFacilityId = facilityId,
+                Status = UserStatus.Active
+            });
+            var superRole = new Role { RoleName = Warehouse3PL.Domain.Constants.SystemRoles.SuperAdmin, IsSystemRole = true };
+            seedContext.Roles.Add(superRole);
+            await seedContext.SaveChangesAsync();
+            foreach (var perm in Warehouse3PL.Domain.Constants.Permissions.GetAllPermissions())
+            {
+                seedContext.RolePermissions.Add(new RolePermission { RoleId = superRole.Id, PermissionKey = perm, AccessLevel = AccessLevel.Admin });
+            }
+            seedContext.UserRoles.Add(new UserRole { UserId = staffUserId, RoleId = superRole.Id });
             seedContext.Locations.Add(new Location { Id = locId, FacilityId = facilityId, LocationCode = "BIN-CC-01", Barcode = "LOC-CC-01" });
             seedContext.Items.Add(new Item
             {
@@ -58,7 +85,7 @@ public class CycleCountingAndAdjustmentTests
         using var context = TestDbContextFactory.Create(tenantProvider, currentUser, dbName);
 
         // Step 1: Create Cycle Count
-        var createHandler = new CreateCycleCountCommandHandler(context);
+        var createHandler = new CreateCycleCountCommandHandler(context, currentUser: currentUser);
         var countDto = await createHandler.Handle(new CreateCycleCountCommand
         {
             FacilityId = facilityId,

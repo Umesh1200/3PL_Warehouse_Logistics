@@ -24,6 +24,21 @@ public class CycleCountItem : BaseEntity<Guid>
     public Guid? ApprovedByUserId { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public bool IsReconciled { get; set; } = false;
+    public int RecountCount { get; set; }
+    public bool RequiresRecount { get; set; }
+    public Guid? AppliedPolicyId { get; set; }
+    public Guid? StockOnHandId { get; set; }
+    public uint? ExpectedStockVersion { get; set; }
+    public int? AppliedPolicyConfigRevision { get; set; }
+    public bool HasPolicySnapshot { get; set; }
+    public bool SnapshotRequireBlindCount { get; set; }
+    public decimal SnapshotAbsoluteQtyTolerance { get; set; }
+    public decimal SnapshotPercentageTolerance { get; set; }
+    public Enums.CycleCountToleranceMode SnapshotToleranceCombinationMode { get; set; } = Enums.CycleCountToleranceMode.EitherWithinTolerance;
+    public decimal? SnapshotRecountThresholdQty { get; set; }
+    public int SnapshotMaxRecountAttempts { get; set; } = 2;
+    public bool SnapshotRequireSupervisorApproval { get; set; } = true;
+    public bool SnapshotAllowAutoReconcileWithinTolerance { get; set; }
 
     // Navigations
     public CycleCount CycleCount { get; set; } = null!;

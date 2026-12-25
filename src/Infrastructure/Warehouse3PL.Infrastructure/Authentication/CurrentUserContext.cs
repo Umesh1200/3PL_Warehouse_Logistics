@@ -42,6 +42,33 @@ public class CurrentUserContext : ICurrentUserContext
         }
     }
 
+    public string? RawRequestedTenantIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Tenant-Id", out var v) == true ? v.FirstOrDefault() : null;
+
+    public string? RawRequestedClientIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Client-Id", out var v) == true ? v.FirstOrDefault() : null;
+
+    public string? RawRequestedFacilityIdHeader =>
+        _httpContextAccessor.HttpContext?.Request.Headers.TryGetValue("X-Facility-Id", out var v) == true ? v.FirstOrDefault() : null;
+
+    public Guid? RequestedTenantId
+    {
+        get
+        {
+            var header = RawRequestedTenantIdHeader;
+            return Guid.TryParse(header, out var headerTenantId) ? headerTenantId : null;
+        }
+    }
+
+    public Guid? RequestedClientId
+    {
+        get
+        {
+            var header = RawRequestedClientIdHeader;
+            return Guid.TryParse(header, out var headerClientId) ? headerClientId : null;
+        }
+    }
+
     public Guid? FacilityId
     {
         get
@@ -51,31 +78,44 @@ public class CurrentUserContext : ICurrentUserContext
         }
     }
 
+    public Guid? RequestedFacilityId
+    {
+        get
+        {
+            var header = RawRequestedFacilityIdHeader;
+            return Guid.TryParse(header, out var headerFacilityId) ? headerFacilityId : null;
+        }
+    }
+
     public UserType? UserType
     {
         get
         {
-            var claim = User?.FindFirst("user_type")?.Value;
+            var claim = User?.FindFirst("user_type")?.Value
+                ?? User?.FindFirst("UserType")?.Value;
             return Enum.TryParse<UserType>(claim, true, out var type) ? type : null;
         }
     }
 
     public IReadOnlyList<string> Roles => User?.FindAll(ClaimTypes.Role)
-        .Concat(User.FindAll("roles"))
+        .Concat(User?.FindAll("roles") ?? [])
+        .Concat(User?.FindAll("role") ?? [])
         .Select(c => c.Value)
         .Distinct()
         .ToList() ?? [];
 
     public IReadOnlyList<string> Permissions => User?.FindAll("permissions")
+        .Concat(User?.FindAll("permission") ?? [])
+        .Concat(User?.FindAll("Permission") ?? [])
         .Select(c => c.Value)
         .Distinct()
         .ToList() ?? [];
 
     public bool IsAuthenticated => User?.Identity?.IsAuthenticated ?? false;
 
-    public bool IsStaff => UserType == Domain.Enums.UserType.Staff || IsInRole(SystemRoles.SuperAdmin);
+    public bool IsStaff => UserType == Domain.Enums.UserType.Staff;
 
-    public bool IsSuperAdmin => IsInRole(SystemRoles.SuperAdmin);
+    public bool IsSuperAdmin => UserType == Domain.Enums.UserType.Staff && IsInRole(SystemRoles.SuperAdmin);
 
     public bool HasPermission(string permission)
     {

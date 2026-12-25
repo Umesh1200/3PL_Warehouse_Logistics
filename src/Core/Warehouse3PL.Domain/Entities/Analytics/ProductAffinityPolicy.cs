@@ -1,4 +1,5 @@
 using Warehouse3PL.Domain.Common;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Domain.Entities.Analytics;
 
@@ -6,10 +7,11 @@ namespace Warehouse3PL.Domain.Entities.Analytics;
 /// Configurable policy parameters for market-basket product affinity mining and co-locational slotting rules.
 /// Phase 6.3.7.3 Product Affinity & Co-Locational Slotting Rules.
 /// </summary>
-public class ProductAffinityPolicy : AuditableEntity<Guid>
+public class ProductAffinityPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
 {
     public Guid? FacilityId { get; set; }
     public Guid? ClientId { get; set; }
+    public PolicyScope PolicyScope { get; set; } = PolicyScope.FacilityDefault;
 
     public string Name { get; set; } = "Standard Product Affinity Policy";
     public string? Description { get; set; }
@@ -78,6 +80,12 @@ public class ProductAffinityPolicy : AuditableEntity<Guid>
     /// Optional seasonal end date for time-window segmentation.
     /// </summary>
     public DateTime? SeasonalEndDateUtc { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.2: Configurable Benjamini-Yekutieli FDR significance threshold (alpha).
+    /// When null, defaults to 0.05 (5% FDR). Must be in (0, 0.5) when specified.
+    /// </summary>
+    public decimal? AlphaFdr { get; set; }
 
     public bool IsActive { get; set; } = true;
     public int Version { get; set; } = 1;

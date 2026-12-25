@@ -1,0 +1,62 @@
+{
+  "phase": "7.7.8",
+  "generatedAt": "2026-12-24T06:13:17.010Z",
+  "screenshots": [
+    {
+      "file": "screenshots/ct-live-1440x900.png",
+      "viewport": "1440x900",
+      "mode": "live",
+      "fullPage": true,
+      "bytes": 465780,
+      "sha256": "b2088a035c6e75c2cedfa8a3a8a8c074c7f998417ccf3d443967d9e639d4ddd7"
+    },
+    {
+      "file": "screenshots/ct-live-1366x768.png",
+      "viewport": "1366x768",
+      "mode": "live",
+      "fullPage": false,
+      "bytes": 189958,
+      "sha256": "b9e092623e80add8debccfc76a14a62047d39c04a5de3c5dece858c88dde3782"
+    },
+    {
+      "file": "screenshots/ct-live-768x1024.png",
+      "viewport": "768x1024",
+      "mode": "live",
+      "fullPage": false,
+      "bytes": 137006,
+      "sha256": "9d7d3e58b17c8a95023ee435de960c4abf1040697d41d86514a33233a1024c57"
+    },
+    {
+      "file": "screenshots/ct-live-390x844.png",
+      "viewport": "390x844",
+      "mode": "live",
+      "fullPage": false,
+      "bytes": 82632,
+      "sha256": "57c6395c7cf057beeade98b5b75e5d81f847ce792f973f6e366389992f625f62"
+    },
+    {
+      "file": "screenshots/ct-live-360x640.png",
+      "viewport": "360x640",
+      "mode": "live",
+      "fullPage": false,
+      "bytes": 56177,
+      "sha256": "8f38199ca57d820f69fc72064a92be84c383d87fe37383c643219d519aa6009f"
+    },
+    {
+      "file": "screenshots/ct-unavailable-1440x900.png",
+      "viewport": "1440x900",
+      "mode": "unavailable",
+      "fullPage": false,
+      "bytes": 198646,
+      "sha256": "29db15a0cdfa07f3ad5377aea21ec860e71a8534779871f79b1f241551ecaa54"
+    },
+    {
+      "file": "screenshots/ct-hourly-table-1440x900.png",
+      "viewport": "1440x900",
+      "mode": "live",
+      "fullPage": false,
+      "bytes": 176594,
+      "sha256": "df5964e557bf38f3b9c3425cd2f7a508babd3a0172c78d4f7a74a2e1cc1128a2"
+    }
+  ]
+}

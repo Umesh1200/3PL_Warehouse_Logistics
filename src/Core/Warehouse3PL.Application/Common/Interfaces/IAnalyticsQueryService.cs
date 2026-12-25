@@ -39,38 +39,50 @@ public interface IAnalyticsQueryService
     Task<ControlTowerSummaryDto> GetControlTowerSummaryAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<HourlyThroughputPacingDto>> GetHourlyThroughputPacingAsync(
         Guid facilityId,
         DateTime startUtc,
         DateTime endUtc,
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
+
+    Task<(string Timezone, string LocalDate, DateTime LocalDayStartUtc, DateTime LocalDayEndUtc)> GetFacilityLocalDayWindowUtcAsync(
+        Guid facilityId,
+        DateTime utcReference,
         CancellationToken cancellationToken = default);
 
     Task<DockYardOperationalStatusDto> GetDockYardStatusAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<OrderFulfillmentSlaDashboardDto> GetOrderFulfillmentSlaDashboardAsync(
         Guid? facilityId,
         Guid? clientId = null,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<FacilityBottleneckAnalysisDto> GetFacilityBottlenecksAsync(
         Guid facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<MultiFacilityComparisonDto> GetMultiFacilityComparisonAsync(
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<ControlTowerExecutiveOverviewDto> GetExecutiveOverviewAsync(
         Guid? facilityId,
         DateTime? asOfUtc = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     // Phase 6.2 Workforce, Labor & Productivity Queries
     Task<IReadOnlyList<WorkerProductivityDto>> GetWorkerProductivityAsync(
@@ -79,12 +91,14 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<FacilityWorkforceSummaryDto> GetFacilityWorkforceSummaryAsync(
         Guid facilityId,
         DateTime dateUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<WorkerTaskExecutionLogDto>> GetWorkerTaskExecutionLogsAsync(
         Guid workerUserId,
@@ -92,7 +106,8 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<WorkerIdleIntervalDto>> GetWorkerIdleIntervalsAsync(
         Guid workerUserId,
@@ -100,19 +115,38 @@ public interface IAnalyticsQueryService
         DateTime endDateUtc,
         Guid? requestingUserId = null,
         bool hasElevatedWorkforceAccess = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<IReadOnlyList<LaborStandardProfileDto>> GetLaborStandardProfilesAsync(
         Guid? facilityId = null,
         WarehouseLaborActivityType? activityType = null,
         Guid? zoneId = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool includeInactive = false,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     Task<LaborCostAnalysisDto> GetLaborCostAnalysisAsync(
         Guid facilityId,
         DateTime startDateUtc,
         DateTime endDateUtc,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
+
+    Task<IReadOnlyList<FacilityWorkerRosterItemDto>> GetFacilityWorkersAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        string? department = null,
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
+
+    Task<IReadOnlyList<WorkforceDailyTrendPointDto>> GetFacilityWorkforceTrendsAsync(
+        Guid facilityId,
+        DateTime startDateUtc,
+        DateTime endDateUtc,
+        CancellationToken cancellationToken = default,
+        Warehouse3PL.Application.Common.Security.AuthorizedAnalyticsScope? authorizedScope = null);
 
     // Phase 6.3 Inventory Health & Space Utilization Queries
     Task<InventoryAgingPolicyDto> GetInventoryAgingPolicyAsync(
@@ -138,6 +172,7 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfDateUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default);
 
     Task<DeadStockAnalysisDto> GetDeadStockAnalysisAsync(
@@ -176,6 +211,7 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         Guid itemId,
         DateTime? asOfUtc = null,
+        Guid? clientId = null,
         CancellationToken cancellationToken = default);
 
     Task<InventoryTurnoverAnalysisDto> GetInventoryTurnoverAnalysisAsync(
@@ -212,7 +248,9 @@ public interface IAnalyticsQueryService
         Guid? clientId = null,
         AbcClassificationCriteria? criteria = null,
         int? version = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     Task<IReadOnlyList<AbcRankedSkuDto>> GetAbcRankedSkusAsync(
         Guid facilityId,
@@ -222,14 +260,19 @@ public interface IAnalyticsQueryService
         int? version = null,
         int pageNumber = 1,
         int pageSize = 50,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     Task<AbcMigrationAnalysisDto> GetAbcMigrationAnalysisAsync(
         Guid facilityId,
         Guid? clientId,
         int baseVersion,
         int targetVersion,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        AbcClassificationCriteria? criteria = null,
+        VelocityObservationWindow? window = null,
+        string? currency = null);
 
     // Phase 6.3.6 Dynamic Inventory Heatmaps and Inventory Health Dashboard
     Task<UnifiedInventoryHealthDashboardDto> GetUnifiedInventoryHealthDashboardAsync(
@@ -243,6 +286,11 @@ public interface IAnalyticsQueryService
         Guid facilityId,
         HeatmapQueryFilterDto? filter = null,
         DateTime? asOfDateUtc = null,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SpaceUtilizationHistoryPointDto>> GetFacilitySpaceUtilizationHistoryAsync(
+        Guid facilityId,
+        int days = 30,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<HeatmapColorScaleDefinitionDto>> GetHeatmapColorScalesAsync(

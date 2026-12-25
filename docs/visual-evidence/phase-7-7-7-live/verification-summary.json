@@ -1,0 +1,26 @@
+{
+  "phase": "7.7.7-live",
+  "verificationMode": "live-postgresql-redis-webapi-vite",
+  "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff",
+  "executedAt": "2026-12-24T04:41:10.790Z",
+  "routesTested": 10,
+  "selectedRoutesCount": 10,
+  "completedPrimaryCombinations": 80,
+  "plannedGlobalCombinations": 80,
+  "missingCombinations": 0,
+  "duplicateCombinations": 0,
+  "capturesTotal": 87,
+  "capturesPassed": 84,
+  "capturesFailed": 2,
+  "capturesRestricted": 1,
+  "capturesA11yScanned": 80,
+  "findingsBySeverity": {
+    "P0": 0,
+    "P1": 46,
+    "P2": 84,
+    "P3": 31
+  },
+  "groupedDefectsCount": 11,
+  "a11yCoveragePercent": 92,
+  "runComplete": true
+}

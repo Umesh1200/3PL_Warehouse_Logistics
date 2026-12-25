@@ -28,6 +28,8 @@ public class CustomerPayment : AuditableEntity<Guid>, ITenantEntity
     public string? ReversalReason { get; set; }
 
     public string? Notes { get; set; }
+    public string? IdempotencyKey { get; set; }
+    public bool? AutoAllocateRequested { get; set; }
 
     // Navigations
     public Client Client { get; set; } = null!;
@@ -45,7 +47,9 @@ public class CustomerPayment : AuditableEntity<Guid>, ITenantEntity
         PaymentMethod method,
         DateTime paymentDate,
         string currency = "USD",
-        string? notes = null)
+        string? notes = null,
+        string? idempotencyKey = null,
+        bool? autoAllocateRequested = null)
     {
         if (clientId == Guid.Empty)
         {
@@ -76,7 +80,9 @@ public class CustomerPayment : AuditableEntity<Guid>, ITenantEntity
             PaymentDate = paymentDate == default ? DateTime.UtcNow.Date : paymentDate.Date,
             Currency = normalizedCurrency,
             IsReversed = false,
-            Notes = notes?.Trim()
+            Notes = notes?.Trim(),
+            IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
+            AutoAllocateRequested = autoAllocateRequested
         };
     }
 

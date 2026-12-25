@@ -93,6 +93,16 @@ public class SlottingRecommendation : AuditableEntity<Guid>
     public string DisruptionLevel { get; set; } = "Low";
     public bool IsOperationallyFeasible { get; set; } = true;
 
+    // Phase 7.5.2: Authoritative Multi-Country Economic & Classification Provenance
+    public string? CurrencyCode { get; set; }
+    public string? SourceCurrencyCode { get; set; }
+    public decimal? AppliedFxRate { get; set; }
+    public string? EconomicCostBasis { get; set; }
+    public string? EconomicEvaluationStatus { get; set; }
+    public string? EconomicEvaluationReason { get; set; }
+    public decimal? Quantity { get; set; }
+    public string? AbcProvenanceNote { get; set; }
+
     /// <summary>
     /// Flag indicating if any hard physical or regulatory constraint was breached.
     /// A recommendation with hard constraint violations can never be approved.

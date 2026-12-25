@@ -453,7 +453,7 @@ public class SpaceUtilizationAnalyticsTests
         var fix = await SeedTestEnvironmentAsync();
         using var context = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] },
             fix.DbName);
 
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
@@ -482,8 +482,8 @@ public class SpaceUtilizationAnalyticsTests
         var replayed = await projService.ReplayProjectionsAsync(
             AnalyticsProjectionService.LocationSpaceUtilizationProjection,
             ProjectionReplayMode.FromBeginning);
-        Assert.Equal(0, replayed);
-        Assert.Equal(0, await context.DailyLocationSpaceUtilizationRecords.CountAsync());
+        Assert.Equal(1, replayed);
+        Assert.Equal(1, await context.DailyLocationSpaceUtilizationRecords.CountAsync());
     }
 
     [Fact]
@@ -561,11 +561,14 @@ public class SpaceUtilizationAnalyticsTests
         {
             UserId = Guid.NewGuid(),
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
             PermissionsList = ["analytics:warehouse-heatmap:view"]
         };
 
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
-        var controller = new SpaceUtilizationAnalyticsController(queryService, projService, userContext);
+        var projectionService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new SpaceUtilizationAnalyticsController(queryService, projectionService, auth);
 
         // 1. Get Summary
         var summaryRes = await controller.GetFacilitySpaceUtilizationSummary(fix.FacilityId, snapshotDate, CancellationToken.None);

@@ -1,0 +1,20 @@
+/* Nexus3PL Production Design System — Local Variable Font Declarations
+ * Zero external CDN dependencies. Licensed under SIL Open Font License 1.1.
+ * See public/fonts/LICENSES.md for full attribution.
+ */
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/inter-latin-wght-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Noto Sans Devanagari';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/noto-sans-devanagari-wght-normal.woff2') format('woff2');
+}

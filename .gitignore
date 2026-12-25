@@ -16,6 +16,8 @@ bld/
 ## Visual Studio / Code
 .vs/
 .vscode/
+!src/UI/Nexus3PLFrontend/.vscode/
+!src/UI/Nexus3PLFrontend/.vscode/launch.json
 .idea/
 *.user
 *.suo
@@ -24,6 +26,7 @@ bld/
 
 ## Test results
 [Tt]est[Rr]esult*/
+test-results/
 [Bb]uild[Ll]og.*
 
 ## Dotnet artifacts
@@ -39,3 +42,10 @@ artifacts/
 ## OS generated files
 .DS_Store
 Thumbs.db
+# Generated frontend handoff archives are release artifacts, not source.
+src/UI/Nexus3PLFrontend-scaffold.zip
+
+## Automated Visual QA runtime outputs (keep local; never commit raw screenshots/traces/videos)
+visual-qa-results/
+src/UI/Nexus3PLFrontend/visual-qa-results/
+.impeccable/config.local.json

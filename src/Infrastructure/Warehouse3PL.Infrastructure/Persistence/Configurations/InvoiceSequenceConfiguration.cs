@@ -23,6 +23,17 @@ public class InvoiceSequenceConfiguration : IEntityTypeConfiguration<InvoiceSequ
             .HasColumnName("fiscal_year")
             .IsRequired();
 
+        builder.Property(s => s.FiscalYearLabel)
+            .HasColumnName("fiscal_year_label")
+            .HasMaxLength(16);
+
+        builder.Property(s => s.CountryCode)
+            .HasColumnName("country_code")
+            .HasMaxLength(2);
+
+        builder.Property(s => s.LegalEntityId)
+            .HasColumnName("legal_entity_id");
+
         builder.Property(s => s.Prefix)
             .HasColumnName("prefix")
             .HasMaxLength(10)
@@ -39,9 +50,10 @@ public class InvoiceSequenceConfiguration : IEntityTypeConfiguration<InvoiceSequ
         builder.Property(s => s.UpdatedBy).HasColumnName("updated_by");
 
         // Indexes & Constraints
-        builder.HasIndex(s => new { s.ClientId, s.FiscalYear, s.Prefix })
-            .HasDatabaseName("ix_invoice_sequences_client_year_prefix")
-            .IsUnique();
+        builder.HasIndex(s => new { s.ClientId, s.LegalEntityId, s.CountryCode, s.FiscalYear, s.Prefix })
+            .HasDatabaseName("ix_invoice_sequences_scope")
+            .IsUnique()
+            .AreNullsDistinct(false);
 
         // Relationships
         builder.HasOne(s => s.Client)

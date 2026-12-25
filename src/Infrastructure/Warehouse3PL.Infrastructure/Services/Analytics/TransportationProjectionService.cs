@@ -19,6 +19,7 @@ public class TransportationProjectionService : ITransportationProjectionService
 {
     private readonly IApplicationDbContext _dbContext;
     private readonly ILogger<TransportationProjectionService> _logger;
+    private readonly IWorkingCalendarService _workingCalendarService;
 
     public const string SlaComplianceProjection = "CarrierSlaCompliance";
     public const string CarrierPerformanceProjection = "CarrierPerformance";
@@ -29,10 +30,12 @@ public class TransportationProjectionService : ITransportationProjectionService
 
     public TransportationProjectionService(
         IApplicationDbContext dbContext,
-        ILogger<TransportationProjectionService> logger)
+        ILogger<TransportationProjectionService> logger,
+        IWorkingCalendarService? workingCalendarService = null)
     {
         _dbContext = dbContext;
         _logger = logger;
+        _workingCalendarService = workingCalendarService ?? new Reference.WorkingCalendarService(_dbContext);
     }
 
     #region Stream Checkpointing & Deduplication
@@ -142,83 +145,109 @@ public class TransportationProjectionService : ITransportationProjectionService
         ShipmentDispatchedEvent @event,
         CancellationToken cancellationToken = default)
     {
-        if (await HasEventBeenProcessedAsync(SlaComplianceProjection, @event.EventId, cancellationToken))
-            return;
-
-        var streamId = ResolveStreamId(@event, "Tracking");
-
-        // 1. Resolve Contractual SLA Policy with versioning
-        var policy = await FindActiveSlaPolicyAsync(
-            @event.CarrierCode,
-            @event.CarrierServiceLevel,
-            @event.FacilityId,
-            @event.ClientId,
-            @event.DispatchedAtUtc,
-            cancellationToken);
-
-        DateTime? committedEdd = null;
-        int transitCommitmentDays = 3;
-        string policyVersion = "Default";
-        Guid? policyId = null;
-        var evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
-
-        if (policy != null)
+        await ExecuteUnderFacilityProjectionLockAsync(@event.FacilityId, async () =>
         {
-            policyId = policy.Id;
-            policyVersion = policy.SlaPolicyVersion;
-            transitCommitmentDays = policy.TransitCommitmentDays;
-            committedEdd = policy.CalculateCommittedDeliveryDate(@event.DispatchedAtUtc);
-            evalStatus = SlaEvaluationStatus.Evaluated;
-        }
-        else if (@event.InitialEstimatedDeliveryDateUtc.HasValue)
-        {
-            committedEdd = @event.InitialEstimatedDeliveryDateUtc.Value;
-            evalStatus = SlaEvaluationStatus.Evaluated;
-        }
+            if (await HasEventBeenProcessedAsync(SlaComplianceProjection, @event.EventId, cancellationToken))
+                return;
 
-        // 2. Create or Update CarrierSlaComplianceRecord
-        if (@event.ShipmentId.HasValue)
-        {
-            var existingRecord = await _dbContext.CarrierSlaComplianceRecords
-                .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
+            var streamId = ResolveStreamId(@event, "Tracking");
 
-            if (existingRecord == null)
+            // 1. Resolve Contractual SLA Policy with versioning
+            var policy = await FindActiveSlaPolicyAsync(
+                @event.CarrierCode,
+                @event.CarrierServiceLevel,
+                @event.FacilityId,
+                @event.ClientId,
+                @event.DispatchedAtUtc,
+                cancellationToken);
+
+            DateTime? committedEdd = null;
+            int transitCommitmentDays = 3;
+            string policyVersion = "Default";
+            Guid? policyId = null;
+            var evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
+            string? slaQualityNotes = null;
+
+            if (policy != null)
             {
-                var compliance = CarrierSlaComplianceRecord.Create(
-                    shipmentId: @event.ShipmentId.Value,
-                    trackingNumber: @event.TrackingNumber ?? string.Empty,
-                    carrierCode: @event.CarrierCode,
-                    serviceLevel: @event.CarrierServiceLevel,
-                    facilityId: @event.FacilityId,
-                    clientId: @event.ClientId,
-                    dispatchedAtUtc: @event.DispatchedAtUtc,
-                    estimatedDeliveryDateUtc: committedEdd,
-                    contractualTransitDays: transitCommitmentDays,
-                    slaPolicyVersion: policyVersion,
-                    slaPolicyId: policyId);
-
-                compliance.EvaluationStatus = evalStatus;
-                await _dbContext.CarrierSlaComplianceRecords.AddAsync(compliance, cancellationToken);
+                policyId = policy.Id;
+                policyVersion = policy.SlaPolicyVersion;
+                transitCommitmentDays = policy.TransitCommitmentDays;
+                try
+                {
+                    committedEdd = await _workingCalendarService.CalculateCommittedDeliveryDateUtcAsync(
+                        policy,
+                        @event.DispatchedAtUtc,
+                        cancellationToken,
+                        fallbackOriginFacilityId: @event.FacilityId,
+                        requireAuthoritativeCalendar: true);
+                    evalStatus = SlaEvaluationStatus.Evaluated;
+                }
+                catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException or InvalidOperationException or Warehouse3PL.Domain.Exceptions.DomainException)
+                {
+                    committedEdd = null;
+                    evalStatus = SlaEvaluationStatus.IndeterminateDueToMissingPolicy;
+                    slaQualityNotes = $"SLA evaluation unavailable: {ex.Message}";
+                }
             }
-        }
+            else if (@event.InitialEstimatedDeliveryDateUtc.HasValue)
+            {
+                committedEdd = @event.InitialEstimatedDeliveryDateUtc.Value;
+                evalStatus = SlaEvaluationStatus.Evaluated;
+            }
 
-        // 3. Update DailyCarrierPerformanceRecord (Dispatched Volume)
-        var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
-            @event.CarrierCode,
-            @event.CarrierServiceLevel,
-            @event.FacilityId,
-            @event.ClientId,
-            @event.DispatchedAtUtc.Date,
-            TimeGrain.Daily,
-            cancellationToken);
+            // 2. Create or Update CarrierSlaComplianceRecord
+            if (@event.ShipmentId.HasValue)
+            {
+                var existingRecord = await _dbContext.CarrierSlaComplianceRecords
+                    .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
 
-        dailyPerf.RecordDispatch(1);
+                if (existingRecord == null)
+                {
+                    var compliance = CarrierSlaComplianceRecord.Create(
+                        shipmentId: @event.ShipmentId.Value,
+                        trackingNumber: @event.TrackingNumber ?? string.Empty,
+                        carrierCode: @event.CarrierCode,
+                        serviceLevel: @event.CarrierServiceLevel,
+                        facilityId: @event.FacilityId,
+                        clientId: @event.ClientId,
+                        dispatchedAtUtc: @event.DispatchedAtUtc,
+                        estimatedDeliveryDateUtc: committedEdd,
+                        contractualTransitDays: transitCommitmentDays,
+                        slaPolicyVersion: policyVersion,
+                        slaPolicyId: policyId,
+                        destinationCountry: policy?.DestinationCountry ?? string.Empty);
 
-        // 4. Atomic Deduplication & Watermark
-        await RecordDeduplicationAsync(SlaComplianceProjection, @event.EventId, nameof(ProcessShipmentDispatchedAsync), cancellationToken);
-        await UpdateStreamCheckpointWatermarkAsync(SlaComplianceProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
+                    compliance.EvaluationStatus = evalStatus;
+                    if (!string.IsNullOrWhiteSpace(slaQualityNotes))
+                    {
+                        compliance.DataQualityNotes = slaQualityNotes;
+                    }
+                    compliance.CountryNormalizationStatus = policy != null && policy.CountryNormalizationStatus == CountryNormalizationStatus.Normalized
+                        ? CountryNormalizationStatus.Normalized
+                        : CountryNormalizationStatus.PendingNormalization;
+                    await _dbContext.CarrierSlaComplianceRecords.AddAsync(compliance, cancellationToken);
+                }
+            }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+            // 3. Update DailyCarrierPerformanceRecord (Dispatched Volume)
+            var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
+                @event.CarrierCode,
+                @event.CarrierServiceLevel,
+                @event.FacilityId,
+                @event.ClientId,
+                @event.DispatchedAtUtc.Date,
+                TimeGrain.Daily,
+                cancellationToken);
+
+            dailyPerf.RecordDispatch(1);
+
+            // 4. Atomic Deduplication & Watermark
+            await RecordDeduplicationAsync(SlaComplianceProjection, @event.EventId, nameof(ProcessShipmentDispatchedAsync), cancellationToken);
+            await UpdateStreamCheckpointWatermarkAsync(SlaComplianceProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
     }
 
     public async Task ProcessShipmentTrackingUpdatedAsync(
@@ -279,70 +308,88 @@ public class TransportationProjectionService : ITransportationProjectionService
         ShipmentDeliveredEvent @event,
         CancellationToken cancellationToken = default)
     {
-        if (await HasEventBeenProcessedAsync(SlaComplianceProjection, @event.EventId, cancellationToken))
-            return;
-
-        var streamId = ResolveStreamId(@event, "Tracking");
-
-        bool isOnTime = true;
-        bool isFirstAttempt = true;
-        decimal transitDays = 1.0m;
-
-        // 1. Update Shipment-Level Compliance Record
-        if (@event.ShipmentId.HasValue)
+        await ExecuteUnderFacilityProjectionLockAsync(@event.FacilityId, async () =>
         {
-            var compliance = await _dbContext.CarrierSlaComplianceRecords
-                .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
+            if (await HasEventBeenProcessedAsync(SlaComplianceProjection, @event.EventId, cancellationToken))
+                return;
 
-            if (compliance != null)
+            var streamId = ResolveStreamId(@event, "Tracking");
+
+            // P754-F02: Missing compliance record must NOT fabricate on-time, first-attempt success, or 1.0d transit.
+            bool? isOnTime = null;
+            bool? isFirstAttempt = null;
+            decimal? transitDays = null;
+
+            // 1. Update Shipment-Level Compliance Record
+            if (@event.ShipmentId.HasValue)
             {
-                compliance.RecordDelivery(@event.DeliveredAtUtc);
-                isOnTime = compliance.IsOnTime ?? false;
-                isFirstAttempt = compliance.IsFirstAttemptSuccess;
-                transitDays = compliance.ActualTransitDays ?? 1.0m;
+                var compliance = await _dbContext.CarrierSlaComplianceRecords
+                    .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
 
-                // 2. Update Lane Transit Summary
-                var laneSummary = await GetOrCreateLaneTransitSummaryAsync(
-                    @event.FacilityId,
-                    compliance.DestinationCountry,
-                    compliance.DestinationStateOrRegion,
-                    @event.CarrierCode,
-                    compliance.CarrierServiceLevel,
-                    @event.DeliveredAtUtc.Date,
-                    TimeGrain.Daily,
-                    @event.ClientId,
-                    cancellationToken);
+                if (compliance != null)
+                {
+                    compliance.RecordDelivery(@event.DeliveredAtUtc);
+                    isOnTime = compliance.IsOnTime;
+                    bool hasAttemptEvidence = compliance.AttemptCount > 0 || compliance.FirstAttemptAtUtc.HasValue || compliance.IsFirstAttemptSuccess;
+                    isFirstAttempt = hasAttemptEvidence ? compliance.IsFirstAttemptSuccess : null;
+                    transitDays = compliance.ActualTransitDays;
 
-                laneSummary.RecordDelivery(transitDays, isOnTime);
+                    // 2. Update Lane Transit Summary
+                    var laneSummary = await GetOrCreateLaneTransitSummaryAsync(
+                        @event.FacilityId,
+                        compliance.DestinationCountry,
+                        compliance.DestinationStateOrRegion,
+                        @event.CarrierCode,
+                        compliance.CarrierServiceLevel,
+                        @event.DeliveredAtUtc.Date,
+                        TimeGrain.Daily,
+                        @event.ClientId,
+                        cancellationToken);
+
+                    laneSummary.RecordDelivery(transitDays, isOnTime);
+                }
+
+                // 3. Check and resolve any active Lost Shipment Alert
+                var alert = await _dbContext.CarrierLostShipmentAlerts
+                    .FirstOrDefaultAsync(a => a.ShipmentId == @event.ShipmentId.Value && a.AlertStatus == LostShipmentAlertStatus.Active, cancellationToken);
+
+                if (alert != null)
+                {
+                    alert.MarkResolvedDelivered($"Delivered at {@event.DeliveredAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
+                }
             }
 
-            // 3. Check and resolve any active Lost Shipment Alert
-            var alert = await _dbContext.CarrierLostShipmentAlerts
-                .FirstOrDefaultAsync(a => a.ShipmentId == @event.ShipmentId.Value && a.AlertStatus == LostShipmentAlertStatus.Active, cancellationToken);
-
-            if (alert != null)
+            // 4. Update Daily Carrier Performance Record (Delivery Outcome) — preserve actual service level!
+            var effectiveDeliveredServiceLevel = CarrierServiceLevel.StandardGround;
+            if (@event.ShipmentId.HasValue)
             {
-                alert.MarkResolvedDelivered($"Delivered at {@event.DeliveredAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
+                var svcFromCompliance = await _dbContext.CarrierSlaComplianceRecords
+                    .AsNoTracking()
+                    .Where(r => r.ShipmentId == @event.ShipmentId.Value)
+                    .Select(r => (CarrierServiceLevel?)r.CarrierServiceLevel)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (svcFromCompliance.HasValue)
+                {
+                    effectiveDeliveredServiceLevel = svcFromCompliance.Value;
+                }
             }
-        }
+            var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
+                @event.CarrierCode,
+                effectiveDeliveredServiceLevel,
+                @event.FacilityId,
+                @event.ClientId,
+                @event.DeliveredAtUtc.Date,
+                TimeGrain.Daily,
+                cancellationToken);
 
-        // 4. Update Daily Carrier Performance Record (Delivery Outcome)
-        var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
-            @event.CarrierCode,
-            CarrierServiceLevel.StandardGround,
-            @event.FacilityId,
-            @event.ClientId,
-            @event.DeliveredAtUtc.Date,
-            TimeGrain.Daily,
-            cancellationToken);
+            dailyPerf.RecordDelivery(isOnTime, isFirstAttempt, transitDays);
 
-        dailyPerf.RecordDelivery(isOnTime, isFirstAttempt, transitDays);
+            // 5. Atomic Deduplication & Watermark
+            await RecordDeduplicationAsync(SlaComplianceProjection, @event.EventId, nameof(ProcessShipmentDeliveredAsync), cancellationToken);
+            await UpdateStreamCheckpointWatermarkAsync(SlaComplianceProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
 
-        // 5. Atomic Deduplication & Watermark
-        await RecordDeduplicationAsync(SlaComplianceProjection, @event.EventId, nameof(ProcessShipmentDeliveredAsync), cancellationToken);
-        await UpdateStreamCheckpointWatermarkAsync(SlaComplianceProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
     }
 
     public async Task ProcessProofOfDeliveryRecordedAsync(
@@ -376,52 +423,57 @@ public class TransportationProjectionService : ITransportationProjectionService
         DeliveryExceptionRecordedEvent @event,
         CancellationToken cancellationToken = default)
     {
-        if (await HasEventBeenProcessedAsync(CarrierExceptionProjection, @event.EventId, cancellationToken))
-            return;
-
-        var streamId = ResolveStreamId(@event, "Tracking");
-
-        // 1. Update Shipment Compliance Record
-        if (@event.ShipmentId.HasValue)
+        await ExecuteUnderFacilityProjectionLockAsync(@event.FacilityId, async () =>
         {
-            var compliance = await _dbContext.CarrierSlaComplianceRecords
-                .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
+            if (await HasEventBeenProcessedAsync(CarrierExceptionProjection, @event.EventId, cancellationToken))
+                return;
 
-            if (compliance != null)
+            var streamId = ResolveStreamId(@event, "Tracking");
+
+            // 1. Update Shipment Compliance Record
+            var effectiveExceptionServiceLevel = CarrierServiceLevel.StandardGround;
+            if (@event.ShipmentId.HasValue)
             {
-                compliance.RecordException(@event.CanonicalCategory);
+                var compliance = await _dbContext.CarrierSlaComplianceRecords
+                    .FirstOrDefaultAsync(r => r.ShipmentId == @event.ShipmentId.Value, cancellationToken);
+
+                if (compliance != null)
+                {
+                    compliance.RecordException(@event.CanonicalCategory);
+                    effectiveExceptionServiceLevel = compliance.CarrierServiceLevel;
+                }
             }
-        }
 
-        // 2. Update Daily Carrier Performance Record
-        var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
-            @event.CarrierCode,
-            CarrierServiceLevel.StandardGround,
-            @event.FacilityId,
-            @event.ClientId,
-            @event.ExceptionTimestampUtc.Date,
-            TimeGrain.Daily,
-            cancellationToken);
+            // 2. Update Daily Carrier Performance Record
+            var dailyPerf = await GetOrCreateDailyCarrierRecordAsync(
+                @event.CarrierCode,
+                effectiveExceptionServiceLevel,
+                @event.FacilityId,
+                @event.ClientId,
+                @event.ExceptionTimestampUtc.Date,
+                TimeGrain.Daily,
+                cancellationToken);
 
-        dailyPerf.RecordException(1);
+            dailyPerf.RecordException(1);
 
-        // 3. Update Carrier Exception Summary
-        var exSummary = await GetOrCreateCarrierExceptionSummaryAsync(
-            @event.CarrierCode,
-            @event.FacilityId,
-            @event.CanonicalCategory,
-            @event.ExceptionTimestampUtc.Date,
-            TimeGrain.Daily,
-            @event.ClientId,
-            cancellationToken);
+            // 3. Update Carrier Exception Summary
+            var exSummary = await GetOrCreateCarrierExceptionSummaryAsync(
+                @event.CarrierCode,
+                @event.FacilityId,
+                @event.CanonicalCategory,
+                @event.ExceptionTimestampUtc.Date,
+                TimeGrain.Daily,
+                @event.ClientId,
+                cancellationToken);
 
-        exSummary.RecordException(isPending: true, isLostAlarm: @event.CanonicalCategory == CanonicalDeliveryExceptionCategory.LostOrMissing);
+            exSummary.RecordException(isPending: true, isLostAlarm: @event.CanonicalCategory == CanonicalDeliveryExceptionCategory.LostOrMissing);
 
-        // 4. Atomic Deduplication & Watermark
-        await RecordDeduplicationAsync(CarrierExceptionProjection, @event.EventId, nameof(ProcessDeliveryExceptionRecordedAsync), cancellationToken);
-        await UpdateStreamCheckpointWatermarkAsync(CarrierExceptionProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
+            // 4. Atomic Deduplication & Watermark
+            await RecordDeduplicationAsync(CarrierExceptionProjection, @event.EventId, nameof(ProcessDeliveryExceptionRecordedAsync), cancellationToken);
+            await UpdateStreamCheckpointWatermarkAsync(CarrierExceptionProjection, streamId, @event.EventId, @event.SequenceNumber, @event.OccurredOn, cancellationToken);
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
     }
 
     public async Task ProcessShipmentLostThresholdReachedAsync(
@@ -690,6 +742,44 @@ public class TransportationProjectionService : ITransportationProjectionService
 
     #region Private Helper Methods
 
+    /// <summary>
+    /// P754-F06-R01: Shares the exact same facility-scoped PostgreSQL advisory transaction lock
+    /// (<c>transport_recalc:{facilityId:N}</c>) with <see cref="TransportationIntelligenceService.RecalculateTransportationAnalyticsAsync"/>
+    /// so live projection updates and facility-scoped recalculations serialize cleanly without lost or duplicated records.
+    /// </summary>
+    private async Task ExecuteUnderFacilityProjectionLockAsync(
+        Guid facilityId,
+        Func<Task> action,
+        CancellationToken cancellationToken)
+    {
+        if (_dbContext is DbContext efDb && efDb.Database.IsNpgsql() && facilityId != Guid.Empty)
+        {
+            var lockKey = $"transport_recalc:{facilityId:N}";
+            if (efDb.Database.CurrentTransaction != null)
+            {
+                await efDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+                await action();
+                return;
+            }
+
+            var strategy = efDb.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
+                await using var tx = await efDb.Database.BeginTransactionAsync(cancellationToken);
+                await efDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))",
+                    cancellationToken);
+                await action();
+                await tx.CommitAsync(cancellationToken);
+            });
+            return;
+        }
+
+        await action();
+    }
+
     private async Task<CarrierContractualSlaPolicy?> FindActiveSlaPolicyAsync(
         string carrierCode,
         CarrierServiceLevel serviceLevel,
@@ -847,8 +937,11 @@ public class TransportationProjectionService : ITransportationProjectionService
         Guid? clientId,
         CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(currency))
+            throw new ValidationException(nameof(currency), "Explicit currency code is required for freight cost summary projection.");
+
         var normalizedCarrier = carrierCode.Trim().ToUpperInvariant();
-        var normalizedCurrency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant();
+        var normalizedCurrency = currency.Trim().ToUpperInvariant();
         var date = dateUtc.Date;
 
         var summary = await _dbContext.CarrierFreightCostSummaries

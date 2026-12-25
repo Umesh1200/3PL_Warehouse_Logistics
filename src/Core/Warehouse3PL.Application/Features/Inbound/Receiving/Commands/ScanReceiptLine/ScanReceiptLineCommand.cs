@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Catalog;
 using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Enums;
@@ -47,50 +48,106 @@ public class ScanReceiptLineCommandValidator : AbstractValidator<ScanReceiptLine
 public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineCommand, ReceiptLineDto>
 {
     private readonly IApplicationDbContext _context;
+    private readonly WarehouseOperationalAuthorization _operationalAuth;
 
-    public ScanReceiptLineCommandHandler(IApplicationDbContext context)
+    public ScanReceiptLineCommandHandler(
+        IApplicationDbContext context,
+        WarehouseOperationalAuthorization operationalAuth)
     {
         _context = context;
+        _operationalAuth = operationalAuth;
     }
 
     public async Task<ReceiptLineDto> Handle(ScanReceiptLineCommand request, CancellationToken cancellationToken)
     {
-        var session = await _context.ReceivingSessions
-            .Include(s => s.Facility)
-            .Include(s => s.Lines)
-            .Include(s => s.Discrepancies)
-            .Include(s => s.PurchaseOrder)
-                .ThenInclude(po => po!.Lines)
-            .Include(s => s.AdvanceShippingNotice)
-                .ThenInclude(asn => asn!.Lines)
-            .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken);
+        var preSession = await _context.ReceivingSessions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
 
-        if (session == null)
-        {
-            throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
-        }
+        await _operationalAuth.ValidateReceivingSessionAccessAsync(preSession, cancellationToken);
 
-        if (session.Status == ReceivingStatus.Completed || session.Status == ReceivingStatus.Cancelled)
-        {
-            throw new ValidationException(
-                nameof(request.ReceivingSessionId),
-                $"Cannot scan lines into receiving session '{session.SessionNumber}' in '{session.Status}' status.");
-        }
-
-        var item = await _context.Items
+        var preItemClientId = preSession.ClientId ?? await _context.Items
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(i => i.Id == request.ItemId, cancellationToken);
+            .AsNoTracking()
+            .Where(i => i.Id == request.ItemId)
+            .Select(i => (Guid?)i.ClientId)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
 
-        if (item == null)
-        {
-            throw new EntityNotFoundException(nameof(Item), request.ItemId);
-        }
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(
+            preItemClientId,
+            [preSession.FacilityId],
+            [request.ItemId],
+            async () =>
+            {
+                var session = await _context.ReceivingSessions
+                    .Include(s => s.Facility)
+                    .Include(s => s.Lines)
+                    .Include(s => s.Discrepancies)
+                    .Include(s => s.PurchaseOrder)
+                        .ThenInclude(po => po!.Lines)
+                    .Include(s => s.AdvanceShippingNotice)
+                        .ThenInclude(asn => asn!.Lines)
+                    .FirstOrDefaultAsync(s => s.Id == request.ReceivingSessionId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(ReceivingSession), request.ReceivingSessionId);
+
+                await _operationalAuth.ValidateReceivingSessionAccessAsync(session, cancellationToken);
+
+                if (session.Status == ReceivingStatus.Completed || session.Status == ReceivingStatus.Cancelled)
+                {
+                    throw new ValidationException(
+                        nameof(request.ReceivingSessionId),
+                        $"Cannot scan lines into receiving session '{session.SessionNumber}' in '{session.Status}' status.");
+                }
+
+                var item = await _context.Items
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(i => i.Id == request.ItemId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Item), request.ItemId);
 
         if (session.ClientId.HasValue && item.ClientId != session.ClientId.Value)
         {
             throw new ValidationException(
                 nameof(request.ItemId),
                 $"Item '{item.Sku}' does not belong to the client associated with this receiving session.");
+        }
+
+        if (item.IsDeleted || item.Status != ItemStatus.Active)
+        {
+            throw new DomainException($"Item '{item.Sku}' is '{(item.IsDeleted ? "Deleted" : item.Status.ToString())}' and cannot be received.", "ITEM_INACTIVE");
+        }
+
+        var effectiveClientId = session.ClientId ?? item.ClientId;
+        if (!session.AsnId.HasValue)
+        {
+            var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, effectiveClientId, session.FacilityId, cancellationToken);
+            if (clientPref?.RequireAsnBeforeReceiving == true)
+            {
+                throw new ValidationException(
+                    nameof(request.ItemId),
+                    $"Client operational preference requires an Advance Shipping Notice (ASN) before receiving item '{item.Sku}'.");
+            }
+        }
+
+        if (item.IsLotTracked && string.IsNullOrWhiteSpace(request.LotNumber))
+        {
+            throw new ValidationException(nameof(request.LotNumber), $"Item '{item.Sku}' is lot-tracked and requires a LotNumber.");
+        }
+
+        if (item.RequiresExpiryDate && !request.ExpirationDate.HasValue)
+        {
+            throw new ValidationException(nameof(request.ExpirationDate), $"Item '{item.Sku}' requires an ExpirationDate.");
+        }
+
+        if (item.MinReceivingShelfLifeDays > 0 &&
+            request.ExpirationDate.HasValue &&
+            request.ExpirationDate.Value < DateTime.UtcNow.AddDays(item.MinReceivingShelfLifeDays))
+        {
+            throw new ValidationException(
+                nameof(request.ExpirationDate),
+                $"Item '{item.Sku}' requires at least {item.MinReceivingShelfLifeDays} days of remaining shelf life at receiving.");
         }
 
         decimal expectedQty = 0m;
@@ -186,17 +243,55 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
         if (stagingLocationId.HasValue)
         {
             var stagingLoc = await _context.Locations
-                .FirstOrDefaultAsync(l => l.Id == stagingLocationId.Value && l.FacilityId == session.FacilityId, cancellationToken);
+                .FirstOrDefaultAsync(l =>
+                    l.Id == stagingLocationId.Value &&
+                    l.FacilityId == session.FacilityId &&
+                    l.IsReceiving &&
+                    l.LocationType == LocationType.StagingLane &&
+                    l.IsActive &&
+                    !l.IsDeleted &&
+                    !l.IsLocked &&
+                    !l.IsDamaged,
+                    cancellationToken);
 
-            if (stagingLoc != null)
+            if (stagingLoc == null)
             {
-                stagingLocationCode = stagingLoc.LocationCode;
+                throw new ValidationException(nameof(request.StagingLocationId),
+                    "Receiving location must be an active, unlocked, undamaged receiving staging lane in the session facility.");
             }
+
+            stagingLocationCode = stagingLoc.LocationCode;
         }
         else
         {
-            var defaultStaging = await _context.Locations
-                .FirstOrDefaultAsync(l => l.FacilityId == session.FacilityId && l.IsReceiving && l.IsActive, cancellationToken);
+            var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, effectiveClientId, session.FacilityId, cancellationToken);
+
+            var stagingCandidates = await _context.Locations
+                .AsNoTracking()
+                .Include(l => l.Zone)
+                .Include(l => l.StorageProfile)
+                .Where(l =>
+                    l.FacilityId == session.FacilityId &&
+                    l.IsReceiving &&
+                    l.LocationType == LocationType.StagingLane &&
+                    l.IsActive &&
+                    l.Status == LocationStatus.Active &&
+                    !l.IsDeleted &&
+                    !l.IsLocked &&
+                    !l.IsDamaged)
+                .OrderBy(l => l.LocationCode)
+                .ToListAsync(cancellationToken);
+
+            var eligibleCandidates = stagingCandidates.Where(l =>
+                (l.Zone == null || (l.Zone.IsActive && !l.Zone.IsDeleted && (!l.Zone.DedicatedClientId.HasValue || l.Zone.DedicatedClientId.Value == effectiveClientId))) &&
+                (l.StorageProfile == null || !l.StorageProfile.DedicatedClientId.HasValue || l.StorageProfile.DedicatedClientId.Value == effectiveClientId))
+                .ToList();
+
+            var defaultStaging = (clientPref?.DefaultReceivingZoneId.HasValue == true
+                    ? eligibleCandidates.FirstOrDefault(l => l.ZoneId == clientPref.DefaultReceivingZoneId.Value)
+                    : null)
+                ?? eligibleCandidates.FirstOrDefault();
 
             if (defaultStaging != null)
             {
@@ -273,5 +368,7 @@ public class ScanReceiptLineCommandHandler : IRequestHandler<ScanReceiptLineComm
             ScannedAtUtc = receiptLine.ScannedAtUtc,
             Version = receiptLine.Version
         };
+            },
+            cancellationToken);
     }
 }

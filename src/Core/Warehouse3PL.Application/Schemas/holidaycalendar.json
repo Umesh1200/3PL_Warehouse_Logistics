@@ -1,0 +1,75 @@
+{
+  "name": "HolidayCalendar",
+  "version": "2.0.0",
+  "title": "Holiday Entry",
+  "pluralTitle": "Holiday Calendars",
+  "description": "National, regional, and facility-specific holiday observances with Bikram Sambat dual-date display.",
+  "icon": "Calendar",
+  "primaryKey": "id",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 80,
+  "route": "/app/admin/holiday-calendars",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": true, "mode": "configRevision" },
+  "editWritableFields": ["name", "isWorkingDayOverride", "isActive"],
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/calendars/holidays?activeOnly=false",
+    "create": "/api/v1/calendars/holidays",
+    "update": "/api/v1/calendars/holidays/{id}"
+  },
+  "permissions": {
+    "view": "facilities:view",
+    "alternateViewPermissions": ["global:compliance:view"],
+    "create": "global:compliance:manage",
+    "alternateCreatePermissions": ["facilities:manage"],
+    "edit": "global:compliance:manage",
+    "alternateEditPermissions": ["facilities:manage"]
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "countryCode", "label": "Country", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "holidayScope", "label": "Holiday Scope", "type": "select", "required": true, "immutableOnEdit": true, "defaultValue": "Facility", "options": [
+      { "value": "National", "label": "National", "variant": "primary" },
+      { "value": "Regional", "label": "Regional / Provincial", "variant": "info" },
+      { "value": "Facility", "label": "Facility Specific", "variant": "warning" }
+    ]},
+    { "name": "subdivisionCode", "label": "Subdivision / Province", "type": "lookup", "immutableOnEdit": true, "visibleWhen": { "field": "holidayScope", "operator": "eq", "value": "Regional" }, "lookup": { "endpoint": "/api/v1/reference/countries/{countryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "countryCode", "responseMode": "array" } },
+    { "name": "facilityId", "label": "Facility", "type": "lookup", "immutableOnEdit": true, "visibleWhen": { "field": "holidayScope", "operator": "eq", "value": "Facility" }, "lookup": { "endpoint": "/api/v1/facilities", "valueField": "id", "labelField": "name", "secondaryLabelField": "facilityCode", "responseMode": "array" } },
+    { "name": "holidayDate", "label": "Holiday Date", "type": "date", "required": true, "immutableOnEdit": true },
+    { "name": "name", "label": "Holiday Name", "type": "string", "required": true, "validation": { "min": 2, "max": 160 } },
+    { "name": "isWorkingDayOverride", "label": "Working Day Override", "type": "boolean", "defaultValue": false },
+    { "name": "isActive", "label": "Active", "type": "boolean", "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "holidayDate", "label": "Date", "width": "170px", "sortable": true, "format": "date", "priority": "high" },
+        { "field": "name", "label": "Holiday Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "countryCode", "label": "Country", "width": "95px", "align": "center", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "holidayScope", "label": "Scope", "width": "135px", "sortable": true, "format": "badge", "priority": "medium" },
+        { "field": "isWorkingDayOverride", "label": "Working Override", "width": "135px", "align": "center", "sortable": true, "format": "boolean", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "90px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "holidayDate", "direction": "asc" },
+      "searchFields": ["name", "countryCode", "holidayScope"],
+      "emptyState": { "icon": "Calendar", "title": "No Holidays Configured", "description": "Add statutory or facility holiday entries.", "actionLabel": "+ Add Holiday" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Holiday Schedule Entry", "icon": "Calendar", "columns": 2, "fields": ["countryCode", "holidayScope", "subdivisionCode", "facilityId", "holidayDate", "name", "isWorkingDayOverride", "isActive"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Add Holiday", "icon": "Plus", "variant": "primary", "target": "header", "permission": "global:compliance:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "global:compliance:manage", "alternatePermissions": ["facilities:manage"] },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "danger", "target": "row", "permission": "global:compliance:manage", "alternatePermissions": ["facilities:manage"], "endpoint": "/api/v1/calendars/holidays/{id}/deactivate", "httpMethod": "PATCH", "includeConcurrencyToken": true, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Deactivate this holiday entry?" }
+  ]
+}

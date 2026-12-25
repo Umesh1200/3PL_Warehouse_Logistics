@@ -186,6 +186,9 @@ public class SkuVelocityAnalyticsTests
 
         await context.Facilities.AddRangeAsync(fac1, fac2);
         await context.Clients.AddRangeAsync(client1, client2);
+        await context.ClientFacilityAccesses.AddRangeAsync(
+            new ClientFacilityAccess { ClientId = fix.Client1Id, FacilityId = fix.FacilityId, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = fix.Client2Id, FacilityId = fix.FacilityId, Status = FacilityAccessStatus.Active });
         await context.Items.AddRangeAsync(itemFast, itemMed, itemSlow, itemDead);
         await context.WarehouseZones.AddRangeAsync(zonePick, zoneBulk);
         await context.Locations.AddRangeAsync(locPick, locBulk);
@@ -716,12 +719,12 @@ public class SkuVelocityAnalyticsTests
     }
 
     [Fact]
-    public async Task ProjectionReplay_IdempotentlyWipesAndRebuildsFromScratch()
+    public async Task ProjectionReplay_RestoresClassificationsAndPreservesSourceLogs()
     {
         var fix = await SeedTestEnvironmentAsync();
         using var context = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] },
             fix.DbName);
 
         var projectionService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
@@ -746,12 +749,12 @@ public class SkuVelocityAnalyticsTests
             AnalyticsProjectionService.SkuVelocityProjection,
             ProjectionReplayMode.FromBeginning);
 
-        Assert.Equal(0, await context.InventoryMovementEventLogs.CountAsync());
-        Assert.Equal(0, await context.SkuVelocityClassificationRecords.CountAsync());
+        Assert.Equal(1, await context.InventoryMovementEventLogs.CountAsync());
+        Assert.Equal(1, await context.SkuVelocityClassificationRecords.CountAsync());
 
         var checkpoint = await projectionService.GetOrCreateCheckpointAsync(AnalyticsProjectionService.SkuVelocityProjection);
         Assert.Equal(ProjectionStatus.Active, checkpoint.Status);
-        Assert.Equal(0, checkpoint.LastProcessedSequenceNumber);
+        Assert.Equal(2, checkpoint.LastProcessedSequenceNumber);
     }
 
     [Fact]
@@ -769,8 +772,9 @@ public class SkuVelocityAnalyticsTests
             new TestCurrentUserContext { UserType = UserType.Staff },
             NullLogger<AnalyticsQueryService>.Instance);
 
-        var userContext = new TestCurrentUserContext { UserType = UserType.Staff };
-        var controller = new SkuVelocityAnalyticsController(queryService, projectionService, userContext);
+        var userContext = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, FacilityId = fix.FacilityId, RolesList = ["SuperAdmin"] };
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new SkuVelocityAnalyticsController(queryService, projectionService, auth);
         var now = DateTime.UtcNow;
 
         // Seed record
@@ -797,7 +801,7 @@ public class SkuVelocityAnalyticsTests
 
         // GET multi-window
         var mwResult = await controller.GetSkuVelocityMultiWindow(
-            fix.FacilityId, fix.ItemFastId, now, CancellationToken.None);
+            fix.FacilityId, fix.ItemFastId, now, ct: CancellationToken.None);
         var okMw = Assert.IsType<OkObjectResult>(mwResult);
         var mw = Assert.IsType<SkuVelocityMultiWindowComparisonDto>(okMw.Value);
         Assert.Equal("SKU-FAST-01", mw.Sku);

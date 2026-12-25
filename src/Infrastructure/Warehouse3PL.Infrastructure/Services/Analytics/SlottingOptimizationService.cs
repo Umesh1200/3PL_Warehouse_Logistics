@@ -44,6 +44,56 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             ValidateFacilityAccess(request.FacilityId.Value);
         }
 
+        // P752-F02-R01: Validate all supplied numeric economic inputs strictly (reject negative or invalid denominators).
+        if (request.LaborHourlyRateUsd.HasValue && request.LaborHourlyRateUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.LaborHourlyRateUsd), "LaborHourlyRateUsd must be greater than zero when supplied.");
+        if (request.MinLaborSavingsUsd.HasValue && request.MinLaborSavingsUsd.Value < 0m)
+            throw new ValidationException(nameof(request.MinLaborSavingsUsd), "MinLaborSavingsUsd cannot be negative.");
+        if (request.HandlingCostPerUnitUsd.HasValue && request.HandlingCostPerUnitUsd.Value < 0m)
+            throw new ValidationException(nameof(request.HandlingCostPerUnitUsd), "HandlingCostPerUnitUsd cannot be negative.");
+        if (request.HeavyHandlingSurchargePerTierUsd.HasValue && request.HeavyHandlingSurchargePerTierUsd.Value < 0m)
+            throw new ValidationException(nameof(request.HeavyHandlingSurchargePerTierUsd), "HeavyHandlingSurchargePerTierUsd cannot be negative.");
+        if (request.BaseDisruptionCostUsd.HasValue && request.BaseDisruptionCostUsd.Value < 0m)
+            throw new ValidationException(nameof(request.BaseDisruptionCostUsd), "BaseDisruptionCostUsd cannot be negative.");
+        if (request.GoldenZoneOpportunityGainUsd.HasValue && request.GoldenZoneOpportunityGainUsd.Value < 0m)
+            throw new ValidationException(nameof(request.GoldenZoneOpportunityGainUsd), "GoldenZoneOpportunityGainUsd cannot be negative.");
+        if (request.TargetMonthlySavingsUsd.HasValue && request.TargetMonthlySavingsUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.TargetMonthlySavingsUsd), "TargetMonthlySavingsUsd must be greater than zero when supplied.");
+        if (request.MaxAcceptableRelocationCostUsd.HasValue && request.MaxAcceptableRelocationCostUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.MaxAcceptableRelocationCostUsd), "MaxAcceptableRelocationCostUsd must be greater than zero when supplied.");
+        if (request.MaxAcceptableDisruptionCostUsd.HasValue && request.MaxAcceptableDisruptionCostUsd.Value <= 0m)
+            throw new ValidationException(nameof(request.MaxAcceptableDisruptionCostUsd), "MaxAcceptableDisruptionCostUsd must be greater than zero when supplied.");
+        if (request.AmortizationMonths.HasValue && request.AmortizationMonths.Value <= 0m)
+            throw new ValidationException(nameof(request.AmortizationMonths), "AmortizationMonths must be greater than zero when supplied.");
+
+        string? normalizedCurrency = null;
+        if (!string.IsNullOrWhiteSpace(request.CurrencyCode))
+        {
+            normalizedCurrency = request.CurrencyCode.Trim().ToUpperInvariant();
+            if (!await SlottingEconomicContextResolver.IsCurrencyActiveInMasterAsync(_dbContext, normalizedCurrency, cancellationToken))
+            {
+                throw new ValidationException(nameof(request.CurrencyCode),
+                    $"Currency '{normalizedCurrency}' is not an active currency in the authoritative Currency reference master.");
+            }
+        }
+
+        bool isExplicitUnavailable = string.Equals(request.EconomicCostBasis, "Unavailable", StringComparison.OrdinalIgnoreCase);
+
+        // P752-F02-R01: CurrencyCode alone MUST NOT establish economic availability.
+        // Require explicit presence of ALL required economic inputs (explicit valid 0m is permitted for non-denominator cost rates).
+        bool hasCompleteExplicitEconomics =
+            !isExplicitUnavailable &&
+            !string.IsNullOrWhiteSpace(normalizedCurrency) &&
+            request.LaborHourlyRateUsd.HasValue && request.LaborHourlyRateUsd.Value > 0m &&
+            request.MinLaborSavingsUsd.HasValue &&
+            request.HandlingCostPerUnitUsd.HasValue &&
+            request.HeavyHandlingSurchargePerTierUsd.HasValue &&
+            request.BaseDisruptionCostUsd.HasValue &&
+            request.GoldenZoneOpportunityGainUsd.HasValue &&
+            request.TargetMonthlySavingsUsd.HasValue && request.TargetMonthlySavingsUsd.Value > 0m &&
+            request.MaxAcceptableRelocationCostUsd.HasValue && request.MaxAcceptableRelocationCostUsd.Value > 0m &&
+            request.MaxAcceptableDisruptionCostUsd.HasValue && request.MaxAcceptableDisruptionCostUsd.Value > 0m;
+
         var policy = SlottingPolicy.Create(
             name: request.Name,
             facilityId: request.FacilityId,
@@ -59,9 +109,9 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             targetClassCReserve: request.TargetClassCReserve,
             protectDeadStock: request.ProtectDeadStock,
             maxRelocationsPerBatch: request.MaxRelocationsPerBatch,
-            minLaborSavingsUsd: request.MinLaborSavingsUsd,
+            minLaborSavingsUsd: request.MinLaborSavingsUsd ?? 0m,
             estimatedRelocationLaborMinutes: request.EstimatedRelocationLaborMinutes,
-            laborHourlyRateUsd: request.LaborHourlyRateUsd,
+            laborHourlyRateUsd: request.LaborHourlyRateUsd ?? 0m,
             disruptionPenaltyWeight: request.DisruptionPenaltyWeight,
             weightTravelDistance: request.WeightTravelDistance,
             weightErgonomics: request.WeightErgonomics,
@@ -73,7 +123,23 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             maxProjectionAgeDays: request.MaxProjectionAgeDays,
             version: 1,
             effectiveFromUtc: DateTime.UtcNow,
-            description: request.Description);
+            description: request.Description,
+            currencyCode: normalizedCurrency,
+            economicCostBasis: hasCompleteExplicitEconomics
+                ? (string.IsNullOrWhiteSpace(request.EconomicCostBasis) ? "PolicyExplicit" : request.EconomicCostBasis.Trim())
+                : (isExplicitUnavailable ? "Unavailable" : "UnavailableIncompleteEconomicRates"),
+            hasExplicitEconomicRates: hasCompleteExplicitEconomics);
+
+        // Assign explicitly supplied economic fields or 0m for omitted fields (NEVER retain legacy 25/30/50/100/8.50/0.10/5/15 entity initializers)
+        policy.HandlingCostPerUnitUsd = request.HandlingCostPerUnitUsd ?? 0m;
+        policy.HeavyHandlingSurchargePerTierUsd = request.HeavyHandlingSurchargePerTierUsd ?? 0m;
+        policy.BaseDisruptionCostUsd = request.BaseDisruptionCostUsd ?? 0m;
+        policy.GoldenZoneOpportunityGainUsd = request.GoldenZoneOpportunityGainUsd ?? 0m;
+        policy.TargetMonthlySavingsUsd = request.TargetMonthlySavingsUsd ?? 0m;
+        policy.MaxAcceptableRelocationCostUsd = request.MaxAcceptableRelocationCostUsd ?? 0m;
+        policy.MaxAcceptableDisruptionCostUsd = request.MaxAcceptableDisruptionCostUsd ?? 0m;
+        if (request.AmortizationMonths.HasValue && request.AmortizationMonths.Value > 0m)
+            policy.AmortizationMonths = request.AmortizationMonths.Value;
 
         _dbContext.SlottingPolicies.Add(policy);
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -111,9 +177,12 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         ValidateFacilityAccess(facilityId);
         ValidateTenantAccess(clientId);
 
+        var nowUtc = DateTime.UtcNow;
         var query = _dbContext.SlottingPolicies
             .AsNoTracking()
-            .Where(p => p.IsActive && (p.FacilityId == facilityId || p.FacilityId == null));
+            .Where(p => p.IsActive &&
+                        p.EffectiveFromUtc <= nowUtc &&
+                        (p.FacilityId == facilityId || p.FacilityId == null));
 
         if (clientId.HasValue)
         {
@@ -139,15 +208,28 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             return MapPolicyToDto(bestPolicy);
         }
 
-        // Return standard default policy fallback (and persist so foreign key relationships are valid)
-        var defaultPolicy = SlottingPolicy.Create(
-            name: "Standard Facility Slotting Policy",
-            facilityId: facilityId,
-            clientId: clientId,
-            zoneId: zoneId);
-
-        _dbContext.SlottingPolicies.Add(defaultPolicy);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        // Ephemeral default policy fallback on read (MDM24-R02: reads must not implicitly persist configuration)
+        // P752-F01/F02: Unconfigured synthetic policy carries NO currency and NO fabricated economic defaults.
+        var defaultPolicy = new SlottingPolicy
+        {
+            Name = "Standard Facility Slotting Policy",
+            FacilityId = facilityId,
+            ClientId = clientId,
+            ZoneId = zoneId,
+            CurrencyCode = null,
+            EconomicCostBasis = "UnavailableUnconfiguredPolicy",
+            HasExplicitEconomicRates = false,
+            LaborHourlyRateUsd = 0m,
+            MinLaborSavingsUsd = 0m,
+            HandlingCostPerUnitUsd = 0m,
+            HeavyHandlingSurchargePerTierUsd = 0m,
+            BaseDisruptionCostUsd = 0m,
+            GoldenZoneOpportunityGainUsd = 0m,
+            TargetMonthlySavingsUsd = 0m,
+            MaxAcceptableRelocationCostUsd = 0m,
+            MaxAcceptableDisruptionCostUsd = 0m,
+            IsActive = true
+        };
 
         return MapPolicyToDto(defaultPolicy);
     }
@@ -354,22 +436,15 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         });
         if (!weightPass && weightViolation != null) violatedHards.Add(weightViolation);
 
-        // 7. Temperature Class Compatibility (Hard)
-        bool tempPass = true;
-        string? tempViolation = null;
-        if (location.Zone != null)
-        {
-            if (item.StorageTempClass == StorageTempClass.Frozen && (location.Zone.TempMaxC == null || location.Zone.TempMaxC > -15m))
-            {
-                tempPass = false;
-                tempViolation = $"Frozen item requires sub-zero zone; zone '{location.Zone.ZoneCode}' max temp is {location.Zone.TempMaxC}°C.";
-            }
-            else if (item.StorageTempClass == StorageTempClass.Refrigerated && (location.Zone.TempMaxC == null || location.Zone.TempMaxC > 8m || location.Zone.TempMinC < 0m))
-            {
-                tempPass = false;
-                tempViolation = $"Refrigerated item requires 2°C - 8°C cold zone; zone '{location.Zone.ZoneCode}' is not certified refrigerated.";
-            }
-        }
+        // 7. Temperature Class Compatibility (Hard - MDM24-D02)
+        var thermalCheck = Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance.EvaluateThermalCompatibility(
+            location.Zone,
+            item.StorageTempClass,
+            item.Sku,
+            location.LocationCode,
+            allowsAmbientDynamicOverflow: true);
+        bool tempPass = thermalCheck.IsSafe;
+        string? tempViolation = thermalCheck.FailureReason;
         evaluations.Add(new SlottingConstraintEvaluationDto
         {
             ConstraintType = SlottingConstraintType.TemperatureClass,
@@ -381,18 +456,14 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         });
         if (!tempPass && tempViolation != null) violatedHards.Add(tempViolation);
 
-        // 8. Hazard Segregation (Hard)
-        bool hazPass = true;
-        string? hazViolation = null;
-        if (!string.IsNullOrWhiteSpace(item.HazardClass))
-        {
-            // Hazardous materials must be in dedicated hazard or bulk zones
-            if (location.Zone?.ZoneType == WarehouseZoneType.PickFace || location.Zone?.ZoneType == WarehouseZoneType.Staging)
-            {
-                hazPass = false;
-                hazViolation = $"Hazardous item ({item.HazardClass}) cannot be placed in active general pick face zone '{location.Zone.ZoneCode}'.";
-            }
-        }
+        // 8. Hazard Segregation (Hard - MDM24-D02)
+        var hazmatCheck = Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance.EvaluateHazmatCompatibility(
+            location.Zone,
+            location.StorageProfile,
+            item,
+            location.LocationCode);
+        bool hazPass = hazmatCheck.IsSafe;
+        string? hazViolation = hazmatCheck.FailureReason;
         evaluations.Add(new SlottingConstraintEvaluationDto
         {
             ConstraintType = SlottingConstraintType.HazardSegregation,
@@ -405,108 +476,134 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         if (!hazPass && hazViolation != null) violatedHards.Add(hazViolation);
 
         // 9. Stackability & Planar Footprint Constraint (Hard)
+        // P752-F04: Fail closed on missing authoritative location/item/existing-stock dimensions — NEVER fabricate 120x80x150 or 30x20x20 cm.
         bool stackPass = true;
         string? stackViolation = null;
 
         int stackFactor = Math.Max(1, item.StackabilityFactor);
-        decimal locL = location.LengthCm ?? 120m;
-        decimal locW = location.WidthCm ?? 80m;
-        decimal locH = location.HeightCm ?? 150m;
-        decimal itemL = item.LengthCm > 0 ? item.LengthCm : 30m;
-        decimal itemW = item.WidthCm > 0 ? item.WidthCm : 20m;
-        decimal itemH = item.HeightCm > 0 ? item.HeightCm : 20m;
+        bool hasLocationDims = location.LengthCm.HasValue && location.LengthCm.Value > 0m &&
+                               location.WidthCm.HasValue && location.WidthCm.Value > 0m &&
+                               location.HeightCm.HasValue && location.HeightCm.Value > 0m;
+        bool hasItemDims = item.LengthCm > 0m && item.WidthCm > 0m && item.HeightCm > 0m;
 
-        // Planar units per tier considering both orthogonal orientations
-        int tierNormal = (int)(locL / itemL) * (int)(locW / itemW);
-        int tierRotated = item.AllowPlanarRotation ? (int)(locL / itemW) * (int)(locW / itemL) : 0;
-        int uTier = Math.Max(tierNormal, tierRotated);
-
-        // Vertical tiers based on crush resistance and vertical clearance
-        int maxVerticalTiers;
-        if (stackFactor <= 1)
+        if (!hasLocationDims || !hasItemDims)
         {
-            // Crush-sensitive / non-stackable: maximum vertical tier is strictly 1
-            maxVerticalTiers = 1;
+            stackPass = false;
+            stackViolation = !hasItemDims
+                ? $"Item '{item.Sku}' is missing authoritative physical dimensions (LengthCm/WidthCm/HeightCm <= 0); geometric packing is unavailable."
+                : $"Location '{location.LocationCode}' is missing authoritative physical dimensions (LengthCm/WidthCm/HeightCm <= 0); geometric packing is unavailable.";
         }
         else
         {
-            int verticalClearanceTiers = (int)(locH / itemH);
-            maxVerticalTiers = Math.Min(stackFactor, verticalClearanceTiers);
-        }
+            decimal locL = location.LengthCm!.Value;
+            decimal locW = location.WidthCm!.Value;
+            decimal locH = location.HeightCm!.Value;
+            decimal itemL = item.LengthCm;
+            decimal itemW = item.WidthCm;
+            decimal itemH = item.HeightCm;
 
-        int qMax = uTier * Math.Max(1, maxVerticalTiers);
+            // Planar units per tier considering both orthogonal orientations
+            int tierNormal = (int)(locL / itemL) * (int)(locW / itemW);
+            int tierRotated = item.AllowPlanarRotation ? (int)(locL / itemW) * (int)(locW / itemL) : 0;
+            int uTier = Math.Max(tierNormal, tierRotated);
 
-        // Strict physical vertical clearance check: item height cannot exceed location vertical clearance
-        if (itemH > locH)
-        {
-            stackPass = false;
-            stackViolation = $"Item height ({itemH} cm) exceeds location vertical clearance ({locH} cm).";
-        }
-        else if (uTier <= 0)
-        {
-            stackPass = false;
-            stackViolation = $"Item dimensions ({itemL}x{itemW} cm) exceed location planar boundaries ({locL}x{locW} cm) in all permitted orientations.";
-        }
-        else if (maxVerticalTiers <= 0)
-        {
-            stackPass = false;
-            stackViolation = $"Location vertical clearance ({locH} cm) is insufficient for item height ({itemH} cm).";
-        }
+            // Vertical tiers based on crush resistance and vertical clearance
+            int maxVerticalTiers;
+            if (stackFactor <= 1)
+            {
+                maxVerticalTiers = 1;
+            }
+            else
+            {
+                int verticalClearanceTiers = (int)(locH / itemH);
+                maxVerticalTiers = Math.Min(stackFactor, verticalClearanceTiers);
+            }
 
-        bool existingHasCrushSensitive = existingStock.Any(s => s.Item != null && s.Item.StackabilityFactor <= 1);
-        if (stackPass)
-        {
-            if (stackFactor <= 1 && existingStock.Count > 0)
+            int qMax = uTier * Math.Max(1, maxVerticalTiers);
+
+            // Strict physical vertical clearance check: item height cannot exceed location vertical clearance
+            if (itemH > locH)
             {
                 stackPass = false;
-                stackViolation = $"SKU is crush-sensitive (StackabilityFactor=1) and cannot be co-located with existing stock ({existingStock.Count} items present).";
+                stackViolation = $"Item height ({itemH} cm) exceeds location vertical clearance ({locH} cm).";
             }
-            else if (existingHasCrushSensitive)
+            else if (uTier <= 0)
             {
                 stackPass = false;
-                stackViolation = "Location contains crush-sensitive item (StackabilityFactor=1); co-locating additional inventory is prohibited.";
+                stackViolation = $"Item dimensions ({itemL}x{itemW} cm) exceed location planar boundaries ({locL}x{locW} cm) in all permitted orientations.";
             }
-        }
-
-        if (stackPass)
-        {
-            // Pack existing inventory into physical placements
-            var existingPlacements = new List<VirtualPlacement>();
-            bool existingPackFailed = false;
-
-            foreach (var grp in existingStock.GroupBy(s => s.ItemId))
+            else if (maxVerticalTiers <= 0)
             {
-                var eItem = grp.First().Item;
-                if (eItem == null) continue;
-                decimal eQty = grp.Sum(s => s.TotalQuantity);
-                if (!GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                stackPass = false;
+                stackViolation = $"Location vertical clearance ({locH} cm) is insufficient for item height ({itemH} cm).";
+            }
+
+            bool existingHasCrushSensitive = existingStock.Any(s => s.Item != null && s.Item.StackabilityFactor <= 1);
+            if (stackPass)
+            {
+                if (stackFactor <= 1 && existingStock.Count > 0)
                 {
-                    existingPackFailed = true;
-                    break;
+                    stackPass = false;
+                    stackViolation = $"SKU is crush-sensitive (StackabilityFactor=1) and cannot be co-located with existing stock ({existingStock.Count} items present).";
                 }
-                foreach (var ep in ePlacements) ep.IsExistingPhysicalStock = true;
-                existingPlacements.AddRange(ePlacements);
+                else if (existingHasCrushSensitive)
+                {
+                    stackPass = false;
+                    stackViolation = "Location contains crush-sensitive item (StackabilityFactor=1); co-locating additional inventory is prohibited.";
+                }
             }
 
-            if (existingPackFailed)
+            if (stackPass)
             {
-                stackPass = false;
-                stackViolation = "Existing inventory in location exceeds geometric floor packing capacity.";
-            }
-            else if (!GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, item, qty, out var candidatePlacements))
-            {
-                stackPass = false;
-                if (stackFactor <= 1)
+                // Pack existing inventory into physical placements
+                var existingPlacements = new List<VirtualPlacement>();
+                bool existingPackFailed = false;
+                bool existingDimsMissing = false;
+
+                foreach (var grp in existingStock.GroupBy(s => s.ItemId))
                 {
-                    stackViolation = $"Proposed quantity ({qty}) exceeds maximum single-tier planar footprint capacity ({uTier} units; UTier={uTier}, TMax=1) for crush-sensitive SKU.";
+                    var eItem = grp.First().Item;
+                    if (eItem == null) continue;
+                    decimal eQty = grp.Sum(s => s.TotalQuantity);
+                    if (eItem.LengthCm <= 0m || eItem.WidthCm <= 0m || eItem.HeightCm <= 0m)
+                    {
+                        existingDimsMissing = true;
+                        break;
+                    }
+                    if (!GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                    {
+                        existingPackFailed = true;
+                        break;
+                    }
+                    foreach (var ep in ePlacements) ep.IsExistingPhysicalStock = true;
+                    existingPlacements.AddRange(ePlacements);
                 }
-                else if (existingStock.Count == 0)
+
+                if (existingDimsMissing)
                 {
-                    stackViolation = $"Proposed quantity ({qty}) exceeds maximum allowable stacking capacity of {qMax} units (UTier={uTier}, MaxTiers={maxVerticalTiers}, StackabilityFactor={stackFactor}).";
+                    stackPass = false;
+                    stackViolation = "Existing physical stock in location lacks authoritative dimensions; geometric floor clearance is unavailable.";
                 }
-                else
+                else if (existingPackFailed)
                 {
-                    stackViolation = $"Proposed quantity ({qty}) cannot be geometrically packed into remaining 2D floor coordinates without overlapping existing inventory or exceeding boundaries, exceeding maximum planar footprint capacity.";
+                    stackPass = false;
+                    stackViolation = "Existing inventory in location exceeds geometric floor packing capacity.";
+                }
+                else if (!GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, item, qty, out var candidatePlacements))
+                {
+                    stackPass = false;
+                    if (stackFactor <= 1)
+                    {
+                        stackViolation = $"Proposed quantity ({qty}) exceeds maximum single-tier planar footprint capacity ({uTier} units; UTier={uTier}, TMax=1) for crush-sensitive SKU.";
+                    }
+                    else if (existingStock.Count == 0)
+                    {
+                        stackViolation = $"Proposed quantity ({qty}) exceeds maximum allowable stacking capacity of {qMax} units (UTier={uTier}, MaxTiers={maxVerticalTiers}, StackabilityFactor={stackFactor}).";
+                    }
+                    else
+                    {
+                        stackViolation = $"Proposed quantity ({qty}) cannot be geometrically packed into remaining 2D floor coordinates without overlapping existing inventory or exceeding boundaries, exceeding maximum planar footprint capacity.";
+                    }
                 }
             }
         }
@@ -524,7 +621,23 @@ public class SlottingOptimizationService : ISlottingOptimizationService
 
         // 10. Soft Preferences: Velocity, ABC Tier, Pick Density & Ergonomics
         DateTime evalTime = asOfDateUtc?.ToUniversalTime() ?? DateTime.UtcNow;
+        var itemVelRecords = await _dbContext.SkuVelocityClassificationRecords
+            .AsNoTracking()
+            .Where(r => r.FacilityId == location.FacilityId && r.ItemId == item.Id && r.ClientId == item.ClientId)
+            .ToListAsync(cancellationToken);
         var profile = await GetSkuVelocityProfileAsync(location.FacilityId, item.Id, item, policy, evalTime, cancellationToken);
+        var abcProvenance = SlottingEconomicContextResolver.ResolveAbcProvenance(
+            item, itemVelRecords, policy.MaxProjectionAgeDays, evalTime, profile.isDeadStock, location.FacilityId, item.ClientId);
+        if (abcProvenance.IsUnrankedMonetary)
+        {
+            profile = profile with
+            {
+                abcClass = abcProvenance.EffectiveAbcClass,
+                abcLabel = abcProvenance.EffectiveAbcLabel,
+                classificationSource = abcProvenance.ClassificationSource,
+                isStaleOrMissing = abcProvenance.IsStaleOrMissing
+            };
+        }
 
         decimal ergonomicScore = CalculateErgonomicScore(location, policy, profile.abcClass, profile.trend);
         if ((profile.abcClass == AbcClassificationCategory.ClassA || profile.trend == "Surging") && ergonomicScore < 50m)
@@ -618,6 +731,9 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             ProjectionCalculatedAtUtc = profile.projectionCalculatedAtUtc,
             ProjectionAgeDays = profile.projectionAgeDays,
             PriorityResolutionExplanation = priorityExplanation,
+            AbcProvenanceNote = abcProvenance.ProvenanceNote,
+            ValuationStatus = abcProvenance.ValuationStatus,
+            IsUnrankedMonetary = abcProvenance.IsUnrankedMonetary,
             ConstraintEvaluations = evaluations,
             ViolatedHardConstraints = violatedHards,
             ViolatedSoftPreferences = violatedSofts
@@ -642,16 +758,33 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             policy = await GetActivePolicyForFacilityAsync(request.FacilityId, request.ClientId, null, cancellationToken);
         }
 
+        bool policyIsPersisted = request.PolicyId.HasValue ||
+            await _dbContext.SlottingPolicies.AsNoTracking().AnyAsync(p => p.Id == policy.Id, cancellationToken);
+
         var itemQuery = _dbContext.Items.AsNoTracking();
         if (request.ClientId.HasValue)
         {
             itemQuery = itemQuery.Where(i => i.ClientId == request.ClientId.Value);
         }
+        else if (request.ItemIds == null || request.ItemIds.Count == 0)
+        {
+            // Scope facility-wide suitability matrix to active clients assigned to this facility
+            var facilityClientIds = await _dbContext.ClientFacilityAccesses
+                .AsNoTracking()
+                .Where(a => a.FacilityId == request.FacilityId && a.Status == FacilityAccessStatus.Active && !a.RevokedAtUtc.HasValue)
+                .Select(a => a.ClientId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            if (facilityClientIds.Count > 0)
+            {
+                itemQuery = itemQuery.Where(i => facilityClientIds.Contains(i.ClientId));
+            }
+        }
         if (request.ItemIds != null && request.ItemIds.Count > 0)
         {
             itemQuery = itemQuery.Where(i => request.ItemIds.Contains(i.Id));
         }
-        var items = await itemQuery.ToListAsync(cancellationToken);
+        var items = await itemQuery.Take(50).ToListAsync(cancellationToken);
 
         var locQuery = _dbContext.Locations.AsNoTracking()
             .Include(l => l.Zone)
@@ -672,9 +805,33 @@ public class SlottingOptimizationService : ISlottingOptimizationService
 
         DateTime evalTime = request.AsOfDateUtc?.ToUniversalTime() ?? DateTime.UtcNow;
 
+        // P752-F01/F02: Resolve authoritative economic context once for matrix (never fabricate 25m/USD)
+        var matrixEconCtx = await SlottingEconomicContextResolver.ResolveAsync(
+            _dbContext, policy, request.FacilityId, request.ClientId, evalTime, cancellationToken);
+
+        var matrixVelRecords = await _dbContext.SkuVelocityClassificationRecords
+            .AsNoTracking()
+            .Where(r => r.FacilityId == request.FacilityId && itemIds.Contains(r.ItemId))
+            .ToListAsync(cancellationToken);
+        var matrixVelByItem = matrixVelRecords.GroupBy(r => r.ItemId).ToDictionary(g => g.Key, g => g.ToList());
+
         foreach (var item in items)
         {
             var profile = await GetSkuVelocityProfileAsync(request.FacilityId, item.Id, item, policy, evalTime, cancellationToken);
+            matrixVelByItem.TryGetValue(item.Id, out var itemRecs);
+            var itemProvenance = SlottingEconomicContextResolver.ResolveAbcProvenance(
+                item, itemRecs, policy.MaxProjectionAgeDays, evalTime, profile.isDeadStock, request.FacilityId, item.ClientId);
+            if (itemProvenance.IsUnrankedMonetary)
+            {
+                profile = profile with
+                {
+                    abcClass = itemProvenance.EffectiveAbcClass,
+                    abcLabel = itemProvenance.EffectiveAbcLabel,
+                    classificationSource = itemProvenance.ClassificationSource,
+                    isStaleOrMissing = itemProvenance.IsStaleOrMissing
+                };
+            }
+
             var primaryStock = stocks.FirstOrDefault(s => s.ItemId == item.Id);
             var currLoc = primaryStock?.Location;
 
@@ -682,21 +839,26 @@ public class SlottingOptimizationService : ISlottingOptimizationService
 
             foreach (var loc in locations)
             {
-                var compat = await EvaluateSkuLocationCompatibilityAsync(item.Id, loc.Id, policy.Id, null, evalTime, cancellationToken);
+                var compat = await EvaluateSkuLocationCompatibilityAsync(item.Id, loc.Id, policyIsPersisted ? policy.Id : null, null, evalTime, cancellationToken);
 
                 decimal currentDist = currLoc != null ? CalculateDistanceToDockMeters(currLoc) : 30m;
                 decimal candDist = CalculateDistanceToDockMeters(loc);
                 decimal deltaDist = Math.Max(0m, (currentDist - candDist) * 2m);
 
-                decimal monthlyPicks = profile.totalPicks > 0 ? (decimal)profile.totalPicks : (profile.pickFreqPerDay > 0 ? profile.pickFreqPerDay * 30m : 30m);
-                var econ = CalculateEconomicSavings(
-                    roundTripTravelSavedMeters: deltaDist,
-                    monthlyPicks: monthlyPicks,
-                    walkingSpeedMps: 1.0m,
-                    laborHourlyRateUsd: policy.LaborHourlyRateUsd > 0 ? policy.LaborHourlyRateUsd : 25m,
-                    relocationLaborMinutes: policy.EstimatedRelocationLaborMinutes > 0 ? policy.EstimatedRelocationLaborMinutes : 6m,
-                    amortizationMonths: 3m,
-                    minLaborSavingsUsd: policy.MinLaborSavingsUsd);
+                decimal netMonthlySavings = 0m;
+                if (matrixEconCtx.IsEconomicEvaluationAvailable)
+                {
+                    decimal monthlyPicks = profile.totalPicks > 0 ? (decimal)profile.totalPicks : (profile.pickFreqPerDay > 0 ? profile.pickFreqPerDay * 30m : 30m);
+                    var econ = CalculateEconomicSavings(
+                        roundTripTravelSavedMeters: deltaDist,
+                        monthlyPicks: monthlyPicks,
+                        walkingSpeedMps: 1.0m,
+                        laborHourlyRateUsd: matrixEconCtx.LaborHourlyRate,
+                        relocationLaborMinutes: policy.EstimatedRelocationLaborMinutes > 0 ? policy.EstimatedRelocationLaborMinutes : 6m,
+                        amortizationMonths: matrixEconCtx.AmortizationMonths,
+                        minLaborSavingsUsd: matrixEconCtx.MinLaborSavings);
+                    netMonthlySavings = econ.netMonthlySavingsUsd;
+                }
 
                 candidateScores.Add(new SkuLocationSuitabilityScoreDto
                 {
@@ -714,7 +876,10 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                     IsOperationallyFeasible = compat.IsOperationallyFeasible,
                     IsOverallCompatible = compat.IsOverallCompatible,
                     EstimatedRoundTripTravelSavedMeters = deltaDist,
-                    EstimatedMonthlyNetSavingsUsd = econ.netMonthlySavingsUsd,
+                    EstimatedMonthlyNetSavingsUsd = netMonthlySavings,
+                    CurrencyCode = matrixEconCtx.CurrencyCode,
+                    EconomicEvaluationStatus = matrixEconCtx.Status,
+                    EconomicEvaluationReason = matrixEconCtx.Reason,
                     ViolatedHardConstraints = compat.ViolatedHardConstraints,
                     ViolatedSoftPreferences = compat.ViolatedSoftPreferences
                 });
@@ -736,6 +901,10 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                 ClassificationSource = profile.classificationSource,
                 ProjectionCalculatedAtUtc = profile.projectionCalculatedAtUtc,
                 ProjectionAgeDays = profile.projectionAgeDays,
+                AbcProvenanceNote = itemProvenance.ProvenanceNote,
+                ValuationStatus = itemProvenance.ValuationStatus,
+                CurrencyCode = itemProvenance.CurrencyCode,
+                IsUnrankedMonetary = itemProvenance.IsUnrankedMonetary,
                 CandidateLocations = candidateScores.OrderByDescending(c => c.CompositeSuitabilityScore).ToList()
             });
         }
@@ -805,14 +974,24 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             .GroupBy(s => s.LocationId)
             .ToDictionary(g => g.Key, g => g.Sum(s => s.TotalQuantity * (s.Item?.VolumeCm3 > 0 ? s.Item.VolumeCm3 : (s.Item?.LengthCm ?? 0m) * (s.Item?.WidthCm ?? 0m) * (s.Item?.HeightCm ?? 0m))));
 
-        // Pre-query authoritative velocity records
-        var velocityRecords = await _dbContext.SkuVelocityClassificationRecords
+        // Pre-query authoritative velocity records (ordered newest first for deterministic provenance)
+        var velocityRecordsQuery = _dbContext.SkuVelocityClassificationRecords
             .AsNoTracking()
-            .Where(r => r.FacilityId == request.FacilityId)
+            .Where(r => r.FacilityId == request.FacilityId);
+        if (request.ClientId.HasValue)
+        {
+            velocityRecordsQuery = velocityRecordsQuery.Where(r => r.ClientId == request.ClientId.Value);
+        }
+        var velocityRecords = await velocityRecordsQuery
+            .OrderByDescending(r => r.CalculatedAtUtc)
             .ToListAsync(cancellationToken);
         var velocityByItem = velocityRecords
             .GroupBy(r => r.ItemId)
             .ToDictionary(g => g.Key, g => g.ToList());
+
+        // Phase 7.5.2: Resolve authoritative multi-country economic context via MDM hierarchy
+        var econCtx = await SlottingEconomicContextResolver.ResolveAsync(
+            _dbContext, policy, request.FacilityId, request.ClientId, evalTime, cancellationToken);
 
         string batchNumber = $"SLOT-{asOf:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
@@ -825,8 +1004,15 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             notes: request.Notes,
             policyVersion: policy.Version,
             policySnapshotJson: JsonSerializer.Serialize(policy));
+        batch.CurrencyCode = econCtx.CurrencyCode;
+        batch.SourceCurrencyCode = econCtx.SourceCurrencyCode;
+        batch.AppliedFxRate = econCtx.AppliedFxRate;
+        batch.FxRateEffectiveDateUtc = econCtx.FxRateEffectiveDateUtc;
+        batch.EconomicCostBasis = econCtx.EconomicCostBasis;
+        batch.EconomicEvaluationStatus = econCtx.Status;
+        batch.EconomicEvaluationReason = econCtx.Reason;
 
-        decimal hourlyLaborRate = policy.LaborHourlyRateUsd > 0 ? policy.LaborHourlyRateUsd : 25.00m;
+        decimal hourlyLaborRate = econCtx.IsEconomicEvaluationAvailable ? econCtx.LaborHourlyRate : 0m;
         decimal moveLaborMinutes = policy.EstimatedRelocationLaborMinutes > 0 ? policy.EstimatedRelocationLaborMinutes : 6.00m;
 
         // Collect all individually feasible candidate relocation proposals into candidate pool
@@ -866,9 +1052,28 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             bool isDead = await ResolveDeadStockStatusAsync(request.FacilityId, item.Id, item, aging, evalTime, cancellationToken);
 
             velocityByItem.TryGetValue(item.Id, out var recs);
+            var provenance = SlottingEconomicContextResolver.ResolveAbcProvenance(
+                item, recs, policy.MaxProjectionAgeDays, evalTime, isDead, request.FacilityId, item.ClientId);
             var profile = recs != null && recs.Count > 0
                 ? GetProfileFromRecords(item, recs, policy, evalTime, isDead)
                 : GetFallbackProfile(item, "CatalogFallback (MissingProjection)", null, null, isDead);
+            // P752-F03: Never treat non-authoritative/unranked monetary SKUs as authoritative Class C
+            if (provenance.IsUnrankedMonetary)
+            {
+                profile = profile with
+                {
+                    abcClass = provenance.EffectiveAbcClass,
+                    abcLabel = provenance.EffectiveAbcLabel,
+                    classificationSource = provenance.ClassificationSource,
+                    isStaleOrMissing = provenance.IsStaleOrMissing
+                };
+            }
+
+            // P752-F04: Items with missing authoritative dimensions cannot produce actionable relocation recommendations
+            if (item.LengthCm <= 0m || item.WidthCm <= 0m || item.HeightCm <= 0m)
+            {
+                continue;
+            }
 
             bool currInGolden = IsInGoldenZone(currLoc, policy);
 
@@ -940,45 +1145,73 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                 if (cand.LocationType == LocationType.Cantilever && item.LengthCm < 150m) continue;
                 if (cand.LocationType == LocationType.DockDoor || cand.LocationType == LocationType.StagingLane) continue;
 
-                // 3. Temperature & hazard compatibility
-                if (cand.Zone != null && item.StorageTempClass == StorageTempClass.Frozen && cand.Zone.ZoneType != WarehouseZoneType.ColdStorage) continue;
-                if (!string.IsNullOrWhiteSpace(item.HazardClass) && (cand.Zone?.ZoneType == WarehouseZoneType.PickFace || cand.Zone?.ZoneType == WarehouseZoneType.Staging)) continue;
+                // 3. Temperature & hazard compatibility (MDM24-D02)
+                if (!Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance
+                        .EvaluateThermalCompatibility(cand.Zone, item.StorageTempClass, item.Sku, cand.LocationCode, allowsAmbientDynamicOverflow: true).IsSafe)
+                {
+                    continue;
+                }
+                if (!Warehouse3PL.Application.Common.Services.OperationalSafetyFloorValidator.Instance
+                        .EvaluateHazmatCompatibility(cand.Zone, cand.StorageProfile, item, cand.LocationCode).IsSafe)
+                {
+                    continue;
+                }
 
-                // 4. Standalone destination physical limits
+                // 4. Standalone destination physical limits (P752-F04: fail closed on missing location dimensions)
+                if (!cand.LengthCm.HasValue || cand.LengthCm.Value <= 0m ||
+                    !cand.WidthCm.HasValue || cand.WidthCm.Value <= 0m ||
+                    !cand.HeightCm.HasValue || cand.HeightCm.Value <= 0m)
+                {
+                    continue;
+                }
+
                 decimal candMaxW = cand.MaxWeightKg ?? decimal.MaxValue;
-                decimal candMaxV = (cand.LengthCm ?? 100m) * (cand.WidthCm ?? 100m) * (cand.HeightCm ?? 100m) * 0.85m;
+                decimal candMaxV = cand.LengthCm.Value * cand.WidthCm.Value * cand.HeightCm.Value * 0.85m;
                 decimal existW = existingWeightByLoc.TryGetValue(cand.Id, out var ew) ? ew : 0m;
                 decimal existV = existingVolumeByLoc.TryGetValue(cand.Id, out var ev) ? ev : 0m;
 
                 if (existW + proposedWeightKg > candMaxW) continue;
                 if (existV + proposedVolumeCm3 > candMaxV) continue;
 
-                // Check standalone planar footprint capacity
+                // Check standalone planar footprint capacity using authoritative dimensions only
                 int candStackFactor = Math.Max(1, item.StackabilityFactor);
-                decimal cLocL = cand.LengthCm ?? 120m;
-                decimal cLocW = cand.WidthCm ?? 80m;
-                decimal cLocH = cand.HeightCm ?? 150m;
-                decimal cItemL = item.LengthCm > 0 ? item.LengthCm : 30m;
-                decimal cItemW = item.WidthCm > 0 ? item.WidthCm : 20m;
-                decimal cItemH = item.HeightCm > 0 ? item.HeightCm : 20m;
-                int cUTier = Math.Max((int)(cLocL / cItemL) * (int)(cLocW / cItemW), (int)(cLocL / cItemW) * (int)(cLocW / cItemL));
-                if (cUTier <= 0) cUTier = 1;
-                int cMaxTiers = candStackFactor <= 1 ? 1 : Math.Min(candStackFactor, Math.Max(1, (int)(cLocH / cItemH)));
+                decimal cLocL = cand.LengthCm.Value;
+                decimal cLocW = cand.WidthCm.Value;
+                decimal cLocH = cand.HeightCm.Value;
+                decimal cItemL = item.LengthCm;
+                decimal cItemW = item.WidthCm;
+                decimal cItemH = item.HeightCm;
+                if (cItemH > cLocH) continue;
+                int cTierNormal = (int)(cLocL / cItemL) * (int)(cLocW / cItemW);
+                int cTierRotated = item.AllowPlanarRotation ? (int)(cLocL / cItemW) * (int)(cLocW / cItemL) : 0;
+                int cUTier = Math.Max(cTierNormal, cTierRotated);
+                if (cUTier <= 0) continue;
+                int cVertTiers = (int)(cLocH / cItemH);
+                int cMaxTiers = candStackFactor <= 1 ? 1 : Math.Min(candStackFactor, cVertTiers);
+                if (cMaxTiers <= 0) continue;
                 decimal cCandStacks = Math.Ceiling(qtyToMove / (decimal)cMaxTiers);
                 decimal cCandFootprint = cCandStacks / (decimal)cUTier;
                 if (cCandFootprint > 1.000001m) continue;
 
-                // 5. Travel distance & economic model
+                // 5. Travel distance & multi-country economic model (Phase 7.5.2 P752-F01/F02)
                 decimal roundTripTravelSavedMeters;
-                decimal netMonthlyGain;
-                bool meetsEcon;
+                decimal netMonthlyGain = 0m;
+                decimal grossMonthlySavings = 0m;
+                decimal handlingCost = 0m;
+                decimal movementCost = 0m;
+                decimal disruptionCost = 0m;
+                decimal totalRelocCost = 0m;
+                bool meetsEcon = true;
 
                 if (currInGolden && (profile.abcClass == AbcClassificationCategory.ClassC || profile.trend == "Declining"))
                 {
-                    // Freeing up high-value pick face for fast movers provides opportunity gain
                     roundTripTravelSavedMeters = 0.0m;
-                    netMonthlyGain = 8.50m;
-                    meetsEcon = netMonthlyGain >= policy.MinLaborSavingsUsd;
+                    if (econCtx.IsEconomicEvaluationAvailable)
+                    {
+                        netMonthlyGain = econCtx.GoldenZoneOpportunityGain;
+                        grossMonthlySavings = Math.Round(netMonthlyGain + (moveLaborMinutes / 60.0m * hourlyLaborRate / econCtx.AmortizationMonths), 2);
+                        meetsEcon = netMonthlyGain >= econCtx.MinLaborSavings;
+                    }
                 }
                 else
                 {
@@ -987,21 +1220,32 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                     roundTripTravelSavedMeters = Math.Max(0m, (currDist - candDist) * 2.0m);
                     if (roundTripTravelSavedMeters == 0m) roundTripTravelSavedMeters = 15.0m; // Default golden zone elevation gain
 
-                    decimal monthlyPicks = profile.totalPicks > 0 ? (decimal)profile.totalPicks : (profile.pickFreqPerDay > 0 ? profile.pickFreqPerDay * 30m : 120m);
-                    var econ = CalculateEconomicSavings(
-                        roundTripTravelSavedMeters: roundTripTravelSavedMeters,
-                        monthlyPicks: monthlyPicks,
-                        walkingSpeedMps: 1.0m,
-                        laborHourlyRateUsd: hourlyLaborRate,
-                        relocationLaborMinutes: moveLaborMinutes,
-                        amortizationMonths: 3.0m,
-                        minLaborSavingsUsd: policy.MinLaborSavingsUsd);
+                    if (econCtx.IsEconomicEvaluationAvailable)
+                    {
+                        decimal monthlyPicks = profile.totalPicks > 0 ? (decimal)profile.totalPicks : (profile.pickFreqPerDay > 0 ? profile.pickFreqPerDay * 30m : 120m);
+                        var econ = CalculateEconomicSavings(
+                            roundTripTravelSavedMeters: roundTripTravelSavedMeters,
+                            monthlyPicks: monthlyPicks,
+                            walkingSpeedMps: 1.0m,
+                            laborHourlyRateUsd: hourlyLaborRate,
+                            relocationLaborMinutes: moveLaborMinutes,
+                            amortizationMonths: econCtx.AmortizationMonths,
+                            minLaborSavingsUsd: econCtx.MinLaborSavings);
 
-                    netMonthlyGain = econ.netMonthlySavingsUsd;
-                    meetsEcon = econ.meetsThreshold;
+                        netMonthlyGain = econ.netMonthlySavingsUsd;
+                        grossMonthlySavings = econ.travelSavingsUsd;
+                        meetsEcon = econ.meetsThreshold;
+                    }
                 }
 
-                if (!meetsEcon) continue;
+                if (econCtx.IsEconomicEvaluationAvailable)
+                {
+                    if (!meetsEcon) continue;
+                    handlingCost = Math.Round(qtyToMove * econCtx.HandlingCostPerUnit + Math.Max(0m, (item.WeightKg - 20.0m) / 10.0m) * econCtx.HeavyHandlingSurchargePerTier, 2);
+                    movementCost = Math.Round((moveLaborMinutes / 60.0m) * hourlyLaborRate, 2);
+                    disruptionCost = Math.Round(econCtx.BaseDisruptionCost * (cand.Zone?.ZoneType == WarehouseZoneType.PickFace || cand.ShelfLevel == 1 || cand.ShelfLevel == 2 ? 1.5m : 1.0m), 2);
+                    totalRelocCost = Math.Round(handlingCost + movementCost + disruptionCost, 2);
+                }
 
                 // 6. Affinity & Suitability Scores
                 decimal ergoScore = CalculateErgonomicScore(cand, policy, profile.abcClass, profile.trend);
@@ -1057,25 +1301,36 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                     PickDensityScore = densityScore,
                     TravelDistanceDeltaMeters = roundTripTravelSavedMeters,
                     EstimatedMoveLaborMinutes = moveLaborMinutes,
-                    EstimatedMonthlyNetSavingsUsd = Math.Round(netMonthlyGain, 2),
-                    GrossMonthlySavingsUsd = Math.Round(netMonthlyGain + (moveLaborMinutes / 60.0m * hourlyLaborRate / 3.0m), 2),
-                    HandlingCostUsd = Math.Round(qtyToMove * (policy.HandlingCostPerUnitUsd > 0 ? policy.HandlingCostPerUnitUsd : 0.10m) + Math.Max(0m, (item.WeightKg - 20.0m) / 10.0m) * (policy.HeavyHandlingSurchargePerTierUsd > 0 ? policy.HeavyHandlingSurchargePerTierUsd : 5.00m), 2),
-                    MovementCostUsd = Math.Round((moveLaborMinutes / 60.0m) * hourlyLaborRate, 2),
-                    DisruptionCostUsd = Math.Round((policy.BaseDisruptionCostUsd > 0 ? policy.BaseDisruptionCostUsd : 15.00m) * (cand.Zone?.ZoneType == WarehouseZoneType.PickFace || cand.ShelfLevel == 1 || cand.ShelfLevel == 2 ? 1.5m : 1.0m), 2),
-                    TotalRelocationCostUsd = Math.Round(
-                        (qtyToMove * (policy.HandlingCostPerUnitUsd > 0 ? policy.HandlingCostPerUnitUsd : 0.10m) + Math.Max(0m, (item.WeightKg - 20.0m) / 10.0m) * (policy.HeavyHandlingSurchargePerTierUsd > 0 ? policy.HeavyHandlingSurchargePerTierUsd : 5.00m)) +
-                        ((moveLaborMinutes / 60.0m) * hourlyLaborRate) +
-                        ((policy.BaseDisruptionCostUsd > 0 ? policy.BaseDisruptionCostUsd : 15.00m) * (cand.Zone?.ZoneType == WarehouseZoneType.PickFace || cand.ShelfLevel == 1 || cand.ShelfLevel == 2 ? 1.5m : 1.0m)), 2),
+                    EstimatedMonthlyNetSavingsUsd = econCtx.IsEconomicEvaluationAvailable ? Math.Round(netMonthlyGain, 2) : 0m,
+                    GrossMonthlySavingsUsd = econCtx.IsEconomicEvaluationAvailable ? Math.Round(grossMonthlySavings, 2) : 0m,
+                    HandlingCostUsd = handlingCost,
+                    MovementCostUsd = movementCost,
+                    DisruptionCostUsd = disruptionCost,
+                    TotalRelocationCostUsd = totalRelocCost,
                     UrgencyScore = (profile.abcClass == AbcClassificationCategory.ClassA && !currInGolden ? 45.0m : 0.0m) +
                                    (profile.trend == "SeasonalSpike" || profile.trend == "Surging" ? 30.0m : 0.0m) +
                                    (currInGolden && (profile.abcClass == AbcClassificationCategory.ClassC || isDead) ? 40.0m : 0.0m),
                     UrgencyReason = "Multi-factor operational evaluation",
-                    PriorityScore = Math.Round(Math.Clamp(
-                        (policy.WeightFinancialBenefit * Math.Clamp(netMonthlyGain / (policy.TargetMonthlySavingsUsd > 0 ? policy.TargetMonthlySavingsUsd : 50.0m) * 100.0m, 0.0m, 100.0m)) +
-                        (policy.WeightOperationalUrgency * Math.Clamp((profile.abcClass == AbcClassificationCategory.ClassA && !currInGolden ? 45.0m : 0.0m) + (profile.trend == "SeasonalSpike" || profile.trend == "Surging" ? 30.0m : 0.0m) + (currInGolden && (profile.abcClass == AbcClassificationCategory.ClassC || isDead) ? 40.0m : 0.0m), 0.0m, 100.0m)) +
-                        (policy.WeightPlacementSuitability * suitabilityScore) -
-                        (policy.WeightDisruptionPenalty * Math.Clamp(15.0m, 0.0m, 100.0m)), 0.0m, 100.0m), 1),
-                    DisruptionLevel = "Medium",
+                    PriorityScore = econCtx.IsEconomicEvaluationAvailable
+                        ? Math.Round(Math.Clamp(
+                            (policy.WeightFinancialBenefit * (econCtx.TargetMonthlySavings > 0m ? Math.Clamp(netMonthlyGain / econCtx.TargetMonthlySavings * 100.0m, 0.0m, 100.0m) : 0.0m)) +
+                            (policy.WeightOperationalUrgency * Math.Clamp((profile.abcClass == AbcClassificationCategory.ClassA && !currInGolden ? 45.0m : 0.0m) + (profile.trend == "SeasonalSpike" || profile.trend == "Surging" ? 30.0m : 0.0m) + (currInGolden && (profile.abcClass == AbcClassificationCategory.ClassC || isDead) ? 40.0m : 0.0m), 0.0m, 100.0m)) +
+                            (policy.WeightPlacementSuitability * suitabilityScore) -
+                            (policy.WeightDisruptionPenalty * (econCtx.MaxAcceptableDisruptionCost > 0m ? Math.Clamp((disruptionCost / econCtx.MaxAcceptableDisruptionCost) * 100.0m, 0.0m, 100.0m) : 0.0m)), 0.0m, 100.0m), 1)
+                        : Math.Round(Math.Clamp(
+                            (0.45m * Math.Clamp((profile.abcClass == AbcClassificationCategory.ClassA && !currInGolden ? 45.0m : 0.0m) + (profile.trend == "SeasonalSpike" || profile.trend == "Surging" ? 30.0m : 0.0m) + (currInGolden && (profile.abcClass == AbcClassificationCategory.ClassC || isDead) ? 40.0m : 0.0m), 0.0m, 100.0m)) +
+                            (0.55m * suitabilityScore), 0.0m, 100.0m), 1),
+                    DisruptionLevel = econCtx.IsEconomicEvaluationAvailable
+                        ? SlottingEconomicContextResolver.DetermineRelativeDisruptionLevel(disruptionCost, econCtx.MaxAcceptableDisruptionCost)
+                        : "Unavailable",
+                    CurrencyCode = econCtx.CurrencyCode,
+                    SourceCurrencyCode = econCtx.SourceCurrencyCode,
+                    AppliedFxRate = econCtx.AppliedFxRate,
+                    EconomicCostBasis = econCtx.EconomicCostBasis,
+                    EconomicEvaluationStatus = econCtx.Status,
+                    EconomicEvaluationReason = econCtx.Reason,
+                    Quantity = qtyToMove,
+                    AbcProvenanceNote = provenance.ProvenanceNote,
                     IsOperationallyFeasible = true,
                     IsHardConstraintViolated = false,
                     ViolatedConstraintsSummary = profile.classificationSource.Contains("Stale")
@@ -1128,20 +1383,30 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                 var hazStock = locStocks.FirstOrDefault(s => s.Item != null && !string.IsNullOrWhiteSpace(s.Item.HazardClass));
                 var tempStock = locStocks.FirstOrDefault(s => s.Item != null);
 
-                decimal locL = loc.LengthCm ?? 120m;
-                decimal locW = loc.WidthCm ?? 80m;
-                decimal locH = loc.HeightCm ?? 150m;
+                decimal locL = loc.LengthCm ?? 0m;
+                decimal locW = loc.WidthCm ?? 0m;
+                decimal locH = loc.HeightCm ?? 0m;
+                bool hasMissingLocGeometry = locL <= 0m || locW <= 0m || locH <= 0m;
+                bool hasUnmeasuredExistingStock = false;
 
                 var existingPlacements = new List<VirtualPlacement>();
-                foreach (var grp in locStocks.GroupBy(s => s.ItemId))
+                if (!hasMissingLocGeometry)
                 {
-                    var eItem = grp.First().Item;
-                    if (eItem == null) continue;
-                    decimal eQty = grp.Sum(s => s.TotalQuantity);
-                    if (GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                    foreach (var grp in locStocks.GroupBy(s => s.ItemId))
                     {
-                        foreach (var p in ePlacements) p.IsExistingPhysicalStock = true;
-                        existingPlacements.AddRange(ePlacements);
+                        var eItem = grp.First().Item;
+                        if (eItem == null) continue;
+                        decimal eQty = grp.Sum(s => s.TotalQuantity);
+                        if (eItem.LengthCm <= 0m || eItem.WidthCm <= 0m || eItem.HeightCm <= 0m)
+                        {
+                            hasUnmeasuredExistingStock = true;
+                            continue;
+                        }
+                        if (GeometricOccupancyEngine.TryPackItem(locL, locW, locH, existingPlacements, eItem, eQty, out var ePlacements))
+                        {
+                            foreach (var p in ePlacements) p.IsExistingPhysicalStock = true;
+                            existingPlacements.AddRange(ePlacements);
+                        }
                     }
                 }
 
@@ -1151,12 +1416,14 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                     LocationLengthCm = locL,
                     LocationWidthCm = locW,
                     LocationHeightCm = locH,
+                    HasMissingLocationGeometry = hasMissingLocGeometry,
+                    HasUnmeasuredExistingStock = hasUnmeasuredExistingStock,
                     InitialPhysicalWeightKg = existingWeightByLoc.TryGetValue(loc.Id, out var ew) ? ew : 0m,
                     InitialPhysicalVolumeCm3 = existingVolumeByLoc.TryGetValue(loc.Id, out var ev) ? ev : 0m,
                     CumulativeProposedWeightKg = 0m,
                     CumulativeProposedVolumeCm3 = 0m,
                     MaxWeightKg = loc.MaxWeightKg ?? decimal.MaxValue,
-                    UsableVolumeCm3 = (loc.LengthCm ?? 100m) * (loc.WidthCm ?? 100m) * (loc.HeightCm ?? 100m) * 0.85m,
+                    UsableVolumeCm3 = hasMissingLocGeometry ? 0m : locL * locW * locH * 0.85m,
                     ActiveClientId = primaryClient,
                     HasExistingPhysicalStock = locStocks.Count > 0,
                     HasNonStackableOrCrushSensitiveItem = hasNonStackable,
@@ -1214,10 +1481,19 @@ public class SlottingOptimizationService : ISlottingOptimizationService
                 continue;
             }
 
-            // 5. Heterogeneous 2D Physical Geometric Rectangle-Packing Occupancy Check
-            decimal candItemL = cand.Item.LengthCm > 0 ? cand.Item.LengthCm : 30m;
-            decimal candItemW = cand.Item.WidthCm > 0 ? cand.Item.WidthCm : 20m;
-            decimal candItemH = cand.Item.HeightCm > 0 ? cand.Item.HeightCm : 20m;
+            // 5. Heterogeneous 2D Physical Geometric Rectangle-Packing Occupancy Check (P752-F04: no fabricated defaults)
+            if (vDest.HasMissingLocationGeometry || vDest.HasUnmeasuredExistingStock)
+            {
+                continue;
+            }
+            if (cand.Item.LengthCm <= 0m || cand.Item.WidthCm <= 0m || cand.Item.HeightCm <= 0m)
+            {
+                continue;
+            }
+
+            decimal candItemL = cand.Item.LengthCm;
+            decimal candItemW = cand.Item.WidthCm;
+            decimal candItemH = cand.Item.HeightCm;
 
             // Strict physical clearance and planar fit checks (fail closed without fallback)
             if (candItemH > vDest.LocationHeightCm)
@@ -1329,6 +1605,75 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         return MapBatchToDto(batch, batch.Policy?.Name ?? "Policy");
     }
 
+    public async Task<GeometricPackingEvaluationDto> EvaluateGeometricPackingAsync(
+        Guid skuId,
+        Guid locationId,
+        decimal? quantityToSlot = null,
+        CancellationToken cancellationToken = default)
+    {
+        var item = await _dbContext.Items
+            .AsNoTracking()
+            .FirstOrDefaultAsync(i => i.Id == skuId && !i.IsDeleted, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Item), skuId);
+
+        var location = await _dbContext.Locations
+            .AsNoTracking()
+            .FirstOrDefaultAsync(l => l.Id == locationId && !l.IsDeleted, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(Location), locationId);
+
+        ValidateFacilityAccess(location.FacilityId);
+        ValidateTenantAccess(item.ClientId);
+
+        var existingStocks = await _dbContext.StockOnHand
+            .AsNoTracking()
+            .Include(s => s.Item)
+            .Where(s => s.LocationId == locationId &&
+                        (s.QtyAvailable + s.QtyAllocated + s.QtyReserved + s.QtyQuarantined + s.QtyDamaged + s.QtyOnHold) > 0m)
+            .OrderBy(s => s.ItemId)
+            .ToListAsync(cancellationToken);
+
+        var existingPlacements = new List<VirtualPlacement>();
+        bool hasUnmeasuredExistingStock = false;
+        string? unmeasuredReason = null;
+
+        if (location.LengthCm.HasValue && location.LengthCm.Value > 0m &&
+            location.WidthCm.HasValue && location.WidthCm.Value > 0m &&
+            location.HeightCm.HasValue && location.HeightCm.Value > 0m)
+        {
+            foreach (var st in existingStocks)
+            {
+                if (st.Item == null) continue;
+                decimal stQty = st.QtyAvailable + st.QtyAllocated + st.QtyReserved + st.QtyQuarantined + st.QtyDamaged + st.QtyOnHold;
+                if (stQty <= 0m) continue;
+                if (st.Item.LengthCm <= 0m || st.Item.WidthCm <= 0m || st.Item.HeightCm <= 0m)
+                {
+                    hasUnmeasuredExistingStock = true;
+                    unmeasuredReason = $"Existing stock SKU '{st.Item.Sku}' in location '{location.LocationCode}' lacks authoritative physical dimensions";
+                    continue;
+                }
+
+                if (GeometricOccupancyEngine.TryPackItem(
+                    location.LengthCm.Value, location.WidthCm.Value, location.HeightCm.Value,
+                    existingPlacements, st.Item, stQty, out var placed))
+                {
+                    foreach (var p in placed)
+                    {
+                        p.IsExistingPhysicalStock = true;
+                        existingPlacements.Add(p);
+                    }
+                }
+            }
+        }
+
+        return GeometricOccupancyEngine.EvaluatePackingDetailed(
+            location,
+            existingPlacements,
+            item,
+            quantityToSlot ?? 1m,
+            hasUnmeasuredExistingStock,
+            unmeasuredReason);
+    }
+
     public async Task<SlottingRecommendationBatchDto> ApproveRecommendationBatchAsync(
         Guid batchId,
         IReadOnlyList<Guid>? approvedRecommendationIds = null,
@@ -1342,6 +1687,12 @@ public class SlottingOptimizationService : ISlottingOptimizationService
 
         ValidateFacilityAccess(batch.FacilityId);
         ValidateTenantAccess(batch.ClientId);
+
+        // Phase 7.5.2: Enforce strict lifecycle state guard (prevent re-approving Cancelled/Rejected/Executed batches)
+        if (batch.Status != SlottingBatchStatus.PendingApproval && batch.Status != SlottingBatchStatus.Simulated)
+        {
+            throw new InvalidOperationException($"Cannot approve slotting batch '{batch.BatchNumber}' in '{batch.Status}' state.");
+        }
 
         var approverId = _currentUser.UserId ?? Guid.NewGuid();
 
@@ -1406,13 +1757,18 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         decimal roundTripTravelSavedMeters,
         decimal monthlyPicks,
         decimal walkingSpeedMps = 1.0m,
-        decimal laborHourlyRateUsd = 25.00m,
+        decimal laborHourlyRateUsd = 0m,
         decimal relocationLaborMinutes = 6.00m,
         decimal amortizationMonths = 3.0m,
-        decimal minLaborSavingsUsd = 5.00m)
+        decimal minLaborSavingsUsd = 0m)
     {
+        if (laborHourlyRateUsd <= 0m)
+        {
+            return (0m, 0m, 0m, false);
+        }
+
         decimal speed = walkingSpeedMps > 0 ? walkingSpeedMps : 1.0m;
-        decimal rate = laborHourlyRateUsd > 0 ? laborHourlyRateUsd : 25.00m;
+        decimal rate = laborHourlyRateUsd;
         decimal amort = amortizationMonths > 0 ? amortizationMonths : 3.0m;
 
         // Seconds walking saved per month = (roundTripTravelSavedMeters * monthlyPicks) / walkingSpeed
@@ -1489,6 +1845,8 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         UrgencyThresholdForNegativeBenefit = p.UrgencyThresholdForNegativeBenefit,
         TargetMonthlySavingsUsd = p.TargetMonthlySavingsUsd,
         MaxAcceptableRelocationCostUsd = p.MaxAcceptableRelocationCostUsd,
+        MaxAcceptableDisruptionCostUsd = p.MaxAcceptableDisruptionCostUsd,
+        UseTotalRelocationCostForDisruptionPenalty = p.UseTotalRelocationCostForDisruptionPenalty,
         HandlingCostPerUnitUsd = p.HandlingCostPerUnitUsd,
         HeavyHandlingSurchargePerTierUsd = p.HeavyHandlingSurchargePerTierUsd,
         BaseDisruptionCostUsd = p.BaseDisruptionCostUsd,
@@ -1498,7 +1856,10 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         Version = p.Version,
         EffectiveFromUtc = p.EffectiveFromUtc,
         EffectiveToUtc = p.EffectiveToUtc,
-        IsActive = p.IsActive
+        IsActive = p.IsActive,
+        CurrencyCode = p.CurrencyCode,
+        EconomicCostBasis = p.EconomicCostBasis,
+        HasExplicitEconomicRates = p.HasExplicitEconomicRates
     };
 
     private static SlottingRecommendationBatchDto MapBatchToDto(SlottingRecommendationBatch b, string policyName) => new()
@@ -1524,6 +1885,13 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         ApprovedBy = b.ApprovedBy,
         ApprovedAtUtc = b.ApprovedAtUtc,
         Notes = b.Notes,
+        CurrencyCode = b.CurrencyCode,
+        SourceCurrencyCode = b.SourceCurrencyCode,
+        AppliedFxRate = b.AppliedFxRate,
+        FxRateEffectiveDateUtc = b.FxRateEffectiveDateUtc,
+        EconomicCostBasis = b.EconomicCostBasis,
+        EconomicEvaluationStatus = b.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(b.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
+        EconomicEvaluationReason = b.EconomicEvaluationReason,
         Recommendations = b.Recommendations.Select(r => new SlottingRecommendationDto
         {
             Id = r.Id,
@@ -1568,7 +1936,15 @@ public class SlottingOptimizationService : ISlottingOptimizationService
             ProjectionCalculatedAtUtc = r.ProjectionCalculatedAtUtc,
             ProjectionAgeDays = r.ProjectionAgeDays,
             Status = r.Status,
-            RejectionReason = r.RejectionReason
+            RejectionReason = r.RejectionReason,
+            CurrencyCode = r.CurrencyCode ?? b.CurrencyCode,
+            SourceCurrencyCode = r.SourceCurrencyCode ?? b.SourceCurrencyCode,
+            AppliedFxRate = r.AppliedFxRate ?? b.AppliedFxRate,
+            EconomicCostBasis = r.EconomicCostBasis ?? b.EconomicCostBasis,
+            EconomicEvaluationStatus = r.EconomicEvaluationStatus ?? b.EconomicEvaluationStatus ?? (string.IsNullOrWhiteSpace(r.CurrencyCode ?? b.CurrencyCode) ? "HistoricalProvenanceUnavailable" : "Evaluated"),
+            EconomicEvaluationReason = r.EconomicEvaluationReason ?? b.EconomicEvaluationReason,
+            Quantity = r.Quantity,
+            AbcProvenanceNote = r.AbcProvenanceNote
         }).ToList()
     };
 
@@ -2286,6 +2662,8 @@ public class SlottingOptimizationService : ISlottingOptimizationService
         public decimal LocationLengthCm { get; init; }
         public decimal LocationWidthCm { get; init; }
         public decimal LocationHeightCm { get; init; }
+        public bool HasMissingLocationGeometry { get; init; }
+        public bool HasUnmeasuredExistingStock { get; init; }
         public decimal InitialPhysicalWeightKg { get; init; }
         public decimal InitialPhysicalVolumeCm3 { get; init; }
         public decimal CumulativeProposedWeightKg { get; set; }

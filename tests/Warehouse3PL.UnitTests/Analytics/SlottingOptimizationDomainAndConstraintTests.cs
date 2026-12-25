@@ -94,6 +94,7 @@ public class SlottingOptimizationDomainAndConstraintTests
             Id = fix.FacilityId,
             FacilityCode = "ORD-01",
             Name = "Chicago Regional Hub",
+            DefaultCurrencyCode = "USD",
             TotalAreaSqM = 15000m,
             IsActive = true
         };
@@ -105,6 +106,13 @@ public class SlottingOptimizationDomainAndConstraintTests
             CompanyName = "Acme Global",
             Status = ClientStatus.Active
         };
+
+        var defaultUsdPolicy = SlottingPolicy.Create("Chicago Default USD Policy", fix.FacilityId);
+        defaultUsdPolicy.CurrencyCode = "USD";
+        defaultUsdPolicy.EconomicCostBasis = "PolicyExplicit";
+        defaultUsdPolicy.HasExplicitEconomicRates = true;
+        context.Currencies.Add(new Warehouse3PL.Domain.Entities.Reference.CurrencyMaster { CurrencyCode = "USD", NumericCode = "840", Name = "US Dollar", Symbol = "$", MinorUnits = 2, IsActive = true });
+        context.SlottingPolicies.Add(defaultUsdPolicy);
 
         var ambientZone = new WarehouseZone
         {
@@ -483,7 +491,7 @@ public class SlottingOptimizationDomainAndConstraintTests
 
         Assert.NotNull(ambientResult);
         Assert.False(ambientResult.IsPhysicallyFeasible);
-        Assert.Contains(ambientResult.ViolatedHardConstraints, v => v.Contains("requires sub-zero zone"));
+        Assert.Contains(ambientResult.ViolatedHardConstraints, v => v.Contains("-18°C or below"));
     }
 
     /// <summary>
@@ -503,7 +511,7 @@ public class SlottingOptimizationDomainAndConstraintTests
 
         Assert.NotNull(result);
         Assert.False(result.IsPhysicallyFeasible);
-        Assert.Contains(result.ViolatedHardConstraints, v => v.Contains("cannot be placed in active general pick face zone"));
+        Assert.Contains(result.ViolatedHardConstraints, v => v.Contains("hazmat-approved"));
     }
 
     /// <summary>
@@ -691,9 +699,9 @@ public class SlottingOptimizationDomainAndConstraintTests
     {
         var fix = await SeedSlottingEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var service = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
-        var controller = new SlottingOptimizationController(service, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, service);
 
         // 1. Evaluate Compatibility Endpoint
         var compResult = await controller.EvaluateCompatibility(fix.FastMoverItemId, fix.GoldenZonePickLocationId, null, null, null, CancellationToken.None);

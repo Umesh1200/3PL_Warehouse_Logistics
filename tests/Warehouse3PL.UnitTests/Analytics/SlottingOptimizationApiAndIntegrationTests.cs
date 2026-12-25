@@ -11,6 +11,7 @@ using Warehouse3PL.Domain.Entities.Inbound;
 using Warehouse3PL.Domain.Entities.Inventory;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 using Warehouse3PL.Infrastructure.Persistence;
 using Warehouse3PL.Infrastructure.Services.Analytics;
@@ -412,11 +413,11 @@ public class SlottingOptimizationApiAndIntegrationTests
     {
         var fix = await SeedEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var slottingService = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
         var relocationService = new RelocationRecommendationService(context, currentUser, NullLogger<RelocationRecommendationService>.Instance);
 
-        var controller = new SlottingOptimizationController(slottingService, relocationService, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, slottingService, relocationService);
 
         var policy = SlottingPolicy.Create("ControllerBatchPolicy", fix.FacilityId);
         context.SlottingPolicies.Add(policy);
@@ -435,11 +436,11 @@ public class SlottingOptimizationApiAndIntegrationTests
     {
         var fix = await SeedEnvironmentAsync();
         using var context = CreateContext(fix.DbName, isStaff: true, isSuperAdmin: true);
-        var currentUser = new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
+        var currentUser = new TestCurrentUserContext { UserId = Guid.NewGuid(), UserType = UserType.Staff, RolesList = ["SuperAdmin"] };
         var slottingService = new SlottingOptimizationService(context, currentUser, NullLogger<SlottingOptimizationService>.Instance);
         var relocationService = new RelocationRecommendationService(context, currentUser, NullLogger<RelocationRecommendationService>.Instance);
 
-        var controller = new SlottingOptimizationController(slottingService, relocationService, currentUser);
+        var controller = AnalyticsTestAuthHelper.CreateSlottingController(context, currentUser, slottingService, relocationService);
 
         var policy = SlottingPolicy.Create("ControllerInspectPolicy", fix.FacilityId);
         context.SlottingPolicies.Add(policy);
@@ -514,10 +515,10 @@ public class SlottingOptimizationApiAndIntegrationTests
         };
         var serviceOtherFacility = new RelocationRecommendationService(context, userOtherFacility, NullLogger<RelocationRecommendationService>.Instance);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherFacility.GetBatchesForFacilityAsync(fix.FacilityId));
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherFacility.InspectRecommendationAsync(rec.Id));
 
         // 2. Client user restricted to another Client Tenant
@@ -530,10 +531,10 @@ public class SlottingOptimizationApiAndIntegrationTests
         };
         var serviceOtherTenant = new RelocationRecommendationService(context, userOtherTenant, NullLogger<RelocationRecommendationService>.Instance);
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherTenant.GetBatchesForFacilityAsync(fix.FacilityId, fix.ClientId));
 
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
             serviceOtherTenant.InspectRecommendationAsync(rec.Id));
     }
 
@@ -599,6 +600,9 @@ public class SlottingOptimizationApiAndIntegrationTests
                 AbcClass = AbcClassificationCategory.ClassA,
                 VelocityCategory = InventoryMovementVelocityCategory.FastMoving,
                 ObservationWindow = VelocityObservationWindow.Days90,
+                CurrencyCode = "USD",
+                ValuationStatus = "CatalogPriceAuthoritative",
+                RankInPortfolio = 1,
                 CalculationPeriodStartUtc = evalTime.AddDays(-90),
                 CalculationPeriodEndUtc = evalTime,
                 CalculatedAtUtc = evalTime,

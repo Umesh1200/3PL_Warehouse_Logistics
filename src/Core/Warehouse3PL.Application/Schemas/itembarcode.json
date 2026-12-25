@@ -1,0 +1,67 @@
+{
+  "name": "ItemBarcode",
+  "version": "2.0.0",
+  "title": "Item Barcode",
+  "pluralTitle": "Item Barcodes & GTINs",
+  "description": "Primary and secondary symbology barcodes permanently reserved per tenant SKU.",
+  "icon": "Barcode",
+  "primaryKey": "id",
+  "module": "Item & Catalog Master",
+  "moduleOrder": 4,
+  "displayOrder": 30,
+  "route": "/app/admin/item-barcodes",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "requiresClient": true, "requiresParentItem": true },
+  "endpoints": {
+    "list": "/api/v1/items/{itemId}/barcodes?clientId={clientId}",
+    "create": "/api/v1/items/{itemId}/barcodes?clientId={clientId}",
+    "delete": "/api/v1/items/{itemId}/barcodes/{id}?clientId={clientId}"
+  },
+  "permissions": {
+    "view": "items:view",
+    "create": "items:edit",
+    "delete": "items:edit"
+  },
+  "fields": [
+    { "name": "id", "label": "ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "clientId", "label": "Client", "type": "lookup", "required": true, "immutableOnEdit": true, "readPermission": "clients:view", "lookup": { "endpoint": "/api/v1/clients?pageSize=100", "valueField": "id", "labelField": "companyName", "secondaryLabelField": "accountCode", "responseMode": "paged" } },
+    { "name": "itemId", "label": "Item (SKU)", "type": "lookup", "required": true, "immutableOnEdit": true, "lookup": { "endpoint": "/api/v1/items?pageSize=100", "valueField": "id", "labelField": "description", "secondaryLabelField": "sku", "dependsOnField": "clientId", "dependsOnQueryParam": "clientId", "responseMode": "paged" } },
+    { "name": "barcodeValue", "label": "Barcode Value", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. 00812345000012", "validation": { "min": 3, "max": 80 } },
+    { "name": "symbology", "label": "Symbology", "type": "select", "required": true, "defaultValue": "EAN_13", "options": [
+      { "value": "EAN_13", "label": "EAN-13", "variant": "primary" },
+      { "value": "UPC_A", "label": "UPC-A", "variant": "info" },
+      { "value": "CODE_128", "label": "Code 128", "variant": "secondary" },
+      { "value": "GS1_128", "label": "GS1-128", "variant": "success" },
+      { "value": "QR_CODE", "label": "QR Code", "variant": "info" },
+      { "value": "ITF_14", "label": "ITF-14", "variant": "warning" }
+    ]},
+    { "name": "isPrimary", "label": "Primary Scan Barcode", "type": "boolean", "defaultValue": false },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "barcodeValue", "label": "Barcode", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "symbology", "label": "Symbology", "width": "140px", "sortable": true, "format": "badge", "priority": "high" },
+        { "field": "isPrimary", "label": "Primary", "width": "110px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" },
+        { "field": "isActive", "label": "Active", "width": "100px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "barcodeValue", "direction": "asc" },
+      "searchFields": ["barcodeValue", "symbology"],
+      "emptyState": { "icon": "Barcode", "title": "No Barcodes Found", "description": "Select a client and SKU above to view or register item barcodes.", "actionLabel": "+ Register Barcode" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Barcode Registration", "icon": "Barcode", "columns": 2, "fields": ["clientId", "itemId", "barcodeValue", "symbology", "isPrimary"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "Register Barcode", "icon": "Plus", "variant": "primary", "target": "header", "permission": "items:edit" },
+    { "id": "setPrimary", "label": "Set Primary", "icon": "Sparkles", "variant": "secondary", "target": "row", "permission": "items:edit", "endpoint": "/api/v1/items/{itemId}/barcodes/{id}/primary?clientId={clientId}", "httpMethod": "PATCH", "workflowCondition": { "all": [{ "field": "isActive", "operator": "eq", "value": true }, { "field": "isPrimary", "operator": "eq", "value": false }] } },
+    { "id": "deactivate", "label": "Retire Barcode", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "items:edit", "endpoint": "/api/v1/items/{itemId}/barcodes/{id}?clientId={clientId}", "httpMethod": "DELETE", "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Retire this barcode? Retired barcodes remain permanently reserved to prevent historical cross-SKU collisions." }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "name": "Facility",
+  "version": "2.0.0",
+  "title": "Warehouse Facility",
+  "pluralTitle": "Warehouse Facilities",
+  "description": "Physical distribution centers, jurisdiction geo-bindings, IANA time zones, and issuing legal entities.",
+  "icon": "Warehouse",
+  "primaryKey": "id",
+  "module": "Warehouse Master",
+  "moduleOrder": 2,
+  "displayOrder": 10,
+  "route": "/app/admin/facilities",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 20,
+  "allowedPageSizes": [10, 20, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "createSuperAdminOnly": true },
+  "endpoints": {
+    "list": "/api/v1/facilities",
+    "get": "/api/v1/facilities/{id}",
+    "create": "/api/v1/facilities",
+    "update": "/api/v1/facilities/{id}"
+  },
+  "permissions": {
+    "view": "facilities:view",
+    "create": "facilities:manage",
+    "edit": "facilities:manage"
+  },
+  "fields": [
+    { "name": "id", "label": "Facility ID", "type": "string", "readOnly": true, "hidden": true },
+    { "name": "facilityCode", "label": "Facility Code", "type": "code", "required": true, "immutableOnEdit": true, "placeholder": "e.g. FAC-KTM1", "validation": { "min": 3, "max": 30, "pattern": "^[A-Z0-9_\\-]+$" } },
+    { "name": "name", "label": "Facility Name", "type": "string", "required": true, "validation": { "min": 2, "max": 200 } },
+    { "name": "countryCode", "label": "Country", "type": "lookup", "required": true, "defaultValue": "US", "lookup": { "endpoint": "/api/v1/reference/countries?activeOnly=true", "valueField": "countryCode", "labelField": "name", "secondaryLabelField": "countryCode", "responseMode": "array" } },
+    { "name": "timezone", "label": "IANA Time Zone", "type": "lookup", "required": true, "defaultValue": "America/Chicago", "lookup": { "endpoint": "/api/v1/reference/timezones?activeOnly=true", "valueField": "timeZoneId", "labelField": "displayName", "secondaryLabelField": "timeZoneId", "dependsOnField": "countryCode", "dependsOnQueryParam": "countryCode", "responseMode": "array" } },
+    { "name": "defaultCurrencyCode", "label": "Default Currency", "type": "lookup", "defaultValue": "USD", "lookup": { "endpoint": "/api/v1/currencies?activeOnly=true", "valueField": "currencyCode", "labelField": "name", "secondaryLabelField": "currencyCode", "responseMode": "array" } },
+    { "name": "defaultLegalEntityId", "label": "Issuing Legal Entity", "type": "lookup", "allowedUserTypes": ["Staff"], "readPermission": "global:legal-entities:view", "lookup": { "endpoint": "/api/v1/legal-entities?isActive=true", "valueField": "id", "labelField": "legalName", "secondaryLabelField": "legalCode", "responseMode": "array" } },
+    { "name": "addressLine1", "label": "Address Line 1", "type": "string", "span": 12 },
+    { "name": "addressLine2", "label": "Address Line 2", "type": "string", "span": 12 },
+    { "name": "city", "label": "City", "type": "string" },
+    { "name": "stateOrProvince", "label": "State / Province", "type": "lookup", "lookup": { "endpoint": "/api/v1/reference/countries/{countryCode}/divisions?activeOnly=true", "valueField": "code", "labelField": "name", "dependsOnField": "countryCode", "responseMode": "array" } },
+    { "name": "postalCode", "label": "Postal Code", "type": "string" },
+    { "name": "contactEmail", "label": "Facility Email", "type": "email" },
+    { "name": "contactPhone", "label": "Facility Phone", "type": "phone" },
+    { "name": "totalAreaSqM", "label": "Total Area", "type": "decimal", "scale": 2, "step": 1, "unitSuffix": "m²", "validation": { "min": 0 } },
+    { "name": "dockDoorCount", "label": "Dock Door Count", "type": "integer", "defaultValue": 4, "validation": { "min": 0, "max": 500 } },
+    { "name": "isActive", "label": "Active", "type": "boolean", "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "facilityCode", "label": "Code", "width": "135px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "name", "label": "Facility Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "city", "label": "City", "width": "140px", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "countryCode", "label": "Country", "width": "95px", "align": "center", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "timezone", "label": "Time Zone", "width": "175px", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "facilityCode", "direction": "asc" },
+      "searchFields": ["facilityCode", "name", "city", "countryCode", "timezone"],
+      "emptyState": { "icon": "Warehouse", "title": "No Authorized Facilities", "description": "No warehouse facilities are assigned to your current account.", "actionLabel": "+ New Facility" }
+    },
+    "form": {
+      "sections": [
+        { "id": "switcher", "title": "Active Workspace Context", "icon": "Compass", "columns": 1, "fields": [], "editOnlyCustomWidget": "FacilityActiveSwitcher" },
+        { "id": "identity", "title": "Facility Identity & Geo-Binding", "icon": "Warehouse", "columns": 2, "fields": ["facilityCode", "name", "countryCode", "timezone", "defaultCurrencyCode", "defaultLegalEntityId", "totalAreaSqM", "dockDoorCount", "isActive"] },
+        { "id": "address", "title": "Physical Address & Operations Contact", "icon": "MapPin", "columns": 2, "fields": ["addressLine1", "addressLine2", "city", "stateOrProvince", "postalCode", "contactEmail", "contactPhone"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Facility", "icon": "Plus", "variant": "primary", "target": "header", "permission": "facilities:manage", "superAdminOnly": true, "allowedUserTypes": ["Staff"] },
+    { "id": "view", "label": "Details", "icon": "Eye", "variant": "secondary", "target": "row" },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "facilities:manage", "allowedUserTypes": ["Staff"] }
+  ]
+}

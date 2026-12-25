@@ -121,6 +121,12 @@ public class ProductAffinityAndCoLocationRulesTests
 
         context.Facilities.AddRange(facility, facility2);
         context.Clients.AddRange(client, client2);
+        context.ClientFacilityAccesses.AddRange(
+            new ClientFacilityAccess { ClientId = client.Id, FacilityId = facility.Id, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = client2.Id, FacilityId = facility.Id, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = client.Id, FacilityId = facility2.Id, Status = FacilityAccessStatus.Active },
+            new ClientFacilityAccess { ClientId = client2.Id, FacilityId = facility2.Id, Status = FacilityAccessStatus.Active }
+        );
         context.WarehouseZones.AddRange(pickZone, reserveZone);
 
         // Seed Locations with Aisle/Rack topology
@@ -2124,6 +2130,9 @@ public class ProductAffinityAndCoLocationRulesTests
             XCoord = 0m,
             YCoord = 10m,
             ZCoord = 0m,
+            LengthCm = 120m,
+            WidthCm = 100m,
+            HeightCm = 150m,
             IsActive = true,
             IsPickable = true
         };
@@ -2140,6 +2149,9 @@ public class ProductAffinityAndCoLocationRulesTests
             XCoord = 0m,
             YCoord = 36m,
             ZCoord = 0m,
+            LengthCm = 120m,
+            WidthCm = 100m,
+            HeightCm = 150m,
             IsActive = true,
             IsPickable = true
         };
@@ -2156,6 +2168,9 @@ public class ProductAffinityAndCoLocationRulesTests
             XCoord = 0m,
             YCoord = 50m,
             ZCoord = 0m,
+            LengthCm = 120m,
+            WidthCm = 100m,
+            HeightCm = 150m,
             IsActive = true,
             IsPickable = true
         };
@@ -2254,6 +2269,9 @@ public class ProductAffinityAndCoLocationRulesTests
             ShelfLevel = 2,
             XCoord = null,
             YCoord = null,
+            LengthCm = 120m,
+            WidthCm = 100m,
+            HeightCm = 150m,
             IsActive = true,
             IsPickable = true
         };

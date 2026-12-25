@@ -24,7 +24,10 @@ public class TestCurrentUserContext : ICurrentUserContext
     public Guid? UserId { get; set; } = Guid.NewGuid();
     public string? Email { get; set; } = "test@example.com";
     public Guid? TenantId { get; set; }
+    public Guid? RequestedTenantId { get; set; }
+    public Guid? RequestedClientId { get; set; }
     public Guid? FacilityId { get; set; }
+    public Guid? RequestedFacilityId { get; set; }
     public UserType? UserType { get; set; } = Domain.Enums.UserType.Client;
     public List<string> RolesList { get; set; } = [];
     public List<string> PermissionsList { get; set; } = [];
@@ -47,11 +50,13 @@ public static class TestDbContextFactory
     public static ApplicationDbContext Create(
         TestTenantProvider tenantProvider,
         TestCurrentUserContext currentUser,
-        string? dbName = null)
+        string? dbName = null,
+        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? queryInterceptor = null)
     {
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseInMemoryDatabase(databaseName: dbName ?? Guid.NewGuid().ToString())
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(databaseName: dbName ?? Guid.NewGuid().ToString());
+        if (queryInterceptor != null) optionsBuilder.AddInterceptors(queryInterceptor);
+        var options = optionsBuilder.Options;
 
         var dateTimeProvider = new DateTimeProvider();
         var interceptor = new AuditableEntityInterceptor(currentUser, dateTimeProvider);

@@ -1,0 +1,175 @@
+/* Nexus3PL Production Design System — Primitive Tokens (Concept D Foundation)
+ * Authoritative single source of raw scales. Components MUST consume semantic tokens (--ds-*),
+ * never raw primitive values directly.
+ */
+
+:root {
+  /* === Brand Blue Scale (Concept D Primary #155EEF) === */
+  --ds-primitive-blue-50:   #eff4ff;
+  --ds-primitive-blue-100:  #d1e0ff;
+  --ds-primitive-blue-200:  #b2ccff;
+  --ds-primitive-blue-300:  #84adff;
+  --ds-primitive-blue-400:  #528bff;
+  --ds-primitive-blue-500:  #2970ff;
+  --ds-primitive-blue-600:  #155eef;
+  --ds-primitive-blue-700:  #0e4dce;
+  --ds-primitive-blue-800:  #174ea6;
+  --ds-primitive-blue-900:  #00359e;
+  --ds-primitive-blue-950:  #002266;
+
+  /* === Deep Navy / Slate Scale (Navigation & Enterprise Ink) === */
+  --ds-primitive-slate-50:  #f8fafc;
+  --ds-primitive-slate-100: #f1f5f9;
+  --ds-primitive-slate-200: #e2e8f0;
+  --ds-primitive-slate-300: #cbd5e1;
+  --ds-primitive-slate-400: #94a3b8;
+  --ds-primitive-slate-500: #64748b;
+  --ds-primitive-slate-600: #475569;
+  --ds-primitive-slate-700: #334155;
+  --ds-primitive-slate-800: #1e293b;
+  --ds-primitive-slate-900: #0f172a;
+  --ds-primitive-slate-950: #080d1a;
+
+  /* === Neutral Gray Scale (Surfaces & Canvas) === */
+  --ds-primitive-gray-0:    #ffffff;
+  --ds-primitive-gray-25:   #fcfcfd;
+  --ds-primitive-gray-50:   #f4f6f9;
+  --ds-primitive-gray-100:  #eef2f6;
+  --ds-primitive-gray-200:  #e2e8f0;
+  --ds-primitive-gray-300:  #cbd5e1;
+  --ds-primitive-gray-400:  #94a3b8;
+  --ds-primitive-gray-500:  #64748b;
+  --ds-primitive-gray-600:  #475569;
+  --ds-primitive-gray-700:  #334155;
+  --ds-primitive-gray-800:  #1e293b;
+  --ds-primitive-gray-900:  #0f172a;
+
+  /* === Teal Scale (Secondary Logistics Accent #0F766E) === */
+  --ds-primitive-teal-50:   #f0fdfa;
+  --ds-primitive-teal-100:  #ccfbf1;
+  --ds-primitive-teal-200:  #99f6e4;
+  --ds-primitive-teal-300:  #5eead4;
+  --ds-primitive-teal-400:  #2dd4bf;
+  --ds-primitive-teal-500:  #14b8a6;
+  --ds-primitive-teal-600:  #0d9488;
+  --ds-primitive-teal-700:  #0f766e;
+  --ds-primitive-teal-800:  #115e59;
+  --ds-primitive-teal-900:  #134e4a;
+  --ds-primitive-teal-950:  #042f2e;
+
+  /* === Success Green Scale === */
+  --ds-primitive-green-50:  #ecfdf3;
+  --ds-primitive-green-100: #dcfae6;
+  --ds-primitive-green-200: #abefc6;
+  --ds-primitive-green-300: #75e0a7;
+  --ds-primitive-green-400: #47cd89;
+  --ds-primitive-green-500: #17b26a;
+  --ds-primitive-green-600: #079455;
+  --ds-primitive-green-700: #067647;
+  --ds-primitive-green-800: #085d3a;
+  --ds-primitive-green-900: #074d31;
+
+  /* === Warning Amber Scale === */
+  --ds-primitive-amber-50:  #fffaeb;
+  --ds-primitive-amber-100: #fef0c7;
+  --ds-primitive-amber-200: #fedf89;
+  --ds-primitive-amber-300: #fec84b;
+  --ds-primitive-amber-400: #fdb022;
+  --ds-primitive-amber-500: #f79009;
+  --ds-primitive-amber-600: #dc6803;
+  --ds-primitive-amber-700: #b54708;
+  --ds-primitive-amber-800: #93370d;
+  --ds-primitive-amber-900: #7a2e0e;
+
+  /* === Danger Red Scale === */
+  --ds-primitive-red-50:    #fef3f2;
+  --ds-primitive-red-100:   #fee4e2;
+  --ds-primitive-red-200:   #fecdca;
+  --ds-primitive-red-300:   #fda29b;
+  --ds-primitive-red-400:   #f97066;
+  --ds-primitive-red-500:   #f04438;
+  --ds-primitive-red-600:   #d92d20;
+  --ds-primitive-red-700:   #b42318;
+  --ds-primitive-red-800:   #912018;
+  --ds-primitive-red-900:   #7a271a;
+
+  /* === Informational Blue Scale === */
+  --ds-primitive-info-50:   #f0f9ff;
+  --ds-primitive-info-100:  #e0f2fe;
+  --ds-primitive-info-200:  #bae6fd;
+  --ds-primitive-info-300:  #7dd3fc;
+  --ds-primitive-info-400:  #38bdf8;
+  --ds-primitive-info-500:  #0ea5e9;
+  --ds-primitive-info-600:  #0284c7;
+  --ds-primitive-info-700:  #0369a1;
+  --ds-primitive-info-800:  #075985;
+  --ds-primitive-info-900:  #0c4a6e;
+
+  /* === Spacing Scale (4px Base Grid + 2px Micro Exception) === */
+  --ds-primitive-space-0:   0px;
+  --ds-primitive-space-0-5: 2px;
+  --ds-primitive-space-1:   4px;
+  --ds-primitive-space-2:   8px;
+  --ds-primitive-space-3:   12px;
+  --ds-primitive-space-4:   16px;
+  --ds-primitive-space-5:   20px;
+  --ds-primitive-space-6:   24px;
+  --ds-primitive-space-7:   28px;
+  --ds-primitive-space-8:   32px;
+  --ds-primitive-space-10:  40px;
+  --ds-primitive-space-11:  44px;
+  --ds-primitive-space-12:  48px;
+  --ds-primitive-space-16:  64px;
+
+  /* === Radius Scale (Concept D 6–8px Enterprise Geometry) === */
+  --ds-primitive-radius-none: 0px;
+  --ds-primitive-radius-xs:   4px;
+  --ds-primitive-radius-sm:   6px;
+  --ds-primitive-radius-md:   8px;
+  --ds-primitive-radius-lg:   10px;
+  --ds-primitive-radius-xl:   12px;
+  --ds-primitive-radius-full: 9999px;
+
+  /* === Font Families === */
+  --ds-primitive-font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --ds-primitive-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --ds-primitive-font-deva: 'Noto Sans Devanagari', 'Inter', system-ui, sans-serif;
+
+  /* === Font Sizes === */
+  --ds-primitive-text-2xs:  11px;
+  --ds-primitive-text-xs:   12px;
+  --ds-primitive-text-sm:   12.5px;
+  --ds-primitive-text-base: 13.5px;
+  --ds-primitive-text-md:   14.5px;
+  --ds-primitive-text-lg:   16px;
+  --ds-primitive-text-xl:   18px;
+  --ds-primitive-text-2xl:  21px;
+  --ds-primitive-text-3xl:  24px;
+  --ds-primitive-text-4xl:  28px;
+
+  /* === Font Weights === */
+  --ds-primitive-weight-regular:  400;
+  --ds-primitive-weight-medium:   500;
+  --ds-primitive-weight-semibold: 600;
+  --ds-primitive-weight-bold:     700;
+
+  /* === Line Heights === */
+  --ds-primitive-leading-tight:   1.2;
+  --ds-primitive-leading-snug:    1.35;
+  --ds-primitive-leading-normal:  1.45;
+  --ds-primitive-leading-relaxed: 1.55;
+  --ds-primitive-leading-deva:    1.65; /* Extra vertical clearance for Devanagari matras */
+
+  /* === Letter Spacing === */
+  --ds-primitive-tracking-tight:  -0.02em;
+  --ds-primitive-tracking-snug:   -0.01em;
+  --ds-primitive-tracking-normal: 0em;
+  --ds-primitive-tracking-wide:   0.04em;
+
+  /* === Motion === */
+  --ds-primitive-duration-fast:   120ms;
+  --ds-primitive-duration-base:   180ms;
+  --ds-primitive-duration-slow:   260ms;
+  --ds-primitive-ease-standard:   cubic-bezier(0.2, 0, 0, 1);
+  --ds-primitive-ease-out:        cubic-bezier(0, 0, 0.2, 1);
+}

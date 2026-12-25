@@ -69,10 +69,41 @@ public class ExceptionHandlingMiddleware
                 errorCode = forbEx.Code ?? "FORBIDDEN";
                 break;
 
+            case UnauthorizedAccessException:
+                statusCode = HttpStatusCode.Forbidden;
+                title = "Access forbidden";
+                errorCode = "FORBIDDEN";
+                break;
+
             case EntityNotFoundException notFoundEx:
                 statusCode = HttpStatusCode.NotFound;
                 title = "Resource not found";
                 errorCode = notFoundEx.Code ?? "NOT_FOUND";
+                break;
+
+            case ConcurrencyException concEx:
+                statusCode = HttpStatusCode.Conflict;
+                title = "Concurrency conflict";
+                errorCode = concEx.Code ?? "CONCURRENCY_CONFLICT";
+                break;
+
+            case Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException:
+                statusCode = HttpStatusCode.Conflict;
+                title = "Concurrency conflict";
+                errorCode = "CONCURRENCY_CONFLICT";
+                break;
+
+            case Microsoft.EntityFrameworkCore.DbUpdateException dbEx
+                when dbEx.InnerException is Npgsql.PostgresException pgEx &&
+                     (pgEx.SqlState == "23P01" || pgEx.SqlState == "23505") &&
+                     pgEx.ConstraintName is
+                         "ex_tax_rate_rules_active_no_overlap" or
+                         "ex_client_tax_profiles_active_no_overlap" or
+                         "ix_tax_jurisdictions_jurisdiction_code" or
+                         "ix_tax_rate_rules_tax_jurisdiction_id_rule_code":
+                statusCode = HttpStatusCode.Conflict;
+                title = "Tax master conflict";
+                errorCode = "TAX_MASTER_CONFLICT";
                 break;
 
             case DomainException domainEx:

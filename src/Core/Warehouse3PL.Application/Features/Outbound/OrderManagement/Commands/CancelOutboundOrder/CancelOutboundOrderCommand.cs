@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Exceptions;
 
@@ -32,40 +33,111 @@ public class CancelOutboundOrderCommandHandler : IRequestHandler<CancelOutboundO
     private readonly IApplicationDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly ICurrentUserContext _currentUser;
+    private readonly OutboundOperationalAuthorization _outboundAuth;
 
     public CancelOutboundOrderCommandHandler(
         IApplicationDbContext context,
         ITenantProvider tenantProvider,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        OutboundOperationalAuthorization? outboundAuth = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _currentUser = currentUser;
+        _outboundAuth = outboundAuth ?? new OutboundOperationalAuthorization(context, currentUser, tenantProvider);
     }
 
     public async Task<OutboundOrderDto> Handle(CancelOutboundOrderCommand request, CancellationToken cancellationToken)
     {
-        var order = await _context.OutboundOrders
-            .Include(o => o.ShippingAddress)
-            .Include(o => o.Customer)
-            .Include(o => o.Facility)
-            .Include(o => o.DestinationFacility)
-            .Include(o => o.Lines)
-                .ThenInclude(l => l.Item)
-            .Include(o => o.StatusHistories)
-            .FirstOrDefaultAsync(o => o.Id == request.OrderId, cancellationToken);
+        _outboundAuth.EnsureIdentityAllowed(allowClient: true, nameof(CancelOutboundOrderCommand));
 
-        if (order == null)
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(OutboundOrder), request.OrderId);
-        }
+            var order = await _context.OutboundOrders
+                .Include(o => o.ShippingAddress)
+                .Include(o => o.Customer)
+                .Include(o => o.Facility)
+                .Include(o => o.DestinationFacility)
+                .Include(o => o.Lines)
+                    .ThenInclude(l => l.Item)
+                .Include(o => o.Allocations)
+                .Include(o => o.StatusHistories)
+                .FirstOrDefaultAsync(o => o.Id == request.OrderId, cancellationToken);
 
-        var operatorId = _currentUser.UserId ?? Guid.Empty;
-        order.Cancel(request.Reason.Trim(), operatorId);
+            if (order == null)
+            {
+                throw new EntityNotFoundException(nameof(OutboundOrder), request.OrderId);
+            }
 
-        await _context.SaveChangesAsync(cancellationToken);
+            await _outboundAuth.ValidateEntityReadOrClientMutationAsync(
+                nameof(OutboundOrder),
+                order.Id,
+                order.ClientId,
+                order.FacilityId,
+                allowClient: true,
+                isMutation: true,
+                cancellationToken);
 
-        return new OutboundOrderDto
+            var operatorId = _currentUser.UserId ?? Guid.Empty;
+            var reason = request.Reason.Trim();
+
+            var activeAllocations = order.Allocations
+                .Where(a => !a.IsDeleted &&
+                            a.ActiveAllocatedQuantity > 0 &&
+                            (a.Status == Domain.Enums.AllocationStatus.Allocated ||
+                             a.Status == Domain.Enums.AllocationStatus.PartiallyPicked))
+                .ToList();
+
+            if (activeAllocations.Count > 0)
+            {
+                await _context.AcquireSharedItemLifecycleLocksAsync(
+                    activeAllocations.Select(a => a.ItemId).Distinct().ToList(),
+                    cancellationToken);
+
+                var stockIds = activeAllocations
+                    .Select(a => a.StockOnHandId)
+                    .Where(id => id != Guid.Empty)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+
+                await using var stockLocks = stockIds.Count > 0
+                    ? await _context.AcquireStockAllocationLocksAsync(stockIds, cancellationToken)
+                    : null;
+
+                foreach (var allocation in activeAllocations)
+                {
+                    var activeQty = allocation.ActiveAllocatedQuantity;
+                    if (activeQty <= 0) continue;
+
+                    var stock = await _context.StockOnHand
+                        .Include(s => s.Lot)
+                        .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
+
+                    if (stock != null)
+                    {
+                        if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                        {
+                            await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                            if (stock.Lot != null)
+                            {
+                                await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                            }
+                        }
+                        stock.RestoreAllocatedQuantity(activeQty);
+                    }
+
+                    allocation.Release(activeQty, operatorId, $"Order cancelled: {reason}");
+                    var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
+                    line?.Deallocate(activeQty);
+                }
+            }
+
+            order.Cancel(reason, operatorId);
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            return new OutboundOrderDto
         {
             Id = order.Id,
             ClientId = order.ClientId,
@@ -103,6 +175,7 @@ public class CancelOutboundOrderCommandHandler : IRequestHandler<CancelOutboundO
                 StateOrProvince = order.ShippingAddress.StateOrProvince,
                 PostalCode = order.ShippingAddress.PostalCode,
                 CountryCode = order.ShippingAddress.CountryCode,
+                CountryNormalizationStatus = order.ShippingAddress.CountryNormalizationStatus,
                 PhoneNumber = order.ShippingAddress.PhoneNumber,
                 DeliveryInstructions = order.ShippingAddress.DeliveryInstructions,
                 IsAmended = order.ShippingAddress.IsAmended,
@@ -138,6 +211,7 @@ public class CancelOutboundOrderCommandHandler : IRequestHandler<CancelOutboundO
                 ChangedAtUtc = h.ChangedAtUtc
             }).ToList()
         };
+        }, cancellationToken);
     }
 }
 

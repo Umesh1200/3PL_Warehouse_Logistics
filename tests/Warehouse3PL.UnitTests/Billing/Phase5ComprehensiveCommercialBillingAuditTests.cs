@@ -359,7 +359,12 @@ public class Phase5ComprehensiveCommercialBillingAuditTests
         await context.Invoices.AddAsync(originalInv);
         await context.SaveChangesAsync();
 
-        var replacementInvId = Guid.NewGuid();
+        var replacementInv = Invoice.Create(fix.ClientId, Guid.NewGuid(), "INV-REPL-VOID", DateTime.UtcNow.Date);
+        replacementInv.AddLine(InvoiceLine.Create(1, InvoiceChargeCategory.Storage, "Pallet Storage", 10, "PALLET", 10m, 100m));
+        await context.Invoices.AddAsync(replacementInv);
+        await context.SaveChangesAsync();
+
+        var replacementInvId = replacementInv.Id;
         var invoiceService = new InvoiceService(context, NullLogger<InvoiceService>.Instance);
         var voided = await invoiceService.VoidInvoiceAsync(
             originalInv.Id, fix.StaffUserId, "Replaced due to tax rate adjustment", replacementInvId);

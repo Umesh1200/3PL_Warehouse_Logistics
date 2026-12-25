@@ -1,0 +1,44 @@
+{
+  "phase": "7.7.7-remediation",
+  "implementationSha": "9aadb8514f83949a022bb3e00b986fd8b7c531ab",
+  "executedAt": "2026-12-24T04:07:10.063Z",
+  "verificationMode": "isolated-synthetic-api-fixture",
+  "liveBackendNote": "Local Docker/PostgreSQL/Redis/WebApi were offline during this run; live backend acceptance runs via GitHub Actions.",
+  "bundleCheck": {
+    "devExcluded": true,
+    "leaked": []
+  },
+  "measuredShell": {
+    "sidebarExpandedWidth": 240,
+    "sidebarCollapsedWidth": 64,
+    "headerHeight": 52,
+    "nativeSelectCount": 0
+  },
+  "vqa016SchemaRequestsInitial": 2,
+  "vqa016SchemaRequestsIncremental": 0,
+  "vqa016SchemaRequestsAcross3Routes": 2,
+  "activeCurrentCountPutaway": 1,
+  "overflows": [],
+  "a11yScans": 6,
+  "a11yFailures": [],
+  "checks": {
+    "loginDesktopClean": true,
+    "loginPasswordToggleWorked": true,
+    "loginInvalidFeedbackShown": true,
+    "loginUnavailableBannerShown": true,
+    "loginMobileNoOverflow": true,
+    "expandedSidebar240px": true,
+    "collapsedRail64px": true,
+    "header52px": true,
+    "noNativeFacilitySelect": true,
+    "facilitySelectorOpened": true,
+    "commandPaletteOpenedAndNavigated": true,
+    "navSearchFiltered": true,
+    "profileMenuOpened": true,
+    "restrictedRoleHidesAdminEverywhere": true,
+    "putawaySingleActiveNavItem": true,
+    "mobileDrawerTabContained": true,
+    "vqa016InitialLoadedAndWarmCached": true,
+    "zeroOverflowsAll8Viewports": true
+  }
+}

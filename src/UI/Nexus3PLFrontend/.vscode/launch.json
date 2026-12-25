@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "edge",
+      "request": "launch",
+      "name": "Nexus 3PL Frontend (Edge)",
+      "url": "http://127.0.0.1:3001/login",
+      "webRoot": "${workspaceFolder}"
+    },
+    {
+      "type": "chrome",
+      "request": "launch",
+      "name": "Nexus 3PL Frontend (Chrome)",
+      "url": "http://127.0.0.1:3001/login",
+      "webRoot": "${workspaceFolder}"
+    }
+  ]
+}

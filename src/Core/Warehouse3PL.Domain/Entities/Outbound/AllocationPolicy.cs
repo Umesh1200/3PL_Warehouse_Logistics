@@ -11,13 +11,15 @@ namespace Warehouse3PL.Domain.Entities.Outbound;
 /// Governs strategy type (FIFO/FEFO), partial allocation allowance, lot mixing, and expiry horizons.
 /// DB-SPEC-3PL-2026 Phase 4.2 Allocation Engine.
 /// </summary>
-public class AllocationPolicy : AuditableEntity<Guid>, ITenantEntity
+public class AllocationPolicy : AuditableEntity<Guid>, IOptionalTenantEntity
 {
-    public Guid ClientId { get; set; }
+    public Guid? ClientId { get; set; }
     public Guid FacilityId { get; set; }
+    public PolicyScope PolicyScope { get; set; } = PolicyScope.ClientOverride;
+    public int Priority { get; set; } = 100;
 
     /// <summary>
-    /// Optional category specificity. If null, acts as facility-level fallback policy for the client.
+    /// Optional category specificity. If null, acts as facility-level fallback policy for the scope.
     /// </summary>
     public int? ItemCategoryId { get; set; }
 
@@ -28,7 +30,10 @@ public class AllocationPolicy : AuditableEntity<Guid>, ITenantEntity
     public int MinDaysBeforeExpiry { get; set; } = 0;
     public bool PreferFullHandlingUnits { get; set; } = false;
 
+    public DateTime EffectiveFromUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? EffectiveToUtc { get; set; }
     public bool IsActive { get; set; } = true;
+    public int ConfigRevision { get; set; } = 1;
 
     /// <summary>
     /// Optimistic concurrency token.
@@ -36,7 +41,7 @@ public class AllocationPolicy : AuditableEntity<Guid>, ITenantEntity
     public uint Version { get; set; } = 1;
 
     // Navigations
-    public Client Client { get; set; } = null!;
+    public Client? Client { get; set; }
     public Facility Facility { get; set; } = null!;
     public ItemCategory? ItemCategory { get; set; }
 

@@ -1,10 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Application.Features.Outbound.Picking.Commands;
 using Warehouse3PL.Application.Features.Outbound.Picking.DTOs;
+using Warehouse3PL.Application.Features.Outbound.Picking.Queries;
 using Warehouse3PL.Domain.Constants;
-using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
@@ -13,11 +13,49 @@ namespace Warehouse3PL.WebApi.Controllers;
 [Route("api/v1/outbound/pick-tasks")]
 public class PickTasksController : BaseApiController
 {
-    private readonly IApplicationDbContext _context;
-
-    public PickTasksController(IApplicationDbContext context)
+    /// <summary>
+    /// Retrieves a paginated pick-task queue for warehouse supervisors and viewers.
+    /// </summary>
+    [HttpGet]
+    [HasPermission(Permissions.Outbound.TasksView)]
+    [ProducesResponseType(typeof(PagedResult<PickTaskDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTasks([FromQuery] GetPickTasksQuery query, CancellationToken ct)
     {
-        _context = context;
+        var result = await Mediator.Send(query, ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Strictly read-only query returning the next eligible pick task for the authenticated operator.
+    /// Never implicitly claims tasks or exposes another operator's assigned tasks.
+    /// </summary>
+    [HttpGet("next")]
+    [HasPermission(Permissions.Outbound.Pick)]
+    [ProducesResponseType(typeof(PickTaskDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> GetNextTask([FromQuery] Guid? facilityId, CancellationToken ct)
+    {
+        var result = await Mediator.Send(new GetNextPickTaskQuery(facilityId), ct);
+        if (result == null)
+        {
+            return NoContent();
+        }
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Atomically self-claims an unassigned Pending pick task for the authenticated RF operator.
+    /// </summary>
+    [HttpPost("{id:guid}/claim")]
+    [HasPermission(Permissions.Outbound.Pick)]
+    [ProducesResponseType(typeof(PickTaskDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ClaimTask([FromRoute] Guid id, CancellationToken ct)
+    {
+        var result = await Mediator.Send(new ClaimPickTaskCommand(id), ct);
+        return Ok(result);
     }
 
     /// <summary>
@@ -89,53 +127,28 @@ public class PickTasksController : BaseApiController
     [HttpGet("{id:guid}")]
     [HasPermission(Permissions.Outbound.TasksView)]
     [ProducesResponseType(typeof(PickTaskDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetTaskById([FromRoute] Guid id, CancellationToken ct)
     {
-        var task = await _context.PickTasks
-            .Include(t => t.SourceLocation)
-            .Include(t => t.DestinationLocation)
-            .Include(t => t.Item)
-            .Include(t => t.Lot)
-            .Include(t => t.OutboundOrder)
-            .AsNoTracking()
-            .FirstOrDefaultAsync(t => t.Id == id, ct);
+        var result = await Mediator.Send(new GetPickTaskByIdQuery(id), ct);
+        return Ok(result);
+    }
 
-        if (task == null)
-        {
-            throw new EntityNotFoundException(nameof(task), id);
-        }
-
-        return Ok(new PickTaskDto
-        {
-            Id = task.Id,
-            PickWaveId = task.PickWaveId,
-            OutboundOrderId = task.OutboundOrderId,
-            OrderNumber = task.OutboundOrder?.OrderNumber ?? string.Empty,
-            OutboundOrderLineId = task.OutboundOrderLineId,
-            InventoryAllocationId = task.InventoryAllocationId,
-            StockOnHandId = task.StockOnHandId,
-            ItemId = task.ItemId,
-            Sku = task.Item?.Sku ?? string.Empty,
-            ItemDescription = task.Item?.Description ?? string.Empty,
-            SourceLocationId = task.SourceLocationId,
-            SourceLocationCode = task.SourceLocation?.LocationCode ?? string.Empty,
-            DestinationLocationId = task.DestinationLocationId,
-            DestinationLocationCode = task.DestinationLocation?.LocationCode,
-            LotId = task.LotId,
-            ExpectedLpnCode = task.ExpectedLpnCode,
-            TargetHandlingUnitId = task.TargetHandlingUnitId,
-            TargetToteBarcode = task.TargetToteBarcode,
-            QuantityToPick = task.QuantityToPick,
-            QuantityPicked = task.QuantityPicked,
-            ShortPickQuantity = task.ShortPickQuantity,
-            PickSequence = task.PickSequence,
-            Status = task.Status,
-            ShortPickReason = task.ShortPickReason,
-            AssignedUserId = task.AssignedUserId,
-            StartedAtUtc = task.StartedAtUtc,
-            CompletedAtUtc = task.CompletedAtUtc
-        });
+    /// <summary>
+    /// Retrieves active facility-assigned warehouse staff operators eligible for pick task assignment.
+    /// Avoids requiring broad users:view directory permission for shift supervisors.
+    /// </summary>
+    [HttpGet("eligible-operators")]
+    [HasPermission(Permissions.Outbound.TasksManage)]
+    [ProducesResponseType(typeof(PagedResult<EligiblePickOperatorDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> GetEligibleOperators(
+        [FromQuery] GetEligiblePickOperatorsQuery query,
+        CancellationToken ct)
+    {
+        var result = await Mediator.Send(query, ct);
+        return Ok(result);
     }
 }
 

@@ -45,6 +45,11 @@ public class CarrierRateAgreementConfiguration : IEntityTypeConfiguration<Carrie
             .HasColumnName("zone_or_lane")
             .HasMaxLength(100);
 
+        builder.Property(a => a.DestinationCountryCode).HasMaxLength(3);
+        builder.Property(a => a.DestinationStateOrProvince).HasMaxLength(100);
+        builder.Property(a => a.DestinationPostalCodePrefix).HasMaxLength(20);
+        builder.Property(a => a.DestinationFacilityCode).HasMaxLength(50);
+
         builder.Property(a => a.RateModel)
             .HasColumnName("rate_model")
             .HasConversion<string>()
@@ -139,12 +144,32 @@ public class CarrierRateAgreementConfiguration : IEntityTypeConfiguration<Carrie
         builder.HasOne(a => a.Facility)
             .WithMany()
             .HasForeignKey(a => a.FacilityId)
-            .OnDelete(DeleteBehavior.SetNull);
+            .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasMany(a => a.Tiers)
             .WithOne(t => t.CarrierRateAgreement)
             .HasForeignKey(t => t.CarrierRateAgreementId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // MDM-4.1 Optional Master FKs
+        builder.Property(a => a.CarrierMasterId).HasColumnName("carrier_master_id");
+        builder.Property(a => a.CarrierServiceId).HasColumnName("carrier_service_id");
+        builder.Property(a => a.ShippingZoneId).HasColumnName("shipping_zone_id");
+
+        builder.HasOne(a => a.CarrierMaster)
+            .WithMany()
+            .HasForeignKey(a => a.CarrierMasterId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(a => a.CarrierService)
+            .WithMany()
+            .HasForeignKey(a => a.CarrierServiceId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(a => a.ShippingZone)
+            .WithMany()
+            .HasForeignKey(a => a.ShippingZoneId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         // Indexes
         builder.HasIndex(a => new { a.CarrierCode, a.IsActive, a.EffectiveFromUtc })

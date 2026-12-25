@@ -33,6 +33,13 @@ public class InventoryMovementEventLog : AuditableEntity<Guid>, ITenantEntity
     public decimal Quantity { get; set; }
     public decimal UnitCost { get; set; }
     public decimal TotalCostValue { get; set; }
+
+    /// <summary>
+    /// Phase 7.5.1B (P751B-F01-R01): Authoritative ISO 4217 currency code of UnitCost/TotalCostValue at event time.
+    /// Null for legacy pre-migration records whose currency provenance was not recorded.
+    /// </summary>
+    public string? UnitCostCurrencyCode { get; set; }
+
     public DateTime TimestampUtc { get; set; }
 
     public Guid? SourceLocationId { get; set; }
@@ -66,7 +73,8 @@ public class InventoryMovementEventLog : AuditableEntity<Guid>, ITenantEntity
         decimal unitCost = 0m,
         string referenceNumber = "",
         bool? isCanonicalDemand = null,
-        long sequenceNumber = 0L)
+        long sequenceNumber = 0L,
+        string? unitCostCurrencyCode = null)
     {
         if (eventId == Guid.Empty) throw new ValidationException(nameof(eventId), "Event ID is required.");
         if (facilityId == Guid.Empty) throw new ValidationException(nameof(facilityId), "Facility ID is required.");
@@ -97,6 +105,7 @@ public class InventoryMovementEventLog : AuditableEntity<Guid>, ITenantEntity
             Quantity = quantity,
             UnitCost = cost,
             TotalCostValue = totalCost,
+            UnitCostCurrencyCode = string.IsNullOrWhiteSpace(unitCostCurrencyCode) ? null : unitCostCurrencyCode.Trim().ToUpperInvariant(),
             TimestampUtc = normalizedUtc,
             SourceLocationId = sourceLocationId,
             DestinationLocationId = destinationLocationId,

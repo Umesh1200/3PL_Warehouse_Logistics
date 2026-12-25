@@ -7,7 +7,13 @@ public interface ICurrentUserContext
     Guid? UserId { get; }
     string? Email { get; }
     Guid? TenantId { get; }
+    Guid? RequestedTenantId => null;
+    Guid? RequestedClientId => null;
     Guid? FacilityId { get; }
+    Guid? RequestedFacilityId { get; }
+    string? RawRequestedTenantIdHeader => null;
+    string? RawRequestedClientIdHeader => null;
+    string? RawRequestedFacilityIdHeader => null;
     UserType? UserType { get; }
     IReadOnlyList<string> Roles { get; }
     IReadOnlyList<string> Permissions { get; }

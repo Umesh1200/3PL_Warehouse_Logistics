@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Features.Outbound.OrderManagement.Queries.GetOutboundReferenceClients;
+using Warehouse3PL.Application.Features.Outbound.Packing.DTOs;
 using Warehouse3PL.Application.Features.Outbound.Shipping.Commands;
 using Warehouse3PL.Application.Features.Outbound.Shipping.DTOs;
 using Warehouse3PL.Application.Features.Outbound.Shipping.Queries;
@@ -13,6 +16,69 @@ namespace Warehouse3PL.WebApi.Controllers;
 [Route("api/v1/outbound/shipments")]
 public class ShipmentsController : BaseApiController
 {
+    /// <summary>
+    /// Searches and paginates outbound shipments with facility, status, carrier, and date filters.
+    /// </summary>
+    [HttpGet]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(PagedResult<ShipmentDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetShipments([FromQuery] GetShipmentsQuery query, CancellationToken ct)
+    {
+        var result = await Mediator.Send(query, ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Retrieves active StagingLane and DockDoor locations in the active facility for dock staging and consolidation.
+    /// </summary>
+    [HttpGet("staging-locations")]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(IReadOnlyList<ShipmentStagingLocationDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetStagingLocations([FromQuery] Guid? facilityId, CancellationToken ct)
+    {
+        var result = await Mediator.Send(new GetShipmentStagingLocationsQuery(facilityId), ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Retrieves active Driver accounts eligible for shipment custody assignment in the active facility.
+    /// </summary>
+    [HttpGet("eligible-drivers")]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(IReadOnlyList<EligibleShipmentDriverDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetEligibleDrivers(
+        [FromQuery] Guid? facilityId,
+        [FromQuery] Guid? clientId,
+        CancellationToken ct)
+    {
+        var result = await Mediator.Send(new GetEligibleShipmentDriversQuery(facilityId, clientId), ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Staff-only minimal active client tenant lookup for shipment creation without requiring outbound:orders:view or clients:view.
+    /// </summary>
+    [HttpGet("reference-clients")]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(PagedResult<OutboundReferenceClientDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetReferenceClients([FromQuery] GetOutboundReferenceClientsQuery query, CancellationToken ct)
+    {
+        var result = await Mediator.Send(query, ct);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Retrieves paginated Packed or LabelPrinted packages not yet consolidated into any shipment.
+    /// </summary>
+    [HttpGet("eligible-packages")]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(PagedResult<PackageSummaryDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetEligiblePackages([FromQuery] GetEligibleShipmentPackagesQuery query, CancellationToken ct)
+    {
+        var result = await Mediator.Send(query, ct);
+        return Ok(result);
+    }
+
     /// <summary>
     /// Creates a new outbound master freight shipment for consolidation.
     /// </summary>
@@ -156,6 +222,24 @@ public class ShipmentsController : BaseApiController
     }
 
     /// <summary>
+    /// Explicitly voids an un-dispatched Bill of Lading so shipment contents or trailer/seal metadata can be amended and reissued.
+    /// </summary>
+    [HttpPost("bol/{id:guid}/void")]
+    [HasPermission(Permissions.Outbound.Ship)]
+    [ProducesResponseType(typeof(VoidBolResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> VoidBillOfLading(
+        [FromRoute] Guid id,
+        [FromBody] VoidBolApiRequest request,
+        CancellationToken ct)
+    {
+        var result = await Mediator.Send(new VoidBillOfLadingCommand(id, request.Reason), ct);
+        return Ok(result);
+    }
+
+    /// <summary>
     /// Confirms driver handover and custody transfer, recording driver signature, trailer, and seal.
     /// Verifies all packages are loaded, transitions shipment to Dispatched, and updates completed orders.
     /// Zero inventory quantity mutation (stock balances unchanged). Idempotent on repeated calls.
@@ -178,7 +262,8 @@ public class ShipmentsController : BaseApiController
             request.TrailerNumber,
             request.SealNumber,
             request.Notes,
-            request.IdempotencyKey), ct);
+            request.IdempotencyKey,
+            request.AssignedDriverUserId), ct);
 
         return Ok(result);
     }
@@ -207,6 +292,8 @@ public record GenerateBolApiRequest(
     string? SealNumber = null,
     string? SpecialInstructions = null);
 
+public record VoidBolApiRequest(string Reason);
+
 public record ConfirmDispatchCustodyApiRequest(
     string DriverName,
     string? DriverLicenseNumber,
@@ -214,5 +301,6 @@ public record ConfirmDispatchCustodyApiRequest(
     string? TrailerNumber = null,
     string? SealNumber = null,
     string? Notes = null,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    Guid? AssignedDriverUserId = null);
 

@@ -1,0 +1,196 @@
+{
+  "phase": "7.7.14",
+  "generatedAt": "2026-12-24T10:06:21.317Z",
+  "screenshots": [
+    {
+      "file": "screenshots/resp-ct01-dashboard-1024x768.png",
+      "route": "/app",
+      "viewport": "1024x768",
+      "actualDimensions": "1024x2380",
+      "bytes": 403795,
+      "sha256": "e14c91939172887484a700293a0a8c0e8d6e806443ed2acae452ad2b1cde6108",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 34,
+        "minH": 34
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ct01-dashboard-360x640.png",
+      "route": "/app",
+      "viewport": "360x640",
+      "actualDimensions": "360x4546",
+      "bytes": 354682,
+      "sha256": "e2620ce5f2dae226409c8e4c87f1333e8ac2ba790e674e1e1e1f87c2de73a9d4",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ops01-receiving-360x640.png",
+      "route": "/app/inbound/receiving",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 33738,
+      "sha256": "0d5c76d42e7b31da27ed455edc4bd8c1c60fdcb1b928f75363d5c117208924c6",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ops02-putaway-360x640.png",
+      "route": "/app/inbound/putaway",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 41174,
+      "sha256": "4e2992a4c9cecedf14b6da8283596dba4b25011585d0a4b9be58715ce7604ce2",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ops03-inventory-768x1024.png",
+      "route": "/app/inventory/stock",
+      "viewport": "768x1024",
+      "actualDimensions": "768x1024",
+      "bytes": 70713,
+      "sha256": "1b3478854b42f1c976ade9d6db23143bbd31836d0e9e6924734b0b452eaeeede",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ops03-inventory-360x640.png",
+      "route": "/app/inventory/stock",
+      "viewport": "360x640",
+      "actualDimensions": "360x791",
+      "bytes": 53277,
+      "sha256": "444cfb8ac2b5d250f6398e5d871b190eeb0e77a6e45941952882bfe8b6ead40a",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-mobile-drawer-360x640.png",
+      "route": "/app",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 37637,
+      "sha256": "5bbe367ee43adb53ac327721333de9b8b6a05d1122a631cbb59f151dd8e463e3",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": 44,
+      "drawerClosedOnEscape": true,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-ops04-orders-390x844.png",
+      "route": "/app/outbound/orders",
+      "viewport": "390x844",
+      "actualDimensions": "390x852",
+      "bytes": 54991,
+      "sha256": "cd7cc42e3300a86dbe06eb3b22e65b62bb921b4d52055b7a77181433c303ebcf",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-bil01-billing-360x640.png",
+      "route": "/app/billing",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 37183,
+      "sha256": "16d025c7bf0eb501a3995a79b8836c2d12f6f6b3e80982823b92fec90c07938a",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/resp-an02-slotting-360x640.png",
+      "route": "/app/analytics/slotting",
+      "viewport": "360x640",
+      "actualDimensions": "360x2020",
+      "bytes": 123016,
+      "sha256": "5cdfdde53f223aa56a01dcc9fc2cfa4c6ad4d7057086862b1338473c54b00723",
+      "overflow": false,
+      "h1Count": 1,
+      "minHeaderBtn": {
+        "minW": 44,
+        "minH": 44
+      },
+      "drawerNavMinHeight": null,
+      "drawerClosedOnEscape": null,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    }
+  ]
+}

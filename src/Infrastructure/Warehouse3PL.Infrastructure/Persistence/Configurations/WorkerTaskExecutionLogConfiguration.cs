@@ -62,6 +62,22 @@ public class WorkerTaskExecutionLogConfiguration : IEntityTypeConfiguration<Work
         builder.Property(l => l.HourlyWageRate).HasColumnName("hourly_wage_rate").HasPrecision(18, 2).IsRequired();
         builder.Property(l => l.CalculatedLaborCost).HasColumnName("calculated_labor_cost").HasPrecision(18, 4).IsRequired();
 
+        // Phase 7.5.3 Additive Nullable Provenance Columns
+        builder.Property(l => l.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3).IsRequired(false);
+        builder.Property(l => l.WageProvenanceStatus).HasColumnName("wage_provenance_status").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.StandardEvaluationSource).HasColumnName("standard_evaluation_source").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.FacilityLocalDate).HasColumnName("facility_local_date").HasMaxLength(16).IsRequired(false);
+
+        // Phase 7.5.3 Remediation (P753-F02) Event-Time Schedule Snapshot Provenance
+        builder.Property(l => l.EventShiftMinutes).HasColumnName("event_shift_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(l => l.EventScheduledBreakMinutes).HasColumnName("event_scheduled_break_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(l => l.EventHasAuthoritativeSchedule).HasColumnName("event_has_authoritative_schedule").IsRequired(false);
+        builder.Property(l => l.EventShiftMinutesSource).HasColumnName("event_shift_minutes_source").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.EventFacilityTimezone).HasColumnName("event_facility_timezone").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.EventIsWorkingDay).HasColumnName("event_is_working_day").IsRequired(false);
+        builder.Property(l => l.EventCalendarStatus).HasColumnName("event_calendar_status").HasMaxLength(64).IsRequired(false);
+        builder.Property(l => l.EventIsOvernightShift).HasColumnName("event_is_overnight_shift").IsRequired(false);
+
         builder.Property(l => l.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(l => l.CreatedBy).HasColumnName("created_by").IsRequired(false);
         builder.Property(l => l.UpdatedAt).HasColumnName("updated_at").IsRequired(false);

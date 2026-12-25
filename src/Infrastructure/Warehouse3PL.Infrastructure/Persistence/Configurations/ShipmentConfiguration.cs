@@ -79,6 +79,16 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.Property(s => s.StagingLocationId)
             .HasColumnName("staging_location_id");
 
+        builder.Property(s => s.AssignedDriverUserId)
+            .HasColumnName("assigned_driver_user_id");
+
+        builder.Property(s => s.CustodyStatus)
+            .HasColumnName("custody_status")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(ShipmentCustodyStatus.Unassigned)
+            .IsRequired();
+
         builder.Property(s => s.TrailerNumber)
             .HasColumnName("trailer_number")
             .HasMaxLength(100);
@@ -93,6 +103,26 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
 
         builder.Property(s => s.DispatchedAtUtc)
             .HasColumnName("dispatched_at_utc");
+
+        builder.Property(s => s.IssuingLegalEntityId).HasColumnName("issuing_legal_entity_id");
+        builder.Property(s => s.IssuingLegalCode).HasColumnName("issuing_legal_code").HasMaxLength(50);
+        builder.Property(s => s.IssuingLegalName).HasColumnName("issuing_legal_name").HasMaxLength(200);
+        builder.Property(s => s.IssuingCountryCode).HasColumnName("issuing_country_code").HasMaxLength(2);
+        builder.Property(s => s.LegalEntityConfigRevision).HasColumnName("legal_entity_config_revision");
+        builder.Property(s => s.OriginFacilityCountryCode).HasColumnName("origin_facility_country_code").HasMaxLength(2);
+        builder.Property(s => s.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3);
+        builder.Property(s => s.CompliancePolicyId).HasColumnName("compliance_policy_id");
+        builder.Property(s => s.CompliancePolicyCode).HasColumnName("compliance_policy_code").HasMaxLength(64);
+        builder.Property(s => s.CompliancePolicyVersion).HasColumnName("compliance_policy_version");
+        builder.Property(s => s.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
+
+        builder.Property(s => s.DriverProfileId).HasColumnName("driver_profile_id");
+        builder.Property(s => s.VehicleFleetId).HasColumnName("vehicle_fleet_id");
+        builder.Property(s => s.DispatchPolicyId).HasColumnName("dispatch_policy_id");
+        builder.Property(s => s.DispatchPolicyCode).HasColumnName("dispatch_policy_code").HasMaxLength(50);
+        builder.Property(s => s.VctsReadinessStatus).HasColumnName("vcts_readiness_status").HasConversion<string>().HasMaxLength(30);
+        builder.Property(s => s.VctsReferenceCode).HasColumnName("vcts_reference_code").HasMaxLength(80);
+        builder.Property(s => s.VctsReadinessNotes).HasColumnName("vcts_readiness_notes").HasMaxLength(500);
 
         builder.Property(s => s.Version)
             .HasColumnName("version")
@@ -115,6 +145,7 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.HasIndex(s => s.ClientId);
         builder.HasIndex(s => s.Status);
         builder.HasIndex(s => s.StagingLocationId);
+        builder.HasIndex(s => s.AssignedDriverUserId);
         builder.HasIndex(s => s.CarrierCode);
 
         // Relationships
@@ -131,6 +162,26 @@ public class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.HasOne(s => s.StagingLocation)
             .WithMany()
             .HasForeignKey(s => s.StagingLocationId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.AssignedDriverUser)
+            .WithMany()
+            .HasForeignKey(s => s.AssignedDriverUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.DriverProfile)
+            .WithMany()
+            .HasForeignKey(s => s.DriverProfileId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.VehicleFleet)
+            .WithMany()
+            .HasForeignKey(s => s.VehicleFleetId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(s => s.DispatchPolicy)
+            .WithMany()
+            .HasForeignKey(s => s.DispatchPolicyId)
             .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasMany(s => s.Packages)

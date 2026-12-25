@@ -1,0 +1,59 @@
+{
+  "name": "CurrencyMaster",
+  "version": "2.0.0",
+  "title": "Currency",
+  "pluralTitle": "ISO-4217 Currencies",
+  "description": "Immutable ISO-4217 currency catalog governing minor-unit rounding precision and symbol conventions.",
+  "icon": "DollarSign",
+  "primaryKey": "currencyCode",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 20,
+  "route": "/app/admin/currencies",
+  "readOnlyCatalog": true,
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/currencies?activeOnly=false",
+    "get": "/api/v1/currencies/{id}"
+  },
+  "permissions": {
+    "view": "global:reference:view",
+    "alternateViewPermissions": ["facilities:view", "global:fx-rates:view"]
+  },
+  "fields": [
+    { "name": "currencyCode", "label": "Currency Code", "type": "currency", "readOnly": true },
+    { "name": "numericCode", "label": "Numeric Code", "type": "code", "readOnly": true },
+    { "name": "name", "label": "Currency Name", "type": "string", "readOnly": true },
+    { "name": "symbol", "label": "Symbol", "type": "string", "readOnly": true },
+    { "name": "minorUnits", "label": "Decimal Minor Units", "type": "integer", "readOnly": true },
+    { "name": "symbolBeforeAmount", "label": "Prefix Symbol", "type": "boolean", "readOnly": true },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true },
+    { "name": "seedVersion", "label": "Seed Version", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "currencyCode", "label": "Code", "width": "110px", "sortable": true, "format": "currency", "priority": "high" },
+        { "field": "name", "label": "Currency Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "symbol", "label": "Symbol", "width": "100px", "align": "center", "sortable": false, "format": "text", "priority": "medium" },
+        { "field": "minorUnits", "label": "Minor Units", "width": "120px", "align": "right", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "isActive", "label": "Active", "width": "100px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "currencyCode", "direction": "asc" },
+      "searchFields": ["currencyCode", "name", "symbol"],
+      "emptyState": { "icon": "DollarSign", "title": "No Currencies Found", "description": "No currency definitions matched your search." }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Currency Specification", "icon": "DollarSign", "columns": 2, "fields": ["currencyCode", "numericCode", "name", "symbol", "minorUnits", "symbolBeforeAmount", "isActive", "seedVersion"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" }
+  ]
+}

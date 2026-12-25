@@ -1,0 +1,131 @@
+{
+  "phase": "7.7.4A-closure",
+  "implementationSha": "840f3533fd636589ed930213cd40d583eede4e8e",
+  "executedAt": "2026-12-21T12:08:35.210Z",
+  "plannedCombos": 64,
+  "executedCombos": 64,
+  "identityFailures": [],
+  "overflows": [],
+  "consoleErrors": [],
+  "a11yScans": 24,
+  "a11yFailures": [],
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "receivingMatrix": {
+    "1440x900": {
+      "initOk": true,
+      "editOk": true,
+      "scanOk": true,
+      "focusOk": true,
+      "overRejected": true,
+      "ordOk": true,
+      "backOk": true,
+      "ok": true
+    },
+    "1366x768": {
+      "initOk": true,
+      "editOk": true,
+      "scanOk": true,
+      "focusOk": true,
+      "overRejected": true,
+      "ordOk": true,
+      "backOk": true,
+      "ok": true
+    },
+    "390x844": {
+      "initOk": true,
+      "editOk": true,
+      "scanOk": true,
+      "focusOk": true,
+      "overRejected": true,
+      "ordOk": true,
+      "backOk": true,
+      "ok": true
+    },
+    "360x640": {
+      "initOk": true,
+      "editOk": true,
+      "scanOk": true,
+      "focusOk": true,
+      "overRejected": true,
+      "ordOk": true,
+      "backOk": true,
+      "ok": true
+    }
+  },
+  "analyticsChecks": {
+    "FAC-KTM1": {
+      "7d": {
+        "ok": true,
+        "expected": "6,410 units",
+        "seriesSum": 6410
+      },
+      "30d": {
+        "ok": true,
+        "expected": "27,840 units",
+        "seriesSum": 27840
+      },
+      "90d": {
+        "ok": true,
+        "expected": "81,260 units",
+        "seriesSum": 81260
+      }
+    },
+    "FAC-ORD1": {
+      "7d": {
+        "ok": true,
+        "expected": "17,420 units",
+        "seriesSum": 17420
+      },
+      "30d": {
+        "ok": true,
+        "expected": "73,650 units",
+        "seriesSum": 73650
+      },
+      "90d": {
+        "ok": true,
+        "expected": "216,400 units",
+        "seriesSum": 216400
+      }
+    }
+  },
+  "overlapChecks": {
+    "default1366": {
+      "rows": 10,
+      "statuses": 10,
+      "actions": 10,
+      "allNonZeroRects": true,
+      "noOverlap": true,
+      "ok": true
+    },
+    "filtered1366": {
+      "rows": 4,
+      "statuses": 4,
+      "actions": 4,
+      "allNonZeroRects": true,
+      "noOverlap": true,
+      "ok": true
+    }
+  },
+  "assertions": {
+    "noFloatingInspector": true,
+    "locationScopedToKtm": true,
+    "comboboxSingleStep": true,
+    "unavailableTableConsistent": true,
+    "zeroDrawerConsistent": true,
+    "allEightEvidenceStates": true,
+    "inventoryOverlapStrictPass": true,
+    "analyticsAllPeriodsExact": true,
+    "receivingAllFourViewportsPass": true,
+    "modalFocusRestored": true
+  },
+  "publishedEvidenceCount": 7
+}

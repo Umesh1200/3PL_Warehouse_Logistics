@@ -564,7 +564,7 @@ public class InventoryAgingAndDeadStockTests
         var fix = await SeedTestEnvironmentAsync();
         using var context = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] },
             fix.DbName);
 
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
@@ -597,9 +597,9 @@ public class InventoryAgingAndDeadStockTests
         var replayed = await projService.ReplayProjectionsAsync(
             AnalyticsProjectionService.InventoryAgingProjection,
             ProjectionReplayMode.FromBeginning);
-        Assert.Equal(0, replayed); // Read-model reset completed cleanly
+        Assert.Equal(1, replayed); // Complete original effect restored
         var postReplayCount = await context.DailyInventoryAgingSnapshots.CountAsync();
-        Assert.Equal(0, postReplayCount);
+        Assert.Equal(1, postReplayCount);
     }
 
     [Fact]
@@ -688,11 +688,14 @@ public class InventoryAgingAndDeadStockTests
         {
             UserId = Guid.NewGuid(),
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
+            RolesList = ["SuperAdmin"],
             PermissionsList = ["analytics:inventory-health:view", "analytics:inventory-aging:manage"]
         };
 
         var queryService = new AnalyticsQueryService(context, userContext, NullLogger<AnalyticsQueryService>.Instance);
-        var controller = new InventoryAgingAnalyticsController(queryService, projService, userContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, userContext);
+        var controller = new InventoryAgingAnalyticsController(queryService, projService, auth);
 
         // 1. Get Inventory Health Summary
         var summaryRes = await controller.GetInventoryHealthSummary(fix.FacilityId, asOfDate, fix.Client1Id, CancellationToken.None);
@@ -709,7 +712,7 @@ public class InventoryAgingAndDeadStockTests
         Assert.Single(recordsDto);
 
         // 3. Get Lots
-        var lotsRes = await controller.GetLotAgingBreakdown(fix.FacilityId, fix.Item1Id, asOfDate, CancellationToken.None);
+        var lotsRes = await controller.GetLotAgingBreakdown(fix.FacilityId, fix.Item1Id, asOfDate, ct: CancellationToken.None);
         var okLots = Assert.IsType<OkObjectResult>(lotsRes);
         var lotsDto = Assert.IsAssignableFrom<IReadOnlyList<LotAgingRecordDto>>(okLots.Value);
         Assert.Single(lotsDto);

@@ -1,0 +1,33 @@
+{
+  "phase": "7.7.5",
+  "implementationSha": "958e12e7478fe2622d16a90f6460f8ea5bbe09c6",
+  "executedAt": "2026-12-21T12:26:16.563Z",
+  "bundleCheck": {
+    "devExcluded": true,
+    "leaked": [],
+    "hasInter": true,
+    "hasDeva": true
+  },
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "externalRequests": [],
+  "consoleErrors": [],
+  "overflows": [],
+  "a11yScans": 3,
+  "a11yFailures": [],
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "densityCheck": {
+    "compact": 34,
+    "comfortable": 40,
+    "touch": 44,
+    "ok": true
+  },
+  "focusRingVisible": true
+}

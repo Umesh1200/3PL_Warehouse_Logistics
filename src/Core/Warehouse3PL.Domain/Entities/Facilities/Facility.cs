@@ -1,5 +1,6 @@
 using Warehouse3PL.Domain.Common;
 using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Domain.Entities.Facilities;
 
@@ -17,8 +18,11 @@ public class Facility : AuditableEntity<Guid>, ISoftDeletable
     public string? City { get; set; }
     public string? StateOrProvince { get; set; }
     public string? PostalCode { get; set; }
-    public string CountryCode { get; set; } = "USA";
+    public string CountryCode { get; set; } = string.Empty;
+    public CountryNormalizationStatus CountryNormalizationStatus { get; set; } = CountryNormalizationStatus.PendingNormalization;
     public string Timezone { get; set; } = "America/Chicago";
+    public Guid? DefaultLegalEntityId { get; set; }
+    public string? DefaultCurrencyCode { get; set; }
     
     // Contacts
     public string? ContactEmail { get; set; }
@@ -37,6 +41,7 @@ public class Facility : AuditableEntity<Guid>, ISoftDeletable
     public Guid? DeletedBy { get; set; }
 
     // Navigations
+    public LegalEntity? DefaultLegalEntity { get; set; }
     public ICollection<ClientFacilityAccess> ClientAccesses { get; set; } = [];
     public ICollection<WarehouseZone> Zones { get; set; } = [];
     public ICollection<Location> Locations { get; set; } = [];

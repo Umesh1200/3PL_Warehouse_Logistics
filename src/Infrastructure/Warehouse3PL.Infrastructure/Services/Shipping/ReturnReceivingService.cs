@@ -569,184 +569,360 @@ public class ReturnReceivingService : IReturnReceivingService
             throw new ValidationException(nameof(request.OperatorUserId), "Operator user ID is required.");
         }
 
-        // 1. Retrieve Session
-        var session = await _context.ReturnReceivingSessions
-            .Include(s => s.Lines)
-            .Include(s => s.ReturnInboundHandoff)
-            .FirstOrDefaultAsync(s => s.Id == request.SessionId, cancellationToken);
-
-        if (session == null)
+        // MDM21-F02-R01-A & F03-R01-A: Serialize return-session posting inside transaction, re-read session state,
+        // lock all destinations under stable canonical lock order, and validate cumulative projected inventory per destination.
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
-            throw new EntityNotFoundException(nameof(ReturnReceivingSession), request.SessionId);
-        }
+            await using var sessionLock = await _context.AcquireScopedIdempotencyLockAsync(
+                "RETURN_POST", Guid.Empty, request.SessionId.ToString("N"), cancellationToken);
 
-        // 2. Multi-Tenancy Validation
-        if (_tenantProvider.TenantId.HasValue &&
-            !_tenantProvider.BypassTenantFilter &&
-            _tenantProvider.TenantId.Value != session.ClientId)
-        {
-            throw new UnauthorizedException("Unauthorized cross-tenant return inventory posting attempt.");
-        }
+            // 1. Re-read Session inside lock to prevent concurrent duplicate posting
+            var session = await _context.ReturnReceivingSessions
+                .Include(s => s.Lines)
+                .Include(s => s.ReturnInboundHandoff)
+                .FirstOrDefaultAsync(s => s.Id == request.SessionId, cancellationToken);
 
-        // 3. State & Duplicate Posting Safeguards
-        if (session.Status != ReturnReceivingSessionStatus.Inspected)
-        {
-            throw new InvalidDomainStateException(
-                $"Cannot post inventory for session in '{session.Status}' status. Quality inspection and disposition required.");
-        }
-
-        if (session.IsInventoryPosted)
-        {
-            throw new InvalidDomainStateException(
-                "Inventory has already been posted for this return receiving session. Double posting prevented.");
-        }
-
-        // 4. Resolve Fallback Storage Location if not specified
-        Guid? fallbackLocationId = request.DefaultLocationId;
-        if (!fallbackLocationId.HasValue)
-        {
-            var receivingLoc = await _context.Locations
-                .FirstOrDefaultAsync(l => l.FacilityId == session.FacilityId && l.IsActive && !l.IsDeleted && l.IsReceiving, cancellationToken);
-
-            if (receivingLoc != null)
+            if (session == null)
             {
-                fallbackLocationId = receivingLoc.Id;
+                throw new EntityNotFoundException(nameof(ReturnReceivingSession), request.SessionId);
             }
-            else
-            {
-                var anyActiveLoc = await _context.Locations
-                    .FirstOrDefaultAsync(l => l.FacilityId == session.FacilityId && l.IsActive && !l.IsDeleted, cancellationToken);
 
-                if (anyActiveLoc != null)
+            // 2. Multi-Tenancy Validation
+            if (_tenantProvider.TenantId.HasValue &&
+                !_tenantProvider.BypassTenantFilter &&
+                _tenantProvider.TenantId.Value != session.ClientId)
+            {
+                throw new UnauthorizedException("Unauthorized cross-tenant return inventory posting attempt.");
+            }
+
+            // 3. State & Duplicate Posting Safeguards (checked under session lock)
+            if (session.Status != ReturnReceivingSessionStatus.Inspected)
+            {
+                throw new InvalidDomainStateException(
+                    $"Cannot post inventory for session in '{session.Status}' status. Quality inspection and disposition required.");
+            }
+
+            if (session.IsInventoryPosted)
+            {
+                throw new InvalidDomainStateException(
+                    "Inventory has already been posted for this return receiving session. Double posting prevented.");
+            }
+
+            await Application.Features.WarehouseMaster.WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(
+                _context, session.FacilityId, cancellationToken);
+
+            var linesToPost = session.Lines
+                .Where(l => l.ReceivedQuantity > 0 && !l.IsInventoryPosted)
+                .ToList();
+
+            var clientPref = await Application.Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+                _context, session.ClientId, session.FacilityId, cancellationToken);
+            if (clientPref?.RequireQcInspectionOnReturns == true &&
+                linesToPost.Any(l => !l.Disposition.HasValue || string.IsNullOrWhiteSpace(l.InspectionNotes)))
+            {
+                throw new ValidationException(
+                    "InspectionNotes",
+                    "Client operational preference requires an authorized QC disposition and documented inspection notes on every return line before posting inventory.");
+            }
+
+            // 4. Resolve Safe Fallback Location ONLY from eligible active, unlocked, undamaged, client-compatible receiving/staging locations
+            Guid? fallbackLocationId = request.DefaultLocationId;
+            if (!fallbackLocationId.HasValue && linesToPost.Any(l => !l.TargetLocationId.HasValue))
+            {
+                var candidateReceiving = await _context.Locations
+                    .AsNoTracking()
+                    .Include(l => l.Zone)
+                    .Include(l => l.StorageProfile)
+                    .Where(l => l.FacilityId == session.FacilityId &&
+                                !l.IsDeleted &&
+                                l.IsActive &&
+                                l.Status == LocationStatus.Active &&
+                                !l.IsLocked &&
+                                !l.IsDamaged &&
+                                (l.IsReceiving || l.LocationType == LocationType.StagingLane) &&
+                                l.LocationType != LocationType.Facility &&
+                                l.LocationType != LocationType.Zone &&
+                                l.LocationType != LocationType.Aisle &&
+                                l.LocationType != LocationType.Rack &&
+                                l.LocationType != LocationType.ShelfLevel &&
+                                l.LocationType != LocationType.Mezzanine &&
+                                l.LocationType != LocationType.DockDoor &&
+                                l.LocationType != LocationType.PackingStation)
+                    .OrderBy(l => l.LocationCode)
+                    .ToListAsync(cancellationToken);
+
+                var eligibleFallback = candidateReceiving.FirstOrDefault(l =>
+                    (!l.Zone?.DedicatedClientId.HasValue ?? true || l.Zone!.DedicatedClientId!.Value == session.ClientId) &&
+                    (!l.StorageProfile?.DedicatedClientId.HasValue ?? true || l.StorageProfile!.DedicatedClientId!.Value == session.ClientId));
+
+                if (eligibleFallback != null)
                 {
-                    fallbackLocationId = anyActiveLoc.Id;
+                    fallbackLocationId = eligibleFallback.Id;
                 }
             }
-        }
 
-        decimal totalAccepted = 0m;
-        decimal totalDamaged = 0m;
-        decimal totalQuarantined = 0m;
-        var postedTxIds = new List<long>();
-        int postedLineCount = 0;
-
-        // 5. Post to Inventory Ledger & Update StockOnHand
-        foreach (var line in session.Lines.Where(l => l.ReceivedQuantity > 0))
-        {
-            if (line.IsInventoryPosted)
+            // Resolve every line's destination upfront
+            var resolvedTargets = new Dictionary<Guid, Guid>();
+            foreach (var line in linesToPost)
             {
-                continue;
-            }
-
-            var targetLocId = line.TargetLocationId ?? fallbackLocationId;
-            if (!targetLocId.HasValue)
-            {
-                throw new DomainException(
-                    $"No active warehouse storage location found for returned SKU '{line.Sku}' at facility '{session.FacilityId}'.");
-            }
-
-            // Find or initialize StockOnHand balance record
-            var stock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s => s.ClientId == session.ClientId &&
-                                          s.FacilityId == session.FacilityId &&
-                                          s.ItemId == line.ItemId &&
-                                          s.LocationId == targetLocId.Value &&
-                                          s.HandlingUnitId == null, cancellationToken);
-
-            if (stock == null)
-            {
-                stock = new StockOnHand
+                var targetLocId = line.TargetLocationId ?? fallbackLocationId;
+                if (!targetLocId.HasValue)
                 {
-                    Id = Guid.NewGuid(),
+                    throw new DomainException(
+                        $"No eligible active receiving/staging or storage location found for returned SKU '{line.Sku}' at facility '{session.FacilityId}'.",
+                        "RETURN_DESTINATION_UNAVAILABLE");
+                }
+                resolvedTargets[line.Id] = targetLocId.Value;
+            }
+
+            var lineItemIds = linesToPost.Select(l => l.ItemId).Distinct().OrderBy(id => id).ToList();
+            await _context.AcquireSharedItemLifecycleLocksAsync(lineItemIds, cancellationToken);
+
+            var distinctLocIds = resolvedTargets.Values.Distinct().OrderBy(id => id).ToList();
+
+            // Acquire deterministic ITEM_LIFECYCLE(SH) -> FACILITY_LIFECYCLE(SH) -> sorted ZONE_LIFECYCLE(SH) -> sorted LOCATION_LIFECYCLE(EX)
+            // with stale zone-membership detection & safe full-transaction retry
+            await using var destLocks = await _context.AcquireMultiLocationExecutionLocksAsync(
+                session.FacilityId, distinctLocIds, cancellationToken);
+
+            // Re-validate active facility under lock
+            await Application.Features.WarehouseMaster.WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(
+                _context, session.FacilityId, cancellationToken);
+
+            // Re-read all target locations and items after acquiring locks
+            var lockedLocations = await _context.Locations
+                .AsNoTracking()
+                .Include(l => l.Zone)
+                .Include(l => l.StorageProfile)
+                .Where(l => distinctLocIds.Contains(l.Id) && !l.IsDeleted)
+                .ToDictionaryAsync(l => l.Id, cancellationToken);
+
+            var itemsById = await _context.Items
+                .AsNoTracking()
+                .Where(i => lineItemIds.Contains(i.Id))
+                .ToDictionaryAsync(i => i.Id, cancellationToken);
+
+            // Fail closed if any required Item master record is missing
+            foreach (var line in linesToPost)
+            {
+                if (!itemsById.ContainsKey(line.ItemId))
+                {
+                    throw new EntityNotFoundException(nameof(Item), line.ItemId);
+                }
+            }
+
+            // Group lines by destination and validate CUMULATIVE projected state per destination BEFORE posting any stock/ledger
+            foreach (var destGroup in linesToPost.GroupBy(l => resolvedTargets[l.Id]))
+            {
+                var targetLocId = destGroup.Key;
+                if (!lockedLocations.TryGetValue(targetLocId, out var destLoc) || destLoc.FacilityId != session.FacilityId)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination location '{targetLocId}' does not exist in facility '{session.FacilityId}'.");
+                }
+
+                if (!destLoc.IsActive || destLoc.Status != LocationStatus.Active)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination location '{destLoc.LocationCode}' is inactive or decommissioned (status: '{destLoc.Status}').");
+                }
+
+                if (destLoc.IsLocked || destLoc.IsDamaged)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination location '{destLoc.LocationCode}' is locked or damaged and cannot accept returned inventory.");
+                }
+
+                var isEligibleType = destLoc.LocationType is LocationType.Bin
+                    or LocationType.BulkFloor
+                    or LocationType.Cantilever
+                    or LocationType.StagingLane;
+                var isTransientStaging = destLoc.LocationType == LocationType.StagingLane || (destLoc.IsReceiving && isEligibleType);
+
+                if (!isEligibleType || (!destLoc.IsStorable && !isTransientStaging))
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Location '{destLoc.LocationCode}' (type '{destLoc.LocationType}', storable: {destLoc.IsStorable}) is not an eligible return staging or storage destination.");
+                }
+
+                if (destLoc.Zone != null && !destLoc.Zone.IsActive)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination zone '{destLoc.Zone.ZoneCode}' is inactive.");
+                }
+
+                if (destLoc.Zone?.DedicatedClientId is Guid zoneClientId && zoneClientId != session.ClientId)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination zone '{destLoc.Zone.ZoneCode}' is dedicated to another client.");
+                }
+
+                if (destLoc.StorageProfile?.DedicatedClientId is Guid profileClientId && profileClientId != session.ClientId)
+                {
+                    throw new ValidationException(
+                        nameof(request.DefaultLocationId),
+                        $"Return destination location '{destLoc.LocationCode}' is dedicated to another client.");
+                }
+
+                foreach (var line in destGroup)
+                {
+                    if (line.Disposition == ReturnDisposition.RestockToAvailable &&
+                        line.AcceptedQuantity > 0 &&
+                        !destLoc.IsStorable &&
+                        !isTransientStaging)
+                    {
+                        throw new ValidationException(
+                            nameof(request.DefaultLocationId),
+                            $"Restock-to-available disposition for SKU '{line.Sku}' requires a storable or receiving/staging destination.");
+                    }
+                }
+
+                if (!isTransientStaging)
+                {
+                    var batchInputs = destGroup
+                        .Select(l => (itemsById[l.ItemId], l.ReceivedQuantity, (Guid?)null))
+                        .ToList();
+
+                    await Application.Features.Putaway.PutawaySafetyValidator.ValidateProjectedBatchSafetyAndCapacityAsync(
+                        _context, destLoc, session.ClientId, batchInputs, cancellationToken);
+                }
+            }
+
+            decimal totalAccepted = 0m;
+            decimal totalDamaged = 0m;
+            decimal totalQuarantined = 0m;
+            var postedTxIds = new List<long>();
+            int postedLineCount = 0;
+
+            // 5. Post to Inventory Ledger & Update StockOnHand atomically
+            var localStocks = new Dictionary<(Guid ItemId, Guid LocationId), StockOnHand>();
+            foreach (var line in linesToPost)
+            {
+                var targetLocId = resolvedTargets[line.Id];
+                var stockKey = (line.ItemId, targetLocId);
+
+                if (!localStocks.TryGetValue(stockKey, out var stock))
+                {
+                    var identityLockKey = StockOnHand.BuildIdentityLockKey(
+                        session.ClientId, session.FacilityId, line.ItemId, targetLocId, null, null);
+                    stock = await _context.ExecuteWithNamedAdvisoryLockAsync(identityLockKey, async () =>
+                    {
+                        var existing = await _context.StockOnHand
+                            .FirstOrDefaultAsync(s => s.ClientId == session.ClientId &&
+                                                      s.FacilityId == session.FacilityId &&
+                                                      s.ItemId == line.ItemId &&
+                                                      s.LocationId == targetLocId &&
+                                                      s.LotId == null &&
+                                                      s.HandlingUnitId == null, cancellationToken);
+
+                        if (existing == null)
+                        {
+                            existing = new StockOnHand
+                            {
+                                Id = Guid.NewGuid(),
+                                ClientId = session.ClientId,
+                                FacilityId = session.FacilityId,
+                                ItemId = line.ItemId,
+                                LocationId = targetLocId,
+                                LotId = null,
+                                HandlingUnitId = null,
+                                ReceivedAtUtc = DateTime.UtcNow,
+                                Version = 1
+                            };
+                            _context.StockOnHand.Add(existing);
+                        }
+                        return existing;
+                    }, cancellationToken);
+
+                    localStocks[stockKey] = stock;
+                }
+
+                // Partition quantities into distinct inventory states
+                if (line.AcceptedQuantity > 0)
+                {
+                    if (line.Disposition == ReturnDisposition.RestockToAvailable)
+                    {
+                        stock.QtyAvailable += line.AcceptedQuantity;
+                    }
+                    else if (line.Disposition == ReturnDisposition.RestockToRefurbished)
+                    {
+                        stock.QtyOnHold += line.AcceptedQuantity;
+                    }
+                    else
+                    {
+                        stock.QtyAvailable += line.AcceptedQuantity;
+                    }
+
+                    totalAccepted += line.AcceptedQuantity;
+                }
+
+                if (line.DamagedQuantity > 0)
+                {
+                    stock.QtyDamaged += line.DamagedQuantity;
+                    totalDamaged += line.DamagedQuantity;
+                }
+
+                if (line.QuarantinedQuantity > 0)
+                {
+                    stock.QtyQuarantined += line.QuarantinedQuantity;
+                    totalQuarantined += line.QuarantinedQuantity;
+                }
+
+                stock.Version++;
+
+                // Create Immutable Ledger Entry
+                var tx = new InventoryTransaction
+                {
                     ClientId = session.ClientId,
                     FacilityId = session.FacilityId,
                     ItemId = line.ItemId,
-                    LocationId = targetLocId.Value,
-                    ReceivedAtUtc = DateTime.UtcNow,
-                    Version = 1
+                    ToLocationId = targetLocId,
+                    TxType = line.DamagedQuantity > 0 && line.AcceptedQuantity == 0 && line.QuarantinedQuantity == 0 && line.Disposition == ReturnDisposition.ScrapOrDestroy
+                        ? InventoryTxType.Scrap
+                        : InventoryTxType.Receive,
+                    Quantity = line.ReceivedQuantity,
+                    ReferenceType = "ReturnReceivingSession",
+                    ReferenceId = session.Id,
+                    UserId = request.OperatorUserId,
+                    Notes = $"Return receipt: Sku '{line.Sku}', Session '{session.SessionNumber}', Accepted: {line.AcceptedQuantity}, Damaged: {line.DamagedQuantity}, Quarantined: {line.QuarantinedQuantity}, Disp: {line.Disposition}",
+                    TxTimestamp = DateTime.UtcNow
                 };
-                _context.StockOnHand.Add(stock);
+                _context.InventoryTransactions.Add(tx);
+
+                // Persist ledger entry inside transaction to acquire database identity
+                await _context.SaveChangesAsync(cancellationToken);
+
+                line.MarkInventoryPosted(tx.Id);
+                postedTxIds.Add(tx.Id);
+                postedLineCount++;
             }
 
-            // Partition quantities into distinct inventory states
-            if (line.AcceptedQuantity > 0)
-            {
-                if (line.Disposition == ReturnDisposition.RestockToAvailable)
-                {
-                    stock.QtyAvailable += line.AcceptedQuantity;
-                }
-                else if (line.Disposition == ReturnDisposition.RestockToRefurbished)
-                {
-                    stock.QtyOnHold += line.AcceptedQuantity;
-                }
-                else
-                {
-                    stock.QtyAvailable += line.AcceptedQuantity;
-                }
-
-                totalAccepted += line.AcceptedQuantity;
-            }
-
-            if (line.DamagedQuantity > 0)
-            {
-                stock.QtyDamaged += line.DamagedQuantity;
-                totalDamaged += line.DamagedQuantity;
-            }
-
-            if (line.QuarantinedQuantity > 0)
-            {
-                stock.QtyQuarantined += line.QuarantinedQuantity;
-                totalQuarantined += line.QuarantinedQuantity;
-            }
-
-            stock.Version++;
-
-            // Create Immutable Ledger Entry
-            var tx = new InventoryTransaction
-            {
-                ClientId = session.ClientId,
-                FacilityId = session.FacilityId,
-                ItemId = line.ItemId,
-                ToLocationId = targetLocId.Value,
-                TxType = line.DamagedQuantity > 0 && line.AcceptedQuantity == 0 && line.QuarantinedQuantity == 0 && line.Disposition == ReturnDisposition.ScrapOrDestroy
-                    ? InventoryTxType.Scrap
-                    : InventoryTxType.Receive,
-                Quantity = line.ReceivedQuantity,
-                ReferenceType = "ReturnReceivingSession",
-                ReferenceId = session.Id,
-                UserId = request.OperatorUserId,
-                Notes = $"Return receipt: Sku '{line.Sku}', Session '{session.SessionNumber}', Accepted: {line.AcceptedQuantity}, Damaged: {line.DamagedQuantity}, Quarantined: {line.QuarantinedQuantity}, Disp: {line.Disposition}",
-                TxTimestamp = DateTime.UtcNow
-            };
-            _context.InventoryTransactions.Add(tx);
-
-            // Persist ledger entry to acquire database identity
+            // Mark session inventory posted
+            session.MarkInventoryPosted();
             await _context.SaveChangesAsync(cancellationToken);
 
-            line.MarkInventoryPosted(tx.Id);
-            postedTxIds.Add(tx.Id);
-            postedLineCount++;
-        }
+            _logger.LogInformation(
+                "Return inventory posted for session '{SessionNumber}'. Total items: {Lines}, Accepted: {Acc}, Damaged: {Dam}, Quarantined: {Quar}.",
+                session.SessionNumber, postedLineCount, totalAccepted, totalDamaged, totalQuarantined);
 
-        // Mark session inventory posted
-        session.MarkInventoryPosted();
-        await _context.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation(
-            "Return inventory posted for session '{SessionNumber}'. Total items: {Lines}, Accepted: {Acc}, Damaged: {Dam}, Quarantined: {Quar}.",
-            session.SessionNumber, postedLineCount, totalAccepted, totalDamaged, totalQuarantined);
-
-        return new PostReturnInventoryResult
-        {
-            IsSuccess = true,
-            SessionId = session.Id,
-            TotalItemsPosted = postedLineCount,
-            TotalAcceptedQuantity = totalAccepted,
-            TotalDamagedQuantity = totalDamaged,
-            TotalQuarantinedQuantity = totalQuarantined,
-            InventoryTransactionIds = postedTxIds,
-            Message = "Return inventory successfully posted to warehouse stock and transaction ledger."
-        };
+            return new PostReturnInventoryResult
+            {
+                IsSuccess = true,
+                SessionId = session.Id,
+                TotalItemsPosted = postedLineCount,
+                TotalAcceptedQuantity = totalAccepted,
+                TotalDamagedQuantity = totalDamaged,
+                TotalQuarantinedQuantity = totalQuarantined,
+                InventoryTransactionIds = postedTxIds,
+                Message = "Return inventory successfully posted to warehouse stock and transaction ledger."
+            };
+        }, cancellationToken);
     }
 
     /// <inheritdoc />

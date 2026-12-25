@@ -24,6 +24,16 @@ public record CarrierScorecardDto
     public int DistinctAffectedExceptionsCount { get; init; }
     public int TotalExceptionEventsCount { get; init; }
 
+    // P754-F02: Explicit SLA & First-Attempt Eligible Population Breakdown (matches TransportationOverviewDto)
+    public int OnTimeCount { get; init; }
+    public int LateCount { get; init; }
+    public int UnknownSlaOutcomeCount { get; init; }
+    public int FirstAttemptEligibleCount { get; init; }
+    public int FirstAttemptSuccessCount { get; init; }
+    public int FirstAttemptFailureCount { get; init; }
+    public int FirstAttemptUnknownCount { get; init; }
+    public int ExcludedInvalidTransitCount { get; init; }
+
     // Performance Rates (Nullable to represent undefined rate when denominator is zero)
     public decimal? OnTimeDeliveryRatePercent { get; init; }
     public decimal? FirstAttemptDeliveryRatePercent { get; init; }

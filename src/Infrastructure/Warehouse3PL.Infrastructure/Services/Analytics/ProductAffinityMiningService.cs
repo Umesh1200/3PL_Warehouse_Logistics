@@ -4,6 +4,7 @@ using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 
 namespace Warehouse3PL.Infrastructure.Services.Analytics;
 
@@ -21,6 +22,12 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
     private readonly ICurrentUserContext _currentUserContext;
     private readonly ILogger<ProductAffinityMiningService> _logger;
 
+    /// <summary>
+    /// Optional deterministic coordination hook invoked immediately before acquiring the publication lock.
+    /// Used by concurrency, mid-flight revocation, and failure-lifecycle regression tests.
+    /// </summary>
+    public Func<CancellationToken, Task>? BeforePublishHookAsync { get; set; }
+
     public ProductAffinityMiningService(
         IApplicationDbContext dbContext,
         ICurrentUserContext currentUserContext,
@@ -36,7 +43,13 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         MineProductAffinityRequestDto request,
         CancellationToken cancellationToken = default)
     {
-        DateTime evalTime = request.AsOfDateUtc ?? DateTime.UtcNow;
+        // P752-F06: Validate manual parameter overrides strictly — reject invalid values instead of silently substituting.
+        ValidateMiningOverrides(request);
+
+        // P752-F05: Enforce active facility, active non-deleted client, and active unrevoked ClientFacilityAccess.
+        await ValidateActiveFacilityClientRelationshipAsync(request.FacilityId, request.ClientId, cancellationToken);
+
+        DateTime evalTime = (request.AsOfDateUtc ?? DateTime.UtcNow).ToUniversalTime();
         var miningBatchId = Guid.NewGuid();
 
         // 1. Resolve Policy or Defaults
@@ -49,9 +62,22 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         decimal minLift = request.MinLift ?? policy.MinLift;
         decimal minClusterLift = request.MinClusterLift ?? policy.MinClusterLift;
         int maxClusterSize = request.MaxClusterSize ?? policy.MaxClusterSize;
+        decimal effectiveAlphaFdr = request.AlphaFdr ?? policy.AlphaFdr ?? 0.05m;
+        if (effectiveAlphaFdr <= 0m || effectiveAlphaFdr >= 0.5m)
+        {
+            throw new ValidationException(nameof(request.AlphaFdr), $"Effective AlphaFdr ({effectiveAlphaFdr}) must be strictly between 0 and 0.5.");
+        }
 
-        DateTime windowEnd = request.WindowEndUtc ?? policy.SeasonalEndDateUtc ?? evalTime;
-        DateTime windowStart = request.WindowStartUtc ?? policy.SeasonalStartDateUtc ?? windowEnd.AddDays(-windowDays);
+        DateTime windowEnd = (request.WindowEndUtc ?? policy.SeasonalEndDateUtc ?? evalTime).ToUniversalTime();
+        DateTime windowStart = (request.WindowStartUtc ?? policy.SeasonalStartDateUtc ?? windowEnd.AddDays(-windowDays)).ToUniversalTime();
+        if (windowStart >= windowEnd)
+        {
+            throw new ValidationException(nameof(request.WindowStartUtc), "Observation window start must be strictly earlier than window end.");
+        }
+
+        bool isPersistedPolicy = policy.Id != Guid.Empty &&
+            await _dbContext.ProductAffinityPolicies.AsNoTracking().AnyAsync(p => p.Id == policy.Id, cancellationToken);
+        string methodologyNote = $"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (α = {effectiveAlphaFdr:0.####}) — deterministic statistics, not trained ML. Statistical association does not imply causation.";
 
         _logger.LogInformation(
             "Starting product affinity mining for Facility {FacilityId}, Client {ClientId}. Window: {Start} to {End}",
@@ -59,6 +85,8 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
 
         bool allowUnassigned = request.IncludeUnassignedFacilityOrders ?? policy.IncludeUnassignedFacilityOrders;
 
+        try
+        {
         // 2. Extract Canonical Outbound Orders
         // Strict facility isolation: only include request.FacilityId unless allowUnassigned is explicitly true
         var ordersQuery = _dbContext.OutboundOrders
@@ -73,12 +101,37 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         var orderIds = await ordersQuery.Select(o => o.Id).ToListAsync(cancellationToken);
 
         // 3. Extract Canonical Order Lines with Positive Demand
+        // Phase 7.5.2: Enforce strict item client ownership so cross-client SKUs can never contaminate a client's basket
+        var clientCatalogItemIds = await _dbContext.Items
+            .AsNoTracking()
+            .Where(i => i.ClientId == request.ClientId && !i.IsDeleted)
+            .Select(i => new { i.Id, i.Sku })
+            .ToListAsync(cancellationToken);
+        var catalogItems = clientCatalogItemIds.ToDictionary(i => i.Id, i => i.Sku);
+
         var orderLines = await _dbContext.OutboundOrderLines
             .AsNoTracking()
             .Where(l => orderIds.Contains(l.OutboundOrderId) && !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled)
             .Where(l => l.QuantityOrdered > 0 || l.QuantityAllocated > 0 || l.QuantityShipped > 0)
             .Select(l => new { l.OutboundOrderId, l.ItemId })
             .ToListAsync(cancellationToken);
+
+        // Enforce strict tenant isolation: if catalog items exist for this client, exclude any foreign-client item IDs
+        var foreignItemIds = orderLines.Select(l => l.ItemId).Distinct().Where(id => !catalogItems.ContainsKey(id)).ToList();
+        HashSet<Guid> excludedForeignItemIds = [];
+        if (foreignItemIds.Count > 0)
+        {
+            var foreignOwned = await _dbContext.Items
+                .AsNoTracking()
+                .Where(i => foreignItemIds.Contains(i.Id) && i.ClientId != request.ClientId)
+                .Select(i => i.Id)
+                .ToListAsync(cancellationToken);
+            excludedForeignItemIds = foreignOwned.ToHashSet();
+        }
+        if (excludedForeignItemIds.Count > 0)
+        {
+            orderLines = orderLines.Where(l => !excludedForeignItemIds.Contains(l.ItemId)).ToList();
+        }
 
         // Group into distinct SKU baskets per order (canonical deduplication)
         var baskets = orderLines
@@ -87,12 +140,69 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
 
         int totalQualifyingOrders = baskets.Count;
 
-        // 4. Sample Size Reliability Gate (Workstream 6.3.7.3.5 / 6.3.7.3.6)
+        // 4. Sample Size Reliability Gate (Workstream 6.3.7.3.5 / 6.3.7.3.6 / P752-F06)
         if (totalQualifyingOrders < minOrderCount)
         {
+            string insufficientMsg = $"Qualifying order sample size ({totalQualifyingOrders}) is below the required minimum ({minOrderCount}). Affinity mining aborted to prevent rare-pair noise.";
             _logger.LogWarning(
                 "Affinity mining failed closed: Qualifying order count {Count} is below minimum threshold {MinCount}",
                 totalQualifyingOrders, minOrderCount);
+
+            // P752-F06-R01: Invoke optional coordination hook, revalidate active relationship at publication boundary,
+            // fence against newer published runs, and record InsufficientEvidence without erasing prior published results.
+            if (request.SaveMinedAffinity)
+            {
+                if (BeforePublishHookAsync != null)
+                {
+                    await BeforePublishHookAsync(cancellationToken);
+                }
+
+                await ExecuteWithScopeLockAsync(request.FacilityId, request.ClientId, async ct =>
+                {
+                    await ValidateActiveFacilityClientRelationshipAsync(request.FacilityId, request.ClientId, ct);
+
+                    var currentActive = await _dbContext.ProductAffinityMiningRuns
+                        .AsNoTracking()
+                        .Where(r => r.FacilityId == request.FacilityId && r.ClientId == request.ClientId && r.IsPersistedAsActive)
+                        .OrderByDescending(r => r.CalculatedAtUtc)
+                        .ThenByDescending(r => r.Id)
+                        .FirstOrDefaultAsync(ct);
+
+                    bool isSuperseded = currentActive != null && evalTime < currentActive.CalculatedAtUtc;
+                    _dbContext.ProductAffinityMiningRuns.Add(new ProductAffinityMiningRun
+                    {
+                        MiningBatchId = miningBatchId,
+                        FacilityId = request.FacilityId,
+                        ClientId = request.ClientId,
+                        PolicyId = isPersistedPolicy ? policy.Id : null,
+                        PolicyName = policy.Name,
+                        PolicyVersion = policy.Version,
+                        WindowStartUtc = windowStart,
+                        WindowEndUtc = windowEnd,
+                        AnalysisWindowDays = windowDays,
+                        EffectiveAlphaFdr = effectiveAlphaFdr,
+                        MinOrderCount = minOrderCount,
+                        MinCoOccurrenceCount = minCoOccurrenceCount,
+                        MinSupport = minSupport,
+                        MinConfidence = minConfidence,
+                        MinLift = minLift,
+                        MinClusterLift = minClusterLift,
+                        MaxClusterSize = maxClusterSize,
+                        TotalQualifyingOrders = totalQualifyingOrders,
+                        CandidatePairsEvaluated = 0,
+                        SignificantPairsCount = 0,
+                        ClustersFormedCount = 0,
+                        OutcomeStatus = isSuperseded ? "SupersededObsolete" : "InsufficientEvidence",
+                        OutcomeReason = isSuperseded
+                            ? $"Obsolete insufficient-evidence calculation ({evalTime:O}) superseded by newer published run {currentActive!.MiningBatchId} ({currentActive.CalculatedAtUtc:O})."
+                            : insufficientMsg,
+                        MethodologyNote = methodologyNote,
+                        CalculatedAtUtc = evalTime,
+                        IsPersistedAsActive = false
+                    });
+                    await _dbContext.SaveChangesAsync(ct);
+                }, cancellationToken);
+            }
 
             return new ProductAffinityMiningResultDto
             {
@@ -109,7 +219,9 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
                 StatisticallySignificantPairsCount = 0,
                 ClustersFormedCount = 0,
                 SampleSizeSufficient = false,
-                StatusMessage = $"Qualifying order sample size ({totalQualifyingOrders}) is below the required minimum ({minOrderCount}). Affinity mining aborted to prevent rare-pair noise."
+                AlphaFdrUsed = effectiveAlphaFdr,
+                MethodologyNote = methodologyNote,
+                StatusMessage = insufficientMsg
             };
         }
 
@@ -126,11 +238,6 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         int totalUniqueItems = itemCounts.Count;
 
         // 5. Pre-Defined Eligible SKU Universe (Catalog Snapshot independent of analysis window outcomes)
-        var catalogItems = await _dbContext.Items
-            .AsNoTracking()
-            .Where(i => i.ClientId == request.ClientId && !i.IsDeleted)
-            .ToDictionaryAsync(i => i.Id, i => i.Sku, cancellationToken);
-
         // Include any item that had demand in the window if not already in catalog dictionary
         var items = new Dictionary<Guid, string>(catalogItems);
         foreach (var id in itemCounts.Keys)
@@ -160,11 +267,12 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         }
 
         // Total tested hypothesis family: all distinct unordered pairs in the eligible SKU universe (M_total = |P_0|)
-        int eligibleSkuCount = items.Count;
-        int mTotal = eligibleSkuCount >= 2
-            ? Math.Max((eligibleSkuCount * (eligibleSkuCount - 1)) / 2, pairCounts.Count)
-            : Math.Max(pairCounts.Count, 1);
-        int totalCandidatePairs = mTotal;
+        // Use long arithmetic to prevent integer overflow when eligibleSkuCount > 46,340
+        long eligibleSkuCount = items.Count;
+        long mTotalLong = eligibleSkuCount >= 2
+            ? Math.Max((eligibleSkuCount * (eligibleSkuCount - 1L)) / 2L, pairCounts.Count)
+            : Math.Max(pairCounts.Count, 1L);
+        int totalCandidatePairs = mTotalLong > int.MaxValue ? int.MaxValue : (int)mTotalLong;
 
         // 7. Calculate Statistical Metrics (Support, Confidence, Lift, Chi-Square)
         var calculatedPairs = new List<ProductAffinityPair>();
@@ -220,14 +328,14 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             .OrderBy(p => p.PValue!.Value)
             .ToList();
 
-        mTotal = Math.Max(totalCandidatePairs, allTestedPairs.Count);
-        decimal alphaFdr = 0.05m;
+        long mTotal = Math.Max(mTotalLong, allTestedPairs.Count);
+        decimal alphaFdr = effectiveAlphaFdr;
 
         // Benjamini-Yekutieli harmonic series factor c(M) for arbitrary dependence
         decimal cM = 0m;
         if (mTotal <= 10000)
         {
-            for (int i = 1; i <= mTotal; i++)
+            for (long i = 1; i <= mTotal; i++)
             {
                 cM += 1.0m / i;
             }
@@ -248,6 +356,7 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             }
         }
 
+        // Phase 7.5.2: Respect configured policy alphaFdr (do not hardcode chi2 >= 3.841 when alphaFdr differs from 0.05)
         var fdrAccepted = new HashSet<ProductAffinityPair>(allTestedPairs.Take(maxK));
         foreach (var pair in calculatedPairs)
         {
@@ -257,10 +366,13 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
                                        pair.MaxConfidence >= minConfidence &&
                                        (pair.MinExpectedCellFrequency ?? 0m) >= 1.0m;
 
+            bool passesAlphaGate = pair.PValue.HasValue && pair.PValue.Value <= alphaFdr;
+
             pair.IsStatisticallySignificant = fdrAccepted.Contains(pair) &&
                                               passesBusinessGates &&
+                                              passesAlphaGate &&
                                               pair.ChiSquareStatistic.HasValue &&
-                                              pair.ChiSquareStatistic.Value >= 3.841m;
+                                              pair.ChiSquareStatistic.Value > 0m;
         }
 
         var significantPairs = calculatedPairs
@@ -280,25 +392,120 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             clusterCandidates, items, itemCounts, request.FacilityId, request.ClientId,
             miningBatchId, maxClusterSize, windowStart, windowEnd, evalTime);
 
-        // 9. Persist Mined Models if Requested
+        // 9. Persist Mined Models Atomically under Facility+Client Advisory Lock with Fencing & Revalidation (P752-F06-R01)
+        bool supersededByNewerRun = false;
+        Guid? supersedingBatchId = null;
+
         if (request.SaveMinedAffinity)
         {
-            // Remove previous affinity pairs and clusters for this facility & client
-            var oldPairs = await _dbContext.ProductAffinityPairs
-                .Where(p => p.FacilityId == request.FacilityId && p.ClientId == request.ClientId)
-                .ToListAsync(cancellationToken);
-            _dbContext.ProductAffinityPairs.RemoveRange(oldPairs);
+            if (BeforePublishHookAsync != null)
+            {
+                await BeforePublishHookAsync(cancellationToken);
+            }
 
-            var oldClusters = await _dbContext.ProductAffinityClusters
-                .Include(c => c.Members)
-                .Where(c => c.FacilityId == request.FacilityId && c.ClientId == request.ClientId)
-                .ToListAsync(cancellationToken);
-            _dbContext.ProductAffinityClusters.RemoveRange(oldClusters);
+            await ExecuteWithScopeLockAsync(request.FacilityId, request.ClientId, async ct =>
+            {
+                // Revalidate active facility/client business relationship right at the protected publication boundary
+                await ValidateActiveFacilityClientRelationshipAsync(request.FacilityId, request.ClientId, ct);
 
-            // Add new records
-            await _dbContext.ProductAffinityPairs.AddRangeAsync(calculatedPairs, cancellationToken);
-            await _dbContext.ProductAffinityClusters.AddRangeAsync(formedClusters, cancellationToken);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+                var currentActiveRuns = await _dbContext.ProductAffinityMiningRuns
+                    .Where(r => r.FacilityId == request.FacilityId && r.ClientId == request.ClientId && r.IsPersistedAsActive)
+                    .OrderByDescending(r => r.CalculatedAtUtc)
+                    .ThenByDescending(r => r.Id)
+                    .ToListAsync(ct);
+
+                var currentActive = currentActiveRuns.FirstOrDefault();
+
+                // Fencing: never allow an earlier-evaluated calculation to overwrite a newer published active run
+                if (currentActive != null && evalTime < currentActive.CalculatedAtUtc)
+                {
+                    supersededByNewerRun = true;
+                    supersedingBatchId = currentActive.MiningBatchId;
+                    _dbContext.ProductAffinityMiningRuns.Add(new ProductAffinityMiningRun
+                    {
+                        MiningBatchId = miningBatchId,
+                        FacilityId = request.FacilityId,
+                        ClientId = request.ClientId,
+                        PolicyId = isPersistedPolicy ? policy.Id : null,
+                        PolicyName = policy.Name,
+                        PolicyVersion = policy.Version,
+                        WindowStartUtc = windowStart,
+                        WindowEndUtc = windowEnd,
+                        AnalysisWindowDays = windowDays,
+                        EffectiveAlphaFdr = alphaFdr,
+                        MinOrderCount = minOrderCount,
+                        MinCoOccurrenceCount = minCoOccurrenceCount,
+                        MinSupport = minSupport,
+                        MinConfidence = minConfidence,
+                        MinLift = minLift,
+                        MinClusterLift = minClusterLift,
+                        MaxClusterSize = maxClusterSize,
+                        TotalQualifyingOrders = totalQualifyingOrders,
+                        CandidatePairsEvaluated = totalCandidatePairs,
+                        SignificantPairsCount = significantPairs.Count,
+                        ClustersFormedCount = formedClusters.Count,
+                        OutcomeStatus = "SupersededObsolete",
+                        OutcomeReason = $"Obsolete calculation ({evalTime:O}) superseded by newer published run {currentActive.MiningBatchId} ({currentActive.CalculatedAtUtc:O}).",
+                        MethodologyNote = methodologyNote,
+                        CalculatedAtUtc = evalTime,
+                        IsPersistedAsActive = false
+                    });
+                    await _dbContext.SaveChangesAsync(ct);
+                    return;
+                }
+
+                // Strictly ONE authoritative active published run per (FacilityId, ClientId) scope
+                foreach (var prev in currentActiveRuns)
+                {
+                    prev.IsPersistedAsActive = false;
+                }
+
+                // Remove previous affinity pairs and clusters for this facility & client atomically
+                var oldPairs = await _dbContext.ProductAffinityPairs
+                    .Where(p => p.FacilityId == request.FacilityId && p.ClientId == request.ClientId)
+                    .ToListAsync(ct);
+                _dbContext.ProductAffinityPairs.RemoveRange(oldPairs);
+
+                var oldClusters = await _dbContext.ProductAffinityClusters
+                    .Include(c => c.Members)
+                    .Where(c => c.FacilityId == request.FacilityId && c.ClientId == request.ClientId)
+                    .ToListAsync(ct);
+                _dbContext.ProductAffinityClusters.RemoveRange(oldClusters);
+
+                // Add new records and authoritative published run provenance
+                await _dbContext.ProductAffinityPairs.AddRangeAsync(calculatedPairs, ct);
+                await _dbContext.ProductAffinityClusters.AddRangeAsync(formedClusters, ct);
+                _dbContext.ProductAffinityMiningRuns.Add(new ProductAffinityMiningRun
+                {
+                    MiningBatchId = miningBatchId,
+                    FacilityId = request.FacilityId,
+                    ClientId = request.ClientId,
+                    PolicyId = isPersistedPolicy ? policy.Id : null,
+                    PolicyName = policy.Name,
+                    PolicyVersion = policy.Version,
+                    WindowStartUtc = windowStart,
+                    WindowEndUtc = windowEnd,
+                    AnalysisWindowDays = windowDays,
+                    EffectiveAlphaFdr = alphaFdr,
+                    MinOrderCount = minOrderCount,
+                    MinCoOccurrenceCount = minCoOccurrenceCount,
+                    MinSupport = minSupport,
+                    MinConfidence = minConfidence,
+                    MinLift = minLift,
+                    MinClusterLift = minClusterLift,
+                    MaxClusterSize = maxClusterSize,
+                    TotalQualifyingOrders = totalQualifyingOrders,
+                    CandidatePairsEvaluated = totalCandidatePairs,
+                    SignificantPairsCount = significantPairs.Count,
+                    ClustersFormedCount = formedClusters.Count,
+                    OutcomeStatus = "Succeeded",
+                    OutcomeReason = null,
+                    MethodologyNote = methodologyNote,
+                    CalculatedAtUtc = evalTime,
+                    IsPersistedAsActive = true
+                });
+                await _dbContext.SaveChangesAsync(ct);
+            }, cancellationToken);
         }
 
         // 10. Map to DTOs
@@ -320,10 +527,564 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             StatisticallySignificantPairsCount = significantPairs.Count,
             ClustersFormedCount = formedClusters.Count,
             SampleSizeSufficient = true,
-            StatusMessage = $"Affinity mining completed successfully: {significantPairs.Count} significant pairs identified, {formedClusters.Count} co-location clusters formed.",
+            StatusMessage = supersededByNewerRun
+                ? $"Calculation superseded by newer published run {supersedingBatchId}; active published model was preserved."
+                : $"Affinity mining completed successfully: {significantPairs.Count} significant pairs identified, {formedClusters.Count} co-location clusters formed.",
+            AlphaFdrUsed = alphaFdr,
+            MethodologyNote = methodologyNote,
             SignificantPairs = pairDtos,
             Clusters = clusterDtos
         };
+        }
+        catch (Exception ex) when (ex is not ValidationException && ex is not ForbiddenException && ex is not OperationCanceledException)
+        {
+            // P752-F06-R01: Record genuine execution failures as explicit Failed attempts while preserving prior published results.
+            if (request.SaveMinedAffinity)
+            {
+                try
+                {
+                    if (_dbContext is DbContext efDb)
+                    {
+                        efDb.ChangeTracker.Clear();
+                    }
+                    string truncatedReason = ex.Message.Length > 480 ? ex.Message[..480] : ex.Message;
+                    await ExecuteWithScopeLockAsync(request.FacilityId, request.ClientId, async ct =>
+                    {
+                        _dbContext.ProductAffinityMiningRuns.Add(new ProductAffinityMiningRun
+                        {
+                            MiningBatchId = miningBatchId,
+                            FacilityId = request.FacilityId,
+                            ClientId = request.ClientId,
+                            PolicyId = isPersistedPolicy ? policy.Id : null,
+                            PolicyName = policy.Name,
+                            PolicyVersion = policy.Version,
+                            WindowStartUtc = windowStart,
+                            WindowEndUtc = windowEnd,
+                            AnalysisWindowDays = windowDays,
+                            EffectiveAlphaFdr = effectiveAlphaFdr,
+                            MinOrderCount = minOrderCount,
+                            MinCoOccurrenceCount = minCoOccurrenceCount,
+                            MinSupport = minSupport,
+                            MinConfidence = minConfidence,
+                            MinLift = minLift,
+                            MinClusterLift = minClusterLift,
+                            MaxClusterSize = maxClusterSize,
+                            TotalQualifyingOrders = 0,
+                            CandidatePairsEvaluated = 0,
+                            SignificantPairsCount = 0,
+                            ClustersFormedCount = 0,
+                            OutcomeStatus = "Failed",
+                            OutcomeReason = truncatedReason,
+                            MethodologyNote = methodologyNote,
+                            CalculatedAtUtc = evalTime,
+                            IsPersistedAsActive = false
+                        });
+                        await _dbContext.SaveChangesAsync(ct);
+                    }, CancellationToken.None);
+                }
+                catch (Exception recordEx)
+                {
+                    _logger.LogError(recordEx, "Failed to persist Failed affinity mining run audit record for Facility {FacilityId}, Client {ClientId}.", request.FacilityId, request.ClientId);
+                }
+            }
+            throw;
+        }
+    }
+
+    public async Task<ProductAffinityPairsPageDto> GetAffinityPairsPageAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        decimal? minSupport = null,
+        decimal? minConfidence = null,
+        decimal? minLift = null,
+        bool onlySignificant = false,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        int safePage = Math.Max(1, page);
+        int safePageSize = Math.Clamp(pageSize, 1, 100);
+        var policy = await ResolvePolicyAsync(facilityId, clientId, cancellationToken);
+        var policyDto = MapPolicyToDto(policy);
+        decimal activePolicyAlpha = policy.AlphaFdr ?? 0.05m;
+
+        // P752-F05: Unconditionally resolve active authorized client set (active facility + active non-deleted client + active unrevoked ClientFacilityAccess).
+        var activeClientIds = await GetActiveAuthorizedClientIdsAsync(facilityId, cancellationToken);
+        List<Guid> scopedClientIds;
+
+        if (clientId.HasValue && clientId.Value != Guid.Empty)
+        {
+            if (!activeClientIds.Contains(clientId.Value))
+            {
+                throw new ForbiddenException($"Client '{clientId.Value}' does not have an active, unrevoked relationship with active facility '{facilityId}'.");
+            }
+            scopedClientIds = [clientId.Value];
+        }
+        else
+        {
+            scopedClientIds = activeClientIds;
+        }
+
+        // Fail closed unconditionally when no active authorized clients exist — NEVER leak revoked/inactive historical rows.
+        if (scopedClientIds.Count == 0)
+        {
+            return new ProductAffinityPairsPageDto
+            {
+                FacilityId = facilityId,
+                ClientId = clientId,
+                Items = [],
+                TotalCount = 0,
+                Page = safePage,
+                PageSize = safePageSize,
+                EffectivePolicy = policyDto,
+                LastMinedAtUtc = null,
+                TotalQualifyingOrders = 0,
+                IsInsufficientEvidence = true,
+                InsufficientEvidenceReason = "No active authorized client relationships exist for this facility scope.",
+                MethodologyNote = $"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (active policy α = {activePolicyAlpha:0.####}) — deterministic statistics, not trained ML.",
+                LastRunStatus = "NeverRun",
+                ActivePolicyAlphaFdr = activePolicyAlpha,
+                ClientRunProvenances = []
+            };
+        }
+
+        var query = _dbContext.ProductAffinityPairs
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId && scopedClientIds.Contains(p.ClientId));
+
+        // Compute unfiltered freshness & sample metadata for this scope
+        var metaSummary = await query
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                LastMinedAtUtc = (DateTime?)g.Max(p => p.CalculatedAtUtc),
+                MaxOrders = g.Max(p => p.TotalOrdersEvaluated),
+                TotalScopePairs = g.Count()
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var runMeta = await BuildRunProvenanceSummaryAsync(facilityId, clientId, scopedClientIds, activePolicyAlpha, cancellationToken);
+
+        if (onlySignificant)
+            query = query.Where(p => p.IsStatisticallySignificant);
+        if (minSupport.HasValue)
+            query = query.Where(p => p.Support >= minSupport.Value);
+        if (minConfidence.HasValue)
+            query = query.Where(p => p.MaxConfidence >= minConfidence.Value);
+        if (minLift.HasValue)
+            query = query.Where(p => p.Lift >= minLift.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLowerInvariant();
+            query = query.Where(p => p.ItemASku.ToLower().Contains(term) || p.ItemBSku.ToLower().Contains(term));
+        }
+
+        int totalCount = await query.CountAsync(cancellationToken);
+        var rows = await query
+            .OrderByDescending(p => p.IsStatisticallySignificant)
+            .ThenByDescending(p => p.Lift)
+            .ThenByDescending(p => p.Support)
+            .ThenBy(p => p.ItemASku)
+            .ThenBy(p => p.ItemBSku)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
+            .ToListAsync(cancellationToken);
+
+        int qualifyingOrders = runMeta.PersistedRun?.TotalQualifyingOrders ?? metaSummary?.MaxOrders ?? 0;
+        DateTime? lastMinedAtUtc = runMeta.PersistedRun?.CalculatedAtUtc ?? metaSummary?.LastMinedAtUtc;
+        bool hasPersistedData = metaSummary != null || runMeta.PersistedRun != null;
+        bool insufficient = !hasPersistedData || qualifyingOrders < (runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount);
+        string? insufficientReason = !hasPersistedData
+            ? (runMeta.LatestRun?.OutcomeStatus == "InsufficientEvidence"
+                ? runMeta.LatestRun.OutcomeReason
+                : $"No persisted product affinity mining results exist for this scope. At least {policy.MinOrderCount} qualifying orders per client are required before statistically significant pairs can be mined.")
+            : (qualifyingOrders < (runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount)
+                ? $"Insufficient order history: {qualifyingOrders} qualifying orders evaluated, below policy minimum of {runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount}."
+                : null);
+
+        return new ProductAffinityPairsPageDto
+        {
+            FacilityId = facilityId,
+            ClientId = clientId,
+            Items = rows.Select(MapPairToDto).ToList(),
+            TotalCount = totalCount,
+            Page = safePage,
+            PageSize = safePageSize,
+            EffectivePolicy = policyDto,
+            LastMinedAtUtc = lastMinedAtUtc,
+            TotalQualifyingOrders = qualifyingOrders,
+            IsInsufficientEvidence = insufficient,
+            InsufficientEvidenceReason = insufficientReason,
+            MethodologyNote = runMeta.MethodologyNote,
+            LastRunStatus = runMeta.LastRunStatus,
+            LastRunCalculatedAtUtc = runMeta.LastRunCalculatedAtUtc,
+            LastRunOutcomeReason = runMeta.LastRunOutcomeReason,
+            IsStale = runMeta.IsStale,
+            StaleReason = runMeta.StaleReason,
+            PersistedAlphaFdr = runMeta.PersistedAlphaFdr,
+            ActivePolicyAlphaFdr = activePolicyAlpha,
+            PersistedRunProvenance = runMeta.PersistedRun,
+            ClientRunProvenances = runMeta.ClientProvenances
+        };
+    }
+
+    public async Task<ProductAffinityClustersResponseDto> GetAffinityClustersWithMetaAsync(
+        Guid facilityId,
+        Guid? clientId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var policy = await ResolvePolicyAsync(facilityId, clientId, cancellationToken);
+        var policyDto = MapPolicyToDto(policy);
+        decimal activePolicyAlpha = policy.AlphaFdr ?? 0.05m;
+
+        // P752-F05: Unconditionally resolve active authorized client set.
+        var activeClientIds = await GetActiveAuthorizedClientIdsAsync(facilityId, cancellationToken);
+        List<Guid> scopedClientIds;
+
+        if (clientId.HasValue && clientId.Value != Guid.Empty)
+        {
+            if (!activeClientIds.Contains(clientId.Value))
+            {
+                throw new ForbiddenException($"Client '{clientId.Value}' does not have an active, unrevoked relationship with active facility '{facilityId}'.");
+            }
+            scopedClientIds = [clientId.Value];
+        }
+        else
+        {
+            scopedClientIds = activeClientIds;
+        }
+
+        // Fail closed unconditionally when no active authorized clients exist.
+        if (scopedClientIds.Count == 0)
+        {
+            return new ProductAffinityClustersResponseDto
+            {
+                FacilityId = facilityId,
+                ClientId = clientId,
+                Clusters = [],
+                EffectivePolicy = policyDto,
+                LastMinedAtUtc = null,
+                TotalQualifyingOrders = 0,
+                IsInsufficientEvidence = true,
+                InsufficientEvidenceReason = "No active authorized client relationships exist for this facility scope.",
+                MethodologyNote = $"Deterministic union-find co-location clusters (max size {policy.MaxClusterSize}, min cluster lift {policy.MinClusterLift:0.##}, active policy BY-FDR α = {activePolicyAlpha:0.####}). Advisory co-location recommendations only; statistical association does not imply causation.",
+                LastRunStatus = "NeverRun",
+                ActivePolicyAlphaFdr = activePolicyAlpha,
+                ClientRunProvenances = []
+            };
+        }
+
+        var clusterQuery = _dbContext.ProductAffinityClusters
+            .AsNoTracking()
+            .Include(c => c.Members)
+            .Where(c => c.FacilityId == facilityId && scopedClientIds.Contains(c.ClientId));
+
+        var pairQuery = _dbContext.ProductAffinityPairs
+            .AsNoTracking()
+            .Where(p => p.FacilityId == facilityId && scopedClientIds.Contains(p.ClientId));
+
+        var clusters = await clusterQuery
+            .OrderByDescending(c => c.AverageLift)
+            .ThenBy(c => c.ClusterCode)
+            .ToListAsync(cancellationToken);
+
+        var metaSummary = await pairQuery
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                LastMinedAtUtc = (DateTime?)g.Max(p => p.CalculatedAtUtc),
+                MaxOrders = g.Max(p => p.TotalOrdersEvaluated)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var runMeta = await BuildRunProvenanceSummaryAsync(facilityId, clientId, scopedClientIds, activePolicyAlpha, cancellationToken);
+
+        int qualifyingOrders = runMeta.PersistedRun?.TotalQualifyingOrders ?? metaSummary?.MaxOrders ?? 0;
+        DateTime? lastMinedAtUtc = runMeta.PersistedRun?.CalculatedAtUtc ?? metaSummary?.LastMinedAtUtc;
+        bool hasPersistedData = metaSummary != null || runMeta.PersistedRun != null;
+        bool insufficient = !hasPersistedData || qualifyingOrders < (runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount);
+        string? insufficientReason = !hasPersistedData
+            ? (runMeta.LatestRun?.OutcomeStatus == "InsufficientEvidence"
+                ? runMeta.LatestRun.OutcomeReason
+                : $"No persisted product affinity clusters exist for this scope. Run authorized affinity mining once at least {policy.MinOrderCount} qualifying orders are available.")
+            : (qualifyingOrders < (runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount)
+                ? $"Insufficient order history: {qualifyingOrders} qualifying orders evaluated, below policy minimum of {runMeta.PersistedRun?.MinOrderCount ?? policy.MinOrderCount}."
+                : null);
+
+        string clusterMethodology = runMeta.PersistedRun != null
+            ? $"Deterministic union-find co-location clusters (max size {runMeta.PersistedRun.MaxClusterSize}, min cluster lift {runMeta.PersistedRun.MinClusterLift:0.##}, persisted BY-FDR α = {runMeta.PersistedRun.EffectiveAlphaFdr:0.####}). Advisory co-location recommendations only; statistical association does not imply causation."
+            : (runMeta.ClientProvenances.Count > 1
+                ? "Independent per-client deterministic union-find co-location clusters (see ClientRunProvenances for each client's persisted BY-FDR α and observation window). Advisory co-location recommendations only."
+                : $"Deterministic union-find co-location clusters (max size {policy.MaxClusterSize}, min cluster lift {policy.MinClusterLift:0.##}, active policy BY-FDR α = {activePolicyAlpha:0.####}). Advisory co-location recommendations only; statistical association does not imply causation.");
+
+        return new ProductAffinityClustersResponseDto
+        {
+            FacilityId = facilityId,
+            ClientId = clientId,
+            Clusters = clusters.Select(MapClusterToDto).ToList(),
+            EffectivePolicy = policyDto,
+            LastMinedAtUtc = lastMinedAtUtc,
+            TotalQualifyingOrders = qualifyingOrders,
+            IsInsufficientEvidence = insufficient,
+            InsufficientEvidenceReason = insufficientReason,
+            MethodologyNote = clusterMethodology,
+            LastRunStatus = runMeta.LastRunStatus,
+            LastRunCalculatedAtUtc = runMeta.LastRunCalculatedAtUtc,
+            LastRunOutcomeReason = runMeta.LastRunOutcomeReason,
+            IsStale = runMeta.IsStale,
+            StaleReason = runMeta.StaleReason,
+            PersistedAlphaFdr = runMeta.PersistedAlphaFdr,
+            ActivePolicyAlphaFdr = activePolicyAlpha,
+            PersistedRunProvenance = runMeta.PersistedRun,
+            ClientRunProvenances = runMeta.ClientProvenances
+        };
+    }
+
+    private static void ValidateMiningOverrides(MineProductAffinityRequestDto request)
+    {
+        if (request.AnalysisWindowDays.HasValue && (request.AnalysisWindowDays.Value < 1 || request.AnalysisWindowDays.Value > 3650))
+            throw new ValidationException(nameof(request.AnalysisWindowDays), "AnalysisWindowDays must be between 1 and 3650.");
+        if (request.MinOrderCount.HasValue && (request.MinOrderCount.Value < 1 || request.MinOrderCount.Value > 1_000_000))
+            throw new ValidationException(nameof(request.MinOrderCount), "MinOrderCount must be between 1 and 1,000,000.");
+        if (request.MinCoOccurrenceCount.HasValue && (request.MinCoOccurrenceCount.Value < 1 || request.MinCoOccurrenceCount.Value > 1_000_000))
+            throw new ValidationException(nameof(request.MinCoOccurrenceCount), "MinCoOccurrenceCount must be between 1 and 1,000,000.");
+        if (request.MinSupport.HasValue && (request.MinSupport.Value < 0m || request.MinSupport.Value > 1m))
+            throw new ValidationException(nameof(request.MinSupport), "MinSupport must be between 0 and 1.");
+        if (request.MinConfidence.HasValue && (request.MinConfidence.Value < 0m || request.MinConfidence.Value > 1m))
+            throw new ValidationException(nameof(request.MinConfidence), "MinConfidence must be between 0 and 1.");
+        if (request.MinLift.HasValue && (request.MinLift.Value <= 0m || request.MinLift.Value > 1000m))
+            throw new ValidationException(nameof(request.MinLift), "MinLift must be strictly greater than 0 and at most 1000.");
+        if (request.MinClusterLift.HasValue && (request.MinClusterLift.Value < 1.0m || request.MinClusterLift.Value > 1000m))
+            throw new ValidationException(nameof(request.MinClusterLift), "MinClusterLift must be at least 1.0 and at most 1000.");
+        if (request.MaxClusterSize.HasValue && (request.MaxClusterSize.Value < 2 || request.MaxClusterSize.Value > 100))
+            throw new ValidationException(nameof(request.MaxClusterSize), "MaxClusterSize must be between 2 and 100.");
+        if (request.AlphaFdr.HasValue && (request.AlphaFdr.Value <= 0m || request.AlphaFdr.Value >= 0.5m))
+            throw new ValidationException(nameof(request.AlphaFdr), "AlphaFdr must be strictly between 0 and 0.5 (e.g., 0.01 or 0.05).");
+        if (request.WindowStartUtc.HasValue && request.WindowEndUtc.HasValue && request.WindowStartUtc.Value >= request.WindowEndUtc.Value)
+            throw new ValidationException(nameof(request.WindowStartUtc), "WindowStartUtc must be strictly earlier than WindowEndUtc.");
+    }
+
+    private async Task<List<Guid>> GetActiveAuthorizedClientIdsAsync(Guid facilityId, CancellationToken ct)
+    {
+        bool facilityActive = await _dbContext.Facilities
+            .AsNoTracking()
+            .AnyAsync(f => f.Id == facilityId && f.IsActive && !f.IsDeleted, ct);
+        if (!facilityActive)
+        {
+            return [];
+        }
+
+        return await (
+            from a in _dbContext.ClientFacilityAccesses.AsNoTracking()
+            join c in _dbContext.Clients.AsNoTracking() on a.ClientId equals c.Id
+            where a.FacilityId == facilityId
+                  && a.Status == FacilityAccessStatus.Active
+                  && a.RevokedAtUtc == null
+                  && !c.IsDeleted
+                  && c.Status == ClientStatus.Active
+            select a.ClientId)
+            .Distinct()
+            .ToListAsync(ct);
+    }
+
+    private async Task ValidateActiveFacilityClientRelationshipAsync(Guid facilityId, Guid clientId, CancellationToken ct)
+    {
+        if (facilityId == Guid.Empty || clientId == Guid.Empty)
+        {
+            throw new ValidationException("Scope", "Valid FacilityId and ClientId are required for product affinity mining.");
+        }
+
+        bool facilityActive = await _dbContext.Facilities
+            .AsNoTracking()
+            .AnyAsync(f => f.Id == facilityId && f.IsActive && !f.IsDeleted, ct);
+        if (!facilityActive)
+        {
+            throw new ForbiddenException($"Facility '{facilityId}' is inactive or does not exist.");
+        }
+
+        bool clientActive = await _dbContext.Clients
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == clientId && !c.IsDeleted && c.Status == ClientStatus.Active, ct);
+        if (!clientActive)
+        {
+            throw new ForbiddenException($"Client '{clientId}' is inactive, deleted, or does not exist.");
+        }
+
+        bool hasActiveAccess = await _dbContext.ClientFacilityAccesses
+            .AsNoTracking()
+            .AnyAsync(a => a.FacilityId == facilityId
+                           && a.ClientId == clientId
+                           && a.Status == FacilityAccessStatus.Active
+                           && a.RevokedAtUtc == null, ct);
+        if (!hasActiveAccess)
+        {
+            throw new ForbiddenException($"Client '{clientId}' does not have an active, unrevoked relationship with facility '{facilityId}'.");
+        }
+    }
+
+    private async Task ExecuteWithScopeLockAsync(Guid facilityId, Guid clientId, Func<CancellationToken, Task> action, CancellationToken ct)
+    {
+        if (_dbContext is DbContext efDb && efDb.Database.IsRelational())
+        {
+            bool isPostgres = efDb.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
+            var existingTx = efDb.Database.CurrentTransaction;
+            if (existingTx == null)
+            {
+                var strategy = efDb.Database.CreateExecutionStrategy();
+                await strategy.ExecuteAsync(async () =>
+                {
+                    await using var tx = await efDb.Database.BeginTransactionAsync(ct);
+                    if (isPostgres)
+                    {
+                        string lockKey = $"affinity_mine:{facilityId:N}:{clientId:N}";
+                        await efDb.Database.ExecuteSqlInterpolatedAsync(
+                            $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))", ct);
+                    }
+                    await action(ct);
+                    await tx.CommitAsync(ct);
+                });
+                return;
+            }
+            if (isPostgres)
+            {
+                string lockKey = $"affinity_mine:{facilityId:N}:{clientId:N}";
+                await efDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0::bigint))", ct);
+            }
+            await action(ct);
+            return;
+        }
+
+        await action(ct);
+    }
+
+    private async Task<(
+        ProductAffinityMiningRunProvenanceDto? PersistedRun,
+        ProductAffinityMiningRun? LatestRun,
+        List<ProductAffinityMiningRunProvenanceDto> ClientProvenances,
+        string LastRunStatus,
+        DateTime? LastRunCalculatedAtUtc,
+        string? LastRunOutcomeReason,
+        bool IsStale,
+        string? StaleReason,
+        decimal? PersistedAlphaFdr,
+        string MethodologyNote)> BuildRunProvenanceSummaryAsync(
+        Guid facilityId,
+        Guid? explicitClientId,
+        List<Guid> scopedClientIds,
+        decimal activePolicyAlpha,
+        CancellationToken ct)
+    {
+        var runs = await _dbContext.ProductAffinityMiningRuns
+            .AsNoTracking()
+            .Where(r => r.FacilityId == facilityId && scopedClientIds.Contains(r.ClientId))
+            .OrderByDescending(r => r.CreatedAt)
+            .ThenByDescending(r => r.CalculatedAtUtc)
+            .ThenByDescending(r => r.Id)
+            .ToListAsync(ct);
+
+        var clientProvenances = new List<ProductAffinityMiningRunProvenanceDto>();
+        foreach (var grp in runs.GroupBy(r => r.ClientId))
+        {
+            // P752-F06-R01: Authoritative published run is identified strictly by IsPersistedAsActive == true,
+            // never inferred merely from latest timestamp. Ignore SupersededObsolete when checking latest valid attempt.
+            var persistedForClient = grp.FirstOrDefault(r => r.IsPersistedAsActive);
+            var latestForClient = grp.FirstOrDefault(r => !string.Equals(r.OutcomeStatus, "SupersededObsolete", StringComparison.OrdinalIgnoreCase))
+                ?? grp.First();
+            var clientPolicy = await ResolvePolicyAsync(facilityId, grp.Key, ct);
+            decimal clientActiveAlpha = clientPolicy.AlphaFdr ?? 0.05m;
+
+            bool clientStale = false;
+            string? clientStaleReason = null;
+            if (persistedForClient != null && latestForClient.Id != persistedForClient.Id && !latestForClient.IsPersistedAsActive)
+            {
+                clientStale = true;
+                clientStaleReason = $"Latest mining attempt ({latestForClient.CalculatedAtUtc:yyyy-MM-dd HH:mm} UTC) ended with {latestForClient.OutcomeStatus}: {latestForClient.OutcomeReason ?? "see run log"}. Displaying historical results from {persistedForClient.CalculatedAtUtc:yyyy-MM-dd HH:mm} UTC.";
+            }
+            else if (persistedForClient != null && persistedForClient.EffectiveAlphaFdr != clientActiveAlpha)
+            {
+                clientStale = true;
+                clientStaleReason = $"Active policy BY-FDR α ({clientActiveAlpha:0.####}) differs from persisted run α ({persistedForClient.EffectiveAlphaFdr:0.####}). Re-mine to apply current policy.";
+            }
+
+            var basis = persistedForClient ?? latestForClient;
+            clientProvenances.Add(new ProductAffinityMiningRunProvenanceDto
+            {
+                RunId = basis.Id,
+                MiningBatchId = basis.MiningBatchId,
+                FacilityId = basis.FacilityId,
+                ClientId = basis.ClientId,
+                PolicyId = basis.PolicyId,
+                PolicyName = basis.PolicyName,
+                PolicyVersion = basis.PolicyVersion,
+                WindowStartUtc = basis.WindowStartUtc,
+                WindowEndUtc = basis.WindowEndUtc,
+                AnalysisWindowDays = basis.AnalysisWindowDays,
+                EffectiveAlphaFdr = basis.EffectiveAlphaFdr,
+                MinOrderCount = basis.MinOrderCount,
+                MinCoOccurrenceCount = basis.MinCoOccurrenceCount,
+                MinSupport = basis.MinSupport,
+                MinConfidence = basis.MinConfidence,
+                MinLift = basis.MinLift,
+                MinClusterLift = basis.MinClusterLift,
+                MaxClusterSize = basis.MaxClusterSize,
+                TotalQualifyingOrders = basis.TotalQualifyingOrders,
+                CandidatePairsEvaluated = basis.CandidatePairsEvaluated,
+                SignificantPairsCount = basis.SignificantPairsCount,
+                ClustersFormedCount = basis.ClustersFormedCount,
+                OutcomeStatus = latestForClient.OutcomeStatus,
+                OutcomeReason = latestForClient.OutcomeReason,
+                MethodologyNote = basis.MethodologyNote,
+                CalculatedAtUtc = basis.CalculatedAtUtc,
+                IsPersistedAsActive = persistedForClient != null,
+                ActivePolicyAlphaFdr = clientActiveAlpha,
+                IsStale = clientStale,
+                StaleReason = clientStaleReason
+            });
+        }
+
+        var latestOverall = runs.FirstOrDefault(r => !string.Equals(r.OutcomeStatus, "SupersededObsolete", StringComparison.OrdinalIgnoreCase))
+            ?? runs.FirstOrDefault();
+        var singleClientProv = explicitClientId.HasValue
+            ? clientProvenances.FirstOrDefault(p => p.ClientId == explicitClientId.Value)
+            : (clientProvenances.Count == 1 ? clientProvenances[0] : null);
+
+        bool anyStale = clientProvenances.Any(p => p.IsStale);
+        string? staleReason = singleClientProv?.StaleReason
+            ?? clientProvenances.FirstOrDefault(p => p.IsStale)?.StaleReason;
+
+        decimal? persistedAlpha = singleClientProv != null && singleClientProv.IsPersistedAsActive
+            ? singleClientProv.EffectiveAlphaFdr
+            : (clientProvenances.Where(p => p.IsPersistedAsActive).Select(p => p.EffectiveAlphaFdr).Distinct().Count() == 1
+                ? clientProvenances.First(p => p.IsPersistedAsActive).EffectiveAlphaFdr
+                : null);
+
+        string methodologyNote;
+        if (singleClientProv != null)
+        {
+            methodologyNote = singleClientProv.MethodologyNote;
+        }
+        else if (clientProvenances.Count > 1)
+        {
+            methodologyNote = "Independent per-client Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control — see ClientRunProvenances for each client's exact persisted α and observation window. Statistical association does not imply causation.";
+        }
+        else
+        {
+            methodologyNote = $"Frequentist Market-Basket Association Analysis with Yates-corrected Chi-Square (df=1) and Benjamini-Yekutieli FDR control (active policy α = {activePolicyAlpha:0.####}) — deterministic statistics, not trained ML. Statistical association does not imply causation.";
+        }
+
+        return (
+            PersistedRun: singleClientProv != null && singleClientProv.IsPersistedAsActive ? singleClientProv : null,
+            LatestRun: latestOverall,
+            ClientProvenances: clientProvenances,
+            LastRunStatus: latestOverall?.OutcomeStatus ?? "NeverRun",
+            LastRunCalculatedAtUtc: latestOverall?.CalculatedAtUtc,
+            LastRunOutcomeReason: latestOverall?.OutcomeReason,
+            IsStale: anyStale,
+            StaleReason: staleReason,
+            PersistedAlphaFdr: persistedAlpha,
+            MethodologyNote: methodologyNote);
     }
 
     /// <inheritdoc />
@@ -426,7 +1187,8 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
                 SeasonalStartDateUtc = dto.SeasonalStartDateUtc,
                 SeasonalEndDateUtc = dto.SeasonalEndDateUtc,
                 IsActive = dto.IsActive,
-                Version = dto.Version
+                Version = dto.Version,
+                AlphaFdr = dto.AlphaFdr > 0m && dto.AlphaFdr < 0.5m ? dto.AlphaFdr : 0.05m
             };
             await _dbContext.ProductAffinityPolicies.AddAsync(existing, cancellationToken);
         }
@@ -447,6 +1209,7 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
             existing.SeasonalStartDateUtc = dto.SeasonalStartDateUtc;
             existing.SeasonalEndDateUtc = dto.SeasonalEndDateUtc;
             existing.IsActive = dto.IsActive;
+            existing.AlphaFdr = dto.AlphaFdr > 0m && dto.AlphaFdr < 0.5m ? dto.AlphaFdr : (existing.AlphaFdr ?? 0.05m);
             existing.Version += 1;
         }
 
@@ -461,12 +1224,17 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         Guid? clientId,
         CancellationToken cancellationToken)
     {
+        var nowUtc = DateTime.UtcNow;
         // 1. Specific facility + client
         if (clientId.HasValue)
         {
             var clientPolicy = await _dbContext.ProductAffinityPolicies
                 .AsNoTracking()
-                .Where(p => p.FacilityId == facilityId && p.ClientId == clientId.Value && p.IsActive)
+                .Where(p => p.FacilityId == facilityId &&
+                            p.ClientId == clientId.Value &&
+                            p.IsActive &&
+                            (!p.SeasonalStartDateUtc.HasValue || p.SeasonalStartDateUtc.Value <= nowUtc) &&
+                            (!p.SeasonalEndDateUtc.HasValue || p.SeasonalEndDateUtc.Value >= nowUtc))
                 .OrderByDescending(p => p.Version)
                 .FirstOrDefaultAsync(cancellationToken);
 
@@ -476,7 +1244,11 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         // 2. Facility default
         var facilityPolicy = await _dbContext.ProductAffinityPolicies
             .AsNoTracking()
-            .Where(p => p.FacilityId == facilityId && p.ClientId == null && p.IsActive)
+            .Where(p => p.FacilityId == facilityId &&
+                        p.ClientId == null &&
+                        p.IsActive &&
+                        (!p.SeasonalStartDateUtc.HasValue || p.SeasonalStartDateUtc.Value <= nowUtc) &&
+                        (!p.SeasonalEndDateUtc.HasValue || p.SeasonalEndDateUtc.Value >= nowUtc))
             .OrderByDescending(p => p.Version)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -720,7 +1492,8 @@ public class ProductAffinityMiningService : IProductAffinityMiningService
         SeasonalStartDateUtc = p.SeasonalStartDateUtc,
         SeasonalEndDateUtc = p.SeasonalEndDateUtc,
         IsActive = p.IsActive,
-        Version = p.Version
+        Version = p.Version,
+        AlphaFdr = p.AlphaFdr ?? 0.05m
     };
 
     /// <summary>

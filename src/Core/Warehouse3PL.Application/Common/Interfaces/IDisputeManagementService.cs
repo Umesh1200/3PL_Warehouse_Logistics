@@ -52,5 +52,12 @@ public interface IDisputeManagementService
     Task<InvoiceDisputeDto> ReviewDisputeAsync(ReviewDisputeRequest request, CancellationToken cancellationToken = default);
     Task<InvoiceDisputeDto> ResolveDisputeAsync(ResolveDisputeRequest request, CancellationToken cancellationToken = default);
     Task<InvoiceDisputeDto?> GetDisputeByIdAsync(Guid disputeId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<InvoiceDisputeDto>> GetDisputesAsync(
+        Guid clientId,
+        Guid? invoiceId = null,
+        DisputeStatus? status = null,
+        int page = 1,
+        int pageSize = 50,
+        CancellationToken cancellationToken = default);
 }
 

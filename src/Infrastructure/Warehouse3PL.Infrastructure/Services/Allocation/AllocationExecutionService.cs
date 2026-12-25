@@ -39,77 +39,106 @@ public class AllocationExecutionService : IAllocationExecutionService
         Guid? userId = null,
         CancellationToken cancellationToken = default)
     {
-        const int maxAttempts = 3;
+        if (strategyOverride.HasValue && !Enum.IsDefined(typeof(AllocationStrategyType), strategyOverride.Value))
+        {
+            throw new ValidationException(nameof(strategyOverride), $"Invalid allocation strategy override '{strategyOverride.Value}'.");
+        }
+
+        const int maxAttempts = 5;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            await _context.BeginTransactionAsync(cancellationToken);
-
             try
             {
-                // 1. Retrieve order aggregate root with lines, items, and allocations
-                var order = await _context.OutboundOrders
-                    .Include(o => o.Lines)
-                        .ThenInclude(l => l.Item)
-                    .Include(o => o.Lines)
-                        .ThenInclude(l => l.Allocations)
-                    .Include(o => o.Shortages)
-                    .Include(o => o.StatusHistories)
-                    .FirstOrDefaultAsync(o => o.Id == outboundOrderId, cancellationToken);
-
-                if (order == null)
+                return await _context.ExecuteInTransactionAsync(async () =>
                 {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    throw new EntityNotFoundException(nameof(OutboundOrder), outboundOrderId);
-                }
+                    var heldStockLocks = new List<IAsyncDisposable>();
+                    var lockedStockIds = new HashSet<Guid>();
 
-                // 2. Tenant isolation verification
-                if (!_tenantProvider.BypassTenantFilter && _tenantProvider.TenantId.HasValue)
-                {
-                    if (order.ClientId != _tenantProvider.TenantId.Value)
+                    async Task AcquireNewStockLocksAsync(IEnumerable<Guid> stockIds)
                     {
-                        await _context.RollbackTransactionAsync(cancellationToken);
-                        throw new UnauthorizedAccessException($"Cross-tenant allocation attempt rejected for order '{order.OrderNumber}'.");
+                        var newIds = stockIds
+                            .Where(id => id != Guid.Empty && lockedStockIds.Add(id))
+                            .OrderBy(id => id)
+                            .ToList();
+
+                        if (newIds.Count > 0)
+                        {
+                            heldStockLocks.Add(await _context.AcquireStockAllocationLocksAsync(newIds, cancellationToken));
+                        }
                     }
-                }
 
-                // 3. Lifecycle state checks
-                if (order.IsOnHold)
-                {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    throw new InvalidDomainStateException(
-                        $"Cannot allocate order '{order.OrderNumber}' because it is currently OnHold (Reason: {order.HoldReason}).");
-                }
+                    try
+                    {
+                        // 1. Retrieve order aggregate root with lines, items, and allocations
+                        var order = await _context.OutboundOrders
+                            .Include(o => o.Lines)
+                                .ThenInclude(l => l.Item)
+                            .Include(o => o.Lines)
+                                .ThenInclude(l => l.Allocations)
+                            .Include(o => o.Shortages)
+                            .Include(o => o.StatusHistories)
+                            .FirstOrDefaultAsync(o => o.Id == outboundOrderId, cancellationToken)
+                            ?? throw new EntityNotFoundException(nameof(OutboundOrder), outboundOrderId);
 
-                if (order.Status == OutboundOrderStatus.Completed || order.Status == OutboundOrderStatus.Cancelled)
-                {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    throw new InvalidDomainStateException(
-                        $"Cannot allocate order '{order.OrderNumber}' with status '{order.Status}'.");
-                }
+                        // 2. Tenant isolation verification
+                        if (!_tenantProvider.BypassTenantFilter && _tenantProvider.TenantId.HasValue)
+                        {
+                            if (order.ClientId != _tenantProvider.TenantId.Value)
+                            {
+                                throw new ForbiddenException($"Cross-tenant allocation attempt rejected for order '{order.OrderNumber}'.");
+                            }
+                        }
 
-                // 4. Duplicate request / idempotency protection
-                if (!string.IsNullOrWhiteSpace(idempotencyKey) &&
-                    string.Equals(order.AllocationIdempotencyKey, idempotencyKey, StringComparison.Ordinal))
-                {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    return BuildSummary(order, isDuplicate: true, attempt: attempt);
-                }
+                        // 3. Lifecycle state checks
+                        if (order.IsOnHold)
+                        {
+                            throw new InvalidDomainStateException(
+                                $"Cannot allocate order '{order.OrderNumber}' because it is currently OnHold (Reason: {order.HoldReason}).");
+                        }
 
-                var activeLines = order.Lines
-                    .Where(l => !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled && l.RemainingDemand > 0)
-                    .OrderBy(l => l.LineNumber)
-                    .ToList();
+                        if (order.Status == OutboundOrderStatus.Completed || order.Status == OutboundOrderStatus.Cancelled)
+                        {
+                            throw new InvalidDomainStateException(
+                                $"Cannot allocate order '{order.OrderNumber}' with status '{order.Status}'.");
+                        }
 
-                if (activeLines.Count == 0)
-                {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    return BuildSummary(order, isDuplicate: false, attempt: attempt);
-                }
+                        // 4. Duplicate request / idempotency protection
+                        if (!string.IsNullOrWhiteSpace(idempotencyKey) &&
+                            string.Equals(order.AllocationIdempotencyKey, idempotencyKey, StringComparison.Ordinal))
+                        {
+                            return BuildSummary(order, isDuplicate: true, attempt: attempt);
+                        }
+
+                        var activeLines = order.Lines
+                            .Where(l => !l.IsDeleted && l.Status != OutboundOrderLineStatus.Cancelled && l.RemainingDemand > 0)
+                            .OrderBy(l => l.LineNumber)
+                            .ToList();
+
+                        if (activeLines.Count == 0)
+                        {
+                            return BuildSummary(order, isDuplicate: false, attempt: attempt);
+                        }
+
+                // Pre-lock candidate stock rows for all active SKUs in global sorted StockOnHandId order BEFORE planning
+                // so concurrent allocators serialize cleanly without stale plans, InMemory lock gaps, or lock-order deadlocks.
+                var activeItemIds = activeLines.Select(l => l.ItemId).Distinct().OrderBy(id => id).ToList();
+                await _context.AcquireSharedItemLifecycleLocksAsync(activeItemIds, cancellationToken);
+
+                var preLockStockIds = await _context.StockOnHand
+                    .AsNoTracking()
+                    .Where(s => s.ClientId == order.ClientId &&
+                                s.FacilityId == order.FacilityId &&
+                                activeItemIds.Contains(s.ItemId) &&
+                                s.QtyAvailable > 0)
+                    .Select(s => s.Id)
+                    .ToListAsync(cancellationToken);
+                await AcquireNewStockLocksAsync(preLockStockIds);
 
                 // 5. Execute allocation planning & transactional reservation per line
-                foreach (var line in activeLines)
+                for (var lineIndex = 0; lineIndex < activeLines.Count; lineIndex++)
                 {
+                    var line = activeLines[lineIndex];
                     var request = new AllocationRequest
                     {
                         ClientId = order.ClientId,
@@ -119,64 +148,152 @@ public class AllocationExecutionService : IAllocationExecutionService
                         ItemId = line.ItemId,
                         QuantityRequested = line.RemainingDemand,
                         RequiredLotNumber = line.RequiredLotNumber,
-                        MinExpiryDateUtc = line.MinExpiryDateUtc
+                        MinExpiryDateUtc = line.MinExpiryDateUtc,
+                        StrategyOverride = strategyOverride
                     };
 
                     var linePlan = await _allocationEngine.PlanLineAllocationAsync(request, cancellationToken);
 
-                    foreach (var candidatePlan in linePlan.CandidateAllocations)
+                    async Task<bool> ReserveFromPlanAsync(LineAllocationPlan activePlan, AllocationRequest activeRequest)
                     {
-                        if (line.RemainingDemand <= 0) break;
+                        var depletedDuringReservation = false;
+                        var candidateStockIds = activePlan.CandidateAllocations
+                            .Select(c => c.StockOnHandId)
+                            .ToList();
 
-                        // Revalidate candidate stock balance inside transaction
-                        var stock = await _context.StockOnHand
-                            .Include(s => s.Location)
-                                .ThenInclude(l => l.Locks)
-                            .Include(s => s.Location)
-                                .ThenInclude(l => l.Zone)
-                            .Include(s => s.Lot)
-                            .Include(s => s.Item)
-                            .FirstOrDefaultAsync(s => s.Id == candidatePlan.StockOnHandId, cancellationToken);
+                        await AcquireNewStockLocksAsync(candidateStockIds);
 
-                        if (stock == null) continue;
+                        foreach (var candidatePlan in activePlan.CandidateAllocations)
+                        {
+                            if (line.RemainingDemand <= 0) break;
 
-                        var eligibility = _candidateFilter.Evaluate(stock, request);
-                        if (!eligibility.IsEligible) continue;
+                            // Revalidate candidate stock balance inside transaction after locking
+                            var stock = await _context.StockOnHand
+                                .Include(s => s.Location)
+                                    .ThenInclude(l => l.Locks)
+                                .Include(s => s.Location)
+                                    .ThenInclude(l => l.Zone)
+                                .Include(s => s.Location)
+                                    .ThenInclude(l => l.StorageProfile)
+                                .Include(s => s.Lot)
+                                .Include(s => s.Item)
+                                .Include(s => s.HandlingUnit)
+                                .FirstOrDefaultAsync(s => s.Id == candidatePlan.StockOnHandId, cancellationToken);
 
-                        var availableNow = stock.QtyAvailable;
-                        if (availableNow <= 0) continue;
+                            if (stock == null)
+                            {
+                                depletedDuringReservation = true;
+                                continue;
+                            }
 
-                        var qtyToReserve = Math.Min(line.RemainingDemand, Math.Min(candidatePlan.QuantityAllocated, availableNow));
-                        if (qtyToReserve <= 0) continue;
+                            var eligibility = _candidateFilter.Evaluate(stock, activeRequest);
+                            if (!eligibility.IsEligible)
+                            {
+                                // A planned candidate became depleted (QtyAvailable <= 0) or ineligible under concurrency;
+                                // mark depletion so remaining demand re-plans against fallback bins.
+                                depletedDuringReservation = true;
+                                continue;
+                            }
 
-                        // Atomic hard reservation mutation
-                        stock.QtyAvailable -= qtyToReserve;
-                        stock.QtyAllocated += qtyToReserve;
-                        stock.Version++;
+                            var availableNow = stock.QtyAvailable;
+                            if (availableNow < candidatePlan.QuantityAllocated)
+                            {
+                                depletedDuringReservation = true;
+                            }
 
-                        var allocation = new InventoryAllocation
+                            if (availableNow <= 0) continue;
+
+                            if (!activePlan.AllowMixedLots && stock.LotId is Guid stockLotId)
+                            {
+                                var committedLotIds = line.Allocations
+                                    .Where(a => !a.IsDeleted &&
+                                                a.Status != AllocationStatus.Released &&
+                                                a.Status != AllocationStatus.Cancelled &&
+                                                a.LotId.HasValue)
+                                    .Select(a => a.LotId!.Value)
+                                    .Distinct()
+                                    .ToList();
+                                if (committedLotIds.Any(id => id != stockLotId))
+                                {
+                                    depletedDuringReservation = true;
+                                    continue;
+                                }
+                            }
+
+                            var qtyToReserve = Math.Min(line.RemainingDemand, Math.Min(candidatePlan.QuantityAllocated, availableNow));
+                            if (qtyToReserve <= 0) continue;
+
+                            // Atomic hard reservation mutation
+                            stock.QtyAvailable -= qtyToReserve;
+                            stock.QtyAllocated += qtyToReserve;
+                            stock.Version++;
+
+                            var allocation = new InventoryAllocation
+                            {
+                                ClientId = order.ClientId,
+                                FacilityId = order.FacilityId,
+                                OutboundOrderId = order.Id,
+                                OutboundOrderLineId = line.Id,
+                                StockOnHandId = stock.Id,
+                                ItemId = line.ItemId,
+                                LocationId = stock.LocationId,
+                                LotId = stock.LotId,
+                                LpnCode = candidatePlan.LpnCode ?? stock.LpnCode ?? stock.HandlingUnit?.LpnCode,
+                                QuantityRequested = line.QuantityOrdered,
+                                QuantityAllocated = qtyToReserve,
+                                QuantityReleased = 0m,
+                                Status = AllocationStatus.Allocated,
+                                StrategyUsed = activePlan.StrategyUsed,
+                                AllocatedAtUtc = DateTime.UtcNow,
+                                AllocatedByUserId = userId
+                            };
+
+                            _context.InventoryAllocations.Add(allocation);
+                            line.Allocations.Add(allocation);
+                            line.Allocate(qtyToReserve);
+                        }
+
+                        return depletedDuringReservation;
+                    }
+
+                    var attemptedDepletion = await ReserveFromPlanAsync(linePlan, request);
+
+                    // If concurrent contention depleted or invalidated a planned bin mid-flight while remaining demand exists,
+                    // flush intra-transaction reservations so fallback planning observes updated bin balances and re-plan cleanly.
+                    const int maxReplans = 5;
+                    for (var replan = 0; replan < maxReplans && line.RemainingDemand > 0 && attemptedDepletion; replan++)
+                    {
+                        await _context.SaveChangesAsync(cancellationToken);
+
+                        var existingLotId = line.Allocations
+                            .Where(a => !a.IsDeleted &&
+                                        a.Status != AllocationStatus.Released &&
+                                        a.Status != AllocationStatus.Cancelled &&
+                                        a.LotId.HasValue)
+                            .Select(a => a.LotId)
+                            .FirstOrDefault();
+
+                        var fallbackRequest = new AllocationRequest
                         {
                             ClientId = order.ClientId,
                             FacilityId = order.FacilityId,
                             OutboundOrderId = order.Id,
                             OutboundOrderLineId = line.Id,
-                            StockOnHandId = stock.Id,
                             ItemId = line.ItemId,
-                            LocationId = stock.LocationId,
-                            LotId = stock.LotId,
-                            LpnCode = candidatePlan.LpnCode,
-                            QuantityRequested = line.QuantityOrdered,
-                            QuantityAllocated = qtyToReserve,
-                            QuantityReleased = 0m,
-                            Status = AllocationStatus.Allocated,
-                            StrategyUsed = linePlan.StrategyUsed,
-                            AllocatedAtUtc = DateTime.UtcNow,
-                            AllocatedByUserId = userId
+                            QuantityRequested = line.RemainingDemand,
+                            RequiredLotNumber = line.RequiredLotNumber,
+                            MinExpiryDateUtc = line.MinExpiryDateUtc,
+                            StrategyOverride = strategyOverride,
+                            ExistingLotId = existingLotId
                         };
 
-                        _context.InventoryAllocations.Add(allocation);
-                        line.Allocations.Add(allocation);
-                        line.Allocate(qtyToReserve);
+                        var fallbackPlan = await _allocationEngine.PlanLineAllocationAsync(fallbackRequest, cancellationToken);
+                        if (fallbackPlan.CandidateAllocations.Count == 0)
+                        {
+                            break;
+                        }
+
+                        attemptedDepletion = await ReserveFromPlanAsync(fallbackPlan, fallbackRequest);
                     }
 
                     // Record shortage if demand could not be completely satisfied
@@ -200,6 +317,12 @@ public class AllocationExecutionService : IAllocationExecutionService
                         _context.AllocationShortages.Add(shortage);
                         order.Shortages.Add(shortage);
                     }
+
+                    // Flush intra-transaction reservations before planning any subsequent active line so duplicate-SKU lines observe remaining stock.
+                    if (lineIndex < activeLines.Count - 1)
+                    {
+                        await _context.SaveChangesAsync(cancellationToken);
+                    }
                 }
 
                 // 6. Update order state & idempotency token
@@ -208,29 +331,25 @@ public class AllocationExecutionService : IAllocationExecutionService
                     order.AllocationIdempotencyKey = idempotencyKey;
                 }
 
-                order.RecalculateAllocationStatus(userId, "Allocated via AllocationEngine");
-                order.Version++;
+                        order.RecalculateAllocationStatus(userId, "Allocated via AllocationEngine");
+                        order.Version++;
+                        await _context.SaveChangesAsync(cancellationToken);
 
-                // 7. Atomic transaction commit
-                await _context.CommitTransactionAsync(cancellationToken);
-
-                return BuildSummary(order, isDuplicate: false, attempt: attempt);
+                        return BuildSummary(order, isDuplicate: false, attempt: attempt);
+                    }
+                    finally
+                    {
+                        for (var i = heldStockLocks.Count - 1; i >= 0; i--)
+                        {
+                            await heldStockLocks[i].DisposeAsync();
+                        }
+                    }
+                }, cancellationToken);
             }
-            catch (DbUpdateConcurrencyException)
+            catch (DbUpdateConcurrencyException) when (attempt < maxAttempts)
             {
-                await _context.RollbackTransactionAsync(cancellationToken);
-
-                if (attempt >= maxAttempts)
-                {
-                    throw;
-                }
-
+                _context.ClearChangeTracker();
                 await Task.Delay(50 * attempt, cancellationToken);
-            }
-            catch
-            {
-                await _context.RollbackTransactionAsync(cancellationToken);
-                throw;
             }
         }
 
@@ -248,27 +367,19 @@ public class AllocationExecutionService : IAllocationExecutionService
             throw new ValidationException(nameof(reason), "A reason must be provided when de-allocating an order.");
         }
 
-        await _context.BeginTransactionAsync(cancellationToken);
-
-        try
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
             var order = await _context.OutboundOrders
                 .Include(o => o.Lines)
                 .Include(o => o.Allocations)
-                .FirstOrDefaultAsync(o => o.Id == outboundOrderId, cancellationToken);
-
-            if (order == null)
-            {
-                await _context.RollbackTransactionAsync(cancellationToken);
-                throw new EntityNotFoundException(nameof(OutboundOrder), outboundOrderId);
-            }
+                .FirstOrDefaultAsync(o => o.Id == outboundOrderId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(OutboundOrder), outboundOrderId);
 
             if (!_tenantProvider.BypassTenantFilter && _tenantProvider.TenantId.HasValue)
             {
                 if (order.ClientId != _tenantProvider.TenantId.Value)
                 {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    throw new UnauthorizedAccessException($"Cross-tenant deallocation rejected for order '{order.OrderNumber}'.");
+                    throw new ForbiddenException($"Cross-tenant deallocation rejected for order '{order.OrderNumber}'.");
                 }
             }
 
@@ -277,51 +388,83 @@ public class AllocationExecutionService : IAllocationExecutionService
                             (a.Status == AllocationStatus.Allocated || a.Status == AllocationStatus.PartiallyPicked))
                 .ToList();
 
-            decimal totalDeallocated = 0m;
-
-            foreach (var allocation in activeAllocations)
+            if (activeAllocations.Count > 0)
             {
-                var activeQty = allocation.ActiveAllocatedQuantity;
-                if (activeQty <= 0) continue;
+                await _context.AcquireSharedItemLifecycleLocksAsync(
+                    activeAllocations.Select(a => a.ItemId).Distinct().ToList(),
+                    cancellationToken);
 
-                var stock = await _context.StockOnHand
-                    .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
+                var lockStockIds = activeAllocations
+                    .Select(a => a.StockOnHandId)
+                    .Where(id => id != Guid.Empty)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+                await using var stockLocks = lockStockIds.Count > 0
+                    ? await _context.AcquireStockAllocationLocksAsync(lockStockIds, cancellationToken)
+                    : null;
 
-                if (stock != null)
+                decimal totalDeallocated = 0m;
+
+                foreach (var allocation in activeAllocations)
                 {
-                    stock.QtyAllocated = Math.Max(0m, stock.QtyAllocated - activeQty);
-                    stock.QtyAvailable += activeQty;
-                    stock.Version++;
+                    var activeQty = allocation.ActiveAllocatedQuantity;
+                    if (activeQty <= 0) continue;
+
+                    var stock = await _context.StockOnHand
+                        .Include(s => s.Lot)
+                        .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
+
+                    if (stock != null)
+                    {
+                        if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                        {
+                            await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                            if (stock.Lot != null)
+                            {
+                                await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                            }
+                        }
+                        stock.RestoreAllocatedQuantity(activeQty);
+                    }
+
+                    allocation.Release(activeQty, userId ?? Guid.Empty, reason);
+
+                    var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
+                    line?.Deallocate(activeQty);
+
+                    totalDeallocated += activeQty;
                 }
 
-                allocation.Release(activeQty, userId ?? Guid.Empty, reason);
+                order.RecalculateAllocationStatus(userId, reason);
+                order.Version++;
+                await _context.SaveChangesAsync(cancellationToken);
 
-                var line = order.Lines.FirstOrDefault(l => l.Id == allocation.OutboundOrderLineId);
-                line?.Deallocate(activeQty);
-
-                totalDeallocated += activeQty;
+                return new DeallocationExecutionResultDto
+                {
+                    OutboundOrderId = order.Id,
+                    OrderNumber = order.OrderNumber,
+                    RestoredStatus = order.Status,
+                    TotalQuantityDeallocated = totalDeallocated,
+                    AllocationsReleasedCount = activeAllocations.Count,
+                    Reason = reason
+                };
             }
 
             order.RecalculateAllocationStatus(userId, reason);
             order.Version++;
-
-            await _context.CommitTransactionAsync(cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
 
             return new DeallocationExecutionResultDto
             {
                 OutboundOrderId = order.Id,
                 OrderNumber = order.OrderNumber,
                 RestoredStatus = order.Status,
-                TotalQuantityDeallocated = totalDeallocated,
-                AllocationsReleasedCount = activeAllocations.Count,
+                TotalQuantityDeallocated = 0m,
+                AllocationsReleasedCount = 0,
                 Reason = reason
             };
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(cancellationToken);
-            throw;
-        }
+        }, cancellationToken);
     }
 
     public async Task<ReleaseAllocationResultDto> ReleaseAllocationAsync(
@@ -336,54 +479,54 @@ public class AllocationExecutionService : IAllocationExecutionService
             throw new ValidationException(nameof(reason), "A reason must be provided when releasing an allocation.");
         }
 
-        await _context.BeginTransactionAsync(cancellationToken);
-
-        try
+        return await _context.ExecuteInTransactionAsync(async () =>
         {
             var allocation = await _context.InventoryAllocations
                 .Include(a => a.OutboundOrder)
                     .ThenInclude(o => o.Lines)
                 .Include(a => a.OutboundOrderLine)
-                .FirstOrDefaultAsync(a => a.Id == allocationId, cancellationToken);
-
-            if (allocation == null)
-            {
-                await _context.RollbackTransactionAsync(cancellationToken);
-                throw new EntityNotFoundException(nameof(InventoryAllocation), allocationId);
-            }
+                .FirstOrDefaultAsync(a => a.Id == allocationId, cancellationToken)
+                ?? throw new EntityNotFoundException(nameof(InventoryAllocation), allocationId);
 
             var order = allocation.OutboundOrder;
             if (!_tenantProvider.BypassTenantFilter && _tenantProvider.TenantId.HasValue)
             {
                 if (order.ClientId != _tenantProvider.TenantId.Value)
                 {
-                    await _context.RollbackTransactionAsync(cancellationToken);
-                    throw new UnauthorizedAccessException($"Cross-tenant allocation release rejected.");
+                    throw new ForbiddenException("Cross-tenant allocation release rejected.");
                 }
             }
 
             var toRelease = quantityToRelease ?? allocation.ActiveAllocatedQuantity;
             if (toRelease <= 0)
             {
-                await _context.RollbackTransactionAsync(cancellationToken);
                 throw new ValidationException(nameof(quantityToRelease), "Release quantity must be greater than zero.");
             }
 
             if (toRelease > allocation.ActiveAllocatedQuantity)
             {
-                await _context.RollbackTransactionAsync(cancellationToken);
                 throw new ValidationException(nameof(quantityToRelease),
                     $"Cannot release {toRelease} units. Active allocated quantity is only {allocation.ActiveAllocatedQuantity} units.");
             }
 
+            await _context.AcquireSharedItemLifecycleLocksAsync([allocation.ItemId], cancellationToken);
+            await using var stockLock = await _context.AcquireStockAllocationLocksAsync([allocation.StockOnHandId], cancellationToken);
+
             var stock = await _context.StockOnHand
+                .Include(s => s.Lot)
                 .FirstOrDefaultAsync(s => s.Id == allocation.StockOnHandId, cancellationToken);
 
             if (stock != null)
             {
-                stock.QtyAllocated = Math.Max(0m, stock.QtyAllocated - toRelease);
-                stock.QtyAvailable += toRelease;
-                stock.Version++;
+                if (_context.IsRelationalDatabase && _context is DbContext dbCtx)
+                {
+                    await dbCtx.Entry(stock).ReloadAsync(cancellationToken);
+                    if (stock.Lot != null)
+                    {
+                        await dbCtx.Entry(stock.Lot).ReloadAsync(cancellationToken);
+                    }
+                }
+                stock.RestoreAllocatedQuantity(toRelease);
             }
 
             allocation.Release(toRelease, userId ?? Guid.Empty, reason);
@@ -391,8 +534,7 @@ public class AllocationExecutionService : IAllocationExecutionService
 
             order.RecalculateAllocationStatus(userId, reason);
             order.Version++;
-
-            await _context.CommitTransactionAsync(cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
 
             return new ReleaseAllocationResultDto
             {
@@ -405,12 +547,7 @@ public class AllocationExecutionService : IAllocationExecutionService
                 OrderStatus = order.Status,
                 LineStatus = allocation.OutboundOrderLine.Status
             };
-        }
-        catch
-        {
-            await _context.RollbackTransactionAsync(cancellationToken);
-            throw;
-        }
+        }, cancellationToken);
     }
 
     private static AllocationExecutionResultDto BuildSummary(OutboundOrder order, bool isDuplicate, int attempt)

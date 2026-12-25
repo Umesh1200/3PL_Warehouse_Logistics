@@ -10,7 +10,9 @@ public record BillingRunRequest(
     bool DryRun = false,
     bool ConsolidateByFacility = false,
     decimal TaxRate = 0m,
-    int PaymentTermsDays = 30);
+    int PaymentTermsDays = 30,
+    Guid? LegalEntityId = null,
+    Guid? TaxJurisdictionId = null);
 
 public record InvoiceSummaryDto(
     Guid InvoiceId,

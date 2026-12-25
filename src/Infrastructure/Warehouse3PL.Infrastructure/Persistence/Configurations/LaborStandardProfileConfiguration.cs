@@ -55,6 +55,12 @@ public class LaborStandardProfileConfiguration : IEntityTypeConfiguration<LaborS
         builder.Property(p => p.EffectiveToUtc).HasColumnName("effective_to_utc").IsRequired(false);
         builder.Property(p => p.IsActive).HasColumnName("is_active").IsRequired();
 
+        // Phase 7.5.3 Additive Nullable Shift, Break & Standard Wage Provenance Columns
+        builder.Property(p => p.DefaultShiftMinutes).HasColumnName("default_shift_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(p => p.DefaultScheduledBreakMinutes).HasColumnName("default_scheduled_break_minutes").HasPrecision(18, 2).IsRequired(false);
+        builder.Property(p => p.CurrencyCode).HasColumnName("currency_code").HasMaxLength(3).IsRequired(false);
+        builder.Property(p => p.StandardHourlyWageRate).HasColumnName("standard_hourly_wage_rate").HasPrecision(18, 2).IsRequired(false);
+
         builder.Property(p => p.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(p => p.CreatedBy).HasColumnName("created_by").IsRequired(false);
         builder.Property(p => p.UpdatedAt).HasColumnName("updated_at").IsRequired(false);

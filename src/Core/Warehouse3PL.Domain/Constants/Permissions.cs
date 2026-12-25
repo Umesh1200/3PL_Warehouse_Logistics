@@ -9,6 +9,15 @@ public static class Permissions
         public const string Edit = "clients:edit";
         public const string Delete = "clients:delete";
         public const string ManageAccess = "clients:manage-access";
+        public const string ManagePreferences = "clients:manage-preferences";
+    }
+
+    public static class Customers
+    {
+        public const string View = "customers:view";
+        public const string Create = "customers:create";
+        public const string Edit = "customers:edit";
+        public const string Delete = "customers:delete";
     }
 
     public static class Users
@@ -33,8 +42,16 @@ public static class Permissions
     {
         public const string View = "facilities:view";
         public const string Manage = "facilities:manage";
+        public const string ZonesView = "facilities:zones:view";
+        public const string ZonesManage = "facilities:zones:manage";
+        public const string LocationsView = "facilities:locations:view";
+        public const string LocationsManage = "facilities:locations:manage";
         public const string DockDoorsView = "facilities:dock-doors:view";
         public const string DockDoorsManage = "facilities:dock-doors:manage";
+        public const string EquipmentView = "facilities:equipment:view";
+        public const string EquipmentManage = "facilities:equipment:manage";
+        public const string PackagingMaterialsView = "facilities:packaging-materials:view";
+        public const string PackagingMaterialsManage = "facilities:packaging-materials:manage";
     }
 
     public static class Items
@@ -61,6 +78,9 @@ public static class Permissions
         public const string PutawayManage = "inbound:putaway:manage";
         public const string PutawayExecute = "inbound:putaway:execute";
         public const string PutawayRules = "inbound:putaway:rules";
+        public const string PutawayOverride = "inbound:putaway:override";
+        public const string Approve = "inbound:receive:approve";
+        public const string DiscrepancyResolve = "inbound:discrepancy:resolve";
 
         public const string OrdersView = "inbound:orders:view";
         public const string OrdersCreate = "inbound:orders:create";
@@ -75,6 +95,7 @@ public static class Permissions
         public const string SuppliersView = "inbound:suppliers:view";
         public const string SuppliersCreate = "inbound:suppliers:create";
         public const string SuppliersEdit = "inbound:suppliers:edit";
+        public const string SuppliersDelete = "inbound:suppliers:delete";
 
         public const string AppointmentsView = "inbound:appointments:view";
         public const string AppointmentsSchedule = "inbound:appointments:schedule";
@@ -139,6 +160,7 @@ public static class Permissions
         public const string MultiFacilityView = "analytics:multi-facility:view";
         public const string ProductivityView = "analytics:productivity:view";
         public const string ProfitabilityView = "analytics:profitability:view";
+        public const string ProfitabilityManage = "analytics:profitability:manage";
         public const string SlaView = "analytics:sla:view";
         public const string WorkforceView = "analytics:workforce:view";
         public const string WorkforceManageStandards = "analytics:workforce:manage-standards";
@@ -147,9 +169,43 @@ public static class Permissions
         public const string InventoryHealthView = "analytics:inventory-health:view";
         public const string InventoryAgingManage = "analytics:inventory-aging:manage";
         public const string AbcPolicyManage = "analytics:abc-policy:manage";
+        public const string SkuVelocityIngest = "analytics:sku-velocity:ingest";
         public const string WarehouseHeatmapView = "analytics:warehouse-heatmap:view";
         public const string SlottingView = "analytics:slotting:view";
         public const string SlottingManage = "analytics:slotting:manage";
+        public const string DecisionLaborView = "analytics:decisions:labor:view";
+        public const string DecisionTransportationView = "analytics:decisions:transportation:view";
+        public const string MonitoringView = "analytics:monitoring:view";
+        public const string MonitoringManage = "analytics:monitoring:manage";
+        public const string MonitoringAlertsManage = "analytics:monitoring:alerts:manage";
+        public const string MonitoringEvaluate = "analytics:monitoring:evaluate";
+        public const string TransportationView = "analytics:transportation:view";
+        public const string TransportationManage = "analytics:transportation:manage";
+        public const string TransportationClaimsView = "analytics:transportation:claims:view";
+        public const string TransportationFinancialView = "analytics:transportation:financial:view";
+    }
+
+    public static class Global
+    {
+        public const string ReferenceView = "global:reference:view";
+        public const string NormalizationView = "global:normalization:view";
+        public const string ComplianceView = "global:compliance:view";
+        public const string ComplianceManage = "global:compliance:manage";
+        public const string ViewLegalEntities = "global:legal-entities:view";
+        public const string ManageLegalEntities = "global:legal-entities:manage";
+        public const string ViewFxRates = "global:fx-rates:view";
+        public const string ManageFxRates = "global:fx-rates:manage";
+    }
+
+    public static class Integrations
+    {
+        public const string View = "integrations:view";
+        public const string Manage = "integrations:manage";
+        public const string CredentialsView = "integrations:credentials:view";
+        public const string CredentialsManage = "integrations:credentials:manage";
+        public const string CredentialsRotate = "integrations:credentials:rotate";
+        public const string OutboxView = "integrations:outbox:view";
+        public const string OutboxReplay = "integrations:outbox:replay";
     }
 
     /// <summary>
@@ -157,16 +213,23 @@ public static class Permissions
     /// </summary>
     public static IReadOnlyList<string> GetAllPermissions() =>
     [
-        Clients.View, Clients.Create, Clients.Edit, Clients.Delete, Clients.ManageAccess,
+        Clients.View, Clients.Create, Clients.Edit, Clients.Delete, Clients.ManageAccess, Clients.ManagePreferences,
+        Customers.View, Customers.Create, Customers.Edit, Customers.Delete,
         Users.View, Users.Create, Users.Edit, Users.Delete, Users.AssignRoles,
         Roles.View, Roles.Create, Roles.Edit, Roles.Delete, Roles.ManagePermissions,
-        Facilities.View, Facilities.Manage, Facilities.DockDoorsView, Facilities.DockDoorsManage,
+        Facilities.View, Facilities.Manage,
+        Facilities.ZonesView, Facilities.ZonesManage,
+        Facilities.LocationsView, Facilities.LocationsManage,
+        Facilities.DockDoorsView, Facilities.DockDoorsManage,
+        Facilities.EquipmentView, Facilities.EquipmentManage,
+        Facilities.PackagingMaterialsView, Facilities.PackagingMaterialsManage,
         Items.View, Items.Create, Items.Edit, Items.Delete,
         Inventory.View, Inventory.Adjust, Inventory.Count, Inventory.Transfer,
         Inbound.View, Inbound.Receive, Inbound.Putaway, Inbound.PutawayManage, Inbound.PutawayExecute, Inbound.PutawayRules,
+        Inbound.PutawayOverride, Inbound.Approve, Inbound.DiscrepancyResolve,
         Inbound.OrdersView, Inbound.OrdersCreate, Inbound.OrdersEdit, Inbound.OrdersCancel,
         Inbound.AsnView, Inbound.AsnCreate, Inbound.AsnEdit, Inbound.AsnCancel,
-        Inbound.SuppliersView, Inbound.SuppliersCreate, Inbound.SuppliersEdit,
+        Inbound.SuppliersView, Inbound.SuppliersCreate, Inbound.SuppliersEdit, Inbound.SuppliersDelete,
         Inbound.AppointmentsView, Inbound.AppointmentsSchedule, Inbound.AppointmentsCancel,
         Inbound.YardView, Inbound.YardCheckIn, Inbound.DockAssign, Inbound.DockRelease,
         Inbound.QualityInspect,
@@ -177,10 +240,17 @@ public static class Permissions
         Billing.View, Billing.ManageRates, Billing.GenerateInvoices,
         Dispatch.View, Dispatch.ManageRuns, Dispatch.ExecuteDelivery,
         Rules.View, Rules.Manage, Rules.Execute,
-        Analytics.ControlTowerView, Analytics.MultiFacilityView, Analytics.ProductivityView, Analytics.ProfitabilityView, Analytics.SlaView,
+        Analytics.ControlTowerView, Analytics.MultiFacilityView, Analytics.ProductivityView, Analytics.ProfitabilityView, Analytics.ProfitabilityManage, Analytics.SlaView,
         Analytics.WorkforceView, Analytics.WorkforceManageStandards, Analytics.WorkforceSelfView, Analytics.WorkforceCostView,
-        Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.WarehouseHeatmapView,
-        Analytics.SlottingView, Analytics.SlottingManage
+        Analytics.InventoryHealthView, Analytics.InventoryAgingManage, Analytics.AbcPolicyManage, Analytics.SkuVelocityIngest, Analytics.WarehouseHeatmapView,
+        Analytics.SlottingView, Analytics.SlottingManage,
+        Analytics.MonitoringView, Analytics.MonitoringManage, Analytics.MonitoringAlertsManage, Analytics.MonitoringEvaluate, Analytics.DecisionLaborView, Analytics.DecisionTransportationView,
+        Analytics.TransportationView, Analytics.TransportationManage, Analytics.TransportationClaimsView, Analytics.TransportationFinancialView,
+        Global.ReferenceView, Global.NormalizationView, Global.ComplianceView, Global.ComplianceManage,
+        Global.ViewLegalEntities, Global.ManageLegalEntities,
+        Global.ViewFxRates, Global.ManageFxRates,
+        Integrations.View, Integrations.Manage,
+        Integrations.CredentialsView, Integrations.CredentialsManage, Integrations.CredentialsRotate,
+        Integrations.OutboxView, Integrations.OutboxReplay
     ];
 }
-

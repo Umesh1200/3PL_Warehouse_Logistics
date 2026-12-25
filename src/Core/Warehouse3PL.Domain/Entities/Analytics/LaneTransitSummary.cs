@@ -87,35 +87,51 @@ public class LaneTransitSummary : AuditableEntity<Guid>
     public void RecordDelivery(decimal transitDays, bool isOnTime)
     {
         if (transitDays < 0m) throw new ValidationException(nameof(transitDays), "Transit days cannot be negative.");
+        RecordDelivery((decimal?)transitDays, (bool?)isOnTime);
+    }
+
+    /// <summary>
+    /// P754-F02: Records a lane delivery while preserving unknown SLA (isOnTime == null) and invalid/unavailable transit intervals.
+    /// </summary>
+    public void RecordDelivery(decimal? transitDays, bool? isOnTime)
+    {
+        if (transitDays.HasValue && transitDays.Value < 0m)
+            throw new ValidationException(nameof(transitDays), "Transit days cannot be negative.");
 
         DeliveredShipmentsCount++;
-        TotalTransitDaysSum += transitDays;
 
-        if (DeliveredShipmentsCount == 1)
+        if (transitDays.HasValue)
         {
-            MinTransitDays = transitDays;
-            MaxTransitDays = transitDays;
-        }
-        else
-        {
-            if (transitDays < MinTransitDays) MinTransitDays = transitDays;
-            if (transitDays > MaxTransitDays) MaxTransitDays = transitDays;
+            TotalTransitDaysSum += transitDays.Value;
+
+            if (DeliveredShipmentsCount == 1 || (MinTransitDays == 0m && MaxTransitDays == 0m && TotalTransitDaysSum == transitDays.Value))
+            {
+                MinTransitDays = transitDays.Value;
+                MaxTransitDays = transitDays.Value;
+            }
+            else
+            {
+                if (transitDays.Value < MinTransitDays) MinTransitDays = transitDays.Value;
+                if (transitDays.Value > MaxTransitDays) MaxTransitDays = transitDays.Value;
+            }
         }
 
-        if (isOnTime)
+        if (isOnTime == true)
         {
             OnTimeDeliveredCount++;
         }
 
-        Recalculate();
+        Recalculate(hasEvaluatedSla: isOnTime.HasValue || OnTimeDeliveredCount > 0);
     }
 
-    public void Recalculate()
+    public void Recalculate(bool hasEvaluatedSla = true)
     {
         if (DeliveredShipmentsCount > 0)
         {
             AverageTransitDays = Math.Round(TotalTransitDaysSum / DeliveredShipmentsCount, 2);
-            OnTimeDeliveryRatePercent = Math.Round((decimal)OnTimeDeliveredCount / DeliveredShipmentsCount * 100m, 2);
+            OnTimeDeliveryRatePercent = hasEvaluatedSla
+                ? Math.Round((decimal)OnTimeDeliveredCount / DeliveredShipmentsCount * 100m, 2)
+                : null;
             // P95 estimation
             P95TransitDays = Math.Round(MaxTransitDays * 0.95m + (AverageTransitDays.Value * 0.05m), 2);
         }

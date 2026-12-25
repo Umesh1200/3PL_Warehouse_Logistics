@@ -1,0 +1,111 @@
+{
+  "phase": "7.7.9",
+  "generatedAt": "2026-12-24T07:06:08.701Z",
+  "screenshots": [
+    {
+      "file": "screenshots/mdm01-countries-1440x900.png",
+      "route": "/app/admin/countries",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 125708,
+      "sha256": "af3618c669e0918bd864ba7caac04bfe7c271be4bb1a133b7f5826cd14916e8c",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/mdm01-countries-inspect-modal-1440x900.png",
+      "route": "/app/admin/countries",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 174647,
+      "sha256": "edd552d5b5a48af385544d39551e2f775caec2ae7711ff4bcd730216a70ac3bf",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/mdm11-locations-1440x900.png",
+      "route": "/app/admin/locations",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 158601,
+      "sha256": "c26f39f6b11167fc6b2d424e22321080a9101c8aeb9d36aaa4fd01cdbb8060ad",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/adm02-roles-1440x900.png",
+      "route": "/app/admin/roles",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 132556,
+      "sha256": "751cc5c093a14b85f7b7115b650759f71b67b9dd82d32296332f8a728f9e836e",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/adm05-quarantine-1366x768.png",
+      "route": "/app/admin/normalization-quarantine",
+      "viewport": "1366x768",
+      "actualDimensions": "1366x768",
+      "bytes": 170542,
+      "sha256": "e5b7a45c80a38cd917b1062eaf06333470848dea12090e16f865ed251711c525",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/adm06-carriers-1440x900.png",
+      "route": "/app/admin/carriers",
+      "viewport": "1440x900",
+      "actualDimensions": "1440x900",
+      "bytes": 152582,
+      "sha256": "a5c89a621960ec935d3ec88853a1225db34ec23120475fedd4e0ec0a77307de3",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/adm06-carriers-360x640.png",
+      "route": "/app/admin/carriers",
+      "viewport": "360x640",
+      "actualDimensions": "360x640",
+      "bytes": 46565,
+      "sha256": "675434064ca23038fd907568152d9673b46f0b8493353f4d4ab522ffdb29ac3e",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    },
+    {
+      "file": "screenshots/adm07-fleet-768x1024.png",
+      "route": "/app/admin/fleet",
+      "viewport": "768x1024",
+      "actualDimensions": "768x1024",
+      "bytes": 70733,
+      "sha256": "3bfb1b959da6d013d2a4c8232597fad0af564116e69e20eb0727d7221025e9db",
+      "overflow": false,
+      "h1Count": 1,
+      "consoleErrors": 0,
+      "pageErrors": 0,
+      "axeViolations": []
+    }
+  ],
+  "checks": []
+}

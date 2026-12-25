@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Analytics;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
@@ -256,7 +258,7 @@ public class ExecutiveControlTowerTests
             RequiredShipDateUtc = refTime.AddMinutes(-30)
         };
 
-        // 5. CompletedWithinSla: Completed at 13:00 with RequiredShipDate 13:30
+        // 5. CompletedWithinSla: Dispatched at 13:00 with RequiredShipDate 13:30
         var orderCompletedIn = new OutboundOrder
         {
             Id = Guid.NewGuid(),
@@ -267,10 +269,11 @@ public class ExecutiveControlTowerTests
             Status = OutboundOrderStatus.Completed,
             OrderDateUtc = refTime.AddHours(-8),
             RequiredShipDateUtc = refTime.AddMinutes(-30),
-            DeliveryStatusUpdatedAtUtc = refTime.AddMinutes(-60) // Completed before req ship date
+            DeliveredAtUtc = refTime.AddMinutes(-60),
+            DeliveryStatusUpdatedAtUtc = refTime.AddMinutes(-60)
         };
 
-        // 6. CompletedOutsideSla: Completed at 14:30 with RequiredShipDate 13:00
+        // 6. CompletedOutsideSla: Dispatched at 14:30 with RequiredShipDate 13:00
         var orderCompletedOut = new OutboundOrder
         {
             Id = Guid.NewGuid(),
@@ -281,10 +284,28 @@ public class ExecutiveControlTowerTests
             Status = OutboundOrderStatus.Completed,
             OrderDateUtc = refTime.AddHours(-8),
             RequiredShipDateUtc = refTime.AddMinutes(-60),
-            DeliveryStatusUpdatedAtUtc = refTime.AddMinutes(30) // Completed after req ship date
+            DeliveredAtUtc = refTime.AddMinutes(30),
+            DeliveryStatusUpdatedAtUtc = refTime.AddMinutes(30)
+        };
+
+        var shpIn = new Shipment
+        {
+            Id = Guid.NewGuid(), ClientId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId,
+            ShipmentNumber = "SHP-SLA-05", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = refTime.AddMinutes(-60)
+        };
+        var shpOut = new Shipment
+        {
+            Id = Guid.NewGuid(), ClientId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId,
+            ShipmentNumber = "SHP-SLA-06", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = refTime.AddMinutes(30)
         };
 
         await context.OutboundOrders.AddRangeAsync(orderOnTrack, orderApproaching, orderAtRisk, orderBreached, orderCompletedIn, orderCompletedOut);
+        await context.Shipments.AddRangeAsync(shpIn, shpOut);
+        await context.Packages.AddRangeAsync(
+            new Package { Id = Guid.NewGuid(), ClientId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId, OutboundOrderId = orderCompletedIn.Id, ShipmentId = shpIn.Id, PackageNumber = "PKG-SLA-05" },
+            new Package { Id = Guid.NewGuid(), ClientId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId, OutboundOrderId = orderCompletedOut.Id, ShipmentId = shpOut.Id, PackageNumber = "PKG-SLA-06" });
         await context.SaveChangesAsync();
 
         var queryService = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
@@ -538,7 +559,9 @@ public class ExecutiveControlTowerTests
         var overview = await queryService.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, DateTime.UtcNow);
 
         Assert.NotNull(overview.FreshnessMetadata);
-        Assert.Equal(DataFreshnessStatus.Live, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.Equal(DataFreshnessStatus.Unavailable, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.Null(overview.FreshnessMetadata.LastProjectionUpdateUtc);
         Assert.Equal("America/Chicago", overview.FreshnessMetadata.FacilityTimezone);
         Assert.Equal(1, overview.FreshnessMetadata.ProjectionVersion);
     }
@@ -609,7 +632,7 @@ public class ExecutiveControlTowerTests
         var fix = await SeedTestEnvironmentAsync();
         using var context = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] },
             fix.DbName);
 
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
@@ -625,11 +648,672 @@ public class ExecutiveControlTowerTests
 
         // Replay FacilityProductivity (purges hourly snapshots)
         await projService.ReplayProjectionsAsync(AnalyticsProjectionService.FacilityProductivityProjection, ProjectionReplayMode.FromBeginning);
-        Assert.Equal(0, await context.HourlyFacilityThroughputSnapshots.CountAsync());
+        Assert.Equal(1, await context.HourlyFacilityThroughputSnapshots.CountAsync());
 
         // Replay DockYard (purges dock snapshots)
         await projService.ReplayProjectionsAsync(AnalyticsProjectionService.DockYardProjection, ProjectionReplayMode.FromBeginning);
-        Assert.Equal(0, await context.FacilityDockYardSnapshots.CountAsync());
+        Assert.Equal(1, await context.FacilityDockYardSnapshots.CountAsync());
+    }
+
+    [Fact]
+    public async Task Test_15_Bottlenecks_Compute_Real_Packing_And_Dispatch_Delays_And_Facility_LocalDate()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var ktmFacId = Guid.NewGuid();
+        await context.Facilities.AddAsync(new Facility
+        {
+            Id = ktmFacId,
+            FacilityCode = "KTM-01",
+            Name = "Kathmandu Logistics Hub",
+            CountryCode = "NP",
+            Timezone = "Asia/Kathmandu",
+            IsActive = true
+        });
+        var locId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+        var now = new DateTime(2026, 12, 17, 20, 0, 0, DateTimeKind.Utc); // 2026-12-18 01:45 in Asia/Kathmandu (+05:45)
+
+        // Seed 6 active/suspended packing sessions with > 125m dwell (Critical PackingDelays = -25)
+        for (int i = 0; i < 6; i++)
+        {
+            await context.PackingSessions.AddAsync(new PackingSession
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = ktmFacId,
+                ClientId = fix.ClientAlphaId,
+                PackingStationLocationId = locId,
+                OutboundOrderId = orderId,
+                OperatorUserId = Guid.NewGuid(),
+                StartedAtUtc = now.AddMinutes(-(130 + i)),
+                Status = i == 0 ? PackingSessionStatus.Suspended : PackingSessionStatus.Active
+            });
+        }
+
+        // Seed 7 staged ReadyForDispatch shipments with 100m dwell (Warning DispatchDelays = -10)
+        for (int i = 0; i < 7; i++)
+        {
+            await context.Shipments.AddAsync(new Shipment
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = ktmFacId,
+                ClientId = fix.ClientAlphaId,
+                ShipmentNumber = $"SHP-STG-{i:D2}",
+                CarrierCode = "FEDEX",
+                Status = ShipmentStatus.ReadyForDispatch,
+                CreatedAt = now.AddMinutes(-100),
+                SnapshotCapturedAtUtc = now.AddMinutes(-100)
+            });
+        }
+        await context.SaveChangesAsync();
+
+        var queryService = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var bottlenecks = await queryService.GetFacilityBottlenecksAsync(ktmFacId, now);
+
+        Assert.Equal("Asia/Kathmandu", bottlenecks.FacilityTimezone);
+        Assert.Equal("2026-12-18", bottlenecks.FacilityLocalDate);
+        Assert.False(bottlenecks.ReceivingCongestion.HasOperationalEvidence);
+        Assert.Equal("NoDockYardSnapshot", bottlenecks.ReceivingCongestion.EvidenceBasis);
+
+        Assert.Equal(BottleneckSeverity.Critical, bottlenecks.PackingDelays.Severity);
+        Assert.Equal(6, bottlenecks.PackingDelays.QueueDepth);
+        Assert.True(bottlenecks.PackingDelays.MetricValue >= 130m);
+        Assert.Equal("LivePackingSessions", bottlenecks.PackingDelays.EvidenceBasis);
+
+        Assert.Equal(BottleneckSeverity.Warning, bottlenecks.DispatchDelays.Severity);
+        Assert.Equal(7, bottlenecks.DispatchDelays.QueueDepth);
+        Assert.Equal(100m, bottlenecks.DispatchDelays.MetricValue);
+        Assert.Equal("EstimatedStagingWaitFromShipmentTimestamp", bottlenecks.DispatchDelays.EvidenceBasis);
+        Assert.Equal("Estimated", bottlenecks.DispatchDelays.AvailabilityStatus);
+
+        // 100 - 25 (Packing Critical) - 10 (Dispatch Warning) = 65
+        Assert.Equal(65, bottlenecks.OverallHealthScore);
+    }
+
+    [Fact]
+    public async Task Test_16_MultiFacility_And_Overview_Reflect_Real_Freshness_Bottlenecks_And_SlaBreaches()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = DateTime.UtcNow;
+        var staleTimestamp = now.AddHours(-3);
+        var staleSummary = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, now.Date, TimeGrain.Daily);
+        staleSummary.UpdatedAt = staleTimestamp;
+        await context.DailyFacilityProductivitySummaries.AddAsync(staleSummary);
+
+        // Seed 2 breached outbound orders and 22 allocated orders at Dallas -> 1 bottleneck & 2 SLA breaches
+        for (int i = 0; i < 22; i++)
+        {
+            await context.OutboundOrders.AddAsync(new OutboundOrder
+            {
+                Id = Guid.NewGuid(),
+                OrderNumber = $"DAL-ORD-{i:D2}",
+                ClientId = fix.ClientBetaId,
+                FacilityId = fix.DallasFacilityId,
+                CustomerName = "SLA Risk Buyer",
+                Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-5),
+                RequiredShipDateUtc = i < 2 ? now.AddMinutes(-20) : now.AddHours(4)
+            });
+        }
+        await context.SaveChangesAsync();
+
+        var queryService = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var overview = await queryService.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, now);
+        Assert.True(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.Equal(DataFreshnessStatus.Stale, overview.FreshnessMetadata.FreshnessStatus);
+
+        var multi = await queryService.GetMultiFacilityComparisonAsync(now);
+        var dal = multi.Facilities.Single(f => f.FacilityId == fix.DallasFacilityId);
+        Assert.Equal(1, dal.ActiveBottlenecksCount);
+        Assert.Equal(2, dal.CriticalSlaBreachesCount);
+    }
+
+    [Fact]
+    public async Task Test_17_ControlTower_P757_Remediation_Enforces_Confidentiality_Isolation_SlaGating_And_Weighted_Rollups()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = new DateTime(2026, 12, 18, 14, 30, 0, DateTimeKind.Utc);
+        var day = now.Date;
+
+        // Seed canonical profitability partition at Chicago
+        var part = DailyClientProfitabilityPartition.Create(
+            fix.ClientAlphaId, fix.ChicagoFacilityId, day, "USD",
+            ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, now);
+        part.HasRevenueEvidence = true;
+        part.HasAuthoritativeCostEvidence = true;
+        part.NetOperatingRevenue = 5000m;
+        part.FreightRevenue = 1000m;
+        part.DirectTransportationCost = 700m;
+        part.AuthoritativeContribution = 1500m;
+        await context.DailyClientProfitabilityPartitions.AddAsync(part);
+
+        // Seed Beta's overdue packing sessions at shared Chicago facility (must NOT leak to Client Alpha)
+        var packLocId = Guid.NewGuid();
+        var betaOrderId = Guid.NewGuid();
+        for (int i = 0; i < 6; i++)
+        {
+            await context.PackingSessions.AddAsync(new PackingSession
+            {
+                Id = Guid.NewGuid(),
+                FacilityId = fix.ChicagoFacilityId,
+                ClientId = fix.ClientBetaId,
+                PackingStationLocationId = packLocId,
+                OutboundOrderId = betaOrderId,
+                OperatorUserId = Guid.NewGuid(),
+                StartedAtUtc = now.AddMinutes(-150),
+                Status = PackingSessionStatus.Active
+            });
+        }
+
+        // Seed weighted multi-facility productivity (Chicago: 100 units / 2 hrs = 50 UPH; Dallas: 10 units / 1 hr = 10 UPH -> weighted = 110/3 = 36.67, NOT unweighted avg 30.00)
+        var chiProd = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily);
+        chiProd.UnitsPickedCount = 100;
+        chiProd.TotalPickHours = 2m;
+        chiProd.EligibleOrdersCutoffCount = 9;
+        chiProd.SameDayDispatchedCutoffCount = 9;
+        var dalProd = DailyFacilityProductivitySummary.Create(fix.DallasFacilityId, day, TimeGrain.Daily);
+        dalProd.UnitsPickedCount = 10;
+        dalProd.TotalPickHours = 1m;
+        dalProd.EligibleOrdersCutoffCount = 1;
+        dalProd.SameDayDispatchedCutoffCount = 0;
+        await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, dalProd);
+        await context.SaveChangesAsync();
+
+        // 1. Client scope on Control Tower Summary: redacts buy-side financial partitions & preserves full timestamp AsOfUtc
+        var clientScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(),
+            UserType: UserType.Client,
+            IsSuperAdmin: false,
+            FacilityId: fix.ChicagoFacilityId,
+            ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { fix.ChicagoFacilityId },
+            HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView });
+
+        var clientSvc = new AnalyticsQueryService(
+            context,
+            new TestCurrentUserContext { UserType = UserType.Client, TenantId = fix.ClientAlphaId, FacilityId = fix.ChicagoFacilityId },
+            NullLogger<AnalyticsQueryService>.Instance);
+
+        var cliSummary = await clientSvc.GetControlTowerSummaryAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.Equal("Restricted", cliSummary.FinancialValuationStatus);
+        Assert.Null(cliSummary.AuthoritativeBilledRevenueToday);
+        Assert.Null(cliSummary.AuthoritativeNetFreightMarginToday);
+        Assert.Empty(cliSummary.FinancialCurrencyPartitions);
+        Assert.Equal(now, cliSummary.AsOfUtc);
+
+        // 2. Client scope on Bottlenecks: isolated from Client Beta's 6 overdue packing sessions
+        var cliBottlenecks = await clientSvc.GetFacilityBottlenecksAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.Equal(0, cliBottlenecks.PackingDelays.QueueDepth);
+        Assert.Equal(BottleneckSeverity.Normal, cliBottlenecks.PackingDelays.Severity);
+        Assert.Equal("NoSnapshot", cliBottlenecks.ReceivingCongestion.AvailabilityStatus);
+        Assert.False(cliBottlenecks.HasCompleteStageEvidence);
+
+        // 3. Executive overview without SlaView omits SlaDashboard
+        var cliOverview = await clientSvc.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, now, default, clientScope);
+        Assert.False(cliOverview.IsSlaAuthorized);
+        Assert.Null(cliOverview.SlaDashboard);
+
+        // 4. Hourly pacing rejects inverted and >31-day windows
+        var staffSvc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            staffSvc.GetHourlyThroughputPacingAsync(fix.ChicagoFacilityId, now, now.AddHours(-2)));
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            staffSvc.GetHourlyThroughputPacingAsync(fix.ChicagoFacilityId, now.AddDays(-40), now));
+
+        // 5. Weighted multi-facility network rollups
+        var multi = await staffSvc.GetMultiFacilityComparisonAsync(now);
+        Assert.Equal(36.67m, multi.NetworkBlendedUnitsPerLaborHour);
+        Assert.Equal(90.00m, multi.NetworkSameDayDispatchAdherencePercent);
+    }
+
+    [Fact]
+    public async Task Test_18_ControlTower_Residual_StaffClientConfinement_DeliveredDispatch_KathmanduWindow_And_MissingProjections()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var ktmFacId = Guid.NewGuid();
+        await context.Facilities.AddAsync(new Facility
+        {
+            Id = ktmFacId, FacilityCode = "KTM-RES", Name = "Kathmandu Residual Hub",
+            CountryCode = "NP", Timezone = "Asia/Kathmandu", IsActive = true
+        });
+
+        // 2026-12-18 00:30 NPT == 2026-12-17 18:45 UTC (local day starts at 2026-12-17 18:15 UTC)
+        var nowUtc = new DateTime(2026, 12, 17, 18, 45, 0, DateTimeKind.Utc);
+
+        // Seed Client A shipment dispatched & subsequently delivered inside Kathmandu local day!
+        await context.Shipments.AddAsync(new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-DELIV-A", CarrierCode = "NPL-AIR",
+            Status = ShipmentStatus.Dispatched,
+            DeliveryStatus = TrackingMilestoneStatus.Delivered,
+            DispatchedAtUtc = new DateTime(2026, 12, 17, 18, 30, 0, DateTimeKind.Utc)
+        });
+        // Seed Client B overdue packing session at same facility (must be excluded when Staff selects Client A!)
+        await context.PackingSessions.AddAsync(new PackingSession
+        {
+            Id = Guid.NewGuid(), FacilityId = ktmFacId, ClientId = fix.ClientBetaId,
+            PackingStationLocationId = Guid.NewGuid(), OutboundOrderId = Guid.NewGuid(),
+            OperatorUserId = Guid.NewGuid(), StartedAtUtc = nowUtc.AddMinutes(-150), Status = PackingSessionStatus.Active
+        });
+        // Seed overlapping 18:00 UTC hourly bucket for Kathmandu (+05:45 starts at 18:15 UTC)
+        var overlappingBucket = HourlyFacilityThroughputSnapshot.Create(ktmFacId, new DateTime(2026, 12, 17, 18, 0, 0, DateTimeKind.Utc));
+        overlappingBucket.RecordOrderReceived(12);
+        await context.HourlyFacilityThroughputSnapshots.AddAsync(overlappingBucket);
+
+        // Seed profitability for Client A (NPR 1000) and Client B (NPR 9000) to verify Staff client confinement
+        var partA = DailyClientProfitabilityPartition.Create(fix.ClientAlphaId, ktmFacId, nowUtc.Date, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, nowUtc);
+        partA.HasRevenueEvidence = true; partA.HasAuthoritativeCostEvidence = true; partA.NetOperatingRevenue = 1000m; partA.AuthoritativeContribution = 300m;
+        var partB = DailyClientProfitabilityPartition.Create(fix.ClientBetaId, ktmFacId, nowUtc.Date, "NPR", ProfitabilityAnalyticsService.CanonicalAllocationPolicyId, 2, nowUtc);
+        partB.HasRevenueEvidence = true; partB.HasAuthoritativeCostEvidence = true; partB.NetOperatingRevenue = 9000m; partB.AuthoritativeContribution = 4000m;
+        await context.DailyClientProfitabilityPartitions.AddRangeAsync(partA, partB);
+        await context.SaveChangesAsync();
+
+        var staffClientAScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Staff, IsSuperAdmin: false,
+            FacilityId: ktmFacId, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { ktmFacId }, HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView, Permissions.Analytics.ProfitabilityView, Permissions.Analytics.ProductivityView });
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff, FacilityId = ktmFacId }, NullLogger<AnalyticsQueryService>.Instance);
+
+        // 1. Staff selecting Client A excludes Client B's packing bottleneck & Client B's profitability, and counts Delivered shipment!
+        var bottlenecks = await svc.GetFacilityBottlenecksAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(0, bottlenecks.PackingDelays.QueueDepth);
+        Assert.True(bottlenecks.DispatchDelays.HasOperationalEvidence);
+        Assert.Equal("LiveDispatchEvents", bottlenecks.DispatchDelays.EvidenceBasis);
+
+        var summary = await svc.GetControlTowerSummaryAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(1000m, summary.AuthoritativeBilledRevenueToday);
+        Assert.Equal("UtcDailyProjectionBucket_FractionalTimezoneOffset", summary.ProjectionReportingWindowBasis);
+
+        // 2. Kathmandu hourly pacing includes overlapping 18:00 UTC bucket with explicit fractional-offset disclosure
+        var (_, _, localStartUtc, localEndUtc) = await svc.GetFacilityLocalDayWindowUtcAsync(ktmFacId, nowUtc);
+        var pacing = await svc.GetHourlyThroughputPacingAsync(ktmFacId, localStartUtc, nowUtc, default, staffClientAScope);
+        Assert.Single(pacing);
+        Assert.Equal(12, pacing[0].OrdersReceivedCount);
+        Assert.True(pacing[0].OverlapsFractionalTimezoneBoundary);
+        Assert.NotNull(pacing[0].ReportingBucketNote);
+
+        // 2b. Client caller on hourly pacing & summary has workforce telemetry redacted (P757-F01-R02)
+        var clientScope = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Client, IsSuperAdmin: false,
+            FacilityId: ktmFacId, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { ktmFacId }, HasMultiFacilityRead: false,
+            Permissions: new HashSet<string> { Permissions.Analytics.ControlTowerView, Permissions.Analytics.ProductivityView });
+        var clientPacing = await svc.GetHourlyThroughputPacingAsync(ktmFacId, localStartUtc, nowUtc, default, clientScope);
+        Assert.True(clientPacing[0].IsWorkforceTelemetryRedacted);
+        Assert.Equal(0, clientPacing[0].ActiveWorkerHeadcount);
+        Assert.Equal(0m, clientPacing[0].UnitsPerLaborHour);
+        var clientSummary = await svc.GetControlTowerSummaryAsync(ktmFacId, nowUtc, default, clientScope);
+        Assert.True(clientSummary.IsWorkforceTelemetryRedacted);
+        Assert.Equal(0m, clientSummary.UnitsPerLaborHourToday);
+
+        // 2c. Contractual SLA adherence strictly separated from 24h heuristic fallback (P757-F04-R02)
+        await context.OutboundOrders.AddRangeAsync(
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-CONTRACT-OK", FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Contract Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = nowUtc.AddHours(-2), RequiredShipDateUtc = nowUtc.AddHours(6)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-HEUR-LATE", FacilityId = ktmFacId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Heuristic Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = nowUtc.AddHours(-30), RequiredShipDateUtc = null
+            });
+        await context.SaveChangesAsync();
+        var slaDash = await svc.GetOrderFulfillmentSlaDashboardAsync(ktmFacId, fix.ClientAlphaId, nowUtc, default, staffClientAScope);
+        Assert.Equal(1, slaDash.ContractualEvaluatedOrdersCount);
+        Assert.Equal(100m, slaDash.ContractualSlaAdherencePercent);
+        Assert.Equal(1, slaDash.HeuristicFallbackOrdersCount);
+        Assert.Equal("IncompleteContractualCohort", slaDash.SlaDeadlineBasis);
+        Assert.False(slaDash.HasCompleteContractualSlaCohort);
+        Assert.Contains(slaDash.UrgentOrders, u => u.OrderNumber == "SLA-HEUR-LATE" && u.IsHeuristicDeadline);
+
+        // 3. Missing executive projections report Unavailable (never Live) and partial coverage is disclosed
+        var overview = await svc.GetExecutiveOverviewAsync(ktmFacId, nowUtc, default, staffClientAScope);
+        Assert.Equal(DataFreshnessStatus.Unavailable, overview.FreshnessMetadata.FreshnessStatus);
+        Assert.Null(overview.FreshnessMetadata.LastProjectionUpdateUtc);
+        Assert.False(overview.FreshnessMetadata.HasProjectionEvidence);
+        Assert.False(overview.FreshnessMetadata.HasCompleteProjectionCoverage);
+        Assert.Equal(0, overview.FreshnessMetadata.ObservedProjectionSourceCount);
+    }
+
+    [Fact]
+    public async Task Test_19_ControlTower_TerminalExceptions_NetworkScope_PerFacilityStaleFreshness_And_ContractualSla50Pct()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+
+        // 1. P757-F03-R03: Two facilities with projection ages 1 min (Chicago) and 120 min (Dallas) => Stale network freshness + Partial coverage!
+        var chiProd = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily);
+        chiProd.UpdatedAt = now.AddMinutes(-1);
+        var dalProd = DailyFacilityProductivitySummary.Create(fix.DallasFacilityId, day, TimeGrain.Daily);
+        dalProd.UpdatedAt = now.AddMinutes(-120);
+        await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, dalProd);
+
+        // 2. P757-F04-R03/R05: 1 contractual on-time (full early delivery) + 1 contractual late (verified late dispatch) + 1 Completed missing completion timestamp + 1 heuristic order => EXACTLY 50% contractual adherence!
+        var lateDispOrderId = Guid.NewGuid();
+        var lateDispShpId = Guid.NewGuid();
+        await context.OutboundOrders.AddRangeAsync(
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-ONTIME", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "OnTime Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-1),
+                DeliveryStatus = OrderDeliveryStatus.Delivered,
+                DeliveredAtUtc = now.AddHours(-2)
+            },
+            new OutboundOrder
+            {
+                Id = lateDispOrderId, OrderNumber = "SLA-LATE", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Late Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-2),
+                DeliveryStatus = OrderDeliveryStatus.Delivered,
+                DeliveredAtUtc = now.AddHours(-1)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-MISSING-TS", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Missing Ts Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-4), RequiredShipDateUtc = now.AddHours(-1),
+                DeliveredAtUtc = null, DeliveryStatusUpdatedAtUtc = null
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "SLA-HEURISTIC", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Heuristic Buyer", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-30), RequiredShipDateUtc = null
+            });
+        await context.Shipments.AddAsync(new Shipment
+        {
+            Id = lateDispShpId, FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-SLA-LATE-19", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-1)
+        });
+        await context.Packages.AddAsync(new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = lateDispOrderId, ShipmentId = lateDispShpId, PackageNumber = "PKG-SLA-LATE-19"
+        });
+        await context.SaveChangesAsync();
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+
+        // Multi-facility Staff scoped to Client Alpha (only authorized for Chicago, NOT Dallas)
+        var multiStaffClientA = new AuthorizedAnalyticsScope(
+            UserId: Guid.NewGuid(), UserType: UserType.Staff, IsSuperAdmin: false,
+            FacilityId: null, ClientId: fix.ClientAlphaId,
+            AuthorizedFacilities: new[] { fix.ChicagoFacilityId }, HasMultiFacilityRead: true,
+            Permissions: new HashSet<string> { Permissions.Analytics.MultiFacilityView, Permissions.Analytics.ControlTowerView, Permissions.Analytics.SlaView });
+
+        var multiComp = await svc.GetMultiFacilityComparisonAsync(now, default, multiStaffClientA);
+        var onlyFac = Assert.Single(multiComp.Facilities);
+        Assert.Equal(fix.ChicagoFacilityId, onlyFac.FacilityId);
+
+        // Network executive overview across BOTH Chicago (1m) and Dallas (120m) => Stale + PartialProjectionSnapshots
+        var netOverview = await svc.GetExecutiveOverviewAsync(null, now);
+        Assert.Equal(DataFreshnessStatus.Stale, netOverview.FreshnessMetadata.FreshnessStatus);
+        Assert.Equal("PartialProjectionSnapshots", netOverview.FreshnessMetadata.ProjectionEvidenceStatus);
+        Assert.False(netOverview.FreshnessMetadata.HasCompleteProjectionCoverage);
+
+        // Contractual SLA adherence: 1 on-time + 1 late = 50.00%, excluding missing completion timestamp & heuristic order!
+        var sla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.ChicagoFacilityId, fix.ClientAlphaId, now, default, multiStaffClientA);
+        Assert.Equal(2, sla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(50.00m, sla.ContractualSlaAdherencePercent);
+        Assert.Equal(1, sla.MissingCompletionEvidenceOrdersCount);
+        Assert.Equal(1, sla.HeuristicFallbackOrdersCount);
+        Assert.False(sla.HasCompleteContractualSlaCohort);
+    }
+
+    [Fact]
+    public async Task Test_20_ControlTower_R04_ExactActiveFacilityCoverage_ClientInvIsolation_1000OrderSla_And_DispatchVsDelivery()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = DateTime.UtcNow;
+        var day = now.Date;
+
+        // 1. P757-F03-R04: Active Chicago (all 3 projections), Active Dallas (no projections), Inactive Facility C (all 3 projections!)
+        // Inactive Facility C MUST NOT count toward active facility coverage -> coverage must remain Partial!
+        var inactiveFacId = Guid.NewGuid();
+        await context.Facilities.AddAsync(new Facility
+        {
+            Id = inactiveFacId, FacilityCode = "INACT-C", Name = "Inactive Hub C", CountryCode = "US", Timezone = "UTC", IsActive = false
+        });
+        var chiProd = DailyFacilityProductivitySummary.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily); chiProd.UpdatedAt = now.AddMinutes(-1);
+        var chiDock = FacilityDockYardSnapshot.Create(fix.ChicagoFacilityId, day, TimeGrain.Daily); chiDock.UpdatedAt = now.AddMinutes(-1);
+        var chiInvClientOnly = new DailyInventoryUtilizationSnapshot { Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId, DateUtc = day, TimeGrain = TimeGrain.Daily, UpdatedAt = now.AddMinutes(-1) };
+        var inactProd = DailyFacilityProductivitySummary.Create(inactiveFacId, day, TimeGrain.Daily); inactProd.UpdatedAt = now.AddMinutes(-1);
+        var inactDock = FacilityDockYardSnapshot.Create(inactiveFacId, day, TimeGrain.Daily); inactDock.UpdatedAt = now.AddMinutes(-1);
+        var inactInv = new DailyInventoryUtilizationSnapshot { Id = Guid.NewGuid(), FacilityId = inactiveFacId, ClientId = null, DateUtc = day, TimeGrain = TimeGrain.Daily, UpdatedAt = now.AddMinutes(-1) };
+        await context.DailyFacilityProductivitySummaries.AddRangeAsync(chiProd, inactProd);
+        await context.FacilityDockYardSnapshots.AddRangeAsync(chiDock, inactDock);
+        await context.DailyInventoryUtilizationSnapshots.AddRangeAsync(chiInvClientOnly, inactInv);
+        await context.SaveChangesAsync();
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+
+        // Fresh client-specific inventory projection on Chicago cannot substitute for missing facility-wide (ClientId == null) inventory!
+        var chiOv = await svc.GetExecutiveOverviewAsync(fix.ChicagoFacilityId, now);
+        Assert.Null(chiOv.FreshnessMetadata.InventoryUtilizationLastUpdateUtc);
+        Assert.False(chiOv.FreshnessMetadata.HasCompleteProjectionCoverage);
+        Assert.Equal("PartialProjectionSnapshots", chiOv.FreshnessMetadata.ProjectionEvidenceStatus);
+
+        // Even after adding facility-wide inventory on Chicago, Inactive Facility C cannot cover missing Active Dallas!
+        await context.DailyInventoryUtilizationSnapshots.AddAsync(new DailyInventoryUtilizationSnapshot
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = null, DateUtc = day, TimeGrain = TimeGrain.Daily, UpdatedAt = now.AddMinutes(-1)
+        });
+        await context.SaveChangesAsync();
+        var netOv = await svc.GetExecutiveOverviewAsync(null, now);
+        Assert.False(netOv.FreshnessMetadata.HasCompleteProjectionCoverage);
+        Assert.Equal("PartialProjectionSnapshots", netOv.FreshnessMetadata.ProjectionEvidenceStatus);
+
+        // 2. P757-F04-R04: Order dispatched ON TIME via Shipment.DispatchedAtUtc <= RequiredShipDateUtc, delivered LATER => ON TIME!
+        // Plus Completed order with ONLY DeliveryStatusUpdatedAtUtc (no DispatchedAtUtc or DeliveredAtUtc) => MissingCompletionEvidence!
+        var dispOnTimeOrderId = Guid.NewGuid();
+        var dispShipmentId = Guid.NewGuid();
+        await context.OutboundOrders.AddRangeAsync(
+            new OutboundOrder
+            {
+                Id = dispOnTimeOrderId, OrderNumber = "DISP-ONTIME-DELIV-LATE", FacilityId = fix.DallasFacilityId, ClientId = fix.ClientBetaId,
+                CustomerName = "Ship SLA Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = now.AddHours(-4),
+                DeliveredAtUtc = now.AddHours(-1), DeliveryStatusUpdatedAtUtc = now.AddHours(-1)
+            },
+            new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = "COMPLETED-STATUS-ONLY", FacilityId = fix.DallasFacilityId, ClientId = fix.ClientBetaId,
+                CustomerName = "Unverified Buyer", Status = OutboundOrderStatus.Completed,
+                OrderDateUtc = now.AddHours(-8), RequiredShipDateUtc = now.AddHours(-2),
+                DeliveredAtUtc = null, DeliveryStatusUpdatedAtUtc = now.AddHours(-3)
+            });
+        await context.Shipments.AddAsync(new Shipment
+        {
+            Id = dispShipmentId, FacilityId = fix.DallasFacilityId, ClientId = fix.ClientBetaId,
+            ShipmentNumber = "SHP-ONTIME-01", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-6)
+        });
+        await context.Packages.AddAsync(new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.DallasFacilityId, ClientId = fix.ClientBetaId,
+            OutboundOrderId = dispOnTimeOrderId, ShipmentId = dispShipmentId, PackageNumber = "PKG-OT-1"
+        });
+        await context.SaveChangesAsync();
+
+        var dalSla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.DallasFacilityId, fix.ClientBetaId, now);
+        Assert.Equal(1, dalSla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(1, dalSla.CompletedWithinSlaCount);
+        Assert.Equal(0, dalSla.CompletedOutsideSlaCount);
+        Assert.Equal(100.00m, dalSla.ContractualSlaAdherencePercent);
+        Assert.Equal(1, dalSla.MissingCompletionEvidenceOrdersCount);
+        Assert.False(dalSla.HasCompleteContractualSlaCohort);
+
+        // 3. P757-F04-R04: 500 late + 500 on-time contractual orders (1,000 total > old Take(500) cap) => EXACT 50.00%!
+        var bulkOrders = new List<OutboundOrder>(1000);
+        for (int i = 0; i < 500; i++)
+        {
+            bulkOrders.Add(new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = $"BULK-LATE-{i:D4}", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Bulk Late", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-12), RequiredShipDateUtc = now.AddMinutes(-30)
+            });
+            bulkOrders.Add(new OutboundOrder
+            {
+                Id = Guid.NewGuid(), OrderNumber = $"BULK-OK-{i:D4}", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+                CustomerName = "Bulk OnTime", Status = OutboundOrderStatus.Allocated,
+                OrderDateUtc = now.AddHours(-2), RequiredShipDateUtc = now.AddHours(6)
+            });
+        }
+        await context.OutboundOrders.AddRangeAsync(bulkOrders);
+        await context.SaveChangesAsync();
+
+        var bulkSla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.ChicagoFacilityId, fix.ClientAlphaId, now);
+        Assert.Equal(1000, bulkSla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(50.00m, bulkSla.ContractualSlaAdherencePercent);
+        Assert.Equal(20, bulkSla.UrgentOrders.Count);
+    }
+
+    [Fact]
+    public async Task Test_21_ControlTower_R05_ShippingSlaEvidence_CompleteMultiPackageDispatch_And_LateDeliveryWithoutDispatch()
+    {
+        var fix = await SeedTestEnvironmentAsync();
+        using var context = TestDbContextFactory.Create(
+            new TestTenantProvider { BypassTenantFilter = true },
+            new TestCurrentUserContext { UserType = UserType.Staff },
+            fix.DbName);
+
+        var now = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+        var reqShip = now.AddHours(-4);
+
+        // 1. Verified on-time dispatch followed by late delivery => CompletedWithinSla
+        var ordOnTimeDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-ONTIME-DISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "OnTime Dispatch Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var shpOnTime = new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-R05-OT", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-5)
+        };
+        var pkgOnTime = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordOnTimeDisp.Id, ShipmentId = shpOnTime.Id, PackageNumber = "PKG-R05-OT"
+        };
+
+        // 2. Verified late dispatch => CompletedOutsideSla
+        var ordLateDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-LATE-DISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Late Dispatch Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var shpLate = new Shipment
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            ShipmentNumber = "SHP-R05-LATE", CarrierCode = "FEDEX",
+            Status = ShipmentStatus.Dispatched, DispatchedAtUtc = now.AddHours(-2)
+        };
+        var pkgLate = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordLateDisp.Id, ShipmentId = shpLate.Id, PackageNumber = "PKG-R05-LATE"
+        };
+
+        // 3. Missing dispatch evidence with late delivery => Insufficient evidence (NOT a breach!)
+        var ordLateDelivNoDisp = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-LATE-DELIV-NODISP", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Late Deliv No Disp Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+
+        // 4. Verified full delivery BEFORE shipping deadline => CompletedWithinSla
+        var ordEarlyFullDeliv = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-EARLY-DELIV", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Early Delivery Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-6)
+        };
+
+        // 5. Incomplete multi-package dispatch evidence (pkg 1 dispatched on time, pkg 2 NOT dispatched) with late delivery => Insufficient evidence!
+        var ordIncompleteMulti = new OutboundOrder
+        {
+            Id = Guid.NewGuid(), OrderNumber = "R05-INCOMPLETE-MULTI", FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            CustomerName = "Incomplete MultiPkg Buyer", Status = OutboundOrderStatus.Completed,
+            OrderDateUtc = now.AddHours(-10), RequiredShipDateUtc = reqShip,
+            DeliveryStatus = OrderDeliveryStatus.Delivered, DeliveredAtUtc = now.AddHours(-1)
+        };
+        var pkgMulti1 = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordIncompleteMulti.Id, ShipmentId = shpOnTime.Id, PackageNumber = "PKG-R05-M1"
+        };
+        var pkgMulti2 = new Package
+        {
+            Id = Guid.NewGuid(), FacilityId = fix.ChicagoFacilityId, ClientId = fix.ClientAlphaId,
+            OutboundOrderId = ordIncompleteMulti.Id, ShipmentId = null, PackageNumber = "PKG-R05-M2"
+        };
+
+        await context.OutboundOrders.AddRangeAsync(ordOnTimeDisp, ordLateDisp, ordLateDelivNoDisp, ordEarlyFullDeliv, ordIncompleteMulti);
+        await context.Shipments.AddRangeAsync(shpOnTime, shpLate);
+        await context.Packages.AddRangeAsync(pkgOnTime, pkgLate, pkgMulti1, pkgMulti2);
+        await context.SaveChangesAsync();
+
+        var svc = new AnalyticsQueryService(context, new TestCurrentUserContext { UserType = UserType.Staff }, NullLogger<AnalyticsQueryService>.Instance);
+        var sla = await svc.GetOrderFulfillmentSlaDashboardAsync(fix.ChicagoFacilityId, fix.ClientAlphaId, now);
+
+        // Conclusive orders = #1 (on-time disp) + #2 (late disp) + #4 (early full delivery) = 3 (2 on-time, 1 late => 66.67%)
+        // Inconclusive orders = #3 (late delivery without dispatch) + #5 (incomplete multi-package dispatch) = 2
+        Assert.Equal(3, sla.ContractualEvaluatedOrdersCount);
+        Assert.Equal(2, sla.CompletedWithinSlaCount);
+        Assert.Equal(1, sla.CompletedOutsideSlaCount);
+        Assert.Equal(66.67m, sla.ContractualSlaAdherencePercent);
+        Assert.Equal(2, sla.MissingCompletionEvidenceOrdersCount);
+        Assert.False(sla.HasCompleteContractualSlaCohort);
+        Assert.Equal("IncompleteContractualCohort", sla.SlaDeadlineBasis);
     }
 
     #endregion

@@ -1,0 +1,35 @@
+{
+  "phase": "7.7.6-remediation",
+  "implementationSha": "071fb03a9a18eefae23b85ba85b37aabf84c0a76",
+  "executedAt": "2026-12-22T05:47:50.619Z",
+  "bundleCheck": {
+    "devExcluded": true,
+    "leaked": []
+  },
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "externalRequests": [],
+  "consoleErrors": [],
+  "overflows": [],
+  "a11yScans": 7,
+  "a11yFailures": [],
+  "a11yIncompleteCount": 12,
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "checks": {
+    "comboboxSingleStep": true,
+    "chipRemoved": true,
+    "restrictedKpiRedacted": true,
+    "nestedEscapeClosesTopOnly": true,
+    "modalEscapeFocusRestored": true,
+    "drawerOpened": true,
+    "confirmOpened": true,
+    "dimensionValidations": true
+  }
+}

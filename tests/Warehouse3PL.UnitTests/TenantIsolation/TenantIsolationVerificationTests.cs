@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClientById;
 using Warehouse3PL.Application.Features.Clients.Queries.GetClients;
+using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Entities.Security;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -83,17 +84,38 @@ public class TenantIsolationVerificationTests
         var adminTenantProvider = new TestTenantProvider { BypassTenantFilter = true };
         var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
 
+        var clientUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            TenantId = clientAId,
+            UserType = UserType.Client,
+            PermissionsList = [Permissions.Clients.View]
+        };
+
         using (var seedContext = TestDbContextFactory.Create(adminTenantProvider, adminUser, dbName))
         {
             seedContext.Clients.AddRange(
-                new Client { Id = clientAId, CompanyName = "Alpha 3PL Client", AccountCode = "ALPHA-01" },
-                new Client { Id = clientBId, CompanyName = "Beta 3PL Client", AccountCode = "BETA-01" }
+                new Client { Id = clientAId, CompanyName = "Alpha 3PL Client", AccountCode = "ALPHA-01", Status = ClientStatus.Active },
+                new Client { Id = clientBId, CompanyName = "Beta 3PL Client", AccountCode = "BETA-01", Status = ClientStatus.Active }
             );
+            var role = new Role { RoleName = $"ClientView-{Guid.NewGuid():N}", IsSystemRole = false };
+            role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Clients.View });
+            seedContext.Roles.Add(role);
+            var user = new User
+            {
+                Id = clientUser.UserId!.Value,
+                Email = $"clienta-{Guid.NewGuid():N}@test.local",
+                PasswordHash = "hash",
+                FirstName = "Alpha",
+                LastName = "User",
+                UserType = UserType.Client,
+                ClientId = clientAId,
+                Status = UserStatus.Active
+            };
+            seedContext.Users.Add(user);
+            seedContext.UserRoles.Add(new UserRole { User = user, Role = role });
             await seedContext.SaveChangesAsync();
         }
-
-        // Query as Client A user
-        var clientUser = new TestCurrentUserContext { TenantId = clientAId, UserType = UserType.Client };
         var tenantProvider = new TestTenantProvider { TenantId = clientAId };
 
         using var queryContext = TestDbContextFactory.Create(tenantProvider, clientUser, dbName);
@@ -119,17 +141,38 @@ public class TenantIsolationVerificationTests
         var adminTenantProvider = new TestTenantProvider { BypassTenantFilter = true };
         var adminUser = new TestCurrentUserContext { UserType = UserType.Staff };
 
+        var clientAUser = new TestCurrentUserContext
+        {
+            UserId = Guid.NewGuid(),
+            TenantId = clientAId,
+            UserType = UserType.Client,
+            PermissionsList = [Permissions.Clients.View]
+        };
+
         using (var seedContext = TestDbContextFactory.Create(adminTenantProvider, adminUser, dbName))
         {
             seedContext.Clients.AddRange(
-                new Client { Id = clientAId, CompanyName = "Alpha Client", AccountCode = "ALPHA" },
-                new Client { Id = clientBId, CompanyName = "Beta Client", AccountCode = "BETA" }
+                new Client { Id = clientAId, CompanyName = "Alpha Client", AccountCode = "ALPHA", Status = ClientStatus.Active },
+                new Client { Id = clientBId, CompanyName = "Beta Client", AccountCode = "BETA", Status = ClientStatus.Active }
             );
+            var role = new Role { RoleName = $"ClientView-{Guid.NewGuid():N}", IsSystemRole = false };
+            role.RolePermissions.Add(new RolePermission { Role = role, PermissionKey = Permissions.Clients.View });
+            seedContext.Roles.Add(role);
+            var user = new User
+            {
+                Id = clientAUser.UserId!.Value,
+                Email = $"clienta-detail-{Guid.NewGuid():N}@test.local",
+                PasswordHash = "hash",
+                FirstName = "Alpha",
+                LastName = "User",
+                UserType = UserType.Client,
+                ClientId = clientAId,
+                Status = UserStatus.Active
+            };
+            seedContext.Users.Add(user);
+            seedContext.UserRoles.Add(new UserRole { User = user, Role = role });
             await seedContext.SaveChangesAsync();
         }
-
-        // Client A user tries to fetch Client B details
-        var clientAUser = new TestCurrentUserContext { TenantId = clientAId, UserType = UserType.Client };
         var clientATenantProvider = new TestTenantProvider { TenantId = clientAId };
 
         using var queryContext = TestDbContextFactory.Create(clientATenantProvider, clientAUser, dbName);

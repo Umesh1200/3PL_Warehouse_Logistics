@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -63,56 +65,112 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             throw new ValidationException(nameof(request.Reason), "Supersession reason must be provided.");
         }
 
-        var existingPod = await _context.ProofOfDeliveries
+        if (request.Reason.Trim().Length > 500)
+        {
+            throw new ValidationException(nameof(request.Reason), "Supersession reason cannot exceed 500 characters.");
+        }
+
+        if (request.ReplacementSubmission == null)
+        {
+            throw new ValidationException(nameof(request.ReplacementSubmission), "Replacement Proof of Delivery submission must be provided.");
+        }
+
+        WarehouseOperationalAuthorization.ValidatePodEvidenceSourceAuthorization(
+            _currentUserContext,
+            request.ReplacementSubmission.EvidenceSource,
+            request.ReplacementSubmission.VerificationReason,
+            request.ReplacementSubmission.IsInteractiveSubmission);
+
+        var existingPodSnapshot = await _context.ProofOfDeliveries
+            .Include(p => p.Package)
+            .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == request.ExistingPodId, cancellationToken);
 
-        if (existingPod == null)
+        if (existingPodSnapshot == null)
         {
             throw new EntityNotFoundException(nameof(ProofOfDelivery), request.ExistingPodId);
         }
 
-        if (existingPod.IsSuperseded)
-        {
-            throw new InvalidDomainStateException($"Proof of Delivery '{existingPod.Id}' has already been superseded.");
-        }
-
         // Validate that replacement belongs to the same package
         if (request.ReplacementSubmission.PackageId != Guid.Empty &&
-            request.ReplacementSubmission.PackageId != existingPod.PackageId)
+            request.ReplacementSubmission.PackageId != existingPodSnapshot.PackageId)
         {
             throw new ValidationException(nameof(request.ReplacementSubmission.PackageId),
                 "Replacement Proof of Delivery must belong to the same package as the superseded record.");
         }
 
-        request.ReplacementSubmission.PackageId = existingPod.PackageId;
+        request.ReplacementSubmission.PackageId = existingPodSnapshot.PackageId;
 
-        // Execute submission for replacement
-        var result = await ExecuteSubmissionInternalAsync(request.ReplacementSubmission, isSupersession: true, existingPod, cancellationToken);
+        if (existingPodSnapshot.IsSuperseded)
+        {
+            var canonicalSupIdempKey = NormalizeIdempotencyKey(request.ReplacementSubmission.IdempotencyKey);
+            if (canonicalSupIdempKey != null)
+            {
+                ValidateSourceSpecificRules(request.ReplacementSubmission);
+                ValidateEvidenceContentTypes(request.ReplacementSubmission);
+                var supSigSha = await ComputeStreamSha256Async(request.ReplacementSubmission.SignatureStream, cancellationToken);
+                var supPhotoSha = await ComputeStreamSha256Async(request.ReplacementSubmission.PhotoStream, cancellationToken);
 
-        // Mark existing POD as superseded
-        existingPod.Supersede(result.ProofOfDeliveryId, request.Reason, DateTime.UtcNow);
-        await _context.SaveChangesAsync(cancellationToken);
+                var idempPod = await FindFacilityPodByIdempotencyKeyAsync(
+                    existingPodSnapshot.FacilityId,
+                    canonicalSupIdempKey,
+                    includePackage: true,
+                    cancellationToken);
+
+                if (idempPod != null)
+                {
+                    if (IsMatchingSupersededDuplicate(existingPodSnapshot, idempPod, request.Reason, request.ReplacementSubmission, supSigSha, supPhotoSha))
+                    {
+                        return await BuildSubmissionResultAsync(
+                            idempPod,
+                            idempPod.Package,
+                            isDuplicate: true,
+                            "Duplicate POD supersession ignored (Idempotent).",
+                            cancellationToken);
+                    }
+
+                    throw new ConcurrencyException(
+                        $"Proof of Delivery idempotency key '{canonicalSupIdempKey}' has already been consumed in this facility.");
+                }
+            }
+
+            throw new InvalidDomainStateException($"Proof of Delivery '{existingPodSnapshot.Id}' has already been superseded.");
+        }
+
+        // Atomically supersede historical POD + insert replacement POD inside package/shipment lock & transaction
+        var result = await ExecuteSubmissionInternalAsync(
+            request.ReplacementSubmission,
+            isSupersession: true,
+            supersedeRequest: request,
+            cancellationToken);
 
         _logger.LogInformation("Superseded POD '{OldPodId}' with new POD '{NewPodId}' for Package '{Pkg}'. Reason: {Reason}",
-            existingPod.Id, result.ProofOfDeliveryId, existingPod.PackageId, request.Reason);
+            existingPodSnapshot.Id, result.ProofOfDeliveryId, existingPodSnapshot.PackageId, request.Reason);
 
-        result.Message = $"Proof of Delivery superseded successfully. Old POD: '{existingPod.Id}'.";
+        result.Message = $"Proof of Delivery superseded successfully. Old POD: '{existingPodSnapshot.Id}'.";
         return result;
     }
 
     private async Task<SubmitProofOfDeliveryResult> ExecuteSubmissionInternalAsync(
         SubmitProofOfDeliveryRequest request,
         bool isSupersession,
-        ProofOfDelivery? existingPodToSupersede,
+        SupersedeProofOfDeliveryRequest? supersedeRequest,
         CancellationToken cancellationToken)
     {
-        // 1. Package Lookup & Validation
+        // 1. Package & Evidence-Source Authorization (fail-closed before DB lookup or staged upload)
         if (request.PackageId == Guid.Empty)
         {
             throw new ValidationException(nameof(request.PackageId), "Package ID must be provided.");
         }
 
+        WarehouseOperationalAuthorization.ValidatePodEvidenceSourceAuthorization(
+            _currentUserContext,
+            request.EvidenceSource,
+            request.VerificationReason,
+            request.IsInteractiveSubmission);
+
         var package = await _context.Packages
+            .AsNoTracking()
             .Include(p => p.Shipment)
             .FirstOrDefaultAsync(p => p.Id == request.PackageId && !p.IsDeleted, cancellationToken);
 
@@ -148,7 +206,25 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
         // 3. MIME Type & File Signature Sanitization
         ValidateEvidenceContentTypes(request);
 
-        // 4. Check for Existing Active POD (Duplicate vs Conflict vs Supersession)
+        var canonicalIdempKey = NormalizeIdempotencyKey(request.IdempotencyKey);
+        var incomingSigSha256 = await ComputeStreamSha256Async(request.SignatureStream, cancellationToken);
+        var incomingPhotoSha256 = await ComputeStreamSha256Async(request.PhotoStream, cancellationToken);
+
+        // 4. Check for Facility-Scoped Idempotency Key Reuse (Active or Historical) & Existing Active POD Collision
+        if (canonicalIdempKey != null)
+        {
+            var existingIdempPod = await FindFacilityPodByIdempotencyKeyAsync(
+                package.FacilityId,
+                canonicalIdempKey,
+                includePackage: false,
+                cancellationToken);
+
+            if (existingIdempPod != null)
+            {
+                EnsureIdempotencyKeyReusableForSubmission(existingIdempPod, package.Id, package.ClientId, canonicalIdempKey, isSupersession);
+            }
+        }
+
         if (!isSupersession)
         {
             var activePod = await _context.ProofOfDeliveries
@@ -156,30 +232,13 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
 
             if (activePod != null)
             {
-                // Idempotent duplicate check
-                if (activePod.IsIdempotentDuplicate(
-                    request.CarrierConfirmationNumber,
-                    request.CarrierEventId,
-                    request.IdempotencyKey,
-                    request.EvidenceSource))
+                if (EvaluateExistingPodCollision(activePod, request, canonicalIdempKey, incomingSigSha256, incomingPhotoSha256))
                 {
                     _logger.LogInformation("Idempotent duplicate POD detected for package '{Pkg}'. Returning existing POD '{PodId}'.",
                         package.PackageNumber, activePod.Id);
 
                     return await BuildSubmissionResultAsync(activePod, package, isDuplicate: true, "Duplicate Proof of Delivery ignored (Idempotent).", cancellationToken);
                 }
-
-                // Conflict check
-                if (activePod.HasConflictWith(request.RecipientName, request.CarrierConfirmationNumber, request.EvidenceSource))
-                {
-                    _logger.LogWarning("Contradictory POD submission rejected for package '{Pkg}'.", package.PackageNumber);
-                    throw new ValidationException(nameof(request.PackageId),
-                        $"Contradictory delivery confirmation submitted for package '{package.PackageNumber}'. Existing confirmation '{activePod.CarrierConfirmationNumber}', recipient '{activePod.RecipientName}'.");
-                }
-
-                // If existing POD exists and not an exact duplicate, require explicit supersession
-                throw new ValidationException(nameof(request.PackageId),
-                    $"Package '{package.PackageNumber}' already has an active authoritative Proof of Delivery ('{activePod.Id}'). An explicit supersession request is required to amend delivery evidence.");
             }
         }
 
@@ -225,7 +284,7 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             throw;
         }
 
-        // 6. Persist Metadata in Pending State
+        // 6. Persist Metadata in Pending State (P745-R01: IsSigned strictly derived from validated signature artifact)
         var pod = new ProofOfDelivery
         {
             ClientId = package.ClientId,
@@ -236,7 +295,7 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             CarrierCode = package.CarrierCode,
             RecipientName = request.RecipientName?.Trim(),
             DeliveryLocationDescription = request.DeliveryLocationDescription?.Trim(),
-            IsSigned = request.IsSigned || tempSigKey != null,
+            IsSigned = tempSigKey != null,
             SignatureObjectKey = tempSigKey,
             PhotoObjectKey = tempPhotoKey,
             SignatureContentType = request.SignatureContentType?.Trim().ToLowerInvariant(),
@@ -248,26 +307,177 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             Longitude = request.Longitude,
             CarrierConfirmationNumber = request.CarrierConfirmationNumber?.Trim(),
             CarrierEventId = request.CarrierEventId?.Trim(),
-            IdempotencyKey = request.IdempotencyKey?.Trim(),
+            IdempotencyKey = canonicalIdempKey,
             EvidenceSource = request.EvidenceSource,
+            VerificationReason = request.VerificationReason?.Trim(),
+            ConsigneeAcknowledgmentText = request.ConsigneeAcknowledgmentText?.Trim(),
             CapturedAtUtc = DateTime.UtcNow,
-            DeliveredAtUtc = request.DeliveredAtUtc
+            DeliveredAtUtc = NormalizeUtc(request.DeliveredAtUtc),
+            HasExplicitDeliveredAt = request.HasExplicitDeliveredAtUtc
         };
 
-        pod.Validate();
-
+        ProofOfDelivery? racedDuplicatePod = null;
         try
         {
-            _context.ProofOfDeliveries.Add(pod);
-            await _context.SaveChangesAsync(cancellationToken);
+            pod.Validate();
+
+            await _context.ExecuteWithPackageLockAsync(package.Id, package.ShipmentId, async () =>
+            {
+                if (request.BeforeCommitCustodyValidationAsync != null)
+                {
+                    await request.BeforeCommitCustodyValidationAsync(cancellationToken);
+                }
+
+                await using var podIdempLock = canonicalIdempKey != null
+                    ? await _context.AcquireScopedIdempotencyLockAsync("POD", package.FacilityId, canonicalIdempKey, cancellationToken)
+                    : null;
+
+                if (isSupersession)
+                {
+                    var lockedExistingPod = await _context.ProofOfDeliveries
+                        .FirstOrDefaultAsync(p => p.Id == supersedeRequest!.ExistingPodId, cancellationToken)
+                        ?? throw new EntityNotFoundException(nameof(ProofOfDelivery), supersedeRequest!.ExistingPodId);
+
+                    if (lockedExistingPod.PackageId != package.Id)
+                    {
+                        throw new ValidationException(nameof(request.PackageId),
+                            "Replacement Proof of Delivery must belong to the same package as the superseded record.");
+                    }
+
+                    if (lockedExistingPod.IsSuperseded)
+                    {
+                        if (canonicalIdempKey != null)
+                        {
+                            var racedSupIdempPod = await FindFacilityPodByIdempotencyKeyAsync(
+                                package.FacilityId,
+                                canonicalIdempKey,
+                                includePackage: false,
+                                cancellationToken);
+
+                            if (racedSupIdempPod != null)
+                            {
+                                if (IsMatchingSupersededDuplicate(lockedExistingPod, racedSupIdempPod, supersedeRequest!.Reason, request, incomingSigSha256, incomingPhotoSha256))
+                                {
+                                    racedDuplicatePod = racedSupIdempPod;
+                                    return false;
+                                }
+
+                                throw new ConcurrencyException(
+                                    $"Proof of Delivery idempotency key '{canonicalIdempKey}' has already been consumed in this facility.");
+                            }
+                        }
+
+                        throw new InvalidDomainStateException(
+                            $"Proof of Delivery '{lockedExistingPod.Id}' has already been superseded.");
+                    }
+
+                    if (canonicalIdempKey != null)
+                    {
+                        var consumedPod = await FindFacilityPodByIdempotencyKeyAsync(
+                            package.FacilityId,
+                            canonicalIdempKey,
+                            includePackage: false,
+                            cancellationToken);
+                        if (consumedPod != null)
+                        {
+                            throw new ConcurrencyException(
+                                $"Proof of Delivery idempotency key '{canonicalIdempKey}' has already been consumed in this facility.");
+                        }
+                    }
+
+                    var otherActivePod = await _context.ProofOfDeliveries
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p => p.PackageId == package.Id && !p.IsSuperseded && p.Id != lockedExistingPod.Id, cancellationToken);
+                    if (otherActivePod != null)
+                    {
+                        throw new InvalidDomainStateException(
+                            $"Package '{package.PackageNumber}' already has an active Proof of Delivery ('{otherActivePod.Id}') different from '{lockedExistingPod.Id}'.");
+                    }
+
+                    var prevSuperseded = lockedExistingPod.IsSuperseded;
+                    var prevSupersededBy = lockedExistingPod.SupersededByPodId;
+                    var prevSupersededReason = lockedExistingPod.SupersededReason;
+                    var prevSupersededAt = lockedExistingPod.SupersededAtUtc;
+
+                    lockedExistingPod.Supersede(pod.Id, supersedeRequest!.Reason, DateTime.UtcNow);
+                    try
+                    {
+                        // Write ordering: UPDATE existing POD first inside the transaction so PostgreSQL partial unique index
+                        // ix_proof_of_deliveries_package_unique (WHERE is_superseded = false) allows the replacement INSERT.
+                        await _context.SaveChangesAsync(cancellationToken);
+
+                        _context.ProofOfDeliveries.Add(pod);
+                        await _context.SaveChangesAsync(cancellationToken);
+                    }
+                    catch
+                    {
+                        if (_context is DbContext efContext)
+                        {
+                            var podEntry = efContext.Entry(pod);
+                            if (podEntry.State != EntityState.Detached)
+                            {
+                                podEntry.State = EntityState.Detached;
+                            }
+                        }
+
+                        lockedExistingPod.IsSuperseded = prevSuperseded;
+                        lockedExistingPod.SupersededByPodId = prevSupersededBy;
+                        lockedExistingPod.SupersededReason = prevSupersededReason;
+                        lockedExistingPod.SupersededAtUtc = prevSupersededAt;
+
+                        if (!_context.IsRelationalDatabase)
+                        {
+                            await _context.SaveChangesAsync(CancellationToken.None);
+                        }
+
+                        throw;
+                    }
+                }
+                else
+                {
+                    if (canonicalIdempKey != null)
+                    {
+                        var racedIdempPod = await FindFacilityPodByIdempotencyKeyAsync(
+                            package.FacilityId,
+                            canonicalIdempKey,
+                            includePackage: false,
+                            cancellationToken);
+                        if (racedIdempPod != null)
+                        {
+                            EnsureIdempotencyKeyReusableForSubmission(racedIdempPod, package.Id, package.ClientId, canonicalIdempKey, isSupersession: false);
+                        }
+                    }
+
+                    var racedActivePod = await _context.ProofOfDeliveries
+                        .FirstOrDefaultAsync(p => p.PackageId == package.Id && !p.IsSuperseded, cancellationToken);
+
+                    if (racedActivePod != null)
+                    {
+                        if (EvaluateExistingPodCollision(racedActivePod, request, canonicalIdempKey, incomingSigSha256, incomingPhotoSha256))
+                        {
+                            racedDuplicatePod = racedActivePod;
+                            return false;
+                        }
+                    }
+
+                    _context.ProofOfDeliveries.Add(pod);
+                    await _context.SaveChangesAsync(cancellationToken);
+                }
+
+                return true;
+            }, cancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to persist ProofOfDelivery metadata for package '{Pkg}'. Cleaning up staged objects.", package.PackageNumber);
-            // Clean up staged objects from storage so no orphaned files remain
-            if (tempSigKey != null) await _storageService.DeleteAsync(tempSigKey, cancellationToken);
-            if (tempPhotoKey != null) await _storageService.DeleteAsync(tempPhotoKey, cancellationToken);
+            await TryDeleteTempObjectsAsync(tempSigKey, tempPhotoKey);
             throw;
+        }
+
+        if (racedDuplicatePod != null)
+        {
+            await TryDeleteTempObjectsAsync(tempSigKey, tempPhotoKey);
+            return await BuildSubmissionResultAsync(racedDuplicatePod, package, isDuplicate: true, "Duplicate Proof of Delivery ignored (Idempotent).", cancellationToken);
         }
 
         // 7. Promote Staged Objects to Final Authoritative Keys
@@ -381,6 +591,18 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
 
     #region Helpers & Validations
 
+    private async Task TryDeleteTempObjectsAsync(string? tempSigKey, string? tempPhotoKey)
+    {
+        if (tempSigKey != null)
+        {
+            try { await _storageService.DeleteAsync(tempSigKey, CancellationToken.None); } catch { /* best-effort cleanup */ }
+        }
+        if (tempPhotoKey != null)
+        {
+            try { await _storageService.DeleteAsync(tempPhotoKey, CancellationToken.None); } catch { /* best-effort cleanup */ }
+        }
+    }
+
     private void ValidateSourceSpecificRules(SubmitProofOfDeliveryRequest request)
     {
         switch (request.EvidenceSource)
@@ -395,7 +617,7 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
                 break;
 
             case PodEvidenceSource.DriverHandheld:
-                bool hasSignature = (request.IsSigned && request.SignatureStream != null);
+                bool hasSignature = request.SignatureStream != null;
                 bool hasPhoto = request.PhotoStream != null;
                 bool hasRecipient = !string.IsNullOrWhiteSpace(request.RecipientName);
 
@@ -514,6 +736,15 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             PackageNumber = package.PackageNumber,
             TrackingNumber = pod.TrackingNumber,
             CarrierCode = pod.CarrierCode,
+            RecipientName = pod.RecipientName,
+            DeliveryLocationDescription = pod.DeliveryLocationDescription,
+            IsSigned = pod.IsSigned,
+            EvidenceSource = pod.EvidenceSource,
+            VerificationReason = pod.VerificationReason,
+            ConsigneeAcknowledgmentText = pod.ConsigneeAcknowledgmentText,
+            CapturedAtUtc = pod.CapturedAtUtc,
+            DeliveredAtUtc = pod.DeliveredAtUtc,
+            HasExplicitDeliveredAt = pod.HasExplicitDeliveredAt,
             IsStorageFinalized = pod.IsStorageFinalized,
             SignatureSha256 = pod.SignatureSha256,
             PhotoSha256 = pod.PhotoSha256,
@@ -522,6 +753,174 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             PreSignedUrlsExpireAtUtc = expiresAtUtc,
             Message = message
         };
+    }
+
+    private static async Task<string?> ComputeStreamSha256Async(Stream? stream, CancellationToken cancellationToken)
+    {
+        if (stream == null)
+        {
+            return null;
+        }
+
+        if (stream.CanSeek)
+        {
+            stream.Position = 0;
+        }
+
+        using var sha = SHA256.Create();
+        var hashBytes = await sha.ComputeHashAsync(stream, cancellationToken);
+
+        if (stream.CanSeek)
+        {
+            stream.Position = 0;
+        }
+
+        return Convert.ToHexStringLower(hashBytes);
+    }
+
+    private Task<ProofOfDelivery?> FindFacilityPodByIdempotencyKeyAsync(
+        Guid facilityId,
+        string canonicalIdempKey,
+        bool includePackage,
+        CancellationToken cancellationToken)
+    {
+        // Facility-scoped idempotency uniqueness spans all client tenants sharing the facility;
+        // callers must not disclose foreign-client metadata when rejecting collisions.
+        IQueryable<ProofOfDelivery> query = _context.ProofOfDeliveries
+            .IgnoreQueryFilters()
+            .AsNoTracking();
+        if (includePackage)
+        {
+            query = query.Include(p => p.Package);
+        }
+
+        return query.FirstOrDefaultAsync(
+            p => p.FacilityId == facilityId &&
+                 p.IdempotencyKey != null &&
+                 p.IdempotencyKey.ToUpper() == canonicalIdempKey,
+            cancellationToken);
+    }
+
+    private static void EnsureIdempotencyKeyReusableForSubmission(
+        ProofOfDelivery existingIdempPod,
+        Guid targetPackageId,
+        Guid targetClientId,
+        string canonicalIdempKey,
+        bool isSupersession)
+    {
+        if (isSupersession || existingIdempPod.ClientId != targetClientId)
+        {
+            throw new ConcurrencyException(
+                $"Proof of Delivery idempotency key '{canonicalIdempKey}' has already been consumed in this facility.");
+        }
+
+        if (existingIdempPod.PackageId != targetPackageId)
+        {
+            throw new ConcurrencyException(
+                $"Proof of Delivery idempotency key '{canonicalIdempKey}' has already been consumed by a different package in this facility.");
+        }
+
+        if (existingIdempPod.IsSuperseded)
+        {
+            throw new ConcurrencyException(
+                $"Proof of Delivery idempotency key '{canonicalIdempKey}' has already been consumed by a historical Proof of Delivery in this facility.");
+        }
+    }
+
+    private static bool IsMatchingSupersededDuplicate(
+        ProofOfDelivery supersededOriginalPod,
+        ProofOfDelivery candidateReplacementPod,
+        string supersessionReason,
+        SubmitProofOfDeliveryRequest replacementRequest,
+        string? incomingSigSha256,
+        string? incomingPhotoSha256) =>
+        supersededOriginalPod.SupersededByPodId == candidateReplacementPod.Id &&
+        candidateReplacementPod.PackageId == supersededOriginalPod.PackageId &&
+        candidateReplacementPod.ClientId == supersededOriginalPod.ClientId &&
+        TextEq(supersededOriginalPod.SupersededReason, supersessionReason) &&
+        HasMatchingEvidencePayload(candidateReplacementPod, replacementRequest, incomingSigSha256, incomingPhotoSha256);
+
+    private static string? NormalizeIdempotencyKey(string? idempotencyKey) =>
+        string.IsNullOrWhiteSpace(idempotencyKey)
+            ? null
+            : idempotencyKey.Trim().ToUpperInvariant();
+
+    private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+    };
+
+    private static bool TextEq(string? a, string? b) =>
+        string.Equals(a?.Trim() ?? string.Empty, b?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+
+    private static bool TimestampsMatch(DateTime existingUtc, DateTime incomingUtc) =>
+        Math.Abs((NormalizeUtc(existingUtc) - NormalizeUtc(incomingUtc)).Ticks) < TimeSpan.TicksPerMicrosecond;
+
+    private static bool EvaluateExistingPodCollision(
+        ProofOfDelivery activePod,
+        SubmitProofOfDeliveryRequest request,
+        string? canonicalIdempKey,
+        string? incomingSigSha256,
+        string? incomingPhotoSha256)
+    {
+        bool idempMatches = canonicalIdempKey != null &&
+            string.Equals(NormalizeIdempotencyKey(activePod.IdempotencyKey), canonicalIdempKey, StringComparison.Ordinal);
+
+        bool carrierRefMatches = activePod.EvidenceSource == request.EvidenceSource &&
+            ((!string.IsNullOrWhiteSpace(activePod.CarrierConfirmationNumber) &&
+              !string.IsNullOrWhiteSpace(request.CarrierConfirmationNumber) &&
+              string.Equals(activePod.CarrierConfirmationNumber.Trim(), request.CarrierConfirmationNumber.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+             (!string.IsNullOrWhiteSpace(activePod.CarrierEventId) &&
+              !string.IsNullOrWhiteSpace(request.CarrierEventId) &&
+              string.Equals(activePod.CarrierEventId.Trim(), request.CarrierEventId.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+        if (idempMatches || carrierRefMatches)
+        {
+            if (HasMatchingEvidencePayload(activePod, request, incomingSigSha256, incomingPhotoSha256))
+            {
+                return true;
+            }
+
+            throw new ConcurrencyException(
+                $"Conflicting Proof of Delivery evidence submitted for package '{activePod.PackageId}' under existing idempotency or carrier event identifier.");
+        }
+
+        if (activePod.HasConflictWith(request.RecipientName, request.CarrierConfirmationNumber, request.EvidenceSource))
+        {
+            throw new ValidationException(nameof(request.PackageId),
+                $"Contradictory delivery confirmation submitted for package '{activePod.PackageId}'. Existing confirmation '{activePod.CarrierConfirmationNumber}', recipient '{activePod.RecipientName}'.");
+        }
+
+        throw new ValidationException(nameof(request.PackageId),
+            $"Package '{activePod.PackageId}' already has an active authoritative Proof of Delivery ('{activePod.Id}'). An explicit supersession request is required to amend delivery evidence.");
+    }
+
+    private static bool HasMatchingEvidencePayload(
+        ProofOfDelivery existingPod,
+        SubmitProofOfDeliveryRequest incoming,
+        string? incomingSigSha256,
+        string? incomingPhotoSha256)
+    {
+        bool incomingSigned = incomingSigSha256 != null;
+
+        bool deliveredAtMatches = existingPod.HasExplicitDeliveredAt == incoming.HasExplicitDeliveredAtUtc &&
+            (!incoming.HasExplicitDeliveredAtUtc || TimestampsMatch(existingPod.DeliveredAtUtc, incoming.DeliveredAtUtc));
+
+        return existingPod.EvidenceSource == incoming.EvidenceSource &&
+            existingPod.IsSigned == incomingSigned &&
+            TextEq(existingPod.RecipientName, incoming.RecipientName) &&
+            TextEq(existingPod.DeliveryLocationDescription, incoming.DeliveryLocationDescription) &&
+            TextEq(existingPod.SignatureSha256, incomingSigSha256) &&
+            TextEq(existingPod.PhotoSha256, incomingPhotoSha256) &&
+            existingPod.Latitude == incoming.Latitude &&
+            existingPod.Longitude == incoming.Longitude &&
+            TextEq(existingPod.CarrierConfirmationNumber, incoming.CarrierConfirmationNumber) &&
+            TextEq(existingPod.CarrierEventId, incoming.CarrierEventId) &&
+            TextEq(existingPod.VerificationReason, incoming.VerificationReason) &&
+            TextEq(existingPod.ConsigneeAcknowledgmentText, incoming.ConsigneeAcknowledgmentText) &&
+            deliveredAtMatches;
     }
 
     private async Task<ProofOfDeliveryDto> MapToDtoAsync(
@@ -571,8 +970,11 @@ public class ProofOfDeliveryService : IProofOfDeliveryService
             CarrierEventId = pod.CarrierEventId,
             IdempotencyKey = pod.IdempotencyKey,
             EvidenceSource = pod.EvidenceSource,
+            VerificationReason = pod.VerificationReason,
+            ConsigneeAcknowledgmentText = pod.ConsigneeAcknowledgmentText,
             CapturedAtUtc = pod.CapturedAtUtc,
             DeliveredAtUtc = pod.DeliveredAtUtc,
+            HasExplicitDeliveredAt = pod.HasExplicitDeliveredAt,
             IsSuperseded = pod.IsSuperseded,
             SupersededByPodId = pod.SupersededByPodId,
             SupersededReason = pod.SupersededReason,

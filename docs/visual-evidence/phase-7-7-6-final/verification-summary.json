@@ -1,0 +1,415 @@
+{
+  "phase": "7.7.6-final",
+  "implementationSha": "511a5e4acf95d98e08a6d6016bc87f5d597473a4",
+  "executedAt": "2026-12-22T13:20:25.312Z",
+  "bundleCheck": {
+    "devExcluded": true,
+    "leaked": []
+  },
+  "fontsLoaded": {
+    "inter": true,
+    "devanagari": true
+  },
+  "externalRequests": [],
+  "consoleErrors": [],
+  "overflows": [],
+  "deviceMeasurements": [
+    {
+      "profile": "1920x1080",
+      "expected": {
+        "id": "1920x1080",
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1,
+        "hasTouch": false,
+        "isMobile": false
+      },
+      "actual": {
+        "innerWidth": 1920,
+        "innerHeight": 1080,
+        "devicePixelRatio": 1,
+        "maxTouchPoints": 0,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "1440x900",
+      "expected": {
+        "id": "1440x900",
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "hasTouch": false,
+        "isMobile": false
+      },
+      "actual": {
+        "innerWidth": 1440,
+        "innerHeight": 900,
+        "devicePixelRatio": 1,
+        "maxTouchPoints": 0,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "1366x768",
+      "expected": {
+        "id": "1366x768",
+        "width": 1366,
+        "height": 768,
+        "dpr": 1,
+        "hasTouch": false,
+        "isMobile": false
+      },
+      "actual": {
+        "innerWidth": 1366,
+        "innerHeight": 768,
+        "devicePixelRatio": 1,
+        "maxTouchPoints": 0,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "1024x768",
+      "expected": {
+        "id": "1024x768",
+        "width": 1024,
+        "height": 768,
+        "dpr": 1,
+        "hasTouch": true,
+        "isMobile": false
+      },
+      "actual": {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "devicePixelRatio": 1,
+        "maxTouchPoints": 1,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "768x1024",
+      "expected": {
+        "id": "768x1024",
+        "width": 768,
+        "height": 1024,
+        "dpr": 2,
+        "hasTouch": true,
+        "isMobile": true
+      },
+      "actual": {
+        "innerWidth": 768,
+        "innerHeight": 1024,
+        "devicePixelRatio": 2,
+        "maxTouchPoints": 1,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "390x844",
+      "expected": {
+        "id": "390x844",
+        "width": 390,
+        "height": 844,
+        "dpr": 2,
+        "hasTouch": true,
+        "isMobile": true
+      },
+      "actual": {
+        "innerWidth": 390,
+        "innerHeight": 844,
+        "devicePixelRatio": 2,
+        "maxTouchPoints": 1,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "360x800",
+      "expected": {
+        "id": "360x800",
+        "width": 360,
+        "height": 800,
+        "dpr": 2,
+        "hasTouch": true,
+        "isMobile": true
+      },
+      "actual": {
+        "innerWidth": 360,
+        "innerHeight": 800,
+        "devicePixelRatio": 2,
+        "maxTouchPoints": 1,
+        "reducedMotion": true
+      },
+      "matched": true
+    },
+    {
+      "profile": "360x640",
+      "expected": {
+        "id": "360x640",
+        "width": 360,
+        "height": 640,
+        "dpr": 2,
+        "hasTouch": true,
+        "isMobile": true
+      },
+      "actual": {
+        "innerWidth": 360,
+        "innerHeight": 640,
+        "devicePixelRatio": 2,
+        "maxTouchPoints": 1,
+        "reducedMotion": true
+      },
+      "matched": true
+    }
+  ],
+  "popupPlacementChecks": [
+    {
+      "vp": "1440x900",
+      "control": "combobox",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 94,
+        "top": 404.640625,
+        "right": 395,
+        "bottom": 660.203125,
+        "vw": 1440,
+        "vh": 900
+      }
+    },
+    {
+      "vp": "1440x900",
+      "control": "multiselect",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 728,
+        "top": 488.703125,
+        "right": 1029,
+        "bottom": 660.203125,
+        "vw": 1440,
+        "vh": 900
+      }
+    },
+    {
+      "vp": "768x1024",
+      "control": "combobox",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 693.546875,
+        "right": 376,
+        "bottom": 930.984375,
+        "vw": 768,
+        "vh": 1024
+      }
+    },
+    {
+      "vp": "768x1024",
+      "control": "multiselect",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 552.171875,
+        "right": 376,
+        "bottom": 723.671875,
+        "vw": 768,
+        "vh": 1024
+      }
+    },
+    {
+      "vp": "390x844",
+      "control": "combobox",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 343.765625,
+        "right": 336,
+        "bottom": 599.328125,
+        "vw": 390,
+        "vh": 844
+      }
+    },
+    {
+      "vp": "390x844",
+      "control": "multiselect",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 563.078125,
+        "right": 336,
+        "bottom": 734.578125,
+        "vw": 390,
+        "vh": 844
+      }
+    },
+    {
+      "vp": "360x640",
+      "control": "combobox",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 223.78125,
+        "right": 306,
+        "bottom": 479.34375,
+        "vw": 360,
+        "vh": 640
+      }
+    },
+    {
+      "vp": "360x640",
+      "control": "multiselect",
+      "ok": true,
+      "inViewport": true,
+      "inAncestors": true,
+      "rect": {
+        "left": 54,
+        "top": 341.46875,
+        "right": 306,
+        "bottom": 512.96875,
+        "vw": 360,
+        "vh": 640
+      }
+    }
+  ],
+  "a11yScans": 7,
+  "a11yFailures": [],
+  "a11yIncompleteByScan": [
+    {
+      "label": "controls-numeric-error",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    },
+    {
+      "label": "multiselect-open",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "aria-prohibited-attr",
+          "nodes": 2
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 11
+        }
+      ]
+    },
+    {
+      "label": "warehouse-tab",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    },
+    {
+      "label": "nested-selector-dialog",
+      "vp": "1440x900",
+      "incomplete": [
+        {
+          "id": "aria-hidden-focus",
+          "nodes": 5
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 9
+        }
+      ]
+    },
+    {
+      "label": "multiselect-open-768x1024",
+      "vp": "768x1024",
+      "incomplete": [
+        {
+          "id": "aria-prohibited-attr",
+          "nodes": 2
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 15
+        }
+      ]
+    },
+    {
+      "label": "multiselect-open-390x844",
+      "vp": "390x844",
+      "incomplete": [
+        {
+          "id": "aria-prohibited-attr",
+          "nodes": 2
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 21
+        }
+      ]
+    },
+    {
+      "label": "multiselect-open-360x640",
+      "vp": "360x640",
+      "incomplete": [
+        {
+          "id": "aria-prohibited-attr",
+          "nodes": 2
+        },
+        {
+          "id": "color-contrast",
+          "nodes": 27
+        }
+      ]
+    }
+  ],
+  "a11yTags": [
+    "wcag2a",
+    "wcag2aa",
+    "wcag21aa",
+    "wcag22aa"
+  ],
+  "numericErrorMessageVisible": "Precision lost during numeric conversion",
+  "checks": {
+    "expectedCaptureSetComplete": true,
+    "allCapturesValidated": true,
+    "numericErrorVisiblyRendered": true,
+    "comboboxSingleStep": true,
+    "multiselectAllEdgesInViewport": true,
+    "selectorPlacementAcrossViewports": true,
+    "popupRepositionAfterScrollResize": true,
+    "hierarchicalNavWorked": true,
+    "restrictedKpiPresentAndRedacted": true,
+    "nestedChildOpenBeforeEscape": true,
+    "nestedFirstEscapeClosesChildOnly": true,
+    "nestedFirstEscapeFocusReturned": true,
+    "nestedSecondEscapeClosesParent": true,
+    "modalEscapeFocusRestoredToTrigger": true,
+    "modalTabWrapComplete": true,
+    "drawerTabWrapComplete": true,
+    "drawerFocusRestoredToTrigger": true,
+    "confirmTabWrapComplete": true,
+    "confirmFocusRestoredToTrigger": true,
+    "all8DeviceEmulationsMatched": true
+  }
+}

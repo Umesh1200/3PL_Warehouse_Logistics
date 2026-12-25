@@ -1,0 +1,70 @@
+{
+  "name": "ItemCategory",
+  "version": "2.0.0",
+  "title": "Product Category",
+  "pluralTitle": "Product Categories",
+  "description": "Platform-global hierarchical product taxonomy referenced by items and operations policies.",
+  "icon": "Layers",
+  "primaryKey": "id",
+  "module": "Item & Catalog Master",
+  "moduleOrder": 4,
+  "displayOrder": 20,
+  "route": "/app/admin/item-categories",
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "concurrencyField": "configRevision",
+  "concurrency": { "responseField": "configRevision", "requestField": "expectedConfigRevision", "requiredOnUpdate": false, "mode": "configRevision" },
+  "scopeRequirement": { "allowedUserTypes": ["Staff", "Client"], "createSuperAdminOnly": true, "editSuperAdminOnly": true, "deleteSuperAdminOnly": true },
+  "endpoints": {
+    "list": "/api/v1/item-categories?includeInactive=true",
+    "get": "/api/v1/item-categories/{id}",
+    "create": "/api/v1/item-categories",
+    "update": "/api/v1/item-categories/{id}",
+    "delete": "/api/v1/item-categories/{id}"
+  },
+  "permissions": {
+    "view": "items:view",
+    "create": "items:edit",
+    "edit": "items:edit",
+    "delete": "items:delete"
+  },
+  "fields": [
+    { "name": "id", "label": "Category ID", "type": "integer", "readOnly": true, "hidden": true },
+    { "name": "configRevision", "label": "Revision", "type": "integer", "readOnly": true },
+    { "name": "categoryCode", "label": "Category Code", "type": "code", "required": true, "placeholder": "e.g. CAT-PHARMA", "validation": { "min": 2, "max": 50 } },
+    { "name": "categoryName", "label": "Category Name", "type": "string", "required": true, "validation": { "min": 2, "max": 150 } },
+    { "name": "parentCategoryId", "label": "Parent Category", "type": "treeselect", "treeSelect": { "endpoint": "/api/v1/item-categories?includeInactive=false", "valueField": "id", "labelField": "categoryName", "codeField": "categoryCode", "parentIdField": "parentCategoryId", "excludeSelfAndDescendants": true } },
+    { "name": "taxCode", "label": "Statutory Tax Group", "type": "code" },
+    { "name": "storageAttributeFlag", "label": "Special Storage Attribute", "type": "boolean", "defaultValue": false },
+    { "name": "description", "label": "Description", "type": "text", "span": 12 },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true, "defaultValue": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "categoryCode", "label": "Code", "width": "155px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "categoryName", "label": "Category Name", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "taxCode", "label": "Tax Group", "width": "130px", "sortable": true, "format": "code", "priority": "medium" },
+        { "field": "storageAttributeFlag", "label": "Storage Attr", "width": "125px", "align": "center", "sortable": true, "format": "boolean", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "95px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "categoryCode", "direction": "asc" },
+      "searchFields": ["categoryCode", "categoryName", "taxCode"],
+      "emptyState": { "icon": "Layers", "title": "No Product Categories", "description": "Define hierarchical product categories for catalog and policy scoping.", "actionLabel": "+ New Category" }
+    },
+    "form": {
+      "sections": [
+        { "id": "core", "title": "Category Hierarchy & Attributes", "icon": "Layers", "columns": 2, "fields": ["categoryCode", "categoryName", "parentCategoryId", "taxCode", "storageAttributeFlag", "description"] }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "create", "label": "New Category", "icon": "Plus", "variant": "primary", "target": "header", "permission": "items:edit", "superAdminOnly": true, "allowedUserTypes": ["Staff"] },
+    { "id": "edit", "label": "Edit", "icon": "Edit2", "variant": "secondary", "target": "row", "permission": "items:edit", "superAdminOnly": true, "allowedUserTypes": ["Staff"] },
+    { "id": "deactivate", "label": "Deactivate", "icon": "Lock", "variant": "outline", "target": "row", "permission": "items:edit", "superAdminOnly": true, "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/item-categories/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": false }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": true }, "confirmPrompt": "Deactivate this category? Active items, child categories, or policies referencing it will block deactivation." },
+    { "id": "activate", "label": "Activate", "icon": "Check", "variant": "secondary", "target": "row", "permission": "items:edit", "superAdminOnly": true, "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/item-categories/{id}/status", "httpMethod": "PATCH", "staticPayload": { "isActive": true }, "workflowCondition": { "field": "isActive", "operator": "eq", "value": false } },
+    { "id": "delete", "label": "Delete", "icon": "Trash2", "variant": "danger", "target": "row", "permission": "items:delete", "superAdminOnly": true, "allowedUserTypes": ["Staff"], "endpoint": "/api/v1/item-categories/{id}", "httpMethod": "DELETE", "confirmPrompt": "Delete this unused category?" }
+  ]
+}

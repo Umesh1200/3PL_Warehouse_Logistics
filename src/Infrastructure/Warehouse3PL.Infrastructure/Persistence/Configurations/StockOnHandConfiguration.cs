@@ -71,6 +71,16 @@ public class StockOnHandConfiguration : IEntityTypeConfiguration<StockOnHand>
             .HasPrecision(14, 4)
             .HasDefaultValue(0m);
 
+        builder.Property(s => s.QtyQaHeld)
+            .HasColumnName("qty_qa_held")
+            .HasPrecision(14, 4)
+            .HasDefaultValue(0m);
+
+        builder.Property(s => s.QtyQaQuarantined)
+            .HasColumnName("qty_qa_quarantined")
+            .HasPrecision(14, 4)
+            .HasDefaultValue(0m);
+
         builder.Property(s => s.LastCountedAt)
             .HasColumnName("last_counted_at");
 
@@ -95,8 +105,16 @@ public class StockOnHandConfiguration : IEntityTypeConfiguration<StockOnHand>
         builder.HasIndex(s => s.ItemId);
         builder.HasIndex(s => s.LocationId);
         builder.HasIndex(s => s.ReceivedAtUtc);
-        builder.HasIndex(s => new { s.ClientId, s.FacilityId, s.ItemId, s.LocationId, s.LotId })
-            .IsUnique();
+        builder.HasIndex(s => s.HandlingUnitId)
+            .HasDatabaseName("ix_stock_on_hand_handling_unit_id");
+
+        // TD-01: Authoritative handling-unit-aware StockOnHand identity with PostgreSQL NULLS NOT DISTINCT
+        // - Allows distinct HandlingUnits (totes/cartons/pallets) of the same SKU/Lot at the same Location.
+        // - Prevents duplicate loose-bin (HandlingUnitId IS NULL) or non-lot (LotId IS NULL) rows!
+        builder.HasIndex(s => new { s.ClientId, s.FacilityId, s.ItemId, s.LocationId, s.LotId, s.HandlingUnitId })
+            .IsUnique()
+            .AreNullsDistinct(false)
+            .HasDatabaseName("uq_stock_on_hand_identity");
 
         // Relationships
         builder.HasOne(s => s.Client)

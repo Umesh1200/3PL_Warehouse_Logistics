@@ -22,7 +22,8 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
 
     // Geographic Lane
     public string OriginRegion { get; set; } = string.Empty;
-    public string DestinationCountry { get; set; } = "US";
+    public string DestinationCountry { get; set; } = string.Empty;
+    public CountryNormalizationStatus CountryNormalizationStatus { get; set; } = CountryNormalizationStatus.PendingNormalization;
     public string DestinationStateOrRegion { get; set; } = string.Empty;
     public string DestinationPostalCodePrefix { get; set; } = string.Empty;
 
@@ -70,7 +71,7 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
         string slaPolicyVersion,
         Guid? slaPolicyId = null,
         string originRegion = "",
-        string destinationCountry = "US",
+        string destinationCountry = "",
         string destinationStateOrRegion = "",
         string destinationPostalCodePrefix = "")
     {
@@ -95,7 +96,8 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
             SlaPolicyVersion = string.IsNullOrWhiteSpace(slaPolicyVersion) ? "Default" : slaPolicyVersion.Trim(),
             SlaPolicyId = slaPolicyId,
             OriginRegion = originRegion?.Trim().ToUpperInvariant() ?? string.Empty,
-            DestinationCountry = string.IsNullOrWhiteSpace(destinationCountry) ? "US" : destinationCountry.Trim().ToUpperInvariant(),
+            DestinationCountry = string.IsNullOrWhiteSpace(destinationCountry) ? string.Empty : destinationCountry.Trim().ToUpperInvariant(),
+            CountryNormalizationStatus = CountryNormalizationStatus.PendingNormalization,
             DestinationStateOrRegion = destinationStateOrRegion?.Trim().ToUpperInvariant() ?? string.Empty,
             DestinationPostalCodePrefix = destinationPostalCodePrefix?.Trim() ?? string.Empty,
             AttemptCount = 0,
@@ -134,8 +136,22 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
         DeliveredAtUtc = normalized;
 
         decimal totalHours = (decimal)(normalized - DispatchedAtUtc).TotalHours;
-        ActualTransitDays = Math.Round(Math.Max(0m, totalHours / 24m), 2);
-        TransitTimeVarianceDays = Math.Round(ActualTransitDays.Value - ContractualTransitDays, 2);
+        if (totalHours < 0m)
+        {
+            // P754-F02: Reject negative transit intervals rather than clamping to 0 days.
+            ActualTransitDays = null;
+            TransitTimeVarianceDays = null;
+            DataQualityNotes = string.IsNullOrWhiteSpace(DataQualityNotes)
+                ? "Invalid negative transit interval (DeliveredAtUtc < DispatchedAtUtc)."
+                : $"{DataQualityNotes}; Invalid negative transit interval (DeliveredAtUtc < DispatchedAtUtc).";
+        }
+        else
+        {
+            ActualTransitDays = Math.Round(totalHours / 24m, 2);
+            TransitTimeVarianceDays = EstimatedDeliveryDateUtc.HasValue
+                ? Math.Round(ActualTransitDays.Value - ContractualTransitDays, 2)
+                : null;
+        }
 
         if (EstimatedDeliveryDateUtc.HasValue)
         {
@@ -147,7 +163,10 @@ public class CarrierSlaComplianceRecord : AuditableEntity<Guid>, ITenantEntity
         {
             IsOnTime = null;
             EvaluationStatus = SlaEvaluationStatus.IndeterminateDueToMissingEdd;
-            DataQualityNotes = "Missing Estimated Delivery Date (EDD)";
+            if (string.IsNullOrWhiteSpace(DataQualityNotes))
+            {
+                DataQualityNotes = "Missing Estimated Delivery Date (EDD)";
+            }
         }
     }
 

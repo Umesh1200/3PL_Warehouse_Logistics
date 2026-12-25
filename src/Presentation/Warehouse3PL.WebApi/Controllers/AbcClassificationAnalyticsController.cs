@@ -1,28 +1,32 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
 using Warehouse3PL.Domain.Constants;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 using Warehouse3PL.Infrastructure.Authorization;
 
 namespace Warehouse3PL.WebApi.Controllers;
 
+[Authorize]
 [Tags("Analytics - ABC Inventory Classification")]
 [Route("api/v1/analytics/abc-classification")]
 public class AbcClassificationAnalyticsController : BaseApiController
 {
     private readonly IAnalyticsQueryService _analyticsQueryService;
     private readonly IAnalyticsProjectionService _analyticsProjectionService;
-    private readonly ICurrentUserContext _currentUser;
+    private readonly AnalyticsAuthorization _analyticsAuth;
 
     public AbcClassificationAnalyticsController(
         IAnalyticsQueryService analyticsQueryService,
         IAnalyticsProjectionService analyticsProjectionService,
-        ICurrentUserContext currentUser)
+        AnalyticsAuthorization analyticsAuth)
     {
-        _analyticsQueryService = analyticsQueryService;
-        _analyticsProjectionService = analyticsProjectionService;
-        _currentUser = currentUser;
+        _analyticsQueryService = analyticsQueryService ?? throw new ArgumentNullException(nameof(analyticsQueryService));
+        _analyticsProjectionService = analyticsProjectionService ?? throw new ArgumentNullException(nameof(analyticsProjectionService));
+        _analyticsAuth = analyticsAuth ?? throw new ArgumentNullException(nameof(analyticsAuth));
     }
 
     [HttpGet("policy")]
@@ -34,7 +38,11 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
-        var policy = await _analyticsQueryService.GetAbcClassificationPolicyAsync(facilityId, clientId, ct);
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: true, allowMultiFacilityRead: true, ct: ct);
+
+        var policy = await _analyticsQueryService.GetAbcClassificationPolicyAsync(scope.FacilityId, scope.ClientId, ct);
         if (policy == null)
             return NotFound(new { message = "No matching active ABC classification policy found." });
 
@@ -49,7 +57,11 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         CancellationToken ct)
     {
-        var policies = await _analyticsQueryService.GetAbcClassificationPoliciesAsync(facilityId, clientId, ct);
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: true, allowMultiFacilityRead: true, ct: ct);
+
+        var policies = await _analyticsQueryService.GetAbcClassificationPoliciesAsync(scope.FacilityId, scope.ClientId, ct);
         return Ok(policies);
     }
 
@@ -60,7 +72,17 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromBody] UpsertAbcClassificationPolicyRequest request,
         CancellationToken ct)
     {
-        var result = await _analyticsProjectionService.UpsertAbcClassificationPolicyAsync(request, ct);
+        var scope = await _analyticsAuth.AuthorizeMutationAsync(
+            [Permissions.Analytics.AbcPolicyManage], request.FacilityId, request.ClientId,
+            allowClient: false, allowGlobalScope: true, ct: ct);
+
+        var scopedRequest = request with
+        {
+            FacilityId = scope.FacilityId,
+            ClientId = scope.ClientId
+        };
+
+        var result = await _analyticsProjectionService.UpsertAbcClassificationPolicyAsync(scopedRequest, ct);
         return Ok(result);
     }
 
@@ -72,9 +94,22 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromBody] ExecuteAbcClassificationBatchRequest request,
         CancellationToken ct)
     {
+        if (request.FacilityId != Guid.Empty && request.FacilityId != facilityId)
+        {
+            throw new ForbiddenException(
+                $"Conflicting facility scope: route facilityId '{facilityId}' does not match body FacilityId '{request.FacilityId}'.");
+        }
+
+        var scope = await _analyticsAuth.AuthorizeMutationAsync(
+            [Permissions.Analytics.AbcPolicyManage], facilityId, request.ClientId,
+            allowClient: false, allowGlobalScope: false, ct: ct);
+
+        var effFacility = scope.FacilityId ?? facilityId;
+        await _analyticsAuth.ValidateAbcPolicyScopeAsync(request.PolicyId, effFacility, scope.ClientId, ct);
+
         var result = await _analyticsProjectionService.CalculateAbcClassificationBatchAsync(
-            facilityId,
-            request.ClientId,
+            effFacility,
+            scope.ClientId,
             request.PolicyId,
             request.CriteriaOverride,
             request.WindowOverride,
@@ -92,10 +127,16 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         [FromQuery] AbcClassificationCriteria? criteria,
         [FromQuery] int? version,
-        CancellationToken ct)
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
+        CancellationToken ct = default)
     {
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
         var result = await _analyticsQueryService.GetAbcClassificationSummaryAsync(
-            facilityId, clientId, criteria, version, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, criteria, version, ct, window, currency);
 
         return Ok(result);
     }
@@ -111,10 +152,16 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] int? version,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 50,
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
         CancellationToken ct = default)
     {
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
         var result = await _analyticsQueryService.GetAbcRankedSkusAsync(
-            facilityId, clientId, abcClass, criteria, version, page, pageSize, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, abcClass, criteria, version, page, pageSize, ct, window, currency);
 
         return Ok(result);
     }
@@ -127,12 +174,18 @@ public class AbcClassificationAnalyticsController : BaseApiController
         [FromQuery] Guid? clientId,
         [FromQuery] int baseVersion,
         [FromQuery] int targetVersion,
-        CancellationToken ct)
+        [FromQuery] AbcClassificationCriteria? criteria = null,
+        [FromQuery] VelocityObservationWindow? window = null,
+        [FromQuery] string? currency = null,
+        CancellationToken ct = default)
     {
+        var scope = await _analyticsAuth.AuthorizeReadAsync(
+            [Permissions.Analytics.InventoryHealthView], facilityId, clientId,
+            allowClient: true, allowNullFacilityForMultiFacility: false, allowMultiFacilityRead: true, ct: ct);
+
         var result = await _analyticsQueryService.GetAbcMigrationAnalysisAsync(
-            facilityId, clientId, baseVersion, targetVersion, ct);
+            scope.FacilityId ?? facilityId, scope.ClientId, baseVersion, targetVersion, ct, criteria, window, currency);
 
         return Ok(result);
     }
 }
-

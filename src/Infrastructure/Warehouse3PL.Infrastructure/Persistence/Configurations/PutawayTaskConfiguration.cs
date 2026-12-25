@@ -89,6 +89,7 @@ public class PutawayTaskConfiguration : IEntityTypeConfiguration<PutawayTask>
 
         // Ignored aliases
         builder.Ignore(pt => pt.TargetLocationId);
+        builder.Ignore(pt => pt.TargetLocation);
         builder.Ignore(pt => pt.CompletedAt);
 
         // Auditing
@@ -101,6 +102,9 @@ public class PutawayTaskConfiguration : IEntityTypeConfiguration<PutawayTask>
         builder.HasIndex(pt => pt.ClientId);
         builder.HasIndex(pt => new { pt.FacilityId, pt.Status, pt.Priority });
         builder.HasIndex(pt => pt.LpnCode);
+        builder.HasIndex(pt => pt.LpnId)
+            .IsUnique()
+            .HasFilter("lpn_id IS NOT NULL AND status <> 'Cancelled'");
 
         // Relationships
         builder.HasOne(pt => pt.Client)

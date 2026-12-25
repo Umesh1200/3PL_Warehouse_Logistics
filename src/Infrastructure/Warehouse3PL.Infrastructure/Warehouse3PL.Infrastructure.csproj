@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Services\Analytics\FxArtifacts\**\*" />
+    <EmbeddedResource Include="Services\Reference\CalendarArtifacts\**\*" />
   </ItemGroup>
 
   <ItemGroup>
@@ -15,6 +16,8 @@
     <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />
     <PackageReference Include="Hangfire.Core" Version="1.8.25" />
     <PackageReference Include="Hangfire.PostgreSql" Version="1.21.1" />
+    <!-- Pin the patched Hangfire transitive dependency; GHSA-5crp-9r3c-p9vr. -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.4" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.4" />
@@ -29,6 +32,11 @@
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Warehouse3PL.UnitTests" />
+    <InternalsVisibleTo Include="Phase73PostgresCheck" />
   </ItemGroup>
 
   <PropertyGroup>

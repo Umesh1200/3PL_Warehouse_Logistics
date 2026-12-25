@@ -1,6 +1,7 @@
 using Warehouse3PL.Domain.Common;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Security;
+using Warehouse3PL.Domain.Enums;
 
 namespace Warehouse3PL.Domain.Entities.Outbound;
 
@@ -27,6 +28,8 @@ public class ShipmentCustodyTransfer : BaseEntity<Guid>, ITenantEntity
     public decimal TotalWeightKg { get; set; }
 
     public Guid AuthorizedByUserId { get; set; }
+    public Guid? AssignedDriverUserId { get; set; }
+    public ShipmentCustodyStatus CustodyStatus { get; set; } = ShipmentCustodyStatus.Confirmed;
     public DateTime TransferredAtUtc { get; set; } = DateTime.UtcNow;
     public string? Notes { get; set; }
 
@@ -35,6 +38,7 @@ public class ShipmentCustodyTransfer : BaseEntity<Guid>, ITenantEntity
     public Facility Facility { get; set; } = null!;
     public Shipment Shipment { get; set; } = null!;
     public User AuthorizedByUser { get; set; } = null!;
+    public User? AssignedDriverUser { get; set; }
 
     public ShipmentCustodyTransfer()
     {

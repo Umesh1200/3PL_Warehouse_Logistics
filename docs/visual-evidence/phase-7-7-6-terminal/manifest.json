@@ -1,0 +1,146 @@
+{
+  "phase": "7.7.6-terminal",
+  "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+  "generatedAt": "2026-12-22T12:41:07.076Z",
+  "syntheticDataOnly": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 8,
+  "screenshots": [
+    {
+      "file": "screenshots/term-controls-1440x900.png",
+      "fileName": "term-controls-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 1166,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "controls-tab",
+      "caption": "Controls, validation errors, NumberInput & feedback",
+      "bytes": 118916,
+      "sha256": "7e5e84d88edfc33c1a4512ddf97838caacf4b326e68420095221964dacee7bcc",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-multiselect-open-1440x900.png",
+      "fileName": "term-multiselect-open-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "multiselect-open",
+      "caption": "MultiSelect popup verified inside all 4 viewport edges",
+      "bytes": 129692,
+      "sha256": "e38fdbaebd96d68f3655ed9494631616639d858022e9e0eabe7aa75e9a718c9c",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-hierarchy-1440x900.png",
+      "fileName": "term-hierarchy-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 505,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "hierarchy",
+      "caption": "Hierarchical location progressive drill-down",
+      "bytes": 78722,
+      "sha256": "f6c1d7a9d44d0711fffef236d557c8a73b5dbb39b2c2bda10fe11a33aaaaebf9",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-warehouse-1440x900.png",
+      "fileName": "term-warehouse-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1320,
+      "decodedHeight": 558,
+      "devicePixelRatio": 1,
+      "captureMode": "section",
+      "state": "warehouse-tab",
+      "caption": "Warehouse foundations & KPI restricted redaction",
+      "bytes": 79526,
+      "sha256": "f790ed5b997334a7effe0a82ca0732f91bc5f1b37d1753d8a6bc08d433c013c6",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-nested-dialog-1440x900.png",
+      "fileName": "term-nested-dialog-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "nested-dialog",
+      "caption": "Searchable selector nested inside Radix Dialog",
+      "bytes": 136559,
+      "sha256": "a5d9bca02dcc2d13923beaa20f11dc5830c41c74b2c7e0fea315123fea483b18",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-drawer-1440x900.png",
+      "fileName": "term-drawer-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "drawer-open",
+      "caption": "Radix slide-over Drawer",
+      "bytes": 101770,
+      "sha256": "10eb673d2fa8f3877461302ec854466ac077e94c0ec7b3cd9ebf079138a761be",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-confirm-1440x900.png",
+      "fileName": "term-confirm-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "state": "confirm-open",
+      "caption": "Radix AlertDialog destructive confirmation",
+      "bytes": 122838,
+      "sha256": "1085014207f14c2f8c740505399fb22c76d28ad7cca209e3c372e0857c9b1377",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    },
+    {
+      "file": "screenshots/term-warehouse-handheld-360x640.png",
+      "fileName": "term-warehouse-handheld-360x640.png",
+      "requestedViewport": "360x640",
+      "decodedWidth": 640,
+      "decodedHeight": 2286,
+      "devicePixelRatio": 2,
+      "captureMode": "section",
+      "state": "handheld-dpr2",
+      "caption": "Warehouse showcase on fresh 360×640 DPR=2 touch context",
+      "bytes": 183197,
+      "sha256": "271fd4c5549e0d4998d793527be70b94845b0b1f8b2536bfdabd72cf0278ee80",
+      "implementationSha": "cc2e2419676c5715334102125e9d589a9e66aa14",
+      "validation": {
+        "ok": true
+      }
+    }
+  ]
+}

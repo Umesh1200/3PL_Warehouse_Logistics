@@ -1,0 +1,71 @@
+{
+  "name": "CountryProfile",
+  "version": "2.0.0",
+  "title": "Country Profile",
+  "pluralTitle": "Countries & Jurisdictions",
+  "description": "Immutable ISO-3166 country profiles, postal validation patterns, default currencies, and statutory calendar systems.",
+  "icon": "Compass",
+  "primaryKey": "countryCode",
+  "module": "Global & Platform",
+  "moduleOrder": 1,
+  "displayOrder": 10,
+  "route": "/app/admin/countries",
+  "readOnlyCatalog": true,
+  "listResponseMode": "array",
+  "searchParamName": "",
+  "defaultPageSize": 25,
+  "allowedPageSizes": [10, 25, 50],
+  "scopeRequirement": { "allowedUserTypes": ["Staff"] },
+  "endpoints": {
+    "list": "/api/v1/reference/countries?activeOnly=false",
+    "get": "/api/v1/reference/countries/{id}"
+  },
+  "permissions": {
+    "view": "global:reference:view",
+    "alternateViewPermissions": ["facilities:view", "global:compliance:view"]
+  },
+  "fields": [
+    { "name": "countryCode", "label": "ISO Alpha-2", "type": "code", "readOnly": true },
+    { "name": "isoAlpha3Code", "label": "ISO Alpha-3", "type": "code", "readOnly": true },
+    { "name": "numericCode", "label": "Numeric Code", "type": "code", "readOnly": true },
+    { "name": "name", "label": "Country Name", "type": "string", "readOnly": true },
+    { "name": "defaultCurrencyCode", "label": "Default Currency", "type": "currency", "readOnly": true },
+    { "name": "primaryTimeZoneId", "label": "Primary Time Zone", "type": "string", "readOnly": true },
+    { "name": "addressSchemaType", "label": "Address Schema", "type": "string", "readOnly": true },
+    { "name": "postalCodeRegex", "label": "Postal Regex", "type": "code", "readOnly": true },
+    { "name": "primaryCalendarSystem", "label": "Calendar System", "type": "string", "readOnly": true },
+    { "name": "fiscalCalendarSystem", "label": "Fiscal Calendar", "type": "string", "readOnly": true },
+    { "name": "defaultFiscalYearStartMonth", "label": "Fiscal Start Month", "type": "integer", "readOnly": true },
+    { "name": "isActive", "label": "Active", "type": "boolean", "readOnly": true },
+    { "name": "seedVersion", "label": "Seed Version", "type": "integer", "readOnly": true }
+  ],
+  "views": {
+    "list": {
+      "columns": [
+        { "field": "countryCode", "label": "ISO-2", "width": "90px", "sortable": true, "format": "code", "priority": "high" },
+        { "field": "name", "label": "Country", "sortable": true, "format": "text", "priority": "high" },
+        { "field": "defaultCurrencyCode", "label": "Currency", "width": "110px", "align": "center", "sortable": true, "format": "currency", "priority": "high" },
+        { "field": "primaryTimeZoneId", "label": "Primary Time Zone", "sortable": true, "format": "text", "priority": "medium" },
+        { "field": "primaryCalendarSystem", "label": "Calendar", "width": "140px", "sortable": true, "format": "text", "priority": "low" },
+        { "field": "isActive", "label": "Active", "width": "100px", "align": "center", "sortable": true, "format": "boolean", "priority": "high" }
+      ],
+      "defaultSort": { "field": "countryCode", "direction": "asc" },
+      "searchFields": ["countryCode", "isoAlpha3Code", "name", "primaryTimeZoneId"],
+      "emptyState": { "icon": "Compass", "title": "No Country Profiles", "description": "No country reference records matched the filter criteria." }
+    },
+    "form": {
+      "sections": [
+        {
+          "id": "identity",
+          "title": "Jurisdiction Metadata",
+          "icon": "Compass",
+          "columns": 2,
+          "fields": ["countryCode", "isoAlpha3Code", "numericCode", "name", "defaultCurrencyCode", "primaryTimeZoneId", "addressSchemaType", "postalCodeRegex", "primaryCalendarSystem", "fiscalCalendarSystem", "defaultFiscalYearStartMonth", "isActive", "seedVersion"]
+        }
+      ]
+    }
+  },
+  "actions": [
+    { "id": "view", "label": "Inspect", "icon": "Eye", "variant": "secondary", "target": "row" }
+  ]
+}

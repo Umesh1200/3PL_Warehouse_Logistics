@@ -100,29 +100,47 @@ public class DailyCarrierPerformanceRecord : AuditableEntity<Guid>
     public void RecordDelivery(bool isOnTime, bool isFirstAttempt, decimal transitDays)
     {
         if (transitDays < 0m) throw new ValidationException(nameof(transitDays), "Transit days cannot be negative.");
+        RecordDelivery((bool?)isOnTime, (bool?)isFirstAttempt, (decimal?)transitDays);
+    }
+
+    /// <summary>
+    /// P754-F02: Records a delivery while preserving unknown SLA outcome (isOnTime == null),
+    /// unknown first-attempt evidence (isFirstAttempt == null), and invalid/unavailable transit intervals (transitDays == null).
+    /// </summary>
+    public void RecordDelivery(bool? isOnTime, bool? isFirstAttempt, decimal? transitDays)
+    {
+        if (transitDays.HasValue && transitDays.Value < 0m)
+            throw new ValidationException(nameof(transitDays), "Transit days cannot be negative.");
 
         DeliveredShipmentsCount++;
-        CompletedDeliveryOutcomesCount++;
         if (InTransitShipmentsCount > 0)
         {
             InTransitShipmentsCount--;
         }
 
-        if (isOnTime)
+        if (isOnTime == true)
         {
             OnTimeDeliveredCount++;
         }
-        else
+        else if (isOnTime == false)
         {
             LateDeliveredCount++;
         }
 
-        if (isFirstAttempt)
+        if (isFirstAttempt.HasValue)
         {
-            FirstAttemptDeliveredCount++;
+            CompletedDeliveryOutcomesCount++;
+            if (isFirstAttempt.Value)
+            {
+                FirstAttemptDeliveredCount++;
+            }
         }
 
-        TotalTransitDaysSum += transitDays;
+        if (transitDays.HasValue)
+        {
+            TotalTransitDaysSum += transitDays.Value;
+        }
+
         RecalculateRates();
     }
 
@@ -135,22 +153,23 @@ public class DailyCarrierPerformanceRecord : AuditableEntity<Guid>
 
     public void RecalculateRates()
     {
-        // 1. OTDR (%): strictly over delivered shipments; returns null if no deliveries
-        OnTimeDeliveryRatePercent = DeliveredShipmentsCount > 0
-            ? Math.Round((decimal)OnTimeDeliveredCount / DeliveredShipmentsCount * 100m, 2)
+        // 1. OTDR (%): strictly over SLA-evaluated deliveries (OnTime + Late); unknown SLA deliveries are excluded.
+        int slaEvaluated = OnTimeDeliveredCount + LateDeliveredCount;
+        OnTimeDeliveryRatePercent = slaEvaluated > 0
+            ? Math.Round((decimal)OnTimeDeliveredCount / slaEvaluated * 100m, 2)
             : null;
 
-        // 2. FADR (%): strictly over completed delivery outcomes (delivered + returned); returns null if no completed outcomes
+        // 2. FADR (%): strictly over first-attempt-eligible completed outcomes; returns null if denominator is zero.
         FirstAttemptDeliveryRatePercent = CompletedDeliveryOutcomesCount > 0
             ? Math.Round((decimal)FirstAttemptDeliveredCount / CompletedDeliveryOutcomesCount * 100m, 2)
             : null;
 
-        // 3. Exception Rate (%): over dispatched shipments; returns null if no dispatches
+        // 3. Exception Rate (%): over dispatched shipments; returns null if no dispatches.
         DeliveryExceptionRatePercent = DispatchedShipmentsCount > 0
             ? Math.Round((decimal)DeliveryExceptionsCount / DispatchedShipmentsCount * 100m, 2)
             : null;
 
-        // 4. Average Transit Days: over delivered shipments; returns null if no deliveries
+        // 4. Average Transit Days: over delivered shipments; returns null if no deliveries.
         AverageTransitDays = DeliveredShipmentsCount > 0
             ? Math.Round(TotalTransitDaysSum / DeliveredShipmentsCount, 2)
             : null;

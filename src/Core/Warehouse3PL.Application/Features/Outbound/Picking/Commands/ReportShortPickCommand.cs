@@ -1,6 +1,11 @@
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Domain.Constants;
+using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
+using Warehouse3PL.Domain.Exceptions;
 
 namespace Warehouse3PL.Application.Features.Outbound.Picking.Commands;
 
@@ -17,21 +22,58 @@ public record ReportShortPickCommand(
 public class ReportShortPickCommandHandler : IRequestHandler<ReportShortPickCommand, ShortPickExecutionResult>
 {
     private readonly IPickExecutionService _executionService;
+    private readonly IApplicationDbContext _context;
     private readonly ICurrentUserContext _currentUser;
+    private readonly OutboundOperationalAuthorization _outboundAuth;
 
     public ReportShortPickCommandHandler(
         IPickExecutionService executionService,
-        ICurrentUserContext currentUser)
+        IApplicationDbContext context,
+        ICurrentUserContext currentUser,
+        OutboundOperationalAuthorization outboundAuth)
     {
         _executionService = executionService;
+        _context = context;
         _currentUser = currentUser;
+        _outboundAuth = outboundAuth;
     }
 
     public async Task<ShortPickExecutionResult> Handle(
         ReportShortPickCommand command,
         CancellationToken cancellationToken)
     {
-        return await _executionService.ReportShortPickAsync(new ReportShortPickRequest
+        _outboundAuth.EnsureStaffOperationalIdentity(nameof(ReportShortPickCommand));
+
+        var task = await _context.PickTasks
+            .AsNoTracking()
+            .Select(t => new { t.Id, t.FacilityId, t.AssignedUserId, t.Status })
+            .FirstOrDefaultAsync(t => t.Id == command.PickTaskId, cancellationToken)
+            ?? throw new EntityNotFoundException(nameof(PickTask), command.PickTaskId);
+
+        _outboundAuth.ValidateStaffMutationFacilityAccess(task.FacilityId, nameof(ReportShortPickCommand));
+
+        var callerUserId = _currentUser.UserId;
+        var isSupervisorOverride = _currentUser.IsSuperAdmin || _currentUser.HasPermission(Permissions.Outbound.TasksManage);
+
+        if (!isSupervisorOverride)
+        {
+            if (!callerUserId.HasValue || callerUserId.Value == Guid.Empty)
+            {
+                throw new ForbiddenException("Authenticated staff operator identity is required to report short-pick.");
+            }
+
+            if (!task.AssignedUserId.HasValue)
+            {
+                throw new ForbiddenException("Pick task must be explicitly claimed by the operator before reporting a short-pick.");
+            }
+
+            if (task.AssignedUserId.Value != callerUserId.Value)
+            {
+                throw new ForbiddenException("This pick task is assigned to another operator.");
+            }
+        }
+
+        var result = await _executionService.ReportShortPickAsync(new ReportShortPickRequest
         {
             PickTaskId = command.PickTaskId,
             QuantityPicked = command.QuantityPicked,
@@ -40,9 +82,16 @@ public class ReportShortPickCommandHandler : IRequestHandler<ReportShortPickComm
             ScannedLocationBarcode = command.ScannedLocationBarcode,
             ScannedItemBarcode = command.ScannedItemBarcode,
             ScannedToteLpn = command.ScannedToteLpn,
-            UserId = _currentUser.UserId ?? Guid.Empty,
-            IdempotencyKey = command.IdempotencyKey
+            UserId = callerUserId ?? Guid.Empty,
+            IdempotencyKey = command.IdempotencyKey,
+            RequireAssignedOwnership = true,
+            AllowSupervisorOverride = isSupervisorOverride,
+            OverrideReason = isSupervisorOverride
+                ? $"Task-management override short-pick by supervisor '{callerUserId}'"
+                : null
         }, cancellationToken);
+
+        return result;
     }
 }
 

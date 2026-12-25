@@ -2,7 +2,9 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Warehouse3PL.Application.Common.Helpers;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
@@ -126,6 +128,16 @@ public class ReturnShipmentService : IReturnShipmentService
             }
         }
 
+        // 6b. Fast-fail active partner/facility/access check before external carrier booking
+        await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+            _context,
+            authorization.ClientId,
+            authorization.OriginFacilityId,
+            authorization.DestinationFacilityId,
+            supplierId: null,
+            customerId: null,
+            cancellationToken);
+
         // 7. Reverse Origin and Destination Address Resolution
         var (originAddress, destinationAddress) = ResolveAddresses(request, authorization);
 
@@ -191,123 +203,155 @@ public class ReturnShipmentService : IReturnShipmentService
             throw new InvalidOperationException($"Carrier failed to create return shipment: {err}");
         }
 
-        // 10. Re-check Concurrency & Authorization State Inside Local Store Reconcile
-        // Re-read latest authorization state to guard against race condition with cancellation/expiration
-        var freshAuth = await _context.ReturnAuthorizations
-            .Include(a => a.DeliveryException)
-            .FirstOrDefaultAsync(a => a.Id == authorization.Id, cancellationToken);
-
-        if (freshAuth == null || freshAuth.Status == ReturnAuthorizationStatus.Cancelled || freshAuth.Status == ReturnAuthorizationStatus.Expired)
-        {
-            // Race condition detected: Authorization was cancelled/expired while carrier call was in-flight.
-            // Immediately void the newly booked carrier label.
-            _logger.LogWarning("Authorization '{AuthNum}' cancelled/expired while carrier booking was in-flight. Voiding label '{Tracking}'.",
-                authorization.AuthorizationNumber, carrierResponse.TrackingNumber);
-
-            await _carrierService.VoidShipmentAsync(new CarrierVoidRequest
+        // 10-15. Re-check Concurrency, Partner Eligibility & Authorization State Under Shared Operational Lock
+        var returnShipment = await _context.ExecuteWithOperationalCommitmentLockAsync(
+            authorization.ClientId,
+            [authorization.OriginFacilityId, authorization.DestinationFacilityId],
+            async () =>
             {
-                CarrierCode = carrierResponse.CarrierCode,
-                TrackingNumber = carrierResponse.TrackingNumber,
-                Reason = "Authorization cancelled/expired concurrently with carrier booking",
-                IdempotencyKey = $"VOID_RACE_{authorization.Id:N}"
-            }, cancellationToken);
+                try
+                {
+                    await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                        _context,
+                        authorization.ClientId,
+                        authorization.OriginFacilityId,
+                        authorization.DestinationFacilityId,
+                        supplierId: null,
+                        customerId: null,
+                        cancellationToken);
+                }
+                catch
+                {
+                    await _carrierService.VoidShipmentAsync(new CarrierVoidRequest
+                    {
+                        CarrierCode = carrierResponse.CarrierCode,
+                        TrackingNumber = carrierResponse.TrackingNumber,
+                        Reason = "Client, facility, or access eligibility revoked during carrier booking",
+                        IdempotencyKey = $"VOID_ELIG_{authorization.Id:N}"
+                    }, cancellationToken);
+                    throw;
+                }
 
-            throw new InvalidDomainStateException("Authorization was cancelled or expired during carrier booking.");
-        }
+                var freshAuth = await _context.ReturnAuthorizations
+                    .Include(a => a.DeliveryException)
+                    .FirstOrDefaultAsync(a => a.Id == authorization.Id, cancellationToken);
 
-        // Check again if a shipment was concurrently inserted
-        var concurrentShipment = await _context.ReturnShipments
-            .AnyAsync(s => s.ReturnAuthorizationId == authorization.Id, cancellationToken);
+                if (freshAuth == null || freshAuth.Status == ReturnAuthorizationStatus.Cancelled || freshAuth.Status == ReturnAuthorizationStatus.Expired)
+                {
+                    _logger.LogWarning("Authorization '{AuthNum}' cancelled/expired while carrier booking was in-flight. Voiding label '{Tracking}'.",
+                        authorization.AuthorizationNumber, carrierResponse.TrackingNumber);
 
-        if (concurrentShipment)
-        {
-            // Another thread already succeeded, void this duplicate booking
-            await _carrierService.VoidShipmentAsync(new CarrierVoidRequest
-            {
-                CarrierCode = carrierResponse.CarrierCode,
-                TrackingNumber = carrierResponse.TrackingNumber,
-                Reason = "Concurrent duplicate return shipment booking rejected",
-                IdempotencyKey = $"VOID_DUP_{authorization.Id:N}"
-            }, cancellationToken);
+                    await _carrierService.VoidShipmentAsync(new CarrierVoidRequest
+                    {
+                        CarrierCode = carrierResponse.CarrierCode,
+                        TrackingNumber = carrierResponse.TrackingNumber,
+                        Reason = "Authorization cancelled/expired concurrently with carrier booking",
+                        IdempotencyKey = $"VOID_RACE_{authorization.Id:N}"
+                    }, cancellationToken);
 
-            throw new InvalidDomainStateException($"A return shipment has already been created for Authorization '{authorization.AuthorizationNumber}'.");
-        }
+                    throw new InvalidDomainStateException("Authorization was cancelled or expired during carrier booking.");
+                }
 
-        var labelObjectKey = $"tenants/{authorization.ClientId}/returns/{authorization.Id:N}/labels/{carrierResponse.TrackingNumber}.{labelFormat.ToLowerInvariant()}";
+                var concurrentShipment = await _context.ReturnShipments
+                    .AnyAsync(s => s.ReturnAuthorizationId == authorization.Id, cancellationToken);
 
-        // 11. Create ReturnShipment Aggregate
-        var returnShipment = new ReturnShipment
-        {
-            Id = Guid.NewGuid(),
-            ClientId = authorization.ClientId,
-            OriginFacilityId = authorization.OriginFacilityId,
-            DestinationFacilityId = authorization.DestinationFacilityId,
-            OrderId = authorization.OrderId,
-            OriginalShipmentId = authorization.OriginalShipmentId,
-            PackageId = authorization.PackageId,
-            DeliveryExceptionId = authorization.DeliveryExceptionId,
-            ReturnAuthorizationId = authorization.Id,
-            ReturnRmaNumber = authorization.RmaNumber ?? $"RMA-{authorization.AuthorizationNumber}",
-            Reason = authorization.Reason,
-            AuthorizedByUserId = authorization.AuthorizedByUserId,
-            AuthorizedAtUtc = authorization.AuthorizedAtUtc,
-            AuthorizationNotes = authorization.AuthorizationNotes,
-            CarrierCode = carrierResponse.CarrierCode,
-            TrackingNumber = carrierResponse.TrackingNumber,
-            CarrierServiceLevel = serviceLevel.ToString(),
-            LabelGeneratedAtUtc = DateTime.UtcNow,
-            CarrierShipmentId = carrierResponse.CarrierShipmentId,
-            LabelFormat = carrierResponse.LabelFormat,
-            LabelData = carrierResponse.LabelData,
-            LabelObjectKey = labelObjectKey,
-            RateCharged = carrierResponse.RateCharged,
-            Currency = carrierResponse.Currency,
-            OriginAddressLine1 = originAddress.StreetLine1,
-            OriginAddressLine2 = originAddress.StreetLine2,
-            OriginCity = originAddress.City,
-            OriginState = originAddress.StateOrProvince,
-            OriginPostalCode = originAddress.PostalCode,
-            OriginCountry = originAddress.CountryCode,
-            DestinationAddressLine1 = destinationAddress.StreetLine1,
-            DestinationAddressLine2 = destinationAddress.StreetLine2,
-            DestinationCity = destinationAddress.City,
-            DestinationState = destinationAddress.StateOrProvince,
-            DestinationPostalCode = destinationAddress.PostalCode,
-            DestinationCountry = destinationAddress.CountryCode,
-            Status = ReturnShipmentStatus.Authorized
-        };
+                if (concurrentShipment)
+                {
+                    await _carrierService.VoidShipmentAsync(new CarrierVoidRequest
+                    {
+                        CarrierCode = carrierResponse.CarrierCode,
+                        TrackingNumber = carrierResponse.TrackingNumber,
+                        Reason = "Concurrent duplicate return shipment booking rejected",
+                        IdempotencyKey = $"VOID_DUP_{authorization.Id:N}"
+                    }, cancellationToken);
 
-        _context.ReturnShipments.Add(returnShipment);
+                    throw new InvalidDomainStateException($"A return shipment has already been created for Authorization '{authorization.AuthorizationNumber}'.");
+                }
 
-        // 12. Transition Authorization to ShipmentCreated
-        freshAuth.LinkReturnShipment(returnShipment.Id);
+                var labelObjectKey = $"tenants/{authorization.ClientId}/returns/{authorization.Id:N}/labels/{carrierResponse.TrackingNumber}.{labelFormat.ToLowerInvariant()}";
 
-        // 13. Update DeliveryException Aggregate Reference
-        if (freshAuth.DeliveryException != null)
-        {
-            freshAuth.DeliveryException.ReturnShipmentId = returnShipment.Id;
-        }
+                var (normOriginCountry, origStatus) = await CountryNormalizationWriteHelper.ResolveForWriteAsync(
+                    _context,
+                    originAddress.CountryCode,
+                    cancellationToken);
+                var (normDestCountry, destStatus) = await CountryNormalizationWriteHelper.ResolveForWriteAsync(
+                    _context,
+                    destinationAddress.CountryCode,
+                    cancellationToken);
 
-        // 14. Append Tracking Event
-        var trackingFp = ComputeFingerprint(authorization.ClientId, carrierResponse.CarrierCode, carrierResponse.TrackingNumber, $"RTS_SHP_{returnShipment.Id:N}", DateTime.UtcNow);
-        _context.ShipmentTrackingEvents.Add(new ShipmentTrackingEvent
-        {
-            ClientId = authorization.ClientId,
-            FacilityId = authorization.OriginFacilityId,
-            PackageId = authorization.PackageId,
-            ShipmentId = authorization.OriginalShipmentId,
-            TrackingNumber = carrierResponse.TrackingNumber,
-            CarrierCode = carrierResponse.CarrierCode,
-            CarrierEventCode = "RETURN_SHIPMENT_CREATED",
-            MilestoneStatus = TrackingMilestoneStatus.DeliveryException,
-            CarrierDescription = $"Reverse shipment created with carrier {carrierResponse.CarrierCode}, tracking #{carrierResponse.TrackingNumber} (Auth #{authorization.AuthorizationNumber})",
-            OccurredAtUtc = DateTime.UtcNow,
-            ReceivedAtUtc = DateTime.UtcNow,
-            EventFingerprint = trackingFp
-        });
+                var shipmentEntity = new ReturnShipment
+                {
+                    Id = Guid.NewGuid(),
+                    ClientId = authorization.ClientId,
+                    OriginFacilityId = authorization.OriginFacilityId,
+                    DestinationFacilityId = authorization.DestinationFacilityId,
+                    OrderId = authorization.OrderId,
+                    OriginalShipmentId = authorization.OriginalShipmentId,
+                    PackageId = authorization.PackageId,
+                    DeliveryExceptionId = authorization.DeliveryExceptionId,
+                    ReturnAuthorizationId = authorization.Id,
+                    ReturnRmaNumber = authorization.RmaNumber ?? $"RMA-{authorization.AuthorizationNumber}",
+                    Reason = authorization.Reason,
+                    AuthorizedByUserId = authorization.AuthorizedByUserId,
+                    AuthorizedAtUtc = authorization.AuthorizedAtUtc,
+                    AuthorizationNotes = authorization.AuthorizationNotes,
+                    CarrierCode = carrierResponse.CarrierCode,
+                    TrackingNumber = carrierResponse.TrackingNumber,
+                    CarrierServiceLevel = serviceLevel.ToString(),
+                    LabelGeneratedAtUtc = DateTime.UtcNow,
+                    CarrierShipmentId = carrierResponse.CarrierShipmentId,
+                    LabelFormat = carrierResponse.LabelFormat,
+                    LabelData = carrierResponse.LabelData,
+                    LabelObjectKey = labelObjectKey,
+                    RateCharged = carrierResponse.RateCharged,
+                    Currency = carrierResponse.Currency,
+                    OriginAddressLine1 = originAddress.StreetLine1,
+                    OriginAddressLine2 = originAddress.StreetLine2,
+                    OriginCity = originAddress.City,
+                    OriginState = originAddress.StateOrProvince,
+                    OriginPostalCode = originAddress.PostalCode,
+                    OriginCountry = normOriginCountry ?? string.Empty,
+                    DestinationAddressLine1 = destinationAddress.StreetLine1,
+                    DestinationAddressLine2 = destinationAddress.StreetLine2,
+                    DestinationCity = destinationAddress.City,
+                    DestinationState = destinationAddress.StateOrProvince,
+                    DestinationPostalCode = destinationAddress.PostalCode,
+                    DestinationCountry = normDestCountry ?? string.Empty,
+                    CountryNormalizationStatus = origStatus == CountryNormalizationStatus.Normalized && destStatus == CountryNormalizationStatus.Normalized
+                        ? CountryNormalizationStatus.Normalized
+                        : CountryNormalizationStatus.PendingNormalization,
+                    Status = ReturnShipmentStatus.Authorized
+                };
 
-        // 15. Atomic Commit
-        await _context.SaveChangesAsync(cancellationToken);
+                _context.ReturnShipments.Add(shipmentEntity);
+                freshAuth.LinkReturnShipment(shipmentEntity.Id);
+
+                if (freshAuth.DeliveryException != null)
+                {
+                    freshAuth.DeliveryException.ReturnShipmentId = shipmentEntity.Id;
+                }
+
+                var trackingFp = ComputeFingerprint(authorization.ClientId, carrierResponse.CarrierCode, carrierResponse.TrackingNumber, $"RTS_SHP_{shipmentEntity.Id:N}", DateTime.UtcNow);
+                _context.ShipmentTrackingEvents.Add(new ShipmentTrackingEvent
+                {
+                    ClientId = authorization.ClientId,
+                    FacilityId = authorization.OriginFacilityId,
+                    PackageId = authorization.PackageId,
+                    ShipmentId = authorization.OriginalShipmentId,
+                    TrackingNumber = carrierResponse.TrackingNumber,
+                    CarrierCode = carrierResponse.CarrierCode,
+                    CarrierEventCode = "RETURN_SHIPMENT_CREATED",
+                    MilestoneStatus = TrackingMilestoneStatus.DeliveryException,
+                    CarrierDescription = $"Reverse shipment created with carrier {carrierResponse.CarrierCode}, tracking #{carrierResponse.TrackingNumber} (Auth #{authorization.AuthorizationNumber})",
+                    OccurredAtUtc = DateTime.UtcNow,
+                    ReceivedAtUtc = DateTime.UtcNow,
+                    EventFingerprint = trackingFp
+                });
+
+                await _context.SaveChangesAsync(cancellationToken);
+                return shipmentEntity;
+            },
+            cancellationToken);
 
         _logger.LogInformation("Return shipment '{ShipmentId}' with tracking '{Tracking}' created and linked to Authorization '{AuthNum}'.",
             returnShipment.Id, returnShipment.TrackingNumber, authorization.AuthorizationNumber);
@@ -366,7 +410,7 @@ public class ReturnShipmentService : IReturnShipmentService
                 City = authorization.Order?.ShippingAddress?.City ?? "OriginCity",
                 StateOrProvince = authorization.Order?.ShippingAddress?.StateOrProvince ?? "KY",
                 PostalCode = authorization.Order?.ShippingAddress?.PostalCode ?? "40202",
-                CountryCode = authorization.Order?.ShippingAddress?.CountryCode ?? "US"
+                CountryCode = authorization.Order?.ShippingAddress?.CountryCode ?? string.Empty
             };
         }
         else if (authorization.DeliveryException != null &&
@@ -379,7 +423,7 @@ public class ReturnShipmentService : IReturnShipmentService
                 City = authorization.Order?.ShippingAddress?.City ?? "DepotCity",
                 StateOrProvince = authorization.Order?.ShippingAddress?.StateOrProvince ?? "KY",
                 PostalCode = authorization.Order?.ShippingAddress?.PostalCode ?? "40202",
-                CountryCode = "US"
+                CountryCode = authorization.Order?.ShippingAddress?.CountryCode ?? string.Empty
             };
         }
         else if (authorization.Order?.ShippingAddress != null)
@@ -407,7 +451,7 @@ public class ReturnShipmentService : IReturnShipmentService
                 City = "Louisville",
                 StateOrProvince = "KY",
                 PostalCode = "40202",
-                CountryCode = "US"
+                CountryCode = string.Empty
             };
         }
 
@@ -428,7 +472,7 @@ public class ReturnShipmentService : IReturnShipmentService
                 City = !string.IsNullOrWhiteSpace(df.City) ? df.City : "Lexington",
                 StateOrProvince = !string.IsNullOrWhiteSpace(df.StateOrProvince) ? df.StateOrProvince : "KY",
                 PostalCode = !string.IsNullOrWhiteSpace(df.PostalCode) ? df.PostalCode : "40509",
-                CountryCode = !string.IsNullOrWhiteSpace(df.CountryCode) ? df.CountryCode : "US"
+                CountryCode = !string.IsNullOrWhiteSpace(df.CountryCode) ? df.CountryCode : string.Empty
             };
         }
         else
@@ -440,7 +484,7 @@ public class ReturnShipmentService : IReturnShipmentService
                 City = "Lexington",
                 StateOrProvince = "KY",
                 PostalCode = "40509",
-                CountryCode = "US"
+                CountryCode = string.Empty
             };
         }
 
@@ -496,6 +540,7 @@ public class ReturnShipmentService : IReturnShipmentService
             RateCharged = shipment.RateCharged,
             Currency = shipment.Currency,
             Status = shipment.Status,
+            CountryNormalizationStatus = shipment.CountryNormalizationStatus,
             IsDuplicate = isDuplicate,
             CarrierCancellationConfirmed = shipment.CarrierCancellationConfirmed,
             CarrierCancellationNotes = shipment.CarrierCancellationNotes,

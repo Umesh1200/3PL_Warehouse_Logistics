@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Warehouse3PL.Application.Common.Interfaces;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Facilities;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
@@ -158,50 +159,75 @@ public class ReturnAuthorizationService : IReturnAuthorizationService
         var userId = request.AuthorizedByUserId ?? _currentUserContext.UserId ?? Guid.Empty;
         var authNumber = $"RA-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString()[..8].ToUpperInvariant()}";
 
-        // 8. Create ReturnAuthorization Aggregate
-        var authorization = ReturnAuthorization.Create(
-            clientId: exception.ClientId,
-            originFacilityId: exception.FacilityId,
-            destinationFacilityId: request.DestinationFacilityId,
-            orderId: exception.OrderId ?? exception.Package.OutboundOrderId,
-            originalShipmentId: exception.ShipmentId,
-            packageId: exception.PackageId,
-            deliveryExceptionId: exception.Id,
-            authorizationNumber: authNumber,
-            reason: request.Reason,
-            notes: request.AuthorizationNotes,
-            authorizedByUserId: userId,
-            rmaNumber: request.RmaNumber,
-            expiresAtUtc: expiresAt);
+        // 11. Atomic Commit under shared operational commitment lock
+        var authorization = await _context.ExecuteWithOperationalCommitmentLockAsync(
+            exception.ClientId,
+            [exception.FacilityId, request.DestinationFacilityId],
+            async () =>
+            {
+                await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                    _context,
+                    exception.ClientId,
+                    exception.FacilityId,
+                    request.DestinationFacilityId,
+                    supplierId: null,
+                    customerId: null,
+                    cancellationToken);
 
-        // Validate complete relationship model
-        authorization.ValidateRelationships(exception.Package, exception.Shipment, exception.Order, destinationFacility);
+                var concurrentActive = await _context.ReturnAuthorizations
+                    .AnyAsync(a => (a.DeliveryExceptionId == exception.Id || a.PackageId == exception.PackageId) &&
+                                   a.Status != ReturnAuthorizationStatus.Cancelled &&
+                                   a.Status != ReturnAuthorizationStatus.Expired, cancellationToken);
+                if (concurrentActive)
+                {
+                    throw new InvalidDomainStateException($"An active return authorization already exists for Package '{exception.PackageId}' or Exception '{exception.Id}'.");
+                }
 
-        _context.ReturnAuthorizations.Add(authorization);
+                var authEntity = ReturnAuthorization.Create(
+                    clientId: exception.ClientId,
+                    originFacilityId: exception.FacilityId,
+                    destinationFacilityId: request.DestinationFacilityId,
+                    orderId: exception.OrderId ?? exception.Package.OutboundOrderId,
+                    originalShipmentId: exception.ShipmentId,
+                    packageId: exception.PackageId,
+                    deliveryExceptionId: exception.Id,
+                    authorizationNumber: authNumber,
+                    reason: request.Reason,
+                    notes: request.AuthorizationNotes,
+                    authorizedByUserId: userId,
+                    rmaNumber: request.RmaNumber,
+                    expiresAtUtc: expiresAt);
 
-        // 9. Atomically Update Exception Aggregate State
-        exception.AuthorizeReturnToSender(authorization.Id, null, request.AuthorizationNotes, userId);
+                // Validate complete relationship model
+                authEntity.ValidateRelationships(exception.Package, exception.Shipment, exception.Order, destinationFacility);
 
-        // 10. Append Immutable Tracking Event
-        var trackingFp = ComputeFingerprint(exception.ClientId, exception.CarrierCode, exception.TrackingNumber, $"RTS_AUTH_{authorization.Id:N}", DateTime.UtcNow);
-        _context.ShipmentTrackingEvents.Add(new ShipmentTrackingEvent
-        {
-            ClientId = exception.ClientId,
-            FacilityId = exception.FacilityId,
-            PackageId = exception.PackageId,
-            ShipmentId = exception.ShipmentId,
-            TrackingNumber = exception.TrackingNumber,
-            CarrierCode = exception.CarrierCode,
-            CarrierEventCode = "RETURN_TO_SENDER_AUTHORIZED",
-            MilestoneStatus = TrackingMilestoneStatus.DeliveryException,
-            CarrierDescription = $"Return to sender authorized (Auth #{authorization.AuthorizationNumber}): {request.AuthorizationNotes.Trim()}",
-            OccurredAtUtc = DateTime.UtcNow,
-            ReceivedAtUtc = DateTime.UtcNow,
-            EventFingerprint = trackingFp
-        });
+                _context.ReturnAuthorizations.Add(authEntity);
 
-        // 11. Atomic Commit
-        await _context.SaveChangesAsync(cancellationToken);
+                // 9. Atomically Update Exception Aggregate State
+                exception.AuthorizeReturnToSender(authEntity.Id, null, request.AuthorizationNotes, userId);
+
+                // 10. Append Immutable Tracking Event
+                var trackingFp = ComputeFingerprint(exception.ClientId, exception.CarrierCode, exception.TrackingNumber, $"RTS_AUTH_{authEntity.Id:N}", DateTime.UtcNow);
+                _context.ShipmentTrackingEvents.Add(new ShipmentTrackingEvent
+                {
+                    ClientId = exception.ClientId,
+                    FacilityId = exception.FacilityId,
+                    PackageId = exception.PackageId,
+                    ShipmentId = exception.ShipmentId,
+                    TrackingNumber = exception.TrackingNumber,
+                    CarrierCode = exception.CarrierCode,
+                    CarrierEventCode = "RETURN_TO_SENDER_AUTHORIZED",
+                    MilestoneStatus = TrackingMilestoneStatus.DeliveryException,
+                    CarrierDescription = $"Return to sender authorized (Auth #{authEntity.AuthorizationNumber}): {request.AuthorizationNotes.Trim()}",
+                    OccurredAtUtc = DateTime.UtcNow,
+                    ReceivedAtUtc = DateTime.UtcNow,
+                    EventFingerprint = trackingFp
+                });
+
+                await _context.SaveChangesAsync(cancellationToken);
+                return authEntity;
+            },
+            cancellationToken);
 
         _logger.LogInformation("Return authorization '{AuthNum}' successfully created for Package '{Pkg}' and Exception '{Exc}'.",
             authorization.AuthorizationNumber, exception.Package.PackageNumber, exception.Id);

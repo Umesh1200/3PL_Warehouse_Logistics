@@ -99,7 +99,72 @@ public class ConfirmCrossDockTaskCommandHandler : IRequestHandler<ConfirmCrossDo
                     $"Scanned location barcode '{request.ScannedDestinationBarcode}' does not match planned destination '{task.DestinationLocation.LocationCode}'. Override not authorized.");
             }
 
-            var actualDestLocation = scannedDest;
+            // MDM21-R03/R04 & F02-C/F03-C: Lock cross-dock destination (both planned and override) under shared lifecycle boundary
+            await using var cdLock = await _context.AcquirePutawayExecutionLocksAsync(
+                null, scannedDest.Id, cancellationToken);
+
+            await WarehouseMaster.WarehouseInventoryDependencyGuard.EnsureFacilityIsActiveAsync(
+                _context, task.FacilityId, cancellationToken);
+
+            var actualDestLocation = await _context.Locations
+                .AsNoTracking()
+                .Include(l => l.Zone)
+                .Include(l => l.StorageProfile)
+                .FirstOrDefaultAsync(l => l.Id == scannedDest.Id &&
+                                          l.FacilityId == task.FacilityId &&
+                                          !l.IsDeleted &&
+                                          l.IsActive &&
+                                          l.Status == LocationStatus.Active &&
+                                          !l.IsLocked &&
+                                          !l.IsDamaged,
+                    cancellationToken)
+                ?? throw new ValidationException(
+                    nameof(request.ScannedDestinationBarcode),
+                    $"Cross-dock destination location '{scannedDest.LocationCode}' is inactive, locked, or damaged.");
+
+            // MDM21-F02-R01-B: Explicitly reject structural container types REGARDLESS of contradictory capability flags (e.g. IsReceiving=true).
+            // Preserve legitimate staging/dock-door workflows and enforce full storage-profile restrictions on permanent storage targets.
+            var isTransientStagingType = actualDestLocation.LocationType is LocationType.StagingLane or LocationType.DockDoor;
+            var isPermanentStorageType = actualDestLocation.LocationType is LocationType.BulkFloor or LocationType.Bin;
+
+            if (!isTransientStagingType && !isPermanentStorageType)
+            {
+                throw new ValidationException(
+                    nameof(request.ScannedDestinationBarcode),
+                    $"Location '{actualDestLocation.LocationCode}' (type '{actualDestLocation.LocationType}') is a structural or non-cross-dock location and cannot accept cross-dock inventory even if capability flags are set.");
+            }
+
+            if (actualDestLocation.Zone != null && !actualDestLocation.Zone.IsActive)
+            {
+                throw new ValidationException(
+                    nameof(request.ScannedDestinationBarcode),
+                    $"Cross-dock destination zone '{actualDestLocation.Zone.ZoneCode}' is inactive.");
+            }
+
+            if (actualDestLocation.Zone?.DedicatedClientId is Guid cdZoneClientId && cdZoneClientId != task.ClientId)
+            {
+                throw new ValidationException(
+                    nameof(request.ScannedDestinationBarcode),
+                    $"Cross-dock destination zone '{actualDestLocation.Zone.ZoneCode}' is dedicated to another client.");
+            }
+
+            if (actualDestLocation.StorageProfile?.DedicatedClientId is Guid cdProfileClientId && cdProfileClientId != task.ClientId)
+            {
+                throw new ValidationException(
+                    nameof(request.ScannedDestinationBarcode),
+                    $"Cross-dock destination location '{actualDestLocation.LocationCode}' is dedicated to another client.");
+            }
+
+            if (isPermanentStorageType)
+            {
+                var item = task.Item ?? await _context.Items
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(i => i.Id == task.ItemId, cancellationToken)
+                    ?? throw new EntityNotFoundException(nameof(Domain.Entities.Catalog.Item), task.ItemId);
+
+                await Putaway.PutawaySafetyValidator.ValidateDestinationSafetyAndCapacityAsync(
+                    _context, actualDestLocation, item, task.Quantity, cancellationToken, task.LotId);
+            }
 
             // 3. Atomic Ledger Relocation: Decrement QtyAllocated at Source Staging
             var sourceStock = await _context.StockOnHand
@@ -116,35 +181,43 @@ public class ConfirmCrossDockTaskCommandHandler : IRequestHandler<ConfirmCrossDo
                 sourceStock.Version++;
             }
 
-            // 4. Atomic Ledger Relocation: Increment QtyAllocated at Outbound Staging Destination
-            var destStock = await _context.StockOnHand
-                .FirstOrDefaultAsync(s =>
-                    s.ClientId == task.ClientId &&
-                    s.FacilityId == task.FacilityId &&
-                    s.ItemId == task.ItemId &&
-                    s.LocationId == actualDestLocation.Id &&
-                    s.LotId == task.LotId, cancellationToken);
+            // 4. Atomic Ledger Relocation: Increment QtyAllocated at Outbound Staging Destination under TD-01 identity lock
+            var destLockKey = StockOnHand.BuildIdentityLockKey(
+                task.ClientId, task.FacilityId, task.ItemId, actualDestLocation.Id, task.LotId, null);
+            var destStock = await _context.ExecuteWithNamedAdvisoryLockAsync(destLockKey, async () =>
+            {
+                var existing = await _context.StockOnHand
+                    .FirstOrDefaultAsync(s =>
+                        s.ClientId == task.ClientId &&
+                        s.FacilityId == task.FacilityId &&
+                        s.ItemId == task.ItemId &&
+                        s.LocationId == actualDestLocation.Id &&
+                        s.LotId == task.LotId &&
+                        s.HandlingUnitId == null, cancellationToken);
 
-            if (destStock == null)
-            {
-                destStock = new StockOnHand
+                if (existing == null)
                 {
-                    ClientId = task.ClientId,
-                    FacilityId = task.FacilityId,
-                    ItemId = task.ItemId,
-                    LocationId = actualDestLocation.Id,
-                    LotId = task.LotId,
-                    QtyAvailable = 0,
-                    QtyAllocated = task.Quantity,
-                    Version = 1
-                };
-                _context.StockOnHand.Add(destStock);
-            }
-            else
-            {
-                destStock.QtyAllocated += task.Quantity;
-                destStock.Version++;
-            }
+                    existing = new StockOnHand
+                    {
+                        ClientId = task.ClientId,
+                        FacilityId = task.FacilityId,
+                        ItemId = task.ItemId,
+                        LocationId = actualDestLocation.Id,
+                        LotId = task.LotId,
+                        HandlingUnitId = null,
+                        QtyAvailable = 0,
+                        QtyAllocated = task.Quantity,
+                        Version = 1
+                    };
+                    _context.StockOnHand.Add(existing);
+                }
+                else
+                {
+                    existing.QtyAllocated += task.Quantity;
+                    existing.Version++;
+                }
+                return existing;
+            }, cancellationToken);
 
             // 5. Immutable Ledger Transaction
             var tx = new InventoryTransaction
@@ -197,8 +270,8 @@ public class ConfirmCrossDockTaskCommandHandler : IRequestHandler<ConfirmCrossDo
                 ClientId = task.ClientId,
                 FacilityId = task.FacilityId,
                 ItemId = task.ItemId,
-                Sku = task.Item.Sku,
-                ItemDescription = task.Item.Description,
+                Sku = task.Item?.Sku ?? string.Empty,
+                ItemDescription = task.Item?.Description ?? string.Empty,
                 LotId = task.LotId,
                 LotNumber = task.Lot?.LotNumber,
                 Lpn = task.Lpn,

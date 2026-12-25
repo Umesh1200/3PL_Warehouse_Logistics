@@ -1,0 +1,225 @@
+/* Nexus3PL Production Design System — Semantic & Component Token Contracts
+ * Derived strictly from primitive tokens (--ds-primitive-*).
+ * Future theme extensions override semantic tokens only.
+ */
+
+:root {
+  /* === Surfaces & Canvas === */
+  --ds-bg-canvas:             var(--ds-primitive-gray-50);
+  --ds-bg-surface:            var(--ds-primitive-gray-0);
+  --ds-bg-surface-secondary:  var(--ds-primitive-slate-50);
+  --ds-bg-surface-muted:      var(--ds-primitive-gray-100);
+  --ds-bg-surface-elevated:   var(--ds-primitive-gray-0);
+  --ds-bg-surface-selected:   var(--ds-primitive-blue-50);
+  --ds-bg-surface-hover:      var(--ds-primitive-slate-100);
+
+  /* === Navigation Surface (Deep Slate Enterprise Shell) === */
+  --ds-nav-bg:                var(--ds-primitive-slate-900);
+  --ds-nav-bg-hover:          var(--ds-primitive-slate-800);
+  --ds-nav-bg-active:         var(--ds-primitive-blue-600);
+  --ds-nav-border:            var(--ds-primitive-slate-800);
+  --ds-nav-text:              var(--ds-primitive-slate-300);
+  --ds-nav-text-active:       var(--ds-primitive-gray-0);
+  --ds-nav-text-muted:        var(--ds-primitive-slate-400);
+
+  /* === Text & Ink (WCAG 2.2 AA Verified on White / Surface) === */
+  --ds-text-primary:          var(--ds-primitive-slate-900);
+  --ds-text-secondary:        var(--ds-primitive-slate-600);
+  --ds-text-muted:            var(--ds-primitive-slate-600);
+  --ds-text-inverse:          var(--ds-primitive-gray-0);
+  --ds-text-link:             var(--ds-primitive-blue-700);
+  --ds-text-disabled:         var(--ds-primitive-slate-500);
+
+  /* === Borders & Separators === */
+  --ds-border-subtle:         var(--ds-primitive-slate-200);
+  --ds-border-default:        var(--ds-primitive-slate-200);
+  --ds-border-strong:         var(--ds-primitive-slate-400);
+  --ds-border-actionable:     var(--ds-primitive-slate-500);
+  --ds-border-focus:          var(--ds-primitive-blue-600);
+
+  /* === Brand & Interactive === */
+  --ds-brand-primary:         var(--ds-primitive-blue-600);
+  --ds-brand-primary-hover:   var(--ds-primitive-blue-700);
+  --ds-brand-primary-active:  var(--ds-primitive-blue-800);
+  --ds-brand-primary-soft:    var(--ds-primitive-blue-50);
+  --ds-brand-primary-ink:     var(--ds-primitive-blue-800);
+  --ds-brand-accent:          var(--ds-primitive-teal-700);
+  --ds-brand-accent-soft:     var(--ds-primitive-teal-50);
+
+  /* === Semantic Status Tokens (High-Contrast Dark Ink on Soft Tint) === */
+  --ds-status-success-bg:     var(--ds-primitive-green-50);
+  --ds-status-success-text:   var(--ds-primitive-green-800);
+  --ds-status-success-border: var(--ds-primitive-green-200);
+  --ds-status-success-dot:    var(--ds-primitive-green-600);
+
+  --ds-status-warning-bg:     var(--ds-primitive-amber-50);
+  --ds-status-warning-text:   var(--ds-primitive-amber-800);
+  --ds-status-warning-border: var(--ds-primitive-amber-200);
+  --ds-status-warning-dot:    var(--ds-primitive-amber-600);
+
+  --ds-status-danger-bg:      var(--ds-primitive-red-50);
+  --ds-status-danger-text:    var(--ds-primitive-red-700);
+  --ds-status-danger-border:  var(--ds-primitive-red-200);
+  --ds-status-danger-dot:     var(--ds-primitive-red-600);
+
+  --ds-status-info-bg:        var(--ds-primitive-info-50);
+  --ds-status-info-text:      var(--ds-primitive-info-800);
+  --ds-status-info-border:    var(--ds-primitive-info-200);
+  --ds-status-info-dot:       var(--ds-primitive-info-600);
+
+  --ds-status-neutral-bg:     var(--ds-primitive-slate-100);
+  --ds-status-neutral-text:   var(--ds-primitive-slate-700);
+  --ds-status-neutral-border: var(--ds-primitive-slate-300);
+  --ds-status-neutral-dot:    var(--ds-primitive-slate-500);
+
+  /* === Data-Honesty & Evidence State Tokens === */
+  --ds-evidence-missing-bg:     var(--ds-primitive-slate-100);
+  --ds-evidence-missing-text:   var(--ds-primitive-slate-700);
+  --ds-evidence-missing-border: var(--ds-primitive-slate-300);
+
+  --ds-evidence-stale-bg:       var(--ds-primitive-amber-50);
+  --ds-evidence-stale-text:     var(--ds-primitive-amber-900);
+  --ds-evidence-stale-border:   var(--ds-primitive-amber-300);
+
+  --ds-evidence-restricted-bg:     var(--ds-primitive-slate-100);
+  --ds-evidence-restricted-text:   var(--ds-primitive-slate-800);
+  --ds-evidence-restricted-border: var(--ds-primitive-slate-400);
+
+  --ds-evidence-zero-bg:        var(--ds-primitive-info-50);
+  --ds-evidence-zero-text:      var(--ds-primitive-info-900);
+  --ds-evidence-zero-border:    var(--ds-primitive-info-200);
+
+  /* === Typography Semantic Tokens === */
+  --ds-font-sans:             var(--ds-primitive-font-sans);
+  --ds-font-mono:             var(--ds-primitive-font-mono);
+  --ds-font-devanagari:       var(--ds-primitive-font-deva);
+
+  --ds-type-page-title-size:  var(--ds-primitive-text-2xl);
+  --ds-type-section-size:     var(--ds-primitive-text-md);
+  --ds-type-card-title-size:  var(--ds-primitive-text-base);
+  --ds-type-body-size:        var(--ds-primitive-text-base);
+  --ds-type-secondary-size:   var(--ds-primitive-text-sm);
+  --ds-type-label-size:       var(--ds-primitive-text-sm);
+  --ds-type-table-head-size:  var(--ds-primitive-text-xs);
+  --ds-type-table-cell-size:  var(--ds-primitive-text-sm);
+  --ds-type-kpi-size:         var(--ds-primitive-text-3xl);
+  --ds-type-badge-size:       var(--ds-primitive-text-2xs);
+  --ds-type-helper-size:      var(--ds-primitive-text-xs);
+  --ds-type-mono-size:        var(--ds-primitive-text-xs);
+
+  /* === Application Shell & Layout Dimensions === */
+  --ds-shell-sidebar-width:           240px;
+  --ds-shell-sidebar-collapsed-width: 64px;
+  --ds-shell-topbar-height:           52px;
+  --ds-shell-content-padding-x:       var(--ds-primitive-space-5);
+  --ds-shell-content-padding-y:       var(--ds-primitive-space-4);
+  --ds-shell-section-gap:             var(--ds-primitive-space-4);
+  --ds-shell-max-width:               1600px;
+
+  /* === Radii Semantic Aliases === */
+  --ds-radius-control:        var(--ds-primitive-radius-sm);
+  --ds-radius-surface:        var(--ds-primitive-radius-md);
+  --ds-radius-overlay:        var(--ds-primitive-radius-lg);
+  --ds-radius-badge:          var(--ds-primitive-radius-full);
+
+  /* === Subtle Elevation (Flat Enterprise Surfaces; Shadows Reserved for Overlays) === */
+  --ds-shadow-none:           none;
+  --ds-shadow-xs:             0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  --ds-shadow-dropdown:       0 8px 20px -4px rgba(15, 23, 42, 0.14), 0 2px 6px -2px rgba(15, 23, 42, 0.06);
+  --ds-shadow-popover:        0 10px 24px -4px rgba(15, 23, 42, 0.16);
+  --ds-shadow-dialog:         0 20px 40px -8px rgba(15, 23, 42, 0.22);
+  --ds-shadow-drawer:         -8px 0 24px -4px rgba(15, 23, 42, 0.16);
+
+  /* === Motion Semantic Tokens === */
+  --ds-motion-fast:           var(--ds-primitive-duration-fast) var(--ds-primitive-ease-standard);
+  --ds-motion-base:           var(--ds-primitive-duration-base) var(--ds-primitive-ease-standard);
+  --ds-motion-slow:           var(--ds-primitive-duration-slow) var(--ds-primitive-ease-out);
+
+  /* === Density Contracts (Default: Compact Desktop Grid) === */
+  --ds-density-row-height:    36px;
+  --ds-density-ctrl-height:   34px;
+  --ds-density-cell-pad-x:    var(--ds-primitive-space-3);
+  --ds-density-cell-pad-y:    6px;
+  --ds-density-card-pad:      var(--ds-primitive-space-4);
+  --ds-density-field-gap:     var(--ds-primitive-space-3);
+  --ds-density-touch-target:  36px;
+
+  /* === Component-Level Token Contracts === */
+  --ds-btn-height:            var(--ds-density-ctrl-height);
+  --ds-btn-pad-x:             var(--ds-primitive-space-3);
+  --ds-btn-radius:            var(--ds-radius-control);
+  --ds-input-height:          var(--ds-density-ctrl-height);
+  --ds-input-pad-x:           10px;
+  --ds-input-radius:          var(--ds-radius-control);
+  --ds-table-row-height:      var(--ds-density-row-height);
+  --ds-table-header-bg:       var(--ds-bg-surface-secondary);
+  --ds-table-border:          var(--ds-border-subtle);
+  --ds-badge-radius:          var(--ds-radius-badge);
+  --ds-dialog-width:          560px;
+  --ds-drawer-width:          440px;
+
+  /* === Focus Ring Contract (WCAG 2.2 AA Focus Appearance) === */
+  --ds-focus-ring-color:      var(--ds-primitive-blue-600);
+  --ds-focus-ring-width:      2px;
+  --ds-focus-ring-offset:     2px;
+
+  /* === Data Visualization Tokens (Shared SVG Charts) === */
+  --ds-chart-series-1:        var(--ds-primitive-blue-600);
+  --ds-chart-series-2:        var(--ds-primitive-teal-700);
+  --ds-chart-series-3:        var(--ds-primitive-slate-600);
+  --ds-chart-series-4:        var(--ds-primitive-amber-600);
+  --ds-chart-series-5:        var(--ds-primitive-green-700);
+  --ds-chart-series-6:        var(--ds-primitive-info-700);
+  --ds-chart-actual:          var(--ds-primitive-blue-600);
+  --ds-chart-planned:         var(--ds-primitive-teal-700);
+  --ds-chart-variance-pos:    var(--ds-primitive-green-700);
+  --ds-chart-variance-neg:    var(--ds-primitive-red-700);
+  --ds-chart-grid:            var(--ds-primitive-slate-200);
+  --ds-chart-axis-text:       var(--ds-primitive-slate-600);
+  --ds-chart-tooltip-bg:      var(--ds-primitive-slate-900);
+  --ds-chart-tooltip-text:    var(--ds-primitive-gray-0);
+  --ds-chart-missing:         var(--ds-primitive-slate-300);
+  --ds-chart-zero:            var(--ds-primitive-info-600);
+  --ds-chart-restricted:      var(--ds-primitive-slate-400);
+  --ds-chart-stale:           var(--ds-primitive-amber-500);
+}
+
+/* === Explicit Density Overrides (re-bind component height contracts so cascade updates reliably) === */
+[data-ds-density="compact"] {
+  --ds-density-row-height:    36px;
+  --ds-density-ctrl-height:   34px;
+  --ds-density-cell-pad-x:    12px;
+  --ds-density-cell-pad-y:    6px;
+  --ds-density-card-pad:      16px;
+  --ds-density-field-gap:     12px;
+  --ds-density-touch-target:  36px;
+  --ds-btn-height:            34px;
+  --ds-input-height:          34px;
+  --ds-table-row-height:      36px;
+}
+
+[data-ds-density="comfortable"] {
+  --ds-density-row-height:    44px;
+  --ds-density-ctrl-height:   40px;
+  --ds-density-cell-pad-x:    16px;
+  --ds-density-cell-pad-y:    10px;
+  --ds-density-card-pad:      20px;
+  --ds-density-field-gap:     16px;
+  --ds-density-touch-target:  40px;
+  --ds-btn-height:            40px;
+  --ds-input-height:          40px;
+  --ds-table-row-height:      44px;
+}
+
+[data-ds-density="touch"] {
+  --ds-density-row-height:    52px;
+  --ds-density-ctrl-height:   44px;
+  --ds-density-cell-pad-x:    16px;
+  --ds-density-cell-pad-y:    12px;
+  --ds-density-card-pad:      20px;
+  --ds-density-field-gap:     16px;
+  --ds-density-touch-target:  44px;
+  --ds-btn-height:            44px;
+  --ds-input-height:          44px;
+  --ds-table-row-height:      52px;
+}

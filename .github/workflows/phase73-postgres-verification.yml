@@ -1,0 +1,164 @@
+name: Phase 7.3 PostgreSQL verification
+
+on:
+  push:
+    branches: [feature/phase-7-enterprise-frontend]
+  workflow_dispatch:
+
+jobs:
+  dotnet-tests:
+    name: .NET Unit & Security Regression Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Run full .NET test suite
+        run: dotnet test tests/Warehouse3PL.UnitTests/Warehouse3PL.UnitTests.csproj --configuration Release --logger "trx;LogFileName=Warehouse3PL.UnitTests.trx" --results-directory TestResults
+      - name: Upload .NET test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Warehouse3PL-UnitTests-trx
+          path: TestResults/Warehouse3PL.UnitTests.trx
+
+  rollback-retry:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PHASE73_POSTGRES_CONNECTION: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword
+      PHASE73_REDIS_CONNECTION: 127.0.0.1:6379,abortConnect=false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet run --project tests/verification/Phase73PostgresCheck/Phase73PostgresCheck.csproj --configuration Release
+
+  mdm26-live-e2e:
+    name: MDM-2.6 Live Backend Playwright E2E (PostgreSQL 16 + Redis 7)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ConnectionStrings__DefaultConnection: Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres;Password=postgrespassword
+      Redis__EnableRedis: "true"
+      Redis__ConnectionString: 127.0.0.1:6379,abortConnect=false
+      ASPNETCORE_URLS: http://127.0.0.1:5000
+      ASPNETCORE_ENVIRONMENT: Development
+      Cors__AllowedOrigins__0: http://127.0.0.1:4174
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: src/UI/Nexus3PLFrontend/package-lock.json
+      - name: Apply database migrations
+        run: dotnet run --project src/Presentation/Warehouse3PL.WebApi/Warehouse3PL.WebApi.csproj --configuration Release -- --migrate-db
+      - name: Install frontend dependencies & Playwright Chromium
+        working-directory: src/UI/Nexus3PLFrontend
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+          npm run build
+      - name: Start WebApi and run live-backend Playwright E2E
+        working-directory: src/UI/Nexus3PLFrontend
+        run: |
+          (cd ../../Presentation/Warehouse3PL.WebApi && dotnet run --configuration Release --no-build --no-launch-profile -- --urls http://127.0.0.1:5000 > /tmp/webapi.log 2>&1) &
+          API_PID=$!
+          READY=0
+          for i in $(seq 1 60); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5000/api/v1/schemas/CountryProfile || echo "000")
+            if [ "$STATUS" = "401" ] || [ "$STATUS" = "200" ]; then
+              echo "WebApi is ready (HTTP $STATUS)"
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ $READY -ne 1 ]; then
+            echo "=== WebApi failed to become ready ==="
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
+            tail -n 100 /tmp/webapi.log || true
+            kill $API_PID || true
+            exit 1
+          fi
+          LOGIN_CODE=$(curl -s -o /tmp/login.json -w "%{http_code}" -X POST http://127.0.0.1:5000/api/v1/auth/login -H "Content-Type: application/json" -d '{"email":"admin@3pllogistics.com","password":"Admin123!"}' || echo "000")
+          echo "Auth login smoke status: $LOGIN_CODE"
+          if [ "$LOGIN_CODE" != "200" ]; then
+            cat /tmp/login.json || true
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
+            tail -n 100 /tmp/webapi.log || true
+            kill $API_PID || true
+            exit 1
+          fi
+          npx playwright test --config=playwright.live.config.ts --project=chromium
+          TEST_EXIT=$?
+          if [ $TEST_EXIT -ne 0 ]; then
+            mkdir -p ../../../docs/audits/mdm26-live
+            cp /tmp/webapi.log ../../../docs/audits/mdm26-live/webapi.log || true
+            echo "=== WebApi Log Tail ==="
+            tail -n 100 /tmp/webapi.log || true
+          fi
+          kill $API_PID || true
+          exit $TEST_EXIT
+      - name: Upload live E2E screenshots and Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdm26-live-e2e-artifacts
+          path: |
+            docs/audits/mdm26-live/
+            docs/audits/mdm27/
+            docs/audits/mdm6/
+            src/UI/Nexus3PLFrontend/playwright-report/

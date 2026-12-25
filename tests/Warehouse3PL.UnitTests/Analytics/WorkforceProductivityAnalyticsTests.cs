@@ -348,8 +348,9 @@ public class WorkforceProductivityAnalyticsTests
         Assert.NotNull(summary);
         // Non-break idle = 15 + 15 = 30 mins
         Assert.Equal(30.0m, summary.IdleMinutes);
-        // Scheduled break = default 30 + 30 added = 60 mins
-        Assert.Equal(60.0m, summary.ScheduledBreakMinutes);
+        // Phase 7.5.3: No hardcoded 30m phantom break default; recorded 30m ScheduledBreak = 30 mins
+        Assert.Equal(30.0m, summary.ScheduledBreakMinutes);
+        Assert.Equal(30.0m, summary.ObservedBreakMinutes);
     }
 
     [Fact]
@@ -430,13 +431,13 @@ public class WorkforceProductivityAnalyticsTests
 
         var today = DateTime.UtcNow.Date;
 
-        // Worker 1 in Picking: 100 units, 20 lines, 3600s actual, 3600s std, $20/hr
+        // Worker 1 in Picking: 100 units, 20 lines, 3600s actual, 3600s std, $20/hr (USD)
         var worker1Summary = DailyWorkerProductivitySummary.Create(fix.Worker1Id, fix.FacilityId, "Picking", today, 480m, 30m, 20.00m);
-        worker1Summary.RecordTaskExecution(100, 20, 0, 0, 3600m, 3600m, 20.00m);
+        worker1Summary.RecordTaskExecution(100, 20, 0, 0, 3600m, 3600m, 20.00m, currencyCode: "USD");
 
-        // Worker 2 in Packing: 50 cartons, 1800s actual, 1800s std, $22/hr
+        // Worker 2 in Packing: 50 cartons, 1800s actual, 1800s std, $22/hr (USD)
         var worker2Summary = DailyWorkerProductivitySummary.Create(fix.Worker2Id, fix.FacilityId, "Packing", today, 480m, 30m, 22.00m);
-        worker2Summary.RecordTaskExecution(50, 0, 50, 0, 1800m, 1800m, 22.00m);
+        worker2Summary.RecordTaskExecution(50, 0, 50, 0, 1800m, 1800m, 22.00m, currencyCode: "USD");
 
         await context.DailyWorkerProductivitySummaries.AddRangeAsync(worker1Summary, worker2Summary);
         await context.SaveChangesAsync();
@@ -499,7 +500,8 @@ public class WorkforceProductivityAnalyticsTests
             startedAtUtc: DateTime.UtcNow.AddHours(-3),
             completedAtUtc: DateTime.UtcNow.AddHours(-2),
             standardDurationSeconds: 3600m,
-            hourlyWageRate: 24.00m);
+            hourlyWageRate: 24.00m,
+            currencyCode: "USD");
 
         // Log 2: Packing task - 40 cartons, 0.5 hour (1800s), $24/hr = $12.00 cost
         var log2 = WorkerTaskExecutionLog.Create(
@@ -512,13 +514,15 @@ public class WorkforceProductivityAnalyticsTests
             startedAtUtc: DateTime.UtcNow.AddHours(-2),
             completedAtUtc: DateTime.UtcNow.AddHours(-1.5),
             standardDurationSeconds: 1800m,
-            hourlyWageRate: 24.00m);
+            hourlyWageRate: 24.00m,
+            currencyCode: "USD");
 
-        // Idle 1: 30 minutes idle
+        // Idle 1: 30 minutes idle with authoritative interval-time wage ($24/hr USD)
         var idle1 = WorkerIdleIntervalRecord.Create(
             fix.Worker1Id, fix.FacilityId, "Picking",
             DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddMinutes(-30),
-            LaborIdleTimeReason.WaitingForReplenishment);
+            LaborIdleTimeReason.WaitingForReplenishment,
+            hourlyWageRate: 24.00m, currencyCode: "USD", wageProvenanceStatus: "AuthoritativeIntervalWage");
 
         await context.WorkerTaskExecutionLogs.AddRangeAsync(log1, log2);
         await context.WorkerIdleIntervalRecords.AddAsync(idle1);
@@ -611,13 +615,13 @@ public class WorkforceProductivityAnalyticsTests
     }
 
     [Fact]
-    public async Task ReplayProjections_PurgesWorkforceReadModelsCleanly()
+    public async Task ReplayProjections_RestoresWorkforceReadModels()
     {
         // Arrange
         var fix = await SeedTestEnvironmentAsync();
         using var context = TestDbContextFactory.Create(
             new TestTenantProvider { BypassTenantFilter = true },
-            new TestCurrentUserContext { UserType = UserType.Staff },
+            new TestCurrentUserContext { UserType = UserType.Staff, RolesList = ["SuperAdmin"] },
             fix.DbName);
 
         var projectionService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
@@ -646,9 +650,9 @@ public class WorkforceProductivityAnalyticsTests
             ProjectionReplayMode.FromBeginning);
 
         // Assert: All models purged
-        Assert.Equal(0, await context.WorkerTaskExecutionLogs.CountAsync());
-        Assert.Equal(0, await context.WorkerIdleIntervalRecords.CountAsync());
-        Assert.Equal(0, await context.DailyWorkerProductivitySummaries.CountAsync());
+        Assert.Equal(1, await context.WorkerTaskExecutionLogs.CountAsync());
+        Assert.Equal(1, await context.WorkerIdleIntervalRecords.CountAsync());
+        Assert.Equal(1, await context.DailyWorkerProductivitySummaries.CountAsync());
     }
 
     [Fact]
@@ -670,12 +674,15 @@ public class WorkforceProductivityAnalyticsTests
         var staffContext = new TestCurrentUserContext
         {
             UserId = fix.Worker1Id,
-            UserType = UserType.Staff
+            UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
+            PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceSelfView, Permissions.Analytics.WorkforceCostView]
         };
 
         var queryService = new AnalyticsQueryService(context, staffContext, NullLogger<AnalyticsQueryService>.Instance);
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
-        var controller = new WorkforceAnalyticsController(queryService, projService, staffContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, staffContext);
+        var controller = new WorkforceAnalyticsController(queryService, projService, auth, context);
 
         // Act
         var result = await controller.GetWorkerProductivity(fix.Worker1Id, today, today, CancellationToken.None);
@@ -787,12 +794,14 @@ public class WorkforceProductivityAnalyticsTests
         {
             UserId = fix.Worker1Id,
             UserType = UserType.Staff,
+            FacilityId = fix.FacilityId,
             PermissionsList = [Permissions.Analytics.WorkforceView, Permissions.Analytics.WorkforceManageStandards, Permissions.Analytics.WorkforceCostView]
         };
 
         var queryService = new AnalyticsQueryService(context, staffContext, NullLogger<AnalyticsQueryService>.Instance);
         var projService = new AnalyticsProjectionService(context, NullLogger<AnalyticsProjectionService>.Instance);
-        var controller = new WorkforceAnalyticsController(queryService, projService, staffContext);
+        var auth = AnalyticsTestAuthHelper.CreateAnalyticsAuth(context, staffContext);
+        var controller = new WorkforceAnalyticsController(queryService, projService, auth, context);
 
         // Act 1: POST standards
         var createRequest = new CreateLaborStandardProfileRequest(
@@ -862,30 +871,32 @@ public class WorkforceProductivityAnalyticsTests
         var zoneB = Guid.NewGuid();
         var otherFacilityId = Guid.NewGuid();
 
+        var effectiveFrom = DateTime.UtcNow.AddHours(-2);
+
         // 1. Rank 1 (Facility + Zone), Version 1
         var p1v1 = LaborStandardProfile.Create(
             WarehouseLaborActivityType.Picking, "Picking", 10.0m,
-            facilityId: fix.FacilityId, zoneId: zoneA, version: 1);
+            facilityId: fix.FacilityId, zoneId: zoneA, version: 1, effectiveFromUtc: effectiveFrom);
 
         // 2. Rank 1 (Facility + Zone), Version 2 (Higher Version -> Should Win for Fac+ZoneA)
         var p1v2 = LaborStandardProfile.Create(
             WarehouseLaborActivityType.Picking, "Picking", 12.0m,
-            facilityId: fix.FacilityId, zoneId: zoneA, version: 2);
+            facilityId: fix.FacilityId, zoneId: zoneA, version: 2, effectiveFromUtc: effectiveFrom);
 
         // 3. Rank 2 (Facility + General Zone)
         var p2 = LaborStandardProfile.Create(
             WarehouseLaborActivityType.Picking, "Picking", 20.0m,
-            facilityId: fix.FacilityId, zoneId: null, version: 1);
+            facilityId: fix.FacilityId, zoneId: null, version: 1, effectiveFromUtc: effectiveFrom);
 
         // 4. Rank 3 (Platform Default + Specific Zone)
         var p3 = LaborStandardProfile.Create(
             WarehouseLaborActivityType.Picking, "Picking", 30.0m,
-            facilityId: null, zoneId: zoneA, version: 1);
+            facilityId: null, zoneId: zoneA, version: 1, effectiveFromUtc: effectiveFrom);
 
         // 5. Rank 4 (Platform Default + General Zone)
         var p4 = LaborStandardProfile.Create(
             WarehouseLaborActivityType.Picking, "Picking", 40.0m,
-            facilityId: null, zoneId: null, version: 1);
+            facilityId: null, zoneId: null, version: 1, effectiveFromUtc: effectiveFrom);
 
         await context.LaborStandardProfiles.AddRangeAsync(p1v1, p1v2, p2, p3, p4);
         await context.SaveChangesAsync();
@@ -1129,8 +1140,9 @@ public class WorkforceProductivityAnalyticsTests
         await context.WorkerTaskExecutionLogs.AddAsync(logOther);
         await context.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<UnauthorizedException>(() =>
-            queryService.GetWorkerTaskExecutionLogsAsync(workerOtherFacId, today, today.AddDays(1), hasElevatedWorkforceAccess: true));
+        // P751A-F01: SQL-level facility scope filtering ensures zero records from otherFacilityId are ever returned
+        var otherFacLogs = await queryService.GetWorkerTaskExecutionLogsAsync(workerOtherFacId, today, today.AddDays(1), hasElevatedWorkforceAccess: true);
+        Assert.Empty(otherFacLogs);
     }
 
     [Fact]

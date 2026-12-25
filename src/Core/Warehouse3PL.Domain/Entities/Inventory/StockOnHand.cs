@@ -32,9 +32,36 @@ public class StockOnHand : AuditableEntity<Guid>, ITenantEntity
     public decimal QtyQuarantined { get; set; }
     public decimal QtyDamaged { get; set; }
     public decimal QtyOnHold { get; set; }
+    public decimal QtyQaHeld { get; set; }
+    public decimal QtyQaQuarantined { get; set; }
 
     public decimal TotalQuantity =>
         QtyAvailable + QtyAllocated + QtyReserved + QtyQuarantined + QtyDamaged + QtyOnHold;
+
+    /// <summary>
+    /// Restores allocated quantity back to the appropriate stock bucket respecting the associated lot's QA restriction.
+    /// </summary>
+    public void RestoreAllocatedQuantity(decimal quantity)
+    {
+        if (quantity <= 0m) return;
+        var released = Math.Min(quantity, QtyAllocated);
+        QtyAllocated = Math.Max(0m, QtyAllocated - released);
+        if (Lot != null && Lot.QaStatus == Enums.LotQaStatus.Hold)
+        {
+            QtyOnHold += released;
+            QtyQaHeld += released;
+        }
+        else if (Lot != null && (Lot.QaStatus is Enums.LotQaStatus.Quarantine or Enums.LotQaStatus.Rejected || Lot.IsExpired))
+        {
+            QtyQuarantined += released;
+            QtyQaQuarantined += released;
+        }
+        else
+        {
+            QtyAvailable += released;
+        }
+        Version++;
+    }
 
     /// <summary>
     /// Timestamp when inventory was physically received into the warehouse facility.
@@ -61,5 +88,20 @@ public class StockOnHand : AuditableEntity<Guid>, ITenantEntity
     {
         Id = Guid.NewGuid();
     }
+
+    /// <summary>
+    /// TD-01: Canonical advisory-lock key for the authoritative 6-tuple StockOnHand business identity
+    /// (ClientId, FacilityId, ItemId, LocationId, LotId, HandlingUnitId) with NULLS NOT DISTINCT semantics.
+    /// Prevents concurrent duplicate stock record creation across receiving, putaway, transfers,
+    /// replenishment, picking, packing, and returns.
+    /// </summary>
+    public static string BuildIdentityLockKey(
+        Guid clientId,
+        Guid facilityId,
+        Guid itemId,
+        Guid locationId,
+        Guid? lotId,
+        Guid? handlingUnitId)
+        => $"STOCK_ON_HAND_IDENTITY:{clientId:N}:{facilityId:N}:{itemId:N}:{locationId:N}:{(lotId.HasValue ? lotId.Value.ToString("N") : "NULL")}:{(handlingUnitId.HasValue ? handlingUnitId.Value.ToString("N") : "NULL")}";
 }
 

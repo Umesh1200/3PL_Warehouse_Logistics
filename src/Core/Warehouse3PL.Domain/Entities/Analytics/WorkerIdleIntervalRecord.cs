@@ -24,6 +24,11 @@ public class WorkerIdleIntervalRecord : AuditableEntity<Guid>
     public bool SupervisorApproved { get; set; }
     public string? Notes { get; set; }
 
+    // Phase 7.5.3 (P753-F03-R01): Immutable interval-time authoritative wage provenance (nullable additive; never backfilled)
+    public decimal? HourlyWageRate { get; set; }
+    public string? CurrencyCode { get; set; }
+    public string? WageProvenanceStatus { get; set; }
+
     public WorkerIdleIntervalRecord()
     {
         Id = Guid.NewGuid();
@@ -37,7 +42,10 @@ public class WorkerIdleIntervalRecord : AuditableEntity<Guid>
         DateTime endedAtUtc,
         LaborIdleTimeReason reasonCode,
         bool supervisorApproved = false,
-        string? notes = null)
+        string? notes = null,
+        decimal? hourlyWageRate = null,
+        string? currencyCode = null,
+        string? wageProvenanceStatus = null)
     {
         if (workerUserId == Guid.Empty || facilityId == Guid.Empty)
             throw new InvalidDomainStateException("WorkerUserId and FacilityId are required.");
@@ -48,6 +56,9 @@ public class WorkerIdleIntervalRecord : AuditableEntity<Guid>
         var totalSeconds = (decimal)(endedAtUtc - startedAtUtc).TotalSeconds;
         var seconds = Math.Max(0m, Math.Round(totalSeconds, 2, MidpointRounding.AwayFromZero));
         var minutes = Math.Max(0m, Math.Round(seconds / 60m, 2, MidpointRounding.AwayFromZero));
+
+        var normCurrency = string.IsNullOrWhiteSpace(currencyCode) ? null : currencyCode.Trim().ToUpperInvariant();
+        var effectiveRate = hourlyWageRate.HasValue && hourlyWageRate.Value > 0m ? hourlyWageRate.Value : (decimal?)null;
 
         return new WorkerIdleIntervalRecord
         {
@@ -60,7 +71,10 @@ public class WorkerIdleIntervalRecord : AuditableEntity<Guid>
             DurationMinutes = minutes,
             ReasonCode = reasonCode,
             SupervisorApproved = supervisorApproved,
-            Notes = notes
+            Notes = notes,
+            HourlyWageRate = effectiveRate,
+            CurrencyCode = normCurrency,
+            WageProvenanceStatus = wageProvenanceStatus
         };
     }
 }

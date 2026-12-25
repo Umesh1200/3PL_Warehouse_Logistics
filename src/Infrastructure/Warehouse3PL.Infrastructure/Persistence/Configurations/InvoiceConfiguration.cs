@@ -118,6 +118,43 @@ public class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
             .HasColumnName("notes")
             .HasMaxLength(1000);
 
+        // Financial Configuration & Immutable Snapshot (MDM-3.2)
+        builder.Property(i => i.LegalEntityId).HasColumnName("legal_entity_id");
+        builder.Property(i => i.SellerLegalCode).HasColumnName("seller_legal_code").HasMaxLength(50);
+        builder.Property(i => i.SellerLegalName).HasColumnName("seller_legal_name").HasMaxLength(200);
+        builder.Property(i => i.SellerTaxIdentifierType).HasColumnName("seller_tax_identifier_type").HasConversion<string>().HasMaxLength(32);
+        builder.Property(i => i.SellerTaxRegistrationNumber).HasColumnName("seller_tax_registration_number").HasMaxLength(64);
+        builder.Property(i => i.SellerCountryCode).HasColumnName("seller_country_code").HasMaxLength(2);
+        builder.Property(i => i.SellerAddressSnapshot).HasColumnName("seller_address_snapshot").HasMaxLength(500);
+        builder.Property(i => i.IsCbmsMandatedSnapshot).HasColumnName("is_cbms_mandated_snapshot");
+        builder.Property(i => i.LegalEntityConfigRevision).HasColumnName("legal_entity_config_revision");
+        builder.Property(i => i.BuyerTaxProfileId).HasColumnName("buyer_tax_profile_id");
+        builder.Property(i => i.BuyerTaxProfileConfigRevision).HasColumnName("buyer_tax_profile_config_revision");
+        builder.Property(i => i.BuyerLegalNameSnapshot).HasColumnName("buyer_legal_name_snapshot").HasMaxLength(200);
+        builder.Property(i => i.BuyerAddressSnapshot).HasColumnName("buyer_address_snapshot").HasMaxLength(500);
+        builder.Property(i => i.BuyerTaxIdentifierType).HasColumnName("buyer_tax_identifier_type").HasConversion<string>().HasMaxLength(32);
+        builder.Property(i => i.BuyerTaxRegistrationNumber).HasColumnName("buyer_tax_registration_number").HasMaxLength(64);
+        builder.Property(i => i.BuyerExemptionStatus).HasColumnName("buyer_exemption_status").HasConversion<string>().HasMaxLength(32);
+        builder.Property(i => i.BuyerExemptionCertificateNumber).HasColumnName("buyer_exemption_certificate_number").HasMaxLength(100);
+        builder.Property(i => i.TaxJurisdictionId).HasColumnName("tax_jurisdiction_id");
+        builder.Property(i => i.TaxJurisdictionCode).HasColumnName("tax_jurisdiction_code").HasMaxLength(50);
+        builder.Property(i => i.TaxJurisdictionConfigRevision).HasColumnName("tax_jurisdiction_config_revision");
+        builder.Property(i => i.TaxRateRuleId).HasColumnName("tax_rate_rule_id");
+        builder.Property(i => i.TaxRateRuleCode).HasColumnName("tax_rate_rule_code").HasMaxLength(64);
+        builder.Property(i => i.TaxRateRuleConfigRevision).HasColumnName("tax_rate_rule_config_revision");
+        builder.Property(i => i.TaxCalculationBasis).HasColumnName("tax_calculation_basis").HasConversion<string>().HasMaxLength(32);
+        builder.Property(i => i.ConfigScopeEpochSnapshot).HasColumnName("config_scope_epoch_snapshot");
+        builder.Property(i => i.ReportingCurrencyCode).HasColumnName("reporting_currency_code").HasMaxLength(3);
+        builder.Property(i => i.ExchangeRate).HasColumnName("exchange_rate").HasPrecision(18, 8);
+        builder.Property(i => i.FxRateRecordId).HasColumnName("fx_rate_record_id");
+        builder.Property(i => i.FxSourceAuthority).HasColumnName("fx_source_authority").HasMaxLength(64);
+        builder.Property(i => i.FxEffectiveDateUtc).HasColumnName("fx_effective_date_utc");
+        builder.Property(i => i.BaseCurrencyTotalAmount).HasColumnName("base_currency_total_amount").HasPrecision(18, 4);
+        builder.Property(i => i.SnapshotCapturedAtUtc).HasColumnName("snapshot_captured_at_utc");
+        builder.Property(i => i.IsFinancialSnapshotLocked).HasColumnName("is_financial_snapshot_locked").HasDefaultValue(false).IsRequired();
+        builder.Property(i => i.IsLegacyPreMdm32).HasColumnName("is_legacy_pre_mdm32").HasDefaultValue(false).IsRequired();
+        builder.HasIndex(i => i.TaxRateRuleId);
+
         // Auditing
         builder.Property(i => i.CreatedAt).HasColumnName("created_at").IsRequired();
         builder.Property(i => i.CreatedBy).HasColumnName("created_by");
@@ -125,9 +162,10 @@ public class InvoiceConfiguration : IEntityTypeConfiguration<Invoice>
         builder.Property(i => i.UpdatedBy).HasColumnName("updated_by");
 
         // Indexes
-        builder.HasIndex(i => new { i.ClientId, i.InvoiceNumber })
-            .HasDatabaseName("ix_invoices_client_number")
-            .IsUnique();
+        builder.HasIndex(i => new { i.ClientId, i.LegalEntityId, i.InvoiceNumber })
+            .HasDatabaseName("ix_invoices_client_legal_entity_number")
+            .IsUnique()
+            .AreNullsDistinct(false);
 
         builder.HasIndex(i => new { i.ClientId, i.BillingPeriodId, i.Currency })
             .HasDatabaseName("ix_invoices_client_period_currency");

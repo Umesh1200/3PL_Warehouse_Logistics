@@ -1,8 +1,11 @@
 using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Warehouse3PL.Application.Common.Helpers;
 using Warehouse3PL.Application.Common.Interfaces;
 using Warehouse3PL.Application.Common.Models;
+using Warehouse3PL.Application.Common.Security;
+using Warehouse3PL.Application.Features.Clients;
 using Warehouse3PL.Domain.Entities.Outbound;
 using Warehouse3PL.Domain.Enums;
 using Warehouse3PL.Domain.Exceptions;
@@ -20,7 +23,7 @@ public record CreateOutboundOrderCommand : IRequest<OutboundOrderDto>
     public string? ExternalOrderReference { get; init; }
 
     public OutboundOrderType OrderType { get; init; } = OutboundOrderType.B2BSalesOrder;
-    public int Priority { get; init; } = 1;
+    public int Priority { get; init; } = 0;
 
     public CarrierServiceLevel ServiceLevel { get; init; } = CarrierServiceLevel.StandardGround;
     public string? CarrierCode { get; init; }
@@ -42,7 +45,7 @@ public record CreateShippingAddressDto
     public string City { get; init; } = string.Empty;
     public string StateOrProvince { get; init; } = string.Empty;
     public string PostalCode { get; init; } = string.Empty;
-    public string CountryCode { get; init; } = "USA";
+    public string CountryCode { get; init; } = string.Empty;
     public string? PhoneNumber { get; init; }
     public string? DeliveryInstructions { get; init; }
 }
@@ -105,84 +108,64 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
     private readonly IApplicationDbContext _context;
     private readonly ITenantProvider _tenantProvider;
     private readonly ICurrentUserContext _currentUser;
+    private readonly OutboundOperationalAuthorization _outboundAuth;
 
     public CreateOutboundOrderCommandHandler(
         IApplicationDbContext context,
         ITenantProvider tenantProvider,
-        ICurrentUserContext currentUser)
+        ICurrentUserContext currentUser,
+        OutboundOperationalAuthorization? outboundAuth = null)
     {
         _context = context;
         _tenantProvider = tenantProvider;
         _currentUser = currentUser;
+        _outboundAuth = outboundAuth ?? new OutboundOperationalAuthorization(context, currentUser, tenantProvider);
     }
 
     public async Task<OutboundOrderDto> Handle(CreateOutboundOrderCommand request, CancellationToken cancellationToken)
     {
-        var tenantId = _tenantProvider.TenantId;
-        if (!tenantId.HasValue && !_currentUser.IsStaff)
+        _outboundAuth.EnsureAuthenticated();
+
+        if (!_currentUser.IsSuperAdmin &&
+            _currentUser.UserType != UserType.Staff &&
+            _currentUser.UserType != UserType.Client)
         {
-            throw new UnauthorizedException("Tenant context is required to create an outbound order.");
+            throw new ForbiddenException("User identity type is not authorized to create outbound orders.");
         }
 
-        var clientId = tenantId ?? _currentUser.TenantId ?? throw new UnauthorizedException("Client identifier could not be determined.");
-
-        // 1. Validate Facility Access
-        var sourceFacility = await _context.Facilities.FirstOrDefaultAsync(f => f.Id == request.FacilityId, cancellationToken);
-        if (sourceFacility == null)
+        Guid clientId;
+        if (_currentUser.UserType == UserType.Client && !_currentUser.IsSuperAdmin)
         {
-            throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), request.FacilityId);
+            clientId = _outboundAuth.ResolveValidatedClientTenantId(null);
+        }
+        else
+        {
+            _outboundAuth.ValidateStaffMutationFacilityAccess(request.FacilityId, nameof(CreateOutboundOrderCommand));
+            clientId = _tenantProvider.TenantId ?? _currentUser.TenantId
+                ?? throw new ValidationException(nameof(request.FacilityId), "Client tenant header (X-Tenant-Id) is required when staff create an outbound order.");
         }
 
-        if (!_currentUser.IsStaff)
+        if (request.OrderType == OutboundOrderType.StockTransferOrder &&
+            (!request.DestinationFacilityId.HasValue || request.DestinationFacilityId.Value == request.FacilityId))
         {
-            var hasAccess = await _context.ClientFacilityAccesses.AnyAsync(
-                a => a.ClientId == clientId && a.FacilityId == request.FacilityId,
-                cancellationToken);
-
-            if (!hasAccess)
-            {
-                throw new ForbiddenException($"Client '{clientId}' does not have authorized access to facility '{sourceFacility.FacilityCode}'.");
-            }
+            throw new ValidationException(nameof(request.DestinationFacilityId), "Stock transfer source and destination facilities must be different.");
         }
 
-        // 2. Validate Stock Transfer Destination Facility
-        Domain.Entities.Facilities.Facility? destFacility = null;
-        if (request.OrderType == OutboundOrderType.StockTransferOrder)
+        var lockFacilities = request.OrderType == OutboundOrderType.StockTransferOrder && request.DestinationFacilityId.HasValue
+            ? new[] { request.FacilityId, request.DestinationFacilityId.Value }
+            : new[] { request.FacilityId };
+
+        var lockItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
+        return await _context.ExecuteWithOperationalCommitmentLockAsync(clientId, lockFacilities, lockItemIds, async () =>
         {
-            if (!request.DestinationFacilityId.HasValue || request.DestinationFacilityId.Value == request.FacilityId)
-            {
-                throw new ValidationException(nameof(request.DestinationFacilityId), "Stock transfer source and destination facilities must be different.");
-            }
-
-            destFacility = await _context.Facilities.FirstOrDefaultAsync(f => f.Id == request.DestinationFacilityId.Value, cancellationToken);
-            if (destFacility == null)
-            {
-                throw new EntityNotFoundException(nameof(Domain.Entities.Facilities.Facility), request.DestinationFacilityId.Value);
-            }
-
-            if (!_currentUser.IsStaff)
-            {
-                var hasDestAccess = await _context.ClientFacilityAccesses.AnyAsync(
-                    a => a.ClientId == clientId && a.FacilityId == request.DestinationFacilityId.Value,
-                    cancellationToken);
-
-                if (!hasDestAccess)
-                {
-                    throw new ForbiddenException($"Client '{clientId}' does not have authorized access to destination facility '{destFacility.FacilityCode}'.");
-                }
-            }
-        }
-
-        // 3. Validate Customer Ownership
-        Customer? customer = null;
-        if (request.CustomerId.HasValue)
-        {
-            customer = await _context.Customers.FirstOrDefaultAsync(c => c.Id == request.CustomerId.Value && c.ClientId == clientId, cancellationToken);
-            if (customer == null)
-            {
-                throw new ValidationException(nameof(request.CustomerId), $"Customer '{request.CustomerId}' does not exist or belong to the client.");
-            }
-        }
+            // 1-3. Validate active Client, active Facility/DestinationFacility, active ClientFacilityAccess, and active Customer under shared locks
+            var (_, sourceFacility, destFacility, _, customer) = await OperationalCommitmentGuard.ValidateActiveCommitmentAsync(
+                _context,
+                clientId,
+                request.FacilityId,
+                destinationFacilityId: request.OrderType == OutboundOrderType.StockTransferOrder ? request.DestinationFacilityId : null,
+                customerId: request.CustomerId,
+                ct: cancellationToken);
 
         // 4. Validate All Line SKUs Belong to Client
         var requestedItemIds = request.Lines.Select(l => l.ItemId).Distinct().ToList();
@@ -192,9 +175,30 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
 
         foreach (var requestedId in requestedItemIds)
         {
-            if (!clientItems.ContainsKey(requestedId))
+            if (!clientItems.TryGetValue(requestedId, out var item))
             {
                 throw new ValidationException(nameof(request.Lines), $"Item with ID '{requestedId}' does not belong to client '{clientId}'. Cross-tenant item injection rejected.");
+            }
+            if (item.IsDeleted || item.Status != ItemStatus.Active)
+            {
+                throw new DomainException($"Item '{item.Sku}' is '{item.Status}' and cannot be used on a new Outbound Order.", "ITEM_INACTIVE");
+            }
+        }
+
+        var requestedPkgIds = request.Lines.Where(l => l.PackagingUnitId.HasValue).Select(l => l.PackagingUnitId!.Value).Distinct().ToList();
+        if (requestedPkgIds.Count > 0)
+        {
+            var pkgMap = await _context.PackagingUnits
+                .AsNoTracking()
+                .Where(p => requestedPkgIds.Contains(p.Id) && p.IsActive)
+                .ToDictionaryAsync(p => p.Id, cancellationToken);
+
+            foreach (var lineReq in request.Lines.Where(l => l.PackagingUnitId.HasValue))
+            {
+                if (!pkgMap.TryGetValue(lineReq.PackagingUnitId!.Value, out var pkg) || pkg.ItemId != lineReq.ItemId)
+                {
+                    throw new ValidationException(nameof(request.Lines), $"PackagingUnit '{lineReq.PackagingUnitId.Value}' is inactive or does not belong to item '{lineReq.ItemId}'.");
+                }
             }
         }
 
@@ -232,6 +236,12 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
         }
 
         // 7. Construct OutboundOrder and Children
+        var clientPref = await Common.Services.ClientOperationalPreferenceResolver.ResolveAsync(
+            _context, clientId, request.FacilityId, cancellationToken);
+        var effectivePriority = request.Priority > 0
+            ? request.Priority
+            : (clientPref?.DefaultOrderPriority ?? 1);
+
         var order = new OutboundOrder
         {
             ClientId = clientId,
@@ -242,7 +252,7 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
             ExternalOrderReference = request.ExternalOrderReference?.Trim(),
             OrderType = request.OrderType,
             Status = OutboundOrderStatus.Released,
-            Priority = request.Priority,
+            Priority = effectivePriority,
             ServiceLevel = request.ServiceLevel,
             CarrierCode = request.CarrierCode,
             CustomerName = customer?.CustomerName ?? request.ShippingAddress.CompanyName ?? request.ShippingAddress.RecipientName,
@@ -250,6 +260,11 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
             EarliestShipDateUtc = request.EarliestShipDateUtc,
             Notes = request.Notes
         };
+
+        var (resolvedCountry, resolvedStatus) = await CountryNormalizationWriteHelper.ResolveForWriteAsync(
+            _context,
+            request.ShippingAddress.CountryCode,
+            cancellationToken);
 
         var shippingAddress = new ShippingAddress
         {
@@ -261,7 +276,8 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
             City = request.ShippingAddress.City.Trim(),
             StateOrProvince = request.ShippingAddress.StateOrProvince.Trim(),
             PostalCode = request.ShippingAddress.PostalCode.Trim(),
-            CountryCode = request.ShippingAddress.CountryCode.Trim(),
+            CountryCode = resolvedCountry ?? string.Empty,
+            CountryNormalizationStatus = resolvedStatus,
             PhoneNumber = request.ShippingAddress.PhoneNumber?.Trim(),
             DeliveryInstructions = request.ShippingAddress.DeliveryInstructions?.Trim()
         };
@@ -337,6 +353,7 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
                 StateOrProvince = shippingAddress.StateOrProvince,
                 PostalCode = shippingAddress.PostalCode,
                 CountryCode = shippingAddress.CountryCode,
+                CountryNormalizationStatus = shippingAddress.CountryNormalizationStatus,
                 PhoneNumber = shippingAddress.PhoneNumber,
                 DeliveryInstructions = shippingAddress.DeliveryInstructions
             },
@@ -367,6 +384,7 @@ public class CreateOutboundOrderCommandHandler : IRequestHandler<CreateOutboundO
                 ChangedAtUtc = h.ChangedAtUtc
             }).ToList()
         };
+        }, cancellationToken);
     }
 }
 

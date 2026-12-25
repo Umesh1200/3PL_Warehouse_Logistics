@@ -1,0 +1,75 @@
+{
+  "phase": "7.7.7-live",
+  "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff",
+  "generatedAt": "2026-12-24T04:44:16.760Z",
+  "liveBackend": true,
+  "digestAlgorithm": "sha256-full-64hex",
+  "totalScreenshots": 5,
+  "screenshots": [
+    {
+      "file": "screenshots/live-ct01-dashboard-1440x900.png",
+      "fileName": "live-ct01-dashboard-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "caption": "Control Tower (live PostgreSQL/Redis/WebApi, 1440×900)",
+      "bytes": 266899,
+      "sha256": "a235fab32d579834bddb531c07dbb84e6f703d920fac8ff25d59445eb4fcc61a",
+      "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff"
+    },
+    {
+      "file": "screenshots/live-ops03-inventory-1440x900.png",
+      "fileName": "live-ops03-inventory-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "caption": "Inventory Balances (live backend, 1440×900)",
+      "bytes": 129700,
+      "sha256": "69b82812110d0d1c9328e9e33a2b95aa63dd07d6f399082211fec3516501ce18",
+      "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff"
+    },
+    {
+      "file": "screenshots/live-mdm01-countries-1440x900.png",
+      "fileName": "live-mdm01-countries-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "caption": "Countries & Jurisdictions (live backend, 1440×900)",
+      "bytes": 135057,
+      "sha256": "228b0653c0072a92d9f4bce32faefaedfcd82df7a6e542ba5b3f67828efafc66",
+      "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff"
+    },
+    {
+      "file": "screenshots/live-ops01-receiving-1440x900.png",
+      "fileName": "live-ops01-receiving-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "caption": "Inbound Goods Receiving (live backend, 1440×900)",
+      "bytes": 112370,
+      "sha256": "28b1b30c6f79d51b3ef2353e4805ce3c16bc02c3037561e89ee28526858bcbbf",
+      "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff"
+    },
+    {
+      "file": "screenshots/live-bil01-billing-1440x900.png",
+      "fileName": "live-bil01-billing-1440x900.png",
+      "requestedViewport": "1440x900",
+      "decodedWidth": 1440,
+      "decodedHeight": 900,
+      "devicePixelRatio": 1,
+      "captureMode": "viewport",
+      "caption": "Billing, Tax & CBMS Workbench (live backend, 1440×900)",
+      "bytes": 119609,
+      "sha256": "156447dda32ce30ecd51cca99442eeecf7f01d3bd4100e0fd0833008f2921aa1",
+      "implementationSha": "d3ac9c3caa4835142c3f38c0e90541e5fb5c24ff"
+    }
+  ]
+}
