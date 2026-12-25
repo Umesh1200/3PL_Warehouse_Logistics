@@ -1,6 +1,6 @@
 # Phase 7.7 — Enterprise UI/UX Modernization Roadmap
 
-- **Current Stage:** **Phase 7.7.17 — Manual UX Acceptance (COMPLETE — HOLD AT HUMAN UX ACCEPTANCE GATE)**
+- **Current Stage:** **Phase 7.7.18 — Formal Closure and Merge Readiness (COMPLETE — READY FOR OWNER MERGE REVIEW)**
 - **Accepted Discovery Baseline:** `2353366bebb27399b625cbcca32e7736778f80c2` (`7.7.0` & `7.7.1` formally accepted)
 - **Accepted Visual QA Audit Baseline:** `f767b8f95242aeced53cac0cecd3c4aea5ca0768` (`7.7.3`: `64×8=512`, `20` distinct `VQA-*`, `2.3/5`)
 - **Constraint:** Preserve the exact approved sequence below. Developer must approve Concept D (or hybrid) before `7.7.5`. Zero backend/DB/API changes planned.
@@ -28,21 +28,18 @@
 | **7.7.14** | Responsive and handheld optimization | **ACCEPTED & CLOSED** (`0a3711e`; CI `51562400994` 3/3 GREEN incl. `MDM-2.6 Live Backend Playwright E2E`; Visual QA `51562400957` SUCCESS) |
 | **7.7.15** | Accessibility and performance | **ACCEPTED & CLOSED** (`64cb20a`; CI `51564769381` SUCCESS + Visual QA `51564769418` SUCCESS) |
 | **7.7.16** | Consolidated automated visual QA | **ACCEPTED & CLOSED** (`f94e9e1`; CI `51584341913` 3/3 GREEN + Visual QA `51584342000` SUCCESS) |
-| **7.7.17** | Manual UX acceptance | **COMPLETE — HOLD AT HUMAN UX ACCEPTANCE GATE** (last 3 P2s eliminated via `CT-01` `select.ct-select` mobile fix verified `390×844`/`360×640` `axe=0`; `288` cumulative / `42` Batch 8 `incomplete` axe checks triaged; multi-device inspection complete; **persona, HID scanner, screen-reader & golden-baseline sign-offs marked `PENDING HUMAN SIGN-OFF`**) |
-| **7.7.18** | Formal closure and merge readiness | NOT STARTED |
+| **7.7.17** | Manual UX acceptance | **ACCEPTED & CLOSED** (`e8339a7`; CI `51587283520` SUCCESS; last 3 P2s eliminated; physical HID scanner & live screen-reader walkthrough carried as post-merge operational follow-ups) |
+| **7.7.18** | Formal closure and merge readiness | **COMPLETE — FORMALLY CLOSED & MERGE-READY** (`DESIGN.md` published, `25/25` golden baselines SHA-256 verified, `0` backend changes in Phase 7.7, `main`/`origin/main` preserved at `a198f02`, ready for owner PR/merge review) |
 
 ---
 
-## 2. Approved Preliminary Design & Technology Decisions
+## 2. Adopted Design & Technology Decisions (Canonical: [`DESIGN.md`](../DESIGN.md))
 
-- **Primary font:** **Inter** preferred (with **IBM Plex Sans** available for prototype comparison in `7.7.4`).
-- **Multilingual font:** **Noto Sans Devanagari** for Nepali support.
-- **Sidebar theme:** Deep slate preferred; light alternative evaluated during `7.7.4` prototypes.
-- **Density:** Compact desktop grids; comfortable form controls; touch-friendly tablet, mobile, and handheld interfaces.
-- **Retained core stack:** React 19, TypeScript, Vite 7, CSS variables, Lucide React, and existing SVG charts (pending evaluation).
-- **Approved for Phase 7.7.2:** `@axe-core/playwright` (`devDependency` only).
-- **Approved selectively AFTER prototype selection (`7.7.4`):** Radix UI primitives and TanStack Table (**do not install yet**).
-- **Design tokens & typography:** **Not finalized yet** (finalized in `7.7.5`).
+- **Visual Direction:** **Concept D — Nexus3PL Enterprise** (deep slate sidebar, Enterprise Blue primary accent, restrained teal secondary accent, neutral canvas, white surfaces, sentence-case headings).
+- **Primary & Multilingual Fonts:** Locally bundled variable **Inter** (`100–900`) and **Noto Sans Devanagari** (`100–900`) served from `/fonts/` (zero external runtime CDNs).
+- **Density & Ergonomics:** `compact` (`34px` / `36px`), `comfortable` (`40px` / `44px`), `touch` (`44px` / `52px`), plus `48px` primary RF handheld buttons and `16px` mobile inputs.
+- **Core Stack:** React 19, TypeScript, Vite 7 (route-level `React.lazy` + vendor `manualChunks`, zero `> 500 kB` warnings), CSS custom properties, Radix UI primitives (`Dialog`, `AlertDialog`, `Popover`, `DropdownMenu`, `Tooltip`, `Tabs`), Lucide React, and `@axe-core/playwright` (`devDependency`).
+- **Golden Visual Baselines:** `25/25` SHA-256-verified baselines registered in [`docs/visual-evidence/golden-baselines/manifest.json`](visual-evidence/golden-baselines/manifest.json).
 
 ---
 
